@@ -38,6 +38,19 @@ public record FlowSummary(
         return new FlowSummary(FlowValue.unknown(), Set.of(), Set.of(), false, true, Map.of(), Set.of(), Map.of(), null);
     }
 
+    // До ожидания Future нельзя переносить в вызывающий поток ни постусловия,
+    // ни исключения задачи. Возможные изменения параметров сбрасывают старые факты.
+    FlowSummary scheduled() {
+        if (contract == null || contract.sequence() == null || contract.sequence().kind()!=Sequence.Kind.FUTURE)
+            return unknown();
+        var pending = new java.util.HashMap<Integer, Map<String,FlowValue>>();
+        contract.writes().keySet().forEach(index -> pending.put(index,Map.of()));
+        var deferred = new MethodContract(Map.of(),Map.of(),Map.copyOf(pending),SymbolicSummary.UNKNOWN,
+                Map.of(), java.util.List.of(),contract.sequence());
+        return new FlowSummary(FlowValue.notNull("асинхронный результат",null),Set.of(),Set.of(),false,true,
+                Map.of(),Set.of(),Map.of(),deferred);
+    }
+
     public FlowSummary withReturned(FlowValue value) {
         return new FlowSummary(value, dereferencedParams, nonNullAfterCall, neverReturns, mutatesFields,
                 resultForNullParam, nonNullIfArgument, boundsAfterCall, contract);

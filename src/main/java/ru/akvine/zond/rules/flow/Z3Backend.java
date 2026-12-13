@@ -20,10 +20,15 @@ final class Z3Backend implements SmtBackend {
     private final SmtOptions options;
     private final Context ctx = new Context();
     private Solver shared;
+    private int refinements;
+
+    int refinements() { return refinements; }
 
     Z3Backend(SmtOptions options) {
         this.options = options;
     }
+
+    TheoryProbe probe() { return new TheoryProbe(ctx, options.timeoutMs()); }
 
     private Solver solver() {
         Solver solver = ctx.mkSolver("QF_BV");
@@ -39,7 +44,15 @@ final class Z3Backend implements SmtBackend {
         query.domains().entrySet().stream().sorted(Map.Entry.comparingByKey(
                 java.util.Comparator.comparing(Input::name).thenComparing(Input::kind)))
                 .forEach(entry -> common.add(encoding.domain(entry.getKey(), entry.getValue())));
-        for (Fact fact : query.path()) common.add(encoding.condition(fact.condition()));
+        // Дешёвое приближение содержит диапазоны и ближайшие условия. Отложенные
+        // ограничения добавляются по контрпримеру отдельно для каждой полярности.
+        for (Fact fact : query.path()) {
+            BoolExpr clause = encoding.condition(fact.condition());
+            if (query.path().size() > 1 && (fact.complex()
+                    || java.util.Collections.disjoint(fact.inputs(), inputs(query.goal()))))
+                encoding.deferred.add(clause);
+            else common.add(clause);
+        }
         BoolExpr goal = encoding.condition(query.goal());
         common.addAll(encoding.defined);
         BoolExpr[] assumptions = common.toArray(BoolExpr[]::new);
@@ -77,11 +90,21 @@ final class Z3Backend implements SmtBackend {
 
     @Override public void close() { ctx.close(); }
 
+    private static java.util.Set<Input> inputs(Condition goal) {
+        var result = new java.util.HashSet<Input>();
+        if (goal instanceof Comparison c) {
+            SymbolicSummary.collect(c.left(), result, 32);
+            SymbolicSummary.collect(c.right(), result, 32);
+        }
+        return result;
+    }
+
     private record Answer(Status status, Map<String, String> values) { }
 
     private final class Encoding {
         private final Map<Input, BitVecExpr> variables = new HashMap<>();
         private final List<BoolExpr> defined = new ArrayList<>();
+        private final List<BoolExpr> deferred = new ArrayList<>();
 
         Answer fresh(BoolExpr[] common, BoolExpr goal) {
             Solver local = solver();
@@ -93,9 +116,24 @@ final class Z3Backend implements SmtBackend {
             solver.push();
             try {
                 solver.add(new BoolExpr[]{goal});
-                Status result = solver.check();
-                return new Answer(result, result == Status.SATISFIABLE && options.counterexamples()
-                        ? example(solver.getModel()) : Map.of());
+                var pending = new ArrayList<>(deferred);
+                for (int pass = 0; pass <= 3; pass++) {
+                    Status status = solver.check();
+                    if (status != Status.SATISFIABLE) return new Answer(status, Map.of());
+                    Model model = solver.getModel();
+                    List<BoolExpr> violated = pending.stream().filter(f -> !model.eval(f, true).isTrue()).toList();
+                    if (violated.isEmpty()) {
+                        // SAT принимаем после подстановки модели во все утверждения исходного запроса.
+                        for (BoolExpr clause : solver.getAssertions())
+                            if (!model.eval(clause, true).isTrue()) return new Answer(Status.UNKNOWN, Map.of());
+                        return new Answer(status, options.counterexamples() ? example(model) : Map.of());
+                    }
+                    var refine = pass < 2 ? violated : List.copyOf(pending);
+                    solver.add(refine.toArray(BoolExpr[]::new));
+                    pending.removeAll(refine);
+                    refinements++;
+                }
+                return new Answer(Status.UNKNOWN, Map.of());
             } finally {
                 solver.pop();
             }

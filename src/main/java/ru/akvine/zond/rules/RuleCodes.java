@@ -639,4 +639,9 @@ public class RuleCodes {
     public final static String DATABASE_TIMEZONE_MISMATCH_RULE_CODE = "jr:630";
     public final static String PROFILE_SPECIFIC_BEAN_MISSING_RULE_CODE = "jr:631";
     public final static String NON_FINITE_ARITHMETIC_RULE_CODE = "jr:632";
+    public final static String INVALID_ENTITY_STATE_RULE_CODE = "jr:633";
+    public final static String CLOSED_HIBERNATE_SESSION_RULE_CODE = "jr:634";
+    public final static String UNORDERED_SHARED_ACCESS_RULE_CODE = "jr:635";
+    public final static String SPLIT_ATOMIC_UPDATE_RULE_CODE = "jr:636";
+    public final static String UNSAFE_TASK_PUBLICATION_RULE_CODE = "jr:637";
 }

@@ -1,0 +1,342 @@
+package ru.akvine.zond.rules;
+
+import org.junit.jupiter.api.Test;
+import ru.akvine.zond.rules.flow.FlowAnalysis;
+import ru.akvine.zond.rules.flow.SmtOptions;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static ru.akvine.zond.rules.flow.FlowAnalysis.Kind.*;
+
+class DeepAnalysisTest {
+    private List<Integer> lines(String code) { return lines(DIVISION_BY_ZERO, code, true); }
+
+    private List<Integer> lines(FlowAnalysis.Kind kind, String code, boolean solver) {
+        var sources = RuleTests.project(Map.of("Sample.java", "import java.util.*; class Sample {\n" + code + "}"));
+        return FlowAnalysis.of(sources, new SmtOptions(solver, 2000, 40, true, true, true))
+                .findings(Set.of(kind)).stream().map(f -> f.finding().node().getBegin().orElseThrow().line - 1)
+                .sorted().toList();
+    }
+
+    @Test
+    void guardedReturns() {
+        assertThat(lines("""
+                static int adjust(int x) { if (x < 0) return x-1; if (x == 0) return 7; return x+1; }
+                int bad(int n) { if(n<0) return 10/(adjust(n)-n+1); return 1; }
+                int ok(int n) { if(n<0) return 10/(adjust(n)-n-1); return 1; }
+                """)).containsExactly(2);
+    }
+
+    @Test
+    void disjunctionsAndAliases() {
+        assertThat(lines(DIVISION_BY_ZERO, """
+                static class Box { int n; }
+                int a(Box x, Box y) { if (x==y) { x.n=0; return 10/y.n; } return 0; }
+                int b(Box x, Box y) { if (x!=y) { x.n=0; y.n=1; return 10/y.n; } return 0; }
+                int c(int i) {
+                    int x,y;
+                    if (i<0) { x=2; y=9; } else if (i>0) { x=3; y=5; } else { x=7; y=0; }
+                    if(x>4) return 10/y;
+                    return 0;
+                }
+                """, false)).containsExactly(2, 7);
+    }
+
+    @Test
+    void mutualRecursiveSummaries() {
+        assertThat(lines("""
+                static int a(int n) { return n<1 ? 0 : b(n-1); }
+                static int b(int n) { return n<1 ? 0 : a(n-1); }
+                int bad(int n) { return 100/a(n); }
+                static int c(int n) { return n<1 ? 1 : d(n-1); }
+                static int d(int n) { return n<1 ? 0 : c(n-1); }
+                int maybe(int n) { return 100/c(n); }
+                """)).containsExactly(3);
+    }
+
+    @Test
+    void linearDomainsWithoutSolverRespectOverflow() {
+        assertThat(lines(DIVISION_BY_ZERO, """
+                int oct(int x,int y,int z) {
+                    if(x<0||x>100||y<0||y>100||z<0||z>100)return 0;
+                    if(x+y<=8 && y+z>=8 && x>=z) return 1/(x-z);
+                    return 0;
+                }
+                int poly(int x,int y,int z) {
+                    if(x<0||x>100||y<0||y>100||z<0||z>100)return 0;
+                    if(2*x+y==z && z==10) return 1/(2*x+y-10);
+                    return 0;
+                }
+                int wrap(int x,int y) { if (x+y==10 && x-y==2) return 1/(x-6); return 0; }
+                """, false)).containsExactly(3, 8);
+    }
+
+    @Test
+    void congruencesAndPairedInduction() {
+        assertThat(lines(DIVISION_BY_ZERO, """
+                int first(int n) { int x = n*8; return 100/(x%4); }
+                int safe(int n) { int x = n*8+1; return 100/(x%4); }
+                int stride() { int r=0; for(int i=0;i<60;i+=3) r+=10/(i%3); return r; }
+                """, false)).containsExactly(1,3);
+        assertThat(lines("""
+                int array(int[] a) { int i=0; while(i<a.length) i++; return 1/(a.length-i); }
+                int pair(int n) { if(n<0)return 0; int r=0; for(int i=0,j=2;i<n;i++,j++) r+=10/(j-i-2); return r; }
+                """)).containsExactly(1,2);
+    }
+
+    @Test
+    void arrayStoresAndStringPredicatesUseNativeTheories() {
+        String examples = """
+                int array(int[] a,int i,int j,int x) { int[] b=a; b[i]=x; if(i==j) return 10/(a[j]-x); return 0; }
+                int maybe(int[] a,int i,int j,int x) { a[i]=x; return 10/(a[j]-x); }
+                int safe(int[] a,int i,int x) { a[i]=x; a[i]=x+1; return 10/(a[i]-x); }
+                int text(String s) { if(s.equals("hello")) return 1/(s.length()-5); return 0; }
+                int prefix(String s) { if(s.startsWith("abc")) return 1/(s.length()-3); return 0; }
+                int both(String s,String t) { if(s.startsWith(t) && t.startsWith(s)) return 1/(s.length()-t.length()); return 0; }
+                """;
+        assertThat(lines(examples)).containsExactly(1,4,6);
+        assertThat(lines(DIVISION_BY_ZERO, examples, false)).doesNotContain(1,6);
+    }
+
+    @Test
+    void ieeeProofRequiresFiniteOperand() {
+        String examples = """
+                double finite(double x) { if (Double.isFinite(x)) return 1.0/(x-x); return 0; }
+                float narrow(float x) { if (!Float.isFinite(x)) return 0; return 1f/(x-x); }
+                double safe(double x) { if (Double.isFinite(x)) return 1.0/(x-x+1.0); return 0; }
+                """;
+        assertThat(lines(NON_FINITE_ARITHMETIC, examples, true)).containsExactly(1,2);
+        assertThat(lines(NON_FINITE_ARITHMETIC, examples, false)).isEmpty();
+    }
+
+    @Test
+    void bytecodeWithoutLibrarySources(@org.junit.jupiter.api.io.TempDir java.nio.file.Path root) throws Exception {
+        var file = root.resolve("Lib.java");
+        java.nio.file.Files.writeString(file, """
+                package external;
+                public final class Lib {
+                    static { if (System.nanoTime() != 0) throw new AssertionError(); }
+                    public static int minus(int x) { return x-4; }
+                    public static int minus(String x) { return 1; }
+                    public static String none() { return null; }
+                    public static int maybe(int x) { return x > 0 ? 1 : 0; }
+                }
+                """);
+        assertThat(javax.tools.ToolProvider.getSystemJavaCompiler().run(null, null, null,
+                "-d", root.toString(), file.toString())).isZero();
+        // JarTypeSolver на Windows может удерживать JAR до завершения JVM тестов.
+        var jar = java.nio.file.Files.createDirectories(java.nio.file.Path.of("build", "tmp", "bytecode-test"))
+                .resolve("test-library.jar");
+        try (var output = new java.util.jar.JarOutputStream(java.nio.file.Files.newOutputStream(jar))) {
+            output.putNextEntry(new java.util.jar.JarEntry("external/Lib.class"));
+            java.nio.file.Files.copy(root.resolve("external/Lib.class"), output);
+            output.closeEntry();
+        }
+        var dir = java.nio.file.Files.createDirectory(root.resolve("client"));
+        java.nio.file.Files.writeString(dir.resolve("Client.java"), """
+                import external.Lib;
+                class Client {
+                    int bad() { return 10/Lib.minus(4); }
+                    int safe() { return 10/Lib.minus("4"); }
+                    int nullValue() { return Lib.none().length(); }
+                    int possible(int n) { return 1/Lib.maybe(n); }
+                }
+                """);
+        var sources = new ru.akvine.zond.loaders.FileSystemSourceLoader().load(dir,p -> true,List.of(jar),1).sources();
+        var analysis = FlowAnalysis.of(sources);
+        assertThat(analysis.findings(Set.of(DIVISION_BY_ZERO,NULL_DEREFERENCE)))
+                .extracting(f -> f.finding().node().getBegin().orElseThrow().line).containsExactlyInAnyOrder(3,5);
+    }
+
+    @Test
+    void generatedMappersLombokAndLibraryContracts() {
+        assertThat(lines("""
+                @AllArgsConstructor static class A { public int value; }
+                static class B { public int number; }
+                @Mapper interface Convert { @Mapping(source="value", target="number") B convert(A v); }
+                int mapper(Convert c){ A a=new A(0); B b=c.convert(a); return 1/b.number; }
+                int lombok(){ A a=new A(0); return 1/a.value; }
+                int libraries(){ return 1/StringUtils.length(null); }
+                int guava(){ return 1/Strings.nullToEmpty(null).length(); }
+                int safe(){ return 1/Objects.requireNonNullElse(null,2); }
+                """)).containsExactly(4,5,6,7);
+    }
+
+    @Test
+    void reactiveAndAsync() {
+        assertThat(lines("""
+                private static Mono<Integer> getMono() { return Mono.just(5); }
+                int mono(){ return 10/getMono().map(x -> x-5).block(); }
+                int flux(){ return 10/Flux.just(1,2).map(x -> x-2).blockLast(); }
+                int future(){ return 10/CompletableFuture.supplyAsync(() -> 7).thenApplyAsync(x -> x-7).join(); }
+                int fallback(){ return 1/Mono.empty().switchIfEmpty(Mono.just(0)).block(); }
+                int safe(){ return 1/Mono.just(1).defaultIfEmpty(0).block(); }
+                """)).containsExactly(2,3,4,5);
+    }
+
+    @Test
+    void containerUsesPositiveAndNegativeConditions() {
+        String code = """
+                interface Policy { int get(); }
+                @Service @Profile("prod & !test") @ConditionalOnProperty(name="feature.a",havingValue="true")
+                class First implements Policy { public int get(){return 0;} }
+                @Service @Profile("test") class Second implements Policy { public int get(){return 1;} }
+                @Service class Client {
+                    @Autowired Policy policy;
+                    int run(){ return 1/policy.get(); }
+                }
+                """;
+        for (String profile : List.of("prod","test")) {
+            var sources = RuleTests.project(Map.of("App.java",code));
+            var settings = new ru.akvine.zond.models.ConfigFile(java.nio.file.Path.of("application.properties"),
+                    List.of(new ru.akvine.zond.models.ConfigProperty("spring.profiles.active",profile,1),
+                            new ru.akvine.zond.models.ConfigProperty("feature.a","true",2)));
+            var scan = new ru.akvine.zond.models.ScanContext(java.nio.file.Path.of("."), sources, List.of(settings), List.of());
+            ru.akvine.zond.rules.support.SpringConditions.install(List.of(scan));
+            assertThat(FlowAnalysis.of(sources).findings(Set.of(DIVISION_BY_ZERO))).hasSize(profile.equals("prod") ? 1 : 0);
+        }
+    }
+
+    @Test
+    void aopAndRollbackRules() {
+        assertThat(RuleTests.lines(new ru.akvine.zond.rules.logical.TransactionalSelfInvocationRule(), """
+                class Service {
+                    void run() { Service ref=this; ref.save(); }
+                    @Transactional void save() {}
+                }
+                """)).containsExactly(2);
+        assertThat(RuleTests.lines(new ru.akvine.zond.rules.logical.TransactionalRollbackForCheckedExceptionRule(), """
+                class Service {
+                    @Transactional(rollbackFor=java.sql.SQLException.class) public void first() throws java.io.IOException {}
+                    @Transactional(rollbackFor=Exception.class) public void second() throws java.io.IOException {}
+                    @Transactional(rollbackFor=Exception.class,noRollbackFor=java.io.IOException.class) public void third() throws java.io.IOException {}
+                    @Transactional(propagation=Propagation.NOT_SUPPORTED) public void fourth() throws java.io.IOException {}
+                }
+                """)).containsExactly(2,4);
+    }
+
+    @Test
+    void unknownLengthAndMovingLoopBound() {
+        assertThat(lines(CONSTANT_CONDITION, """
+                boolean unknown(Source s) { long n=s.read().length(); return n>=0; }
+                int known(String t) { if(t.length()<0) return 1; return 0; }
+                """, true)).containsExactly(2);
+        assertThat(lines("""
+                int moving() { int i=0, j=10; for(;i<j;i++,j--){} return 1/(i-10); }
+                """)).isEmpty();
+    }
+
+    @Test
+    void scheduledCallsDoNotApplyWorkerWritesToTheCaller() {
+        assertThat(lines("""
+                static class Box { int x; }
+                @Service static class Worker {
+                    @Async public void later(Box b) { b.x=0; }
+                    @Async public CompletableFuture<Integer> future(){ return CompletableFuture.completedFuture(0); }
+                    public void now(Box b){ b.x=0; }
+                }
+                int async(Worker w){ Box b=new Box(); b.x=3; w.later(b); return 1/b.x; }
+                int joined(Worker w){ return 1/w.future().join(); }
+                int sync(Worker w){ Box b=new Box(); b.x=3; w.now(b); return 1/b.x; }
+                """)).containsExactly(8,9);
+    }
+
+    @Test
+    void securityContextPropagationIsScopedToAnExecutorAndHolder() {
+        var result = RuleTests.checkProject(new ru.akvine.zond.rules.concurrency.SecurityContextInAsyncRule(),
+                Map.of("Config.java", """
+                @Configuration class Config {
+                    @Bean("wrapped") Executor pool() { return new DelegatingSecurityContextExecutor(other); }
+                }
+                @Service class Jobs {
+                    @Async("wrapped") public void a(){ SecurityContextHolder.getContext(); }
+                    @Async("plain") public void b(){ SecurityContextHolder.getContext(); }
+                    @Async("wrapped") public void c(){ RequestContextHolder.getRequestAttributes(); }
+                    void other(Executor wrapped, Executor raw) {
+                        CompletableFuture.runAsync(() -> SecurityContextHolder.getContext(),wrapped);
+                        CompletableFuture.runAsync(() -> SecurityContextHolder.getContext(),raw);
+                    }
+                }
+                """));
+        assertThat(result).extracting(ru.akvine.zond.models.Violation::line).containsExactly(6,7,10);
+    }
+
+    @Test
+    void arrayStoresAndStringPredicatesConstrainIndexes() {
+        assertThat(lines(INDEX_OUT_OF_BOUNDS, """
+                int array(int[] a,int i,int j){ a[i]=a.length; if(i==j) return a[a[j]]; return 0; }
+                int ok(int[] a,int i,int j){ a[i]=0; if(i==j) return a[a[j]]; return 0; }
+                char text(String s){ if(s.equals("hello")) return s.charAt(5); return 'x'; }
+                char maybe(String s){ if(s.startsWith("hello")) return s.charAt(5); return 'x'; }
+                String okSlice(String s){ if(s.equals("hello")) return s.substring(5); return ""; }
+                String badSlice(String s){ if(s.equals("hello")) return s.substring(2,6); return ""; }
+                """,true)).containsExactly(1,3,6);
+    }
+
+    @Test
+    void targetedAnalysisRetainsTransitiveCallersAndIsolatesTheCache() {
+        var sources = RuleTests.project(Map.of("Sample.java","""
+                import java.util.Optional;
+                class Sample {
+                    static int divide(int x) { return 12/x; }
+                    static int forward(int x) { return divide(x); }
+                    static int use() { return forward(0); }
+                    static int unrelated() { return Optional.<Integer>empty().get(); }
+                    static int outside() { int[] a={0}; return a[1]; }
+                }
+                """));
+        var all = FlowAnalysis.of(sources);
+        var division = FlowAnalysis.forRules(sources,SmtOptions.DEFAULT,Set.of(DIVISION_BY_ZERO));
+        assertThat(division.findings(Set.of(DIVISION_BY_ZERO))).hasSize(1);
+        assertThat(division.findings(Set.of(INDEX_OUT_OF_BOUNDS,EMPTY_OPTIONAL))).isEmpty();
+        for (var kind : List.of(DIVISION_BY_ZERO,INDEX_OUT_OF_BOUNDS,EMPTY_OPTIONAL)) {
+            var kinds = Set.of(kind);
+            var results = FlowAnalysis.forRules(sources,SmtOptions.DEFAULT,kinds).findings(kinds);
+            assertThat(results).hasSize(1).containsExactlyElementsOf(all.findings(kinds));
+        }
+    }
+
+    @Test
+    void conditionalFactoryAndOptionalDependency() {
+        var rule = new ru.akvine.zond.rules.logical.ProfileSpecificBeanMissingRule();
+        String code = """
+                interface Policy {}
+                @Configuration class Config {
+                    @Bean @ConditionalOnProperty(name="feature.a",havingValue="true")
+                    Policy policy() { return new LocalPolicy(); }
+                }
+                @Service class Consumer {
+                    @Autowired Policy policy;
+                    @Autowired(required=false) Policy optional;
+                }
+                """;
+        for (String value : List.of("false","true","${FEATURE}")) {
+            var sources = RuleTests.project(Map.of("App.java",code));
+            var settings = new ru.akvine.zond.models.ConfigFile(java.nio.file.Path.of("application.properties"),
+                    List.of(new ru.akvine.zond.models.ConfigProperty("feature.a",value,1)));
+            var scan = new ru.akvine.zond.models.ScanContext(java.nio.file.Path.of("."), sources, List.of(settings), List.of());
+            assertThat(rule.checkContext(scan)).extracting(ru.akvine.zond.models.Violation::line)
+                    .containsExactlyElementsOf(value.equals("false") ? List.of(7) : List.of());
+        }
+    }
+
+    @Test
+    void contextInitializationIsLocalToOneTask() {
+        var findings = RuleTests.checkProject(new ru.akvine.zond.rules.concurrency.SecurityContextInAsyncRule(),
+                Map.of("Work.java","""
+                class Work {
+                    void run(ExecutorService pool) {
+                        pool.submit(() -> {
+                            SecurityContextHolder.setContext(system);
+                            SecurityContextHolder.getContext();
+                        });
+                        pool.submit(() -> SecurityContextHolder.getContext());
+                    }
+                }
+                """));
+        assertThat(findings).extracting(ru.akvine.zond.models.Violation::line).containsExactly(7);
+    }
+}

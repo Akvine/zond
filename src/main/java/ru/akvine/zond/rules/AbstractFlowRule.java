@@ -51,6 +51,11 @@ public abstract class AbstractFlowRule extends AbstractRule implements ProjectRu
 
     protected abstract Set<FlowAnalysis.Kind> kinds();
 
+    public static Set<FlowAnalysis.Kind> requestedBy(List<Rule> rules) {
+        return rules.stream().filter(AbstractFlowRule.class::isInstance).map(AbstractFlowRule.class::cast)
+                .flatMap(rule -> rule.kinds().stream()).collect(java.util.stream.Collectors.toUnmodifiableSet());
+    }
+
     // Значение, вычисленное по всем путям, - факт; "на одном из путей" - только вероятность
     private static final Set<FlowAnalysis.Kind> CERTAIN = Set.of(
             FlowAnalysis.Kind.NULL_DEREFERENCE, FlowAnalysis.Kind.CONSTANT_CONDITION,
@@ -65,7 +70,11 @@ public abstract class AbstractFlowRule extends AbstractRule implements ProjectRu
 
     @Override
     public List<Violation> checkProject(List<SourceFile> sourceFiles) {
-        return FlowAnalysis.of(sourceFiles, smt).findings(kinds()).stream()
+        return checkProject(sourceFiles, kinds());
+    }
+
+    public List<Violation> checkProject(List<SourceFile> sourceFiles, Set<FlowAnalysis.Kind> requested) {
+        return FlowAnalysis.forRules(sourceFiles, smt, requested).findings(kinds()).stream()
                 .filter(located -> !isGuardedThroughVariable(located.finding()))
                 .filter(located -> !isUsedUnderAssignmentCondition(located.finding()))
                 .map(located -> {

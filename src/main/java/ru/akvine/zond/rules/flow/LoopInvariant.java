@@ -5,6 +5,7 @@ import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.UnaryExpr;
 import com.github.javaparser.ast.stmt.ContinueStmt;
+import ru.akvine.zond.rules.support.LocalTypes;
 import com.github.javaparser.ast.stmt.Statement;
 import ru.akvine.zond.rules.support.Nodes;
 
@@ -20,14 +21,18 @@ record LoopInvariant(String counter, long first, long step, IntegralRange head, 
     static LoopInvariant infer(Expression guard, Statement body, List<Expression> updates, FlowState before,
                                Map<String, String> types) {
         if (guard == null || !(Nodes.unwrap(guard) instanceof BinaryExpr test)
-                || !test.getLeft().isNameExpr() || updates.size() > 1) return null;
+                || !test.getLeft().isNameExpr() || updates.size() > 2) return null;
         String name = test.getLeft().asNameExpr().getNameAsString();
         String type = types.get(name);
         if (!"int".equals(type) && !"long".equals(type)) return null;
         FlowValue initial = before.get(name);
         if (initial == null || !initial.isConstant()) return null;
         Expression update;
-        if (!updates.isEmpty()) update = updates.getFirst();
+        if (!updates.isEmpty()) {
+            update = updates.getFirst();
+            if (updates.size() == 2 && !(updates.get(1) instanceof UnaryExpr u && u.getExpression().isNameExpr()
+                    && !u.getExpression().toString().equals(name) && stride(u, u.getExpression().toString()) != 0)) return null;
+        }
         else {
             if (!body.findAll(ContinueStmt.class).isEmpty()) return null;
             Statement tail = body;
@@ -45,10 +50,19 @@ record LoopInvariant(String counter, long first, long step, IntegralRange head, 
         boolean strict = op == LESS || op == GREATER;
         Expression limit = Nodes.unwrap(test.getRight());
         String bound = limit.isNameExpr() ? limit.asNameExpr().getNameAsString() : null;
+        if (updates.size()==2 && updates.get(1).asUnaryExpr().getExpression().toString().equals(bound)) return null;
         FlowValue end;
         if (bound != null) {
             if (bound.equals(name) || !type.equals(types.get(bound)) || changes(body, bound, null)) return null;
             end = before.get(bound);
+        } else if (limit.isFieldAccessExpr() && limit.asFieldAccessExpr().getNameAsString().equals("length")
+                && limit.asFieldAccessExpr().getScope().isNameExpr()) {
+            Expression array = limit.asFieldAccessExpr().getScope();
+            if (LocalTypes.typeOf(array).filter(t -> t.endsWith("[]")).isEmpty()
+                    || before.get(array.toString()) == null || changes(body, array.toString(), null)) return null;
+            long length = before.get(array.toString()).length();
+            end = length >= 0 ? FlowValue.number(length, length) : FlowValue.number(0, Integer.MAX_VALUE);
+            bound = array + ".length";
         } else {
             Long literal = literal(limit);
             if (literal == null) return null;
@@ -110,6 +124,21 @@ record LoopInvariant(String counter, long first, long step, IntegralRange head, 
         return 0;
     }
 
+    void companion(FlowState before, FlowState headState, Statement body, List<Expression> updates,
+                   Map<String, String> types) {
+        if (updates.size() != 2 || Math.abs(step) != 1) return;
+        UnaryExpr update = updates.get(1).asUnaryExpr();
+        String other = update.getExpression().asNameExpr().getNameAsString();
+        FlowValue initial = before.get(other);
+        if (initial == null || !initial.isConstant() || changes(body, other, null)
+                || !types.get(counter).equals(types.get(other)) || !headState.has(other)) return;
+        Kind kind = head.wide() ? Kind.LONG : Kind.INT;
+        Term offset = new Operation(new Input(counter, kind), MINUS, new Literal(first, head.wide()));
+        Term expected = new Operation(new Literal(initial.min(), head.wide()),
+                stride(update, other) == step ? PLUS : MINUS, offset);
+        headState.smt = headState.smt.assume(SymbolicSummary.fact(new Comparison(new Input(other, kind), EQUALS, expected)));
+    }
+
     void apply(FlowState state, boolean naturalExit, boolean symbolic) {
         if (state == null) return;
         FlowValue current = state.get(counter);
@@ -120,11 +149,13 @@ record LoopInvariant(String counter, long first, long step, IntegralRange head, 
         state.refine(counter, current.withRange(range));
         Kind kind = head.wide() ? Kind.LONG : Kind.INT;
         Input input = new Input(counter, kind);
+        if (Math.abs(step) > 1) new Congruence(first, Math.abs(step)).store(counter, state);
         if (bound != null) {
             var relation = naturalExit ? EQUALS : step > 0 ? LESS_EQUALS : GREATER_EQUALS;
             state.paths.assume(counter, relation, bound);
-            if (symbolic) state.smt = state.smt.assume(SymbolicSummary.fact(
-                    new Comparison(input, relation, new Input(bound, kind))));
+            Input limit = bound.endsWith(".length") ? new Input(bound.substring(0, bound.length()-7), Kind.LENGTH)
+                    : new Input(bound, kind);
+            if (symbolic) state.smt = state.smt.assume(SymbolicSummary.fact(new Comparison(input, relation, limit)));
         } else if (symbolic && !naturalExit && Math.abs(step) > 1 && last != null
                 && BigInteger.valueOf(last).subtract(BigInteger.valueOf(first)).abs().bitLength() <= (head.wide() ? 63 : 31)) {
             Term difference = new Operation(input, MINUS, new Literal(first, head.wide()));

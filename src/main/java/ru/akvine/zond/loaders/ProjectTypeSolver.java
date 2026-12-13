@@ -39,6 +39,7 @@ class ProjectTypeSolver {
             CombinedTypeSolver.ExceptionHandlers.IGNORE_ALL,
             List.of(),
             GuavaCache.create(CacheBuilder.newBuilder().build()));
+    private final List<Path> jars;
     private final Set<Path> sourceRoots = new LinkedHashSet<>();
 
     /**
@@ -47,7 +48,8 @@ class ProjectTypeSolver {
     ProjectTypeSolver(List<Path> classpath) {
         // Только классы JDK: классы самого zond и его зависимостей к проверяемому проекту отношения не имеют
         solver.add(new ReflectionTypeSolver());
-        for (Path jar : findJars(classpath)) {
+        jars = findJars(classpath);
+        for (Path jar : jars) {
             try {
                 solver.add(new JarTypeSolver(jar));
             } catch (IOException | RuntimeException exception) {
@@ -55,6 +57,8 @@ class ProjectTypeSolver {
             }
         }
     }
+
+    List<Path> jars() { return List.copyOf(jars); }
 
     TypeSolver solver() {
         return solver;

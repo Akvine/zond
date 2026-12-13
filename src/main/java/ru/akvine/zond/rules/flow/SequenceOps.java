@@ -123,6 +123,9 @@ final class SequenceOps {
         if (unordered && Set.of("findFirst", "toList", "skip", "limit").contains(method)) return null;
         if (args.isEmpty()) {
             return switch (method) {
+                case "blockLast" -> source.kind() == FLUX ? Result.scalar(n == 0
+                        ? FlowValue.nullValue("пустой Flux", call) : values.getLast()) : null;
+                case "hide", "cache" -> source.kind() == MONO || source.kind() == FLUX ? Result.items(source.kind(), values) : null;
                 case "size" -> source.collection() ? Result.scalar(number(n)) : null;
                 case "count" -> source.kind() == STREAM || source.kind() == UNORDERED_STREAM
                         ? Result.scalar(FlowValue.number(IntegralRange.constant(n, true))) : null;
@@ -138,6 +141,19 @@ final class SequenceOps {
                 case "next" -> Result.items(MONO, n == 0 ? List.of() : List.of(values.getFirst()));
                 default -> null;
             };
+        }
+        if (source.kind() == MONO || source.kind() == FLUX) {
+            if (args.size() == 1 && method.equals("defaultIfEmpty") && args.getFirst().isNotNull())
+                return Result.items(source.kind(), n == 0 ? args : values);
+            if (args.size() == 1 && method.equals("thenReturn") && args.getFirst().isNotNull())
+                return Result.items(MONO, args);
+            if (Set.of("publishOn","subscribeOn","cache").contains(method))
+                return Result.items(source.kind(), values);
+        }
+        if (source.kind() == FUTURE && (method.equals("thenApplyAsync") || method.equals("thenComposeAsync"))
+                && (args.size() == 1 || args.size() == 2)) {
+            method = method.substring(0,method.length()-5);
+            args = args.subList(0,1);
         }
         if (args.size() != 1) return null;
         FlowValue arg = args.getFirst();

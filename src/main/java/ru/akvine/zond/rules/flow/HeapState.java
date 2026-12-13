@@ -19,6 +19,7 @@ final class HeapState {
     static final class Ref {
         final String type;
         final int parameter;
+        boolean fresh;
 
         Ref(String type, int parameter) {
             this.type = type;
@@ -77,6 +78,44 @@ final class HeapState {
         points.put(name, Set.of(ref));
         if (sequence != null) objects.put(ref, new Data(Map.of(), sequence));
         if (parameter >= 0) parameters.put(parameter, ref);
+    }
+
+    void fresh(String name) {
+        Set<Ref> refs = points.get(name);
+        if (refs != null && refs.size() == 1) refs.iterator().next().fresh = true;
+    }
+
+    // На ветви a == b переносим тождество и на сохранённые ссылки, включая рёбра полей.
+    boolean assumeSame(String a, String b) {
+        var left = ensure(a);
+        var right = ensure(b);
+        if (left.size() != 1 || right.size() != 1) return true;
+        Ref x = left.iterator().next(), y = right.iterator().next();
+        if (x == y) return true;
+        if (x.fresh && y.fresh) return false;
+        Data l = objects.getOrDefault(x, Data.EMPTY), r = objects.getOrDefault(y, Data.EMPTY);
+        Map<String, Cell> cells = new HashMap<>(l.properties);
+        r.properties.forEach((key, value) -> cells.merge(key, value, Cell::merge));
+        objects.put(x, new Data(Map.copyOf(cells), Objects.equals(l.sequence, r.sequence) ? l.sequence : null));
+        objects.remove(y);
+        points.replaceAll((key, refs) -> replace(refs, y, x));
+        parameters.replaceAll((index, ref) -> ref == y ? x : ref);
+        linked = true;
+        objects.replaceAll((ref, data) -> {
+            if (data.properties.values().stream().noneMatch(c -> c.targets.contains(y))) return data;
+            var properties = new HashMap<>(data.properties);
+            properties.replaceAll((field, cell) -> new Cell(cell.value, cell.term, replace(cell.targets, y, x)));
+            return new Data(Map.copyOf(properties), data.sequence);
+        });
+        return true;
+    }
+
+    private Set<Ref> replace(Set<Ref> refs, Ref from, Ref to) {
+        if (!refs.contains(from)) return refs;
+        var result = new HashSet<>(refs);
+        result.remove(from);
+        result.add(to);
+        return Set.copyOf(result);
     }
 
     void detach(String name) {

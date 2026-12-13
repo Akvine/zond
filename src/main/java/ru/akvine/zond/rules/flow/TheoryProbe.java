@@ -1,0 +1,312 @@
+package ru.akvine.zond.rules.flow;
+
+import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.CallableDeclaration;
+import com.github.javaparser.ast.expr.*;
+import com.github.javaparser.ast.stmt.*;
+import com.microsoft.z3.*;
+import ru.akvine.zond.rules.support.Nodes;
+
+import java.util.*;
+
+import static ru.akvine.zond.rules.flow.SmtBackend.Verdict;
+
+/**
+ * Запрос по конкретному делителю или индексу. Собираем только путь до операции, не храним нативные
+ * объекты в сводках. Неподдерживаемые изменения памяти прерывают запрос.
+ */
+final class TheoryProbe {
+    private final Context z;
+    private final Solver solver;
+    private final Map<String, BitVecExpr> ints = new HashMap<>();
+    private final Map<String, FPExpr> floats = new HashMap<>();
+    private final Map<String, SeqExpr<CharSort>> strings = new HashMap<>();
+    private final Map<String, Memory> arrays = new HashMap<>();
+    private final List<BoolExpr> path = new ArrayList<>();
+    private final BitVecSort word;
+    private int budget = 100;
+
+    private static final class Memory {
+        ArrayExpr<BitVecSort, BitVecSort> data;
+        BitVecExpr size;
+        Memory(ArrayExpr<BitVecSort, BitVecSort> data, BitVecExpr size) {
+            this.data = data;
+            this.size = size;
+        }
+    }
+
+    private static final class Unsupported extends RuntimeException {
+        Unsupported() { super(null, null, false, false); }
+    }
+
+    TheoryProbe(Context context, int timeout) {
+        z = context;
+        word = z.mkBitVecSort(32);
+        solver = z.mkSolver();
+        var params = z.mkParams();
+        params.add("timeout", timeout);
+        solver.setParameters(params);
+    }
+
+    Verdict violation(CallableDeclaration<?> method, Expression place, boolean floating) {
+        try {
+            int parameters = 0;
+            for (var p : method.getParameters()) {
+                String name = p.getNameAsString(), type = p.getTypeAsString();
+                if (p.isVarArgs()) continue;
+                switch (type) {
+                    case "int" -> ints.put(name, z.mkBVConst(name, 32));
+                    case "float", "double" -> floats.put(name, (FPExpr) z.mkConst(name,
+                            type.equals("float") ? z.mkFPSort32() : z.mkFPSort64()));
+                    case "String", "java.lang.String" -> {
+                        SeqExpr<CharSort> text = (SeqExpr<CharSort>) z.mkConst(name, z.mkStringSort());
+                        strings.put(name, text);
+                        path.add(z.mkLe(z.mkLength(text), z.mkInt(Integer.MAX_VALUE)));
+                    }
+                    case "int[]" -> {
+                        if (++parameters > 1) throw new Unsupported();
+                        var length = z.mkBVConst(name + ".length", 32);
+                        path.add(z.mkBVSGE(length, bv(0)));
+                        arrays.put(name, new Memory(z.mkArrayConst(name, word, word), length));
+                    }
+                }
+            }
+            List<Runnable> steps = new ArrayList<>();
+            Node child = place;
+            for (Node parent = child.getParentNode().orElse(null); parent != method; parent = child.getParentNode().orElse(null)) {
+                if (parent == null || steps.size() > 24) throw new Unsupported();
+                if (parent instanceof BlockStmt block) {
+                    var previous = new ArrayList<Statement>();
+                    for (Statement s : block.getStatements()) {
+                        if (s == child) break;
+                        previous.add(s);
+                    }
+                    steps.add(() -> previous.forEach(this::statement));
+                } else if (parent instanceof IfStmt branch) {
+                    boolean positive = branch.getThenStmt() == child;
+                    if (!positive && branch.getElseStmt().orElse(null) != child) throw new Unsupported();
+                    steps.add(() -> {
+                        BoolExpr test = condition(branch.getCondition());
+                        path.add(positive ? test : z.mkNot(test));
+                    });
+                } else if (!(parent instanceof ReturnStmt || parent instanceof EnclosedExpr)) throw new Unsupported();
+                child = parent;
+            }
+            Collections.reverse(steps);
+            steps.forEach(Runnable::run);
+            BoolExpr goal = violation(place, floating);
+            solver.add(path.toArray(BoolExpr[]::new));
+            Status yes = check(goal);
+            return yes == Status.UNKNOWN ? Verdict.UNKNOWN : Z3Backend.verdict(yes, check(z.mkNot(goal)));
+        } catch (Unsupported | NumberFormatException ignored) {
+            return Verdict.UNKNOWN;
+        }
+    }
+
+    private BoolExpr violation(Expression place, boolean floating) {
+        if (place instanceof ArrayAccessExpr cell) {
+            var memory = array(cell.getName());
+            return z.mkNot(z.mkBVULT(integer(cell.getIndex()),memory.size));
+        }
+        if (place instanceof MethodCallExpr call) {
+            var text = string(call.getScope().orElseThrow(Unsupported::new));
+            var length = z.mkInt2BV(32,z.mkLength(text));
+            var start = integer(call.getArgument(0));
+            if (call.getNameAsString().equals("charAt")) return z.mkNot(z.mkBVULT(start,length));
+            if (!call.getNameAsString().equals("substring")) throw new Unsupported();
+            var end = call.getArguments().size()==2 ? integer(call.getArgument(1)) : length;
+            return z.mkNot(z.mkAnd(z.mkBVULE(start,end),z.mkBVULE(end,length)));
+        }
+        if (!(place instanceof BinaryExpr op)) throw new Unsupported();
+        Expression left = op.getLeft();
+        if (left.findFirst(AssignExpr.class).isPresent() || left.findFirst(MethodCallExpr.class).isPresent()
+                || left.findFirst(ObjectCreationExpr.class).isPresent()
+                || left.findFirst(UnaryExpr.class, u -> u.isPostfix()
+                || u.getOperator() == UnaryExpr.Operator.PREFIX_INCREMENT
+                || u.getOperator() == UnaryExpr.Operator.PREFIX_DECREMENT).isPresent()) throw new Unsupported();
+        return floating ? z.mkFPIsZero(fp(op.getRight())) : z.mkEq(integer(op.getRight()),bv(0));
+    }
+
+    private Status check(BoolExpr goal) {
+        solver.push();
+        try {
+            solver.add(new BoolExpr[]{goal});
+            Status status = solver.check();
+            if (status == Status.SATISFIABLE) {
+                Model model = solver.getModel();
+                for (BoolExpr clause : solver.getAssertions())
+                    if (!model.eval(clause, true).isTrue()) return Status.UNKNOWN;
+            }
+            return status;
+        } finally {
+            solver.pop();
+        }
+    }
+
+    private void statement(Statement statement) {
+        if (--budget < 0) throw new Unsupported();
+        if (statement instanceof IfStmt guard && guard.getElseStmt().isEmpty()) {
+            Statement yes = guard.getThenStmt();
+            if (yes instanceof BlockStmt b && b.getStatements().size() == 1) yes = b.getStatement(0);
+            if (yes.isReturnStmt() || yes.isThrowStmt()) {
+                path.add(z.mkNot(condition(guard.getCondition())));
+                return;
+            }
+        }
+        if (!(statement instanceof ExpressionStmt s)) throw new Unsupported();
+        if (s.getExpression() instanceof VariableDeclarationExpr vars) {
+            for (var var : vars.getVariables()) {
+                String name = var.getNameAsString();
+                Expression expr = var.getInitializer().map(Nodes::unwrap).orElseThrow(Unsupported::new);
+                switch (var.getTypeAsString()) {
+                    case "int" -> ints.put(name, integer(expr));
+                    case "String" -> strings.put(name, string(expr));
+                    case "int[]" -> {
+                        if (expr instanceof ArrayCreationExpr creation && creation.getLevels().size() == 1
+                                && creation.getLevels().get(0).getDimension().isPresent()) {
+                            var size = integer(creation.getLevels().get(0).getDimension().orElseThrow());
+                            path.add(z.mkBVSGE(size, bv(0)));
+                            arrays.put(name, new Memory(z.mkConstArray(word, bv(0)), size));
+                        } else arrays.put(name, array(expr));
+                    }
+                    case "float", "double" -> {
+                        FPExpr value = fp(expr);
+                        if (!value.getSort().equals(var.getTypeAsString().equals("float") ? z.mkFPSort32() : z.mkFPSort64()))
+                            throw new Unsupported();
+                        floats.put(name, value);
+                    }
+                    default -> throw new Unsupported();
+                }
+            }
+        } else if (s.getExpression() instanceof AssignExpr a && a.getOperator() == AssignExpr.Operator.ASSIGN) {
+            if (a.getTarget() instanceof ArrayAccessExpr cell) {
+                Memory memory = array(cell.getName());
+                BitVecExpr index = index(cell, memory);
+                memory.data = z.mkStore(memory.data, index, integer(a.getValue()));
+            } else if (a.getTarget().isNameExpr() && ints.containsKey(a.getTarget().toString()))
+                ints.put(a.getTarget().toString(), integer(a.getValue()));
+            else throw new Unsupported();
+        } else throw new Unsupported();
+    }
+
+    private Memory array(Expression expr) {
+        Memory result = arrays.get(expr.toString());
+        if (result == null) throw new Unsupported();
+        return result;
+    }
+
+    private BitVecExpr index(ArrayAccessExpr cell, Memory memory) {
+        var index = integer(cell.getIndex());
+        path.add(z.mkBVULT(index, memory.size));
+        return index;
+    }
+
+    private BitVecExpr bv(int n) { return z.mkBV(n, 32); }
+
+    private BitVecExpr integer(Expression raw) {
+        if (--budget < 0) throw new Unsupported();
+        Expression e = Nodes.unwrap(raw);
+        if (e instanceof IntegerLiteralExpr i) return bv(i.asNumber().intValue());
+        if (e instanceof UnaryExpr u && u.getOperator()==UnaryExpr.Operator.MINUS) return z.mkBVNeg(integer(u.getExpression()));
+        if (e instanceof NameExpr n && ints.containsKey(n.getNameAsString())) return ints.get(n.getNameAsString());
+        if (e instanceof ArrayAccessExpr a) {
+            Memory m = array(a.getName());
+            return (BitVecExpr) z.mkSelect(m.data, index(a, m));
+        }
+        if (e instanceof FieldAccessExpr f && f.getNameAsString().equals("length")) return array(f.getScope()).size;
+        if (e instanceof MethodCallExpr call && call.getNameAsString().equals("length") && call.getArguments().isEmpty())
+            return z.mkInt2BV(32, z.mkLength(string(call.getScope().orElseThrow(Unsupported::new))));
+        if (e instanceof BinaryExpr b) {
+            var a = integer(b.getLeft());
+            var c = integer(b.getRight());
+            return switch (b.getOperator()) {
+                case PLUS -> z.mkBVAdd(a, c);
+                case MINUS -> z.mkBVSub(a, c);
+                case MULTIPLY -> z.mkBVMul(a, c);
+                default -> throw new Unsupported();
+            };
+        }
+        throw new Unsupported();
+    }
+
+    private SeqExpr<CharSort> string(Expression raw) {
+        if (--budget < 0) throw new Unsupported();
+        Expression expr = Nodes.unwrap(raw);
+        if (expr instanceof NameExpr n && strings.containsKey(n.getNameAsString())) return strings.get(n.getNameAsString());
+        if (expr instanceof StringLiteralExpr s && s.asString().chars().allMatch(c -> c >= 32 && c < 127 && c != 92))
+            return z.mkString(s.asString());
+        throw new Unsupported();
+    }
+
+    private FPExpr fp(Expression raw) {
+        if (--budget < 0) throw new Unsupported();
+        Expression expr = Nodes.unwrap(raw);
+        if (expr instanceof NameExpr n && floats.containsKey(n.getNameAsString())) return floats.get(n.getNameAsString());
+        if (expr instanceof DoubleLiteralExpr literal) {
+            String text = literal.getValue().replace("_", "");
+            return text.endsWith("f") || text.endsWith("F") ? z.mkFP(Float.parseFloat(text), z.mkFPSort32())
+                    : z.mkFP(Double.parseDouble(text), z.mkFPSort64());
+        }
+        if (expr instanceof BinaryExpr b) {
+            var a = fp(b.getLeft());
+            var c = fp(b.getRight());
+            if (!a.getSort().equals(c.getSort())) throw new Unsupported();
+            var round = z.mkFPRoundNearestTiesToEven();
+            return switch (b.getOperator()) {
+                case PLUS -> z.mkFPAdd(round, a, c);
+                case MINUS -> z.mkFPSub(round, a, c);
+                case MULTIPLY -> z.mkFPMul(round, a, c);
+                case DIVIDE -> z.mkFPDiv(round, a, c);
+                default -> throw new Unsupported();
+            };
+        }
+        throw new Unsupported();
+    }
+
+    private BoolExpr condition(Expression raw) {
+        if (--budget < 0) throw new Unsupported();
+        Expression e = Nodes.unwrap(raw);
+        if (e instanceof UnaryExpr u && u.getOperator() == UnaryExpr.Operator.LOGICAL_COMPLEMENT)
+            return z.mkNot(condition(u.getExpression()));
+        if (e instanceof MethodCallExpr c && c.getScope().isPresent()) {
+            Expression scope = c.getScope().get();
+            String method = c.getNameAsString();
+            if (method.equals("isEmpty") && c.getArguments().isEmpty())
+                return z.mkEq(string(scope), z.mkString(""));
+            if (c.getArguments().size() != 1) throw new Unsupported();
+            if (Set.of("Double", "Float", "java.lang.Double", "java.lang.Float").contains(scope.toString())) {
+                FPExpr value = fp(c.getArgument(0));
+                return switch (method) {
+                    case "isFinite" -> z.mkNot(z.mkOr(z.mkFPIsNaN(value), z.mkFPIsInfinite(value)));
+                    case "isNaN" -> z.mkFPIsNaN(value);
+                    case "isInfinite" -> z.mkFPIsInfinite(value);
+                    default -> throw new Unsupported();
+                };
+            }
+            var owner = string(scope);
+            var arg = string(c.getArgument(0));
+            return switch (method) {
+                case "equals" -> z.mkEq(owner, arg);
+                case "startsWith" -> z.mkPrefixOf(arg, owner);
+                case "endsWith" -> z.mkSuffixOf(arg, owner);
+                case "contains" -> z.mkContains(owner, arg);
+                default -> throw new Unsupported();
+            };
+        }
+        if (!(e instanceof BinaryExpr b)) throw new Unsupported();
+        if (b.getOperator() == BinaryExpr.Operator.AND) return z.mkAnd(condition(b.getLeft()), condition(b.getRight()));
+        if (b.getOperator() == BinaryExpr.Operator.OR) return z.mkOr(condition(b.getLeft()), condition(b.getRight()));
+        if (b.findFirst(ArrayAccessExpr.class).isPresent()) throw new Unsupported();
+        var l = integer(b.getLeft());
+        var r = integer(b.getRight());
+        return switch (b.getOperator()) {
+            case EQUALS -> z.mkEq(l, r);
+            case NOT_EQUALS -> z.mkNot(z.mkEq(l, r));
+            case LESS -> z.mkBVSLT(l, r);
+            case LESS_EQUALS -> z.mkBVSLE(l, r);
+            case GREATER -> z.mkBVSGT(l, r);
+            case GREATER_EQUALS -> z.mkBVSGE(l, r);
+            default -> throw new Unsupported();
+        };
+    }
+}

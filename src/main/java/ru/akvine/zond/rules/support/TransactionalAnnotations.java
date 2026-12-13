@@ -98,6 +98,11 @@ public class TransactionalAnnotations {
                 : findEffective(method).filter(annotation -> !excludesTransaction(annotation));
     }
 
+    public boolean supportsOnly(AnnotationExpr annotation) {
+        return memberValues(annotation).stream().map(TransactionalAnnotations::lastIdentifier)
+                .anyMatch("SUPPORTS"::equals);
+    }
+
     public boolean excludesTransaction(AnnotationExpr annotation) {
         return findOwnBehaviorPropagation(annotation).filter(WITHOUT_TRANSACTION::contains).isPresent();
     }
@@ -123,6 +128,40 @@ public class TransactionalAnnotations {
         return annotation.isNormalAnnotationExpr()
                 && annotation.asNormalAnnotationExpr().getPairs().stream()
                 .anyMatch(pair -> ROLLBACK_ATTRIBUTES.contains(pair.getNameAsString()));
+    }
+
+    /** Проверяем область действия rollbackFor отдельно для каждого объявленного исключения. */
+    public boolean coversChecked(AnnotationExpr annotation, MethodDeclaration method, String name) {
+        if (!hasRollbackRule(annotation)) return false;
+        var hierarchy = new java.util.ArrayList<String>();
+        hierarchy.add(name);
+        var declarations = ProjectDeclarations.of(method);
+        declarations.find(name, method).ifPresent(type -> declarations.ancestors(type)
+                .forEach(parent -> hierarchy.add(parent.getNameAsString())));
+        if (Set.of("FileNotFoundException", "EOFException", "UnsupportedEncodingException",
+                "InterruptedIOException", "MalformedURLException").contains(name)) hierarchy.add("IOException");
+        if (!hierarchy.contains("Exception")) hierarchy.add("Exception");
+        hierarchy.add("Throwable");
+        var include = AnnotationValues.expressions(annotation, ROLLBACK_ATTRIBUTES);
+        var exclude = AnnotationValues.expressions(annotation, Set.of("noRollbackFor", "noRollbackForClassName", "dontRollbackOn"));
+        for (String parent : hierarchy) {
+            if (matches(parent, exclude)) return false;
+            if (matches(parent, include)) return true;
+        }
+        // Неразрешённое выражение аннотации не позволяет утверждать, что отката не будет.
+        return include.stream().anyMatch(e -> !e.isClassExpr() && !e.isStringLiteralExpr());
+    }
+
+    private boolean matches(String type, List<Expression> rules) {
+        for (var rule : rules) {
+            if (rule.isClassExpr() && rule.asClassExpr().getType().isClassOrInterfaceType()
+                    && rule.asClassExpr().getType().asClassOrInterfaceType().getNameAsString().equals(type)) return true;
+            if (rule.isStringLiteralExpr()) {
+                String pattern = rule.asStringLiteralExpr().asString();
+                if (type.contains(pattern.substring(pattern.lastIndexOf('.') + 1))) return true;
+            }
+        }
+        return false;
     }
 
     private List<Expression> memberValues(AnnotationExpr annotation) {

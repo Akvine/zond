@@ -18,6 +18,9 @@ import ru.akvine.zond.models.ScanOptions;
 import ru.akvine.zond.models.ScanResult;
 import ru.akvine.zond.models.TextFile;
 import ru.akvine.zond.models.Violation;
+import ru.akvine.zond.rules.AbstractFlowRule;
+import ru.akvine.zond.rules.flow.FlowAnalysis;
+import ru.akvine.zond.rules.support.SpringConditions;
 import ru.akvine.zond.rules.ConfigRule;
 import ru.akvine.zond.rules.ContextRule;
 import ru.akvine.zond.rules.ProjectRule;
@@ -91,6 +94,7 @@ public class Scanner {
         // Независимые проекты внутри каталога проверяются порознь: правила, которым нужен проект целиком,
         // не должны сверять классы, адреса и таблицы одного проекта с другим
         List<ScanContext> parts = ProjectParts.split(context);
+        SpringConditions.install(parts);
         for (List<Violation> found : run(activeRules, parts, perFile, options.threadCount(), spent)) {
             violations.addAll(found);
         }
@@ -179,9 +183,10 @@ public class Scanner {
     private List<List<Violation>> run(
             List<Rule> activeRules, List<ScanContext> parts, ScanContext perFile, int threads, Map<Rule, Long> spent) {
         AtomicInteger started = new AtomicInteger();
+        var requested = AbstractFlowRule.requestedBy(activeRules);
         if (threads <= 1) {
             return activeRules.stream()
-                    .map(rule -> run(rule, parts, perFile, started, activeRules.size(), spent))
+                    .map(rule -> run(rule, parts, perFile, started, activeRules.size(), spent, requested))
                     .toList();
         }
 
@@ -189,7 +194,7 @@ public class Scanner {
         try {
             List<Future<List<Violation>>> futures = new ArrayList<>();
             for (Rule rule : activeRules) {
-                futures.add(executor.submit(() -> run(rule, parts, perFile, started, activeRules.size(), spent)));
+                futures.add(executor.submit(() -> run(rule, parts, perFile, started, activeRules.size(), spent, requested)));
             }
             List<List<Violation>> results = new ArrayList<>();
             for (Future<List<Violation>> future : futures) {
@@ -203,14 +208,14 @@ public class Scanner {
 
     private List<Violation> run(
             Rule rule, List<ScanContext> parts, ScanContext perFile, AtomicInteger started, int total,
-            Map<Rule, Long> spent) {
+            Map<Rule, Long> spent, Set<FlowAnalysis.Kind> requested) {
         int number = started.incrementAndGet();
         progressListener.onRuleStarted(number, total, rule);
         // Время считается в том же потоке, где работает правило: ожидание в очереди в него не входит
         long startedAt = System.nanoTime();
         try {
             return withLevel(
-                    ruleSettings.level(rule.code(), rule.name()), rule.confidence(), apply(rule, parts, perFile));
+                    ruleSettings.level(rule.code(), rule.name()), rule.confidence(), apply(rule, parts, perFile, requested));
         } catch (RuntimeException | StackOverflowError failure) {
             // По самой ошибке не видно, какое правило работало, а текста у нее может не быть вовсе
             throw new RuleFailedException(rule, failure);
@@ -255,7 +260,11 @@ public class Scanner {
 
     // Правило проверяет либо все загруженное сразу, либо файлы настроек, либо проект целиком,
     // либо каждый Java-файл по отдельности
-    private List<Violation> apply(Rule rule, List<ScanContext> parts, ScanContext perFile) {
+    private List<Violation> apply(Rule rule, List<ScanContext> parts, ScanContext perFile,
+                                  Set<FlowAnalysis.Kind> requested) {
+        if (rule instanceof AbstractFlowRule flowRule) {
+            return parts.stream().flatMap(part -> flowRule.checkProject(part.sources(), requested).stream()).toList();
+        }
         if (rule instanceof ContextRule contextRule) {
             List<Violation> found = parts.stream().flatMap(part -> contextRule.checkContext(part).stream()).toList();
             return contextRule.judgesByAbsenceInCode() && parts.size() > 1

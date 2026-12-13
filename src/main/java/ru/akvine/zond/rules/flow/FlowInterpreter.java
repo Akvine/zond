@@ -160,7 +160,7 @@ public final class FlowInterpreter {
     private static final String OPTIONAL = "Optional";
     private static final String OPTIONAL_EMPTY = "empty";
     private static final String OPTIONAL_OF = "of";
-    private static final Set<String> OPTIONAL_ACCESS = Set.of("get", "orElseThrow", "getAsInt", "getAsLong", "getAsDouble");
+    static final Set<String> OPTIONAL_ACCESS = Set.of("get", "orElseThrow", "getAsInt", "getAsLong", "getAsDouble");
     private static final Set<String> NON_NULL_ANNOTATIONS = Set.of("NonNull", "Nonnull");
     // Под таким именем в состоянии хранится поле своего объекта
     private static final String THIS = "this.";
@@ -176,11 +176,15 @@ public final class FlowInterpreter {
 
         default Optional<ClassOrInterfaceDeclaration> builderOwner(String name) { return Optional.empty(); }
 
+        default GeneratedMapping mapping(String owner, String name) { return null; }
+
         default Optional<FieldDeclaration> field(String type, String property) { return Optional.empty(); }
 
         default Map<String, Integer> constructorFields(ObjectCreationExpr creation) { return Map.of(); }
 
         default boolean hasDirectCaller(MethodDeclaration method) { return false; }
+
+        default boolean asyncBoundary(MethodCallExpr site, FlowState state) { return false; }
 
         default Optional<FlowSummary> summaryOf(MethodCallExpr call, FlowState state) {
             return summaryOf(call);
@@ -226,6 +230,7 @@ public final class FlowInterpreter {
     private final Map<ArrayInitializerExpr, List<Element>> initializedArrays = new IdentityHashMap<>();
     private final Map<ArrayAccessExpr, String> indexes = new IdentityHashMap<>();
     private SymbolicSummary symbolicReturn;
+    private BytecodeContracts bytecode;
     private CallableDeclaration<?> currentMethod;
     private CallContext context;
     private final List<FlowAnalysis.Finding> findings = new ArrayList<>();
@@ -248,7 +253,8 @@ public final class FlowInterpreter {
     private FlowState exitState;
     private ExceptionPaths exceptions;
     private final ExceptionPaths escaping = new ExceptionPaths();
-    private final Map<ObjectCreationExpr, Map<String, FlowValue>> constructed = new IdentityHashMap<>();
+    private Sequence returnedSequence;
+    private final Map<Expression, Map<String, FlowValue>> constructed = new IdentityHashMap<>();
     private BlockStmt methodBody;
     private boolean validated;
     private SparseSsa ssa;
@@ -304,6 +310,8 @@ public final class FlowInterpreter {
     FlowSummary run(CallableDeclaration<?> callable, Map<Integer, FlowValue> overrides, CallContext context) {
         this.context = context;
         this.currentMethod = callable;
+        this.bytecode = callable.findCompilationUnit().filter(u -> u.containsData(BytecodeContracts.KEY))
+                .map(u -> u.getData(BytecodeContracts.KEY)).orElse(null);
         Optional<BlockStmt> body = callable instanceof MethodDeclaration method
                 ? method.getBody()
                 : Optional.of(((ConstructorDeclaration) callable).getBody());
@@ -355,6 +363,8 @@ public final class FlowInterpreter {
                 if (!assigned.contains(parameterNames.get(index))) bounds.put(index, value.range());
             }
         }
+        if (symbolic() && (symbolicReturn == null || symbolicReturn == SymbolicSummary.UNKNOWN))
+            symbolicReturn = GuardedReturns.compile(callable, body.get().getStatements(), returnType);
         boolean hasStatements = !body.get().getStatements().isEmpty();
         return new FlowSummary(
                 returned == null ? FlowValue.unknown() : returned,
@@ -368,7 +378,8 @@ public final class FlowInterpreter {
                 new MethodContract(predicateBounds(trueExit, inputs, body.get()), predicateBounds(falseExit, inputs, body.get()),
                         exitState == null ? Map.of() : exitState.heap.effects(),
                         symbolicReturn == null ? SymbolicSummary.UNKNOWN : symbolicReturn, receiverWrites(exitState),
-                        escaping.empty() ? List.of() : escaping.exits(parameterNames, assignedIn(body.get()), this::receiverWrites)));
+                        escaping.empty() ? List.of() : escaping.exits(parameterNames, assignedIn(body.get()), this::receiverWrites),
+                        returnedSequence));
     }
 
     private Map<String, FlowValue> receiverWrites(FlowState exit) {
@@ -793,6 +804,12 @@ public final class FlowInterpreter {
                 && (isFieldCheckedForNull(state) || isNullOnlyForEmptyArgument(statement))) {
             value = FlowValue.unknown();
         }
+        if (value != null && silent == 0 && methodBody.getStatements().size() == 1
+                && methodBody.getStatement(0) == statement) {
+            Sequence sequence = sequenceOf(statement.getExpression().orElseThrow(), state);
+            if (sequence != null && Set.of(Sequence.Kind.FUTURE, Sequence.Kind.MONO, Sequence.Kind.FLUX).contains(sequence.kind()))
+                returnedSequence = sequence;
+        }
         if (value != null) {
             // Причину показываем в месте вызова, поэтому привязываем ее к самому return
             FlowValue described = value.isNullish() && value.origin() == null ? value.withReason(value.reason(), statement) : value;
@@ -891,7 +908,10 @@ public final class FlowInterpreter {
         });
 
         int breaksBefore = breaks.size();
-        if (invariant != null) invariant.apply(entry, false, symbolic());
+        if (invariant != null) {
+            invariant.apply(entry, false, symbolic());
+            if (symbolic()) invariant.companion(state, entry, body, update, primitiveTypes);
+        }
         Branches branches = condition == null ? new Branches(entry, null) : branch(condition, entry);
         if (invariant != null) invariant.apply(branches.whenFalse(), true, symbolic());
         if (branches.whenTrue() != null) {
@@ -1455,6 +1475,8 @@ public final class FlowInterpreter {
             state.assign(name, assigned(name, evaluate(initializer, state), variable));
         }
         if (variable.getType().isVarType()) inferType(name, initializer, state);
+        if (state.get(name).numeric() && initializer.isBinaryExpr())
+            Congruence.read(formulas.read(initializer, primitiveTypes), state).store(name, state);
         if (symbolic() && primitiveTypes.containsKey(name)) {
             if (BOOLEAN_TYPE.equals(primitiveTypes.get(name)))
                 state.versions.defineTest(name, predicate(unwrap(initializer), state));
@@ -1574,8 +1596,10 @@ public final class FlowInterpreter {
         Builder builder = builders.get(source);
         if (builder != null && builder.built) type = builder.owner.getNameAsString();
         state.heap.allocate(name, type, -1, sequenceOf(source, state));
-        if (source instanceof ObjectCreationExpr creation && constructed.containsKey(creation))
-            constructed.get(creation).forEach((field, value) ->
+        if (source.isObjectCreationExpr() || source.isArrayCreationExpr() || source.isArrayInitializerExpr())
+            state.heap.fresh(name);
+        if (constructed.containsKey(source))
+            constructed.get(source).forEach((field, value) ->
                     state.heap.seed(name, field, convert(value, cellType(name, field, state))));
         if (source instanceof ArrayInitializerExpr init) initialize(name, init, state);
         if (source instanceof ArrayCreationExpr array) {
@@ -1815,7 +1839,10 @@ public final class FlowInterpreter {
                 version = SymbolicSummary.cast(primitiveTypes.get(name), version);
             }
         }
+        Congruence residue = result.numeric() && assignment.getOperator() == AssignExpr.Operator.ASSIGN
+                ? Congruence.read(formulas.read(assignment.getValue(), primitiveTypes), state) : null;
         state.assign(name, result);
+        if (residue != null) residue.store(name, state);
         state.versions.define(name, version);
         state.versions.defineTest(name, test);
         if (assignment.getOperator() == AssignExpr.Operator.ASSIGN) {
@@ -1933,6 +1960,28 @@ public final class FlowInterpreter {
                         symbol(binary.getRight(), state))) {
             return FlowValue.number(IntegralRange.constant(0, left.range().wide() || right.range().wide()));
         }
+        if (binary.getOperator() == BinaryExpr.Operator.REMAINDER && right.isConstant() && left.numeric()
+                && !left.isConstant()) {
+            var residue = Congruence.read(formulas.read(binary.getLeft(), primitiveTypes), state);
+            Long exact = residue.remainder(right.min(), left);
+            if (exact != null) return FlowValue.number(IntegralRange.constant(exact,
+                    left.range().wide() || right.range().wide()));
+        }
+        if (symbolic() && (binary.getOperator() == BinaryExpr.Operator.DIVIDE
+                || binary.getOperator() == BinaryExpr.Operator.REMAINDER)) {
+            Expression divisor = binary.getRight();
+            if (right.fp() != null && right.fp().exact() == null && (left.fp() != null || left.numeric())
+                    && smt.violation(currentMethod, binary, true) == Verdict.ALWAYS) {
+                var unknown = FlowValue.floating(FloatingValue.unknown(right.fp().single() ? "float" : "double"));
+                var zero = FlowValue.floating(FloatingValue.of(0, right.fp().single()));
+                return floatingResult(binary, FloatingValue.arithmetic(unknown, binary.getOperator(), zero), left, right);
+            }
+            if (left.numeric() && right.fp() == null && !right.isConstant()
+                    && (divisor.findFirst(ArrayAccessExpr.class).isPresent()
+                    || divisor.findFirst(MethodCallExpr.class, c -> c.getNameAsString().equals("length")).isPresent())
+                    && smt.violation(currentMethod, binary, false) == Verdict.ALWAYS)
+                right = FlowValue.number(0, 0);
+        }
         return arithmetic(binary.getOperator(), left, right, binary, state);
     }
 
@@ -1952,6 +2001,14 @@ public final class FlowInterpreter {
             Expression divisor = place instanceof BinaryExpr b ? b.getRight() : ((AssignExpr) place).getValue();
             zero = prove(state, formulas.divisor(divisor, primitiveTypes));
             if (zero.verdict() == Verdict.NEVER) right = right.withRange(right.range().excluding(0));
+        }
+        if (division && !right.isConstant() && right.range().contains(0) && zero.verdict() == Verdict.UNKNOWN
+                && !state.linear.rows().isEmpty()) {
+            Expression expr = place instanceof BinaryExpr b ? b.getRight() : ((AssignExpr) place).getValue();
+            Fact fact = formulas.divisor(expr, primitiveTypes);
+            if (fact != null && state.linear.classify((SmtFormula.Comparison) fact.condition(),
+                    BinaryExpr.Operator.NOT_EQUALS, state) == Verdict.ALWAYS)
+                right = right.withRange(0, 0);
         }
         if (division && (right.isConstant(0) || zero.verdict() == Verdict.ALWAYS)) {
             if (lambdaDepth == 0) (exceptions == null ? escaping : exceptions).add("ArithmeticException", state);
@@ -2068,8 +2125,16 @@ public final class FlowInterpreter {
                     "Индекс не меньше " + index.min() + ", а длина массива не превышает " + length.max(),
                     Confidence.CONFIRMED);
         } else {
-            if (!checkSymbolicIndex(access.getIndex(), index, array.length(), name, access, state))
-                checkIndex(index, array.length(), access);
+            if (!checkSymbolicIndex(access.getIndex(), index, array.length(), name, access, state)) {
+                Verdict theory = symbolic() && (access.getIndex().findFirst(ArrayAccessExpr.class).isPresent()
+                        || !index.isConstant() && access.getIndex().isNameExpr() && currentMethod != null
+                        && currentMethod.getParameterByName(access.getIndex().toString()).isEmpty())
+                        ? smt.violation(currentMethod,access,false) : Verdict.UNKNOWN;
+                if (theory == Verdict.ALWAYS)
+                    report(FlowAnalysis.Kind.INDEX_OUT_OF_BOUNDS,access,
+                            "С учётом записей в массив индекс всегда выходит за его границы",Confidence.CONFIRMED);
+                else if (theory == Verdict.UNKNOWN) checkIndex(index,array.length(),access);
+            }
         }
         String cell = index.isConstant() && index.min() >= 0 ? "[" + index.min() + "]" : null;
         indexes.put(access, cell);
@@ -2394,18 +2459,20 @@ public final class FlowInterpreter {
     }
 
     private SequenceOps.Result applyMapper(Expression fn, FlowValue element, FlowState state) {
-        if (fn instanceof MethodReferenceExpr reference && reference.getScope().toString().equals("Objects")) {
+        if (element != null && fn instanceof MethodReferenceExpr reference && reference.getScope().toString().equals("Objects")) {
             if (!element.isNull() && !element.isNotNull()) return null;
             boolean positive = reference.getIdentifier().equals("nonNull");
             if (!positive && !reference.getIdentifier().equals("isNull")) return null;
             return SequenceOps.Result.scalar(FlowValue.number(IntegralRange.constant(positive == element.isNotNull() ? 1 : 0, false)));
         }
-        if (!(fn instanceof LambdaExpr lambda) || lambda.getParameters().size() != 1
+        if (!(fn instanceof LambdaExpr lambda) || lambda.getParameters().size() != (element == null ? 0 : 1)
                 || lambda.getExpressionBody().isEmpty() || mappingDepth >= 3) return null;
         Expression body = lambda.getExpressionBody().get();
         if (body.findFirst(AssignExpr.class).isPresent()) return null;
         FlowState inner = state.copy();
-        inner.assign(lambda.getParameter(0).getNameAsString(), element);
+        if (element != null) inner.assign(lambda.getParameter(0).getNameAsString(), element);
+        if (element == null || lambda.getParentNode().filter(n -> n instanceof MethodCallExpr call
+                && call.getNameAsString().endsWith("Async")).isPresent()) flushFields(inner);
         boolean previousStop = terminated;
         boolean previousWrites = mutatesFields;
         Branches previousCondition = lastCondition;
@@ -2454,6 +2521,46 @@ public final class FlowInterpreter {
         if (scope == null) return null;
         String method = call.getNameAsString();
         String name = key(scope, state);
+        if (name == null) {
+            FlowValue contract = LibraryContracts.evaluate(call, scope.toString(), arguments);
+            if (contract != null) return contract;
+            boolean future = method.equals("supplyAsync") && Set.of("CompletableFuture",
+                    "java.util.concurrent.CompletableFuture").contains(scope.toString());
+            boolean mono = Set.of("fromSupplier", "fromCallable").contains(method)
+                    && Set.of("Mono", "reactor.core.publisher.Mono").contains(scope.toString());
+            if ((future || mono) && !arguments.isEmpty()) {
+                var mapped = applyMapper(call.getArgument(0), null, state);
+                if (mapped != null && (mapped.scalar().numeric() || mapped.scalar().isNull() || mapped.scalar().fp()!=null)) {
+                    var values = mono && mapped.scalar().isNull() ? List.<FlowValue>of() : List.of(mapped.scalar());
+                    sequences.put(call, new Sequence(future ? Sequence.Kind.FUTURE : Sequence.Kind.MONO, values));
+                    return FlowValue.notNull("вычисляемая последовательность",call);
+                }
+            }
+        }
+        if (source != null && method.equals("switchIfEmpty") && arguments.size()==1
+                && (source.kind()==Sequence.Kind.MONO || source.kind()==Sequence.Kind.FLUX)) {
+            var alternative = sequenceOf(call.getArgument(0),state);
+            if (alternative != null && alternative.kind()==source.kind()) {
+                sequences.put(call,source.values().isEmpty() ? alternative : source);
+                return FlowValue.notNull("резервная последовательность", call);
+            }
+        }
+        if (name != null && arguments.size()==1 && declaredTypes.containsKey(name)) {
+            var mapper = host.mapping(declaredTypes.get(name),method);
+            if (mapper != null) {
+                if (arguments.getFirst().isNull()) return FlowValue.nullValue("MapStruct получил null",call);
+                String actual = heapName(call.getArgument(0),state);
+                if (actual != null && arguments.getFirst().isNotNull()) {
+                    Map<String,FlowValue> mapped = new HashMap<>();
+                    mapper.sources().forEach((to,from) -> {
+                        var value = state.heap.property(actual,from);
+                        if (value != null) mapped.put(to,value);
+                    });
+                    constructed.put(call,mapped);
+                    return FlowValue.notNull("результат MapStruct",call);
+                }
+            }
+        }
         if (name == null && arguments.size() == 1) {
             FlowValue argument = arguments.getFirst();
             int check = floatingCheck(call);
@@ -2515,6 +2622,7 @@ public final class FlowInterpreter {
         formulas.known.remove(call);
         callPredicates.remove(call);
         sequences.remove(call);
+        constructed.remove(call);
         builders.remove(call);
         FlowValue owner = null;
         Sequence source = null;
@@ -2539,16 +2647,19 @@ public final class FlowInterpreter {
         }
 
         Optional<FlowSummary> summary = host.summaryOf(call, state);
+        boolean boundary = summary.isPresent() && host.asyncBoundary(call,state);
+        if (boundary) summary = summary.map(FlowSummary::scheduled);
         if (summary.isEmpty()) {
             if (exceptions != null && lambdaDepth == 0) exceptions.add("", state);
-            FlowValue modeled = modeledCall(call, state, owner, source, arguments);
+            FlowValue modeled = bytecode == null ? null : bytecode.evaluate(call, arguments, formulas, primitiveTypes);
+            if (modeled == null) modeled = modeledCall(call, state, owner, source, arguments);
             if (modeled != null) {
                 lastSummaries.remove(call);
                 return modeled;
             }
         }
         // Общие сводки и проверки гипотез о null не зависят от текущего стека уточнений.
-        Optional<FlowAnalysis.Specialization> specific = reporting
+        Optional<FlowAnalysis.Specialization> specific = reporting && !boundary
                 ? summary.flatMap(base -> host.specialize(call, base, arguments, state,
                         expr -> symbolic() ? formulas.read(expr, primitiveTypes) : null)) : Optional.empty();
         boolean conditionalExit = false;
@@ -2582,6 +2693,7 @@ public final class FlowInterpreter {
             mutatesFields = true;
         }
         checkOptionalAccess(call, state);
+        summary.map(FlowSummary::contract).map(MethodContract::sequence).ifPresent(seq -> sequences.put(call, seq));
         if (summary.isPresent()) lastSummaries.put(call, summary.get());
         else lastSummaries.remove(call);
         trackObjectState(call, arguments, state, summary.orElse(null));
@@ -2961,10 +3073,10 @@ public final class FlowInterpreter {
                 && bound.asFieldAccessExpr().getScope().toString().equals(receiver);
     }
 
-    // column.length() у своей записи Column(Integer length) - обычное поле, которое бывает null, а не размер строки
-    private boolean isOtherSizeMethod(Expression scope) {
+    // Пользовательские length() и size() могут возвращать отрицательное число или null.
+    private boolean hasSizeContract(Expression scope) {
         return LocalTypes.typeOf(scope)
-                .filter(type -> !SIZED_TYPES.contains(type) && !SIZED_SUFFIX.matcher(type).find())
+                .filter(type -> SIZED_TYPES.contains(type) || SIZED_SUFFIX.matcher(type).find())
                 .isPresent();
     }
 
@@ -3030,11 +3142,15 @@ public final class FlowInterpreter {
             return FlowValue.number(-1, FlowValue.MAX).withReason(INDEX_SEARCH_REASON, call);
         }
         if (SIZE_METHODS.contains(method) && arguments.isEmpty() && call.getScope().isPresent()
-                && !isOtherSizeMethod(call.getScope().get())) {
+                && hasSizeContract(call.getScope().get())) {
             return FlowValue.number(0, FlowValue.MAX);
         }
         if (INDEX_CONSUMERS.contains(method) && !arguments.isEmpty() && call.getScope().isPresent()) {
-            arguments.forEach(argument -> checkIndex(argument, FlowValue.NO_LENGTH, call));
+            if (symbolic() && arguments.size()<=2 && LocalTypes.typeOf(call.getScope().get()).filter("String"::equals).isPresent()
+                    && smt.violation(currentMethod,call,false)==Verdict.ALWAYS) {
+                report(FlowAnalysis.Kind.INDEX_OUT_OF_BOUNDS,call,
+                        "Для всех строк на этом пути границы " + method + " некорректны", Confidence.CONFIRMED);
+            } else arguments.forEach(argument -> checkIndex(argument, FlowValue.NO_LENGTH, call));
         }
         return FlowValue.unknown();
     }
@@ -3168,9 +3284,11 @@ public final class FlowInterpreter {
         String text = condition.toString();
         if (branches.whenTrue() != null) {
             branches.whenTrue().applyCondition(text, true);
+            branches.whenTrue().selectAlternatives();
         }
         if (branches.whenFalse() != null) {
             branches.whenFalse().applyCondition(text, false);
+            branches.whenFalse().selectAlternatives();
         }
         return branches;
     }
@@ -3315,6 +3433,16 @@ public final class FlowInterpreter {
             left = FlowValue.number(-1, -1);
         }
         if (!left.numeric() || !right.numeric()) {
+            String x = key(leftExpression, state), y = key(rightExpression, state);
+            var operator = comparison.getOperator();
+            if (x != null && y != null && !primitiveTypes.containsKey(x) && !primitiveTypes.containsKey(y)
+                    && (operator == BinaryExpr.Operator.EQUALS || operator == BinaryExpr.Operator.NOT_EQUALS)) {
+                FlowState equal = state.copy();
+                boolean same = x.equals(y) || state.heap.aliases(x, true).contains(y);
+                boolean possible = equal.heap.assumeSame(x, y);
+                var result = new Branches(possible ? equal : null, same ? null : state);
+                return operator == BinaryExpr.Operator.EQUALS ? result : result.swapped();
+            }
             return new Branches(state.copy(), state);
         }
 
@@ -3325,12 +3453,23 @@ public final class FlowInterpreter {
             a = null;
         }
         BinaryExpr.Operator op = comparison.getOperator();
-        Fact test = symbolic() ? formulas.comparison(comparison, op, primitiveTypes) : null;
+        Fact linear = silent == 0 ? formulas.comparison(comparison, op, primitiveTypes) : null;
+        Fact test = symbolic() ? linear : null;
         // Используем состояние до restrict. После него одна из проверок стала бы истинной по построению.
         Proof truth = test != null && left.range().restrict(op, right.range()) != null
                 && left.range().restrict(negate(op), right.range()) != null ? prove(state, test) : Proof.UNKNOWN;
-        FlowState whenTrue = truth.verdict() == Verdict.NEVER ? null : restrict(state.copy(), a, left, op, b, right);
-        FlowState whenFalse = truth.verdict() == Verdict.ALWAYS ? null : restrict(state, a, left, negate(op), b, right);
+        SmtFormula.Comparison testRow = linear == null ? null : (SmtFormula.Comparison) linear.condition();
+        Verdict outcome = truth.verdict();
+        if (testRow != null && outcome == Verdict.UNKNOWN && (a instanceof BinaryExpr || b instanceof BinaryExpr))
+            outcome = state.linear.classify(testRow, negate(op), state);
+        LinearDomain before = state.linear;
+        FlowState whenTrue = outcome == Verdict.NEVER ? null : restrict(state.copy(), a, left, op, b, right);
+        FlowState whenFalse = outcome == Verdict.ALWAYS ? null : restrict(state, a, left, negate(op), b, right);
+        if (testRow != null) {
+            if (whenTrue != null) whenTrue.linear = before.assume(testRow, whenTrue);
+            if (whenFalse != null) whenFalse.linear = before.assume(
+                    new SmtFormula.Comparison(testRow.left(), negate(op), testRow.right()), whenFalse);
+        }
         if (test != null) {
             if (whenTrue != null) whenTrue.smt = whenTrue.smt.assume(test);
             if (whenFalse != null)

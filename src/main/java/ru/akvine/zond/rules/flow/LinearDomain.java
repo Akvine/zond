@@ -1,0 +1,195 @@
+package ru.akvine.zond.rules.flow;
+
+import com.github.javaparser.ast.expr.BinaryExpr.Operator;
+
+import java.math.BigInteger;
+import java.util.*;
+
+import static java.math.BigInteger.*;
+import static ru.akvine.zond.rules.flow.SmtFormula.*;
+import static ru.akvine.zond.rules.flow.SmtBackend.Verdict;
+
+/**
+ * Линейные ограничения над математическими целыми. Перевод из битовых векторов допускается
+ * только при доказанном отсутствии переполнения каждого промежуточного выражения.
+ */
+record LinearDomain(List<Row> rows) {
+    static final LinearDomain EMPTY = new LinearDomain(List.of());
+    private static final int MAX_ROWS = 48;
+    // sum(a_i * x_i) <= b
+    record Row(Map<Input, BigInteger> a, BigInteger b) {
+        Row scale(BigInteger k) {
+            var next = new HashMap<Input, BigInteger>();
+            if (k.signum() != 0) a.forEach((v, n) -> next.put(v, n.multiply(k)));
+            return new Row(Map.copyOf(next), b.multiply(k));
+        }
+        Row plus(Row r) {
+            var next = new HashMap<>(a);
+            r.a.forEach((v, n) -> next.merge(v, n, BigInteger::add));
+            next.values().removeIf(ZERO::equals);
+            return new Row(Map.copyOf(next), b.add(r.b));
+        }
+        Row reverse() { return scale(ONE.negate()); }
+        Row strict() { return new Row(a, b.subtract(ONE)); }
+    }
+
+    private record Form(Row row, boolean wide, BigInteger min, BigInteger max) {}
+
+    private static Form read(Term t, FlowState state) {
+        if (t instanceof Input x && (x.kind() == Kind.INT || x.kind() == Kind.LONG || x.kind() == Kind.LENGTH)) {
+            IntegralRange r = x.domain(state);
+            return r == null ? null : new Form(new Row(Map.of(x, ONE), ZERO), r.wide(), valueOf(r.min()), valueOf(r.max()));
+        }
+        if (t instanceof Literal n) {
+            BigInteger k = valueOf(n.wide() ? n.value() : (int) n.value());
+            return new Form(new Row(Map.of(), k.negate()), n.wide(), k, k);
+        }
+        if (!(t instanceof Operation op)) return null;
+        Form l = read(op.left(), state), r = read(op.right(), state);
+        if (l == null || r == null) return null;
+        BigInteger low, high;
+        Row row;
+        switch (op.op()) {
+            case PLUS -> {
+                row = l.row.plus(r.row);
+                low = l.min.add(r.min);
+                high = l.max.add(r.max);
+            }
+            case MINUS -> {
+                row = l.row.plus(r.row.reverse());
+                low = l.min.subtract(r.max);
+                high = l.max.subtract(r.min);
+            }
+            case MULTIPLY -> {
+                Form factor = l.row.a.isEmpty() ? l : r, x = factor == l ? r : l;
+                if (!factor.row.a.isEmpty()) return null;
+                BigInteger k = factor.row.b.negate();
+                row = x.row.scale(k);
+                BigInteger first = x.min.multiply(k), second = x.max.multiply(k);
+                low = first.min(second);
+                high = first.max(second);
+            }
+            default -> { return null; }
+        }
+        boolean wide = l.wide || r.wide;
+        if (Math.max(low.bitLength(), high.bitLength()) > (wide ? 63 : 31)) return null;
+        return new Form(row, wide, low, high);
+    }
+
+    private static Row difference(Comparison c, FlowState state) {
+        Form a = read(c.left(), state), b = read(c.right(), state);
+        return a == null || b == null ? null : a.row.plus(b.row.reverse());
+    }
+
+    private static List<Row> constraints(Row row, Operator op) {
+        return switch (op) {
+            case EQUALS -> List.of(row, row.reverse());
+            case LESS_EQUALS -> List.of(row);
+            case LESS -> List.of(row.strict());
+            case GREATER_EQUALS -> List.of(row.reverse());
+            case GREATER -> List.of(row.reverse().strict());
+            default -> List.of();
+        };
+    }
+
+    LinearDomain assume(Comparison c, FlowState state) {
+        if (c == null || rows.size() >= 16) return this;
+        Row row = difference(c, state);
+        if (row == null || row.a.isEmpty()) return this;
+        var next = new ArrayList<>(rows);
+        for (Row part : constraints(row, c.op())) if (!next.contains(part)) next.add(part);
+        return new LinearDomain(List.copyOf(next));
+    }
+
+    LinearDomain forget(String name) {
+        if (rows.isEmpty()) return this;
+        return new LinearDomain(rows.stream().filter(r -> r.a.keySet().stream().noneMatch(i -> i.name().equals(name))).toList());
+    }
+
+    LinearDomain join(LinearDomain other) {
+        if (this == other || rows.isEmpty()) return this;
+        return new LinearDomain(rows.stream().filter(other.rows::contains).toList());
+    }
+
+    Verdict classify(Comparison c, Operator opposite, FlowState state) {
+        if (rows.isEmpty() || c == null) return Verdict.UNKNOWN;
+        Row goal = difference(c, state);
+        if (goal == null || goal.a.isEmpty()) return Verdict.UNKNOWN;
+        var vars = new LinkedHashSet<>(goal.a.keySet());
+        var relevant = new ArrayList<Row>();
+        boolean grew;
+        do {
+            grew = false;
+            for (Row row : rows) if (!Collections.disjoint(row.a.keySet(), vars) && !relevant.contains(row)) {
+                relevant.add(row);
+                grew |= vars.addAll(row.a.keySet());
+            }
+        } while (grew);
+        if (relevant.isEmpty() || vars.size() > 7 || vars.size() == 1) return Verdict.UNKNOWN;
+        for (Input x : vars) {
+            var range = x.domain(state);
+            if (range == null) return Verdict.UNKNOWN;
+            relevant.add(new Row(Map.of(x, ONE), valueOf(range.max())));
+            relevant.add(new Row(Map.of(x, ONE.negate()), valueOf(range.min()).negate()));
+        }
+        boolean yes = impossible(relevant, goal, c.op()), no = impossible(relevant, goal, opposite);
+        return yes == no ? Verdict.UNKNOWN : yes ? Verdict.NEVER : Verdict.ALWAYS;
+    }
+
+    private boolean impossible(List<Row> base, Row row, Operator op) {
+        if (op == Operator.NOT_EQUALS)
+            return impossible(base, row, Operator.LESS) && impossible(base, row, Operator.GREATER);
+        List<Row> system = new ArrayList<>(base);
+        system.addAll(constraints(row, op));
+        return octagon(system) || eliminate(system);
+    }
+
+    // Граф разностей для +x и -x. Отрицательный цикл опровергает совместность.
+    private boolean octagon(List<Row> system) {
+        Map<Input, Integer> ids = new HashMap<>();
+        for (var row : system) for (Input x : row.a.keySet()) ids.computeIfAbsent(x, k -> ids.size() * 2);
+        int n = 2 * ids.size();
+        var d = new BigInteger[n][n];
+        for (Row row : system) {
+            if (row.a.isEmpty() || row.a.size() > 2 || row.a.values().stream().anyMatch(a -> !a.abs().equals(ONE))) continue;
+            var terms = row.a.keySet().iterator();
+            Input x = terms.next(), y = terms.hasNext() ? terms.next() : x;
+            int i = ids.get(x) + (row.a.get(x).signum() < 0 ? 1 : 0);
+            int j = ids.get(y) + (row.a.get(y).signum() < 0 ? 1 : 0);
+            BigInteger b = x.equals(y) ? row.b.shiftLeft(1) : row.b;
+            if (d[i][j ^ 1] == null || d[i][j ^ 1].compareTo(b) > 0) d[i][j ^ 1] = d[j][i ^ 1] = b;
+        }
+        for (int k = 0; k < n; k++) for (int i = 0; i < n; i++) {
+            if (d[i][k] == null) continue;
+            for (int j = 0; j < n; j++) if (d[k][j] != null) {
+                var bound = d[i][k].add(d[k][j]);
+                if (i == j && bound.signum() < 0) return true;
+                if (d[i][j] == null || d[i][j].compareTo(bound) > 0) d[i][j] = bound;
+            }
+        }
+        return false;
+    }
+
+    // Проекция многогранника методом Фурье — Моцкина. При росте системы отказываемся от вывода.
+    private boolean eliminate(List<Row> system) {
+        Set<Input> inputs = new LinkedHashSet<>();
+        system.forEach(row -> inputs.addAll(row.a.keySet()));
+        for (Input x : inputs) {
+            List<Row> plus = new ArrayList<>(), minus = new ArrayList<>(), next = new ArrayList<>();
+            for (Row r : system) {
+                int sign = r.a.getOrDefault(x, ZERO).signum();
+                if (sign == 0) next.add(r);
+                else (sign > 0 ? plus : minus).add(r);
+            }
+            for (Row p : plus) for (Row m : minus) {
+                Row combined = p.scale(m.a.get(x).negate()).plus(m.scale(p.a.get(x)));
+                if (combined.a.isEmpty()) {
+                    if (combined.b.signum() < 0) return true;
+                } else if (next.size() >= MAX_ROWS || combined.b.bitLength() > 256) return false;
+                else if (!next.contains(combined)) next.add(combined);
+            }
+            system = next;
+        }
+        return false;
+    }
+}

@@ -18,6 +18,9 @@ public final class FlowState {
     final HeapState heap = new HeapState();
     final PathFacts paths = new PathFacts();
     SmtPath smt = SmtPath.EMPTY;
+    LinearDomain linear = LinearDomain.EMPTY;
+    final Map<String, Congruence> residues = new HashMap<>();
+    Alternatives alternatives = Alternatives.EMPTY;
     final SsaValues versions = new SsaValues();
     private final Map<String, FlowValue> values = new HashMap<>();
     private final List<Correlation> correlations = new ArrayList<>();
@@ -74,6 +77,9 @@ public final class FlowState {
         FlowState copy = new FlowState();
         copy.values.putAll(values);
         copy.paths.adopt(paths);
+        copy.linear = linear;
+        copy.residues.putAll(residues);
+        copy.alternatives = alternatives;
         copy.smt = smt;
         copy.versions.adopt(versions);
         copy.heap.adopt(heap);
@@ -93,6 +99,10 @@ public final class FlowState {
         values.clear();
         values.putAll(other.values);
         paths.adopt(other.paths);
+        linear = other.linear;
+        residues.clear();
+        residues.putAll(other.residues);
+        alternatives = other.alternatives;
         smt = other.smt;
         versions.adopt(other.versions);
         heap.adopt(other.heap);
@@ -132,6 +142,8 @@ public final class FlowState {
         return values.get(name);
     }
 
+    void selectAlternatives() { alternatives = alternatives.restrict(values); }
+
     public boolean has(String name) {
         return values.containsKey(name);
     }
@@ -152,6 +164,9 @@ public final class FlowState {
         paths.forget(name);
         smt = smt.forget(name);
         versions.forget(name);
+        linear = linear.forget(name);
+        residues.remove(name);
+        alternatives = alternatives.forget(name);
         heap.detach(name);
         correlations.removeIf(correlation -> correlation.variable().equals(name) || correlation.names().contains(name));
         facts.values().removeIf(fact -> fact.names().contains(name));
@@ -275,6 +290,7 @@ public final class FlowState {
         // Известное о выражениях тоже часть состояния: без него условие в теле цикла вычислится иначе
         if (!values.keySet().equals(other.values.keySet()) || !facts.equals(other.facts)
                 || !paths.sameAs(other.paths) || !heap.sameAs(other.heap) || !smt.equals(other.smt)
+                || !linear.equals(other.linear) || !residues.equals(other.residues)
                 || !versions.sameAs(other.versions)) {
             return false;
         }
@@ -296,6 +312,7 @@ public final class FlowState {
      */
     public FlowState widenedBy(FlowState next, Map<String, String> primitiveTypes) {
         FlowState joined = join(copy(), next).copy();
+        joined.alternatives = Alternatives.EMPTY;
         joined.heap.widen(heap);
         joined.smt = smt.join(next.smt, false);
         for (Map.Entry<String, FlowValue> entry : joined.values.entrySet()) {
@@ -367,6 +384,11 @@ public final class FlowState {
         joined.paths.join(first.paths, second.paths, first.values, second.values);
         joined.smt = first.smt.join(second.smt, true);
         joined.versions.join(first.versions, second.versions);
+        joined.linear = first.linear.join(second.linear);
+        first.residues.forEach((key, a) -> {
+            if (second.residues.containsKey(key)) a.join(second.residues.get(key)).store(key, joined);
+        });
+        joined.alternatives = Alternatives.merge(first, second);
         return joined;
     }
 

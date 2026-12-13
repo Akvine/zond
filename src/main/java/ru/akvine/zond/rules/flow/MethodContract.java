@@ -10,13 +10,13 @@ import java.util.Map;
  */
 public record MethodContract(Map<Integer, IntegralRange> whenTrue, Map<Integer, IntegralRange> whenFalse,
                              Map<Integer, Map<String, FlowValue>> writes, SymbolicSummary symbolic,
-                             Map<String, FlowValue> receiverWrites, List<ExceptionalExit> exceptions) {
+                             Map<String, FlowValue> receiverWrites, List<ExceptionalExit> exceptions, Sequence sequence) {
     record ExceptionalExit(String type, Map<Integer, IntegralRange> bounds,
                            Map<Integer, Map<String, FlowValue>> writes, Map<String, FlowValue> receiver) {}
 
     public MethodContract(Map<Integer, IntegralRange> whenTrue, Map<Integer, IntegralRange> whenFalse,
                           Map<Integer, Map<String, FlowValue>> writes) {
-        this(whenTrue, whenFalse, writes, SymbolicSummary.UNKNOWN, Map.of(), List.of());
+        this(whenTrue, whenFalse, writes, SymbolicSummary.UNKNOWN, Map.of(), List.of(), null);
     }
 
     public static final MethodContract EMPTY = new MethodContract(Map.of(), Map.of(), Map.of());

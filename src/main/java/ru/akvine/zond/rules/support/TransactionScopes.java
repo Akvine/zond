@@ -68,7 +68,8 @@ public class TransactionScopes {
      * setAutoCommit(false), getTransaction(...) или commit()
      */
     public boolean isTransactional(MethodDeclaration method) {
-        if (TransactionalAnnotations.transactionOf(method).isPresent()) {
+        var tx = TransactionalAnnotations.transactionOf(method);
+        if (tx.isPresent() && !TransactionalAnnotations.supportsOnly(tx.get())) {
             return true;
         }
         boolean isContainerManaged = method.getParentNode()
@@ -107,14 +108,27 @@ public class TransactionScopes {
     }
 
     public boolean isAsync(MethodDeclaration method) {
-        return Annotations.has(method, "Async") || method.isPublic()
+        return Annotations.findEffective(method, Set.of("Async")).isPresent() || method.isPublic()
                 && method.getParentNode().orElse(null) instanceof TypeDeclaration<?> owner
                 && Annotations.has(owner, "Async");
     }
 
+    // Локальная ссылка на this сохраняет способ вызова. Внедрённая ссылка на прокси отличается.
+    public boolean selfCall(MethodCallExpr site) {
+        Expression scope = site.getScope().map(Nodes::unwrap).orElse(null);
+        if (scope == null || scope.isThisExpr() && scope.asThisExpr().getTypeName().isEmpty()) return true;
+        if (!(scope.isNameExpr() && LocalTypes.findDeclaration(scope).orElse(null)
+                instanceof com.github.javaparser.ast.body.VariableDeclarator alias)
+                || alias.getParentNode().filter(n -> n instanceof com.github.javaparser.ast.expr.VariableDeclarationExpr).isEmpty()
+                || alias.getInitializer().map(Nodes::unwrap).filter(e -> e.isThisExpr()
+                && e.asThisExpr().getTypeName().isEmpty()).isEmpty()) return false;
+        return Nodes.enclosingCallable(site).filter(m -> m.findAll(com.github.javaparser.ast.expr.AssignExpr.class)
+                .stream().noneMatch(a -> a.getTarget().toString().equals(alias.getNameAsString()))).isPresent();
+    }
+
     // Вызов своего метода обходит Spring-прокси: даже @Async и REQUIRES_NEW при нем не срабатывают.
     public boolean throughProxy(MethodCallExpr site, MethodDeclaration target) {
-        return !target.isPrivate() && !target.isStatic() && site.getScope().map(Nodes::unwrap)
+        return !target.isPrivate() && !target.isStatic() && !selfCall(site) && site.getScope().map(Nodes::unwrap)
                 .filter(scope -> !scope.isThisExpr() && !scope.isSuperExpr() && !scope.isObjectCreationExpr())
                 .isPresent();
     }

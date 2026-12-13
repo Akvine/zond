@@ -107,7 +107,7 @@ class ConcurrencyPitfallRulesTest {
         assertThat(violations.get(4).message()).contains("RequestContextHolder", "IllegalStateException");
         assertThat(violations.get(5).message()).contains("задаче по расписанию 'cleanup'", "нет вовсе");
 
-        // Передача контекста настроена - находок нет
+        // Обёртка taskExecutor передаёт SecurityContext в @Async. Другие задачи остаются независимыми.
         files.put("AsyncConfig.java", """
                 @Configuration
                 class AsyncConfig {
@@ -117,7 +117,8 @@ class ConcurrencyPitfallRulesTest {
                     }
                 }
                 """);
-        assertThat(RuleTests.checkProject(new SecurityContextInAsyncRule(), files)).isEmpty();
+        assertThat(RuleTests.checkProject(new SecurityContextInAsyncRule(), files))
+                .extracting(Violation::line).containsExactly(14, 15, 16, 20);
     }
 
     @Test

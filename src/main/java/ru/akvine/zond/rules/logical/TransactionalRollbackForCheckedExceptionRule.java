@@ -68,7 +68,8 @@ public class TransactionalRollbackForCheckedExceptionRule implements Rule {
             // Lombok пробрасывает проверяемое исключение мимо компилятора: в сигнатуре его нет, но оно есть
             boolean sneaky = Annotations.has(method, SNEAKY_THROWS) && !callsOnlySafeFunctions(method);
             if (checkedExceptions.isEmpty() && unknownExceptions.isEmpty() && sneaky) {
-                TransactionalAnnotations.findEffective(method)
+                TransactionalAnnotations.transactionOf(method)
+                        .filter(annotation -> !TransactionalAnnotations.supportsOnly(annotation))
                         .filter(annotation -> !TransactionalAnnotations.hasRollbackRule(annotation))
                         .ifPresent(annotation -> violations.add(violation(sourceFile, method,
                                 "@SneakyThrows на @Transactional-методе '" + method.getNameAsString()
@@ -85,15 +86,19 @@ public class TransactionalRollbackForCheckedExceptionRule implements Rule {
             List<String> thrown = certain
                     ? findExceptions(method, Set.of(ExceptionKinds.Kind.CHECKED, ExceptionKinds.Kind.UNKNOWN))
                     : unknownExceptions;
-            TransactionalAnnotations.findEffective(method)
-                    .filter(annotation -> !TransactionalAnnotations.hasRollbackRule(annotation))
+            TransactionalAnnotations.transactionOf(method)
+                    .filter(annotation -> !TransactionalAnnotations.supportsOnly(annotation))
                     .ifPresent(annotation -> {
+                        List<String> uncovered = thrown.stream()
+                                .filter(name -> !TransactionalAnnotations.coversChecked(annotation, method, name)).toList();
+                        if (uncovered.isEmpty()) return;
+                        boolean known = uncovered.stream().anyMatch(checkedExceptions::contains);
                         Violation violation = violation(sourceFile, method,
-                                "@Transactional без rollbackFor над методом '" + method.getNameAsString()
-                                        + "', который бросает checked-исключение " + String.join(", ", thrown)
+                                "@Transactional без подходящего rollbackFor над методом '" + method.getNameAsString()
+                                        + "', который бросает checked-исключение " + String.join(", ", uncovered)
                                         + ": транзакция не откатится, а будет зафиксирована"
-                                        + (certain ? "" : UNKNOWN_NOTE));
-                        violations.add(certain ? violation : violation.withConfidence(Confidence.SUSPICION));
+                                        + (known ? "" : UNKNOWN_NOTE));
+                        violations.add(known ? violation : violation.withConfidence(Confidence.SUSPICION));
                     });
         }
         return violations;

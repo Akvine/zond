@@ -152,8 +152,9 @@ public class SpringBeans {
         for (MethodDeclaration target : targets) {
             if (!(target.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration bean)
                     || !isBean(bean) || bean.isAbstract()) continue;
-            if (bean.getAnnotations().stream().map(a -> a.getName().getIdentifier())
-                    .anyMatch(a -> a.equals("Profile") || a.startsWith("Conditional"))) return Optional.empty();
+            var active = SpringConditions.forNode(receiver).match(bean);
+            if (active == SpringConditions.Match.NO) continue;
+            if (active == SpringConditions.Match.UNKNOWN) return Optional.empty();
             if (qualifier.isPresent()) {
                 String name = annotationName(bean, STEREOTYPES, classes)
                         .orElseGet(() -> java.beans.Introspector.decapitalize(bean.getNameAsString()));

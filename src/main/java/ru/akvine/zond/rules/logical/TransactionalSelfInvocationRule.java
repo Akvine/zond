@@ -95,9 +95,7 @@ public class TransactionalSelfInvocationRule implements Rule {
 
     // save() или this.save() прямо в этом классе, а не во вложенном
     private boolean isSelfCall(MethodCallExpr call, ClassOrInterfaceDeclaration type) {
-        boolean ownScope = call.getScope()
-                .map(scope -> scope.isThisExpr() && scope.asThisExpr().getTypeName().isEmpty())
-                .orElse(true);
+        boolean ownScope = ru.akvine.zond.rules.support.TransactionScopes.selfCall(call);
         return ownScope && enclosingType(call) == type;
     }
 

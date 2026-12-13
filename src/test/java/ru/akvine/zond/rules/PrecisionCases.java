@@ -198,4 +198,122 @@ final class PrecisionCases {
         double n = 16777216d;
         return 12 / (int) ((n + 1d) - n);
     }
+
+    private static int shift(int x) {
+        if (x < 0) return x - 1;
+        if (x == 0) return 7;
+        return x + 1;
+    }
+
+    static int negative(int x) {
+        if (x < 0) return 12 / (shift(x) - x + 1);
+        return 0;
+    }
+
+    static int positive(int x) {
+        if (x > 0) return 12 / (shift(x) - x + 1);
+        return 0;
+    }
+
+    static int sameBox(Box a, Box b) {
+        if (a == b) {
+            a.n = 0;
+            return 12 / b.n;
+        }
+        return 0;
+    }
+
+    static int otherBox(Box a, Box b) {
+        if (a != b) {
+            b.n = 3;
+            a.n = 0;
+            return 12 / b.n;
+        }
+        return 0;
+    }
+
+    static int alternatives(int i) {
+        int x, y;
+        if (i < 0) { x = 2; y = 9; }
+        else if (i > 0) { x = 3; y = 5; }
+        else { x = 7; y = 0; }
+        if (x > 4) return 12 / y;
+        return 0;
+    }
+
+    static int reassignedAlternative(int i) {
+        int x, y;
+        if (i < 0) { x = 2; y = 9; }
+        else if (i > 0) { x = 3; y = 5; }
+        else { x = 7; y = 0; }
+        y++;
+        if (x > 4) return 12 / y;
+        return 0;
+    }
+
+    static int twice(int n) { return n <= 0 ? 0 : once(n - 1); }
+    static int once(int n) { return n <= 0 ? 0 : twice(n - 1); }
+    static int recursion(int n) { return 12 / twice(n); }
+    static int guardedRecursion(int n) { return 12 / (twice(n) + 1); }
+
+    static int readAfterWrite(int[] a, int i, int j, int n) {
+        int[] alias = a;
+        alias[i] = n;
+        if (i == j) return 12 / (a[j] - n);
+        return 0;
+    }
+
+    static int readAfterUpdate(int[] a, int i, int j, int n) {
+        a[i] = n;
+        a[j] = n + 1;
+        if (i == j) return 12 / (a[i] - n);
+        return 0;
+    }
+
+    static int indexFromCell(int[] a, int i, int j) {
+        a[i] = a.length;
+        if (i == j) return a[a[j]];
+        return 0;
+    }
+
+    static int validCell(int[] a, int i, int j) {
+        a[i] = a.length - 1;
+        if (i == j) return a[a[j]];
+        return 0;
+    }
+
+    static int matchingText(String s) {
+        if (s.equals("hello")) return s.charAt(5);
+        return 0;
+    }
+
+    static int longerText(String s) {
+        if (s.startsWith("hello")) return s.charAt(5);
+        return 0;
+    }
+
+    static int paired(int n) {
+        int r = 0;
+        if (n < 0) return 0;
+        for (int i = 0, j = 2; i < n; i++, j++) r += 12 / (j - i - 2);
+        return r;
+    }
+
+    static int otherOffset(int n) {
+        int r = 0;
+        if (n < 0) return 0;
+        for (int i = 0, j = 3; i < n; i++, j++) r += 12 / (j - i - 2);
+        return r;
+    }
+
+    static int async() {
+        return 12 / CompletableFuture.supplyAsync(() -> 7).thenApplyAsync(x -> x - 7).join();
+    }
+
+    static int asyncUpdated() {
+        return 12 / CompletableFuture.supplyAsync(() -> 7).thenApplyAsync(x -> x + 7).join();
+    }
+
+    static int floor() { return 12 / Math.floorDiv(3, 5); }
+    static int floorNegative() { return 12 / Math.floorDiv(-3, 5); }
 }

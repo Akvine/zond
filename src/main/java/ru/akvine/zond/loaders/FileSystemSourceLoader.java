@@ -11,6 +11,7 @@ import com.github.javaparser.resolution.TypeSolver;
 import com.github.javaparser.symbolsolver.JavaSymbolSolver;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.models.LoadResult;
+import ru.akvine.zond.rules.flow.BytecodeContracts;
 import ru.akvine.zond.models.SourceFile;
 
 import java.io.IOException;
@@ -66,7 +67,9 @@ public class FileSystemSourceLoader implements SourceLoader {
         List<CompilationUnit> parsed = sources.stream().map(SourceFile::unit).toList();
         ProjectSubtypes subtypes = ProjectSubtypes.of(parsed);
         ProjectDeclarations declarations = ProjectDeclarations.of(parsed);
+        var bytecode = typeSolver.jars().isEmpty() ? null : new BytecodeContracts(typeSolver.jars());
         sources.forEach(source -> {
+            if (bytecode != null) source.unit().setData(BytecodeContracts.KEY, bytecode);
             source.unit().setData(ProjectSubtypes.KEY, subtypes);
             source.unit().setData(ProjectDeclarations.KEY, declarations);
         });

@@ -54,7 +54,11 @@ class SmtAnalysisTest {
         var off = new MockEnvironment().withProperty("zond.smt.enabled", "false");
         AbstractFlowRule rule = new DivisionByZeroRule();
         rule.configureSmt(off);
-        assertThat(rule.checkProject(sources)).isEmpty();
+        // Линейная система теперь решается также без Z3. Побитовая формула требует SMT.
+        assertThat(rule.checkProject(sources)).singleElement().satisfies(v ->
+                assertThat(v.message()).doesNotContain("SMT"));
+        var bits = project("int bits(int x, int y) { return 1/((x^y)^(y^x)); }");
+        assertThat(rule.checkProject(bits)).isEmpty();
         var env = new MockEnvironment().withProperty("zond.smt.timeout-ms", "2000")
                 .withProperty("zond.smt.max-queries-per-method", "25")
                 .withProperty("zond.smt.incremental", "false")
@@ -64,6 +68,8 @@ class SmtAnalysisTest {
         assertThat(SmtOptions.from(env)).isEqualTo(new SmtOptions(true, 2000, 25, false, false, false));
         assertThat(rule.checkProject(sources)).singleElement().satisfies(v ->
                 assertThat(v.message()).contains("SMT").doesNotContain("x = 6", "y = 4"));
+        assertThat(rule.checkProject(bits)).singleElement().satisfies(v ->
+                assertThat(v.message()).contains("SMT"));
         assertThat(FlowAnalysis.of(sources, ON)).isSameAs(FlowAnalysis.of(sources, ON));
     }
 

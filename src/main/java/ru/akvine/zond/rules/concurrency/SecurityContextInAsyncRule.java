@@ -16,6 +16,9 @@ import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Annotations;
+import ru.akvine.zond.rules.support.AnnotationValues;
+import ru.akvine.zond.rules.support.TransactionScopes;
+import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.CallGraph;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.StreamChains;
@@ -47,12 +50,9 @@ public class SecurityContextInAsyncRule extends AbstractRule implements ProjectR
     private static final Set<String> ASYNC_STARTS = Set.of(
             "submit", "execute", "schedule", "scheduleAtFixedRate", "scheduleWithFixedDelay", "invokeAll", "runAsync",
             "supplyAsync", "thenApplyAsync", "thenAcceptAsync", "thenRunAsync", "thenComposeAsync", "handleAsync",
-            "whenCompleteAsync");
+            "whenCompleteAsync", "startVirtualThread");
     private static final Set<String> PARALLEL = Set.of("parallelStream", "parallel");
-    // Передача контекста настроена: обертки Spring Security, наследуемый ThreadLocal, свой TaskDecorator
-    private static final List<String> PROPAGATION = List.of(
-            "DelegatingSecurityContext", "MODE_INHERITABLETHREADLOCAL", "setStrategyName", "TaskDecorator",
-            "setThreadContextInheritable", "ContextSnapshot");
+    private static final String DELEGATING = "DelegatingSecurityContext";
     private static final Set<String> CONTEXT_SETTERS = Set.of("setAuthentication", "setContext", "setRequestAttributes");
     private static final int MAX_DEPTH = 3;
     private static final String ADVICE = "; прочитайте нужные данные в потоке запроса и передайте их параметром либо"
@@ -72,20 +72,18 @@ public class SecurityContextInAsyncRule extends AbstractRule implements ProjectR
     @Override
     public List<Violation> checkProject(List<SourceFile> sourceFiles) {
         List<Violation> violations = new ArrayList<>();
-        if (sourceFiles.stream().anyMatch(this::configuresPropagation)) {
-            return violations;
-        }
+        Set<String> delegated = delegatedExecutors(sourceFiles);
         Map<CompilationUnit, SourceFile> files = new IdentityHashMap<>();
         sourceFiles.forEach(sourceFile -> files.put(sourceFile.unit(), sourceFile));
         Set<Node> reported = Collections.newSetFromMap(new IdentityHashMap<>());
-        Search search = new Search(CallGraph.of(sourceFiles), files, reported, violations);
+        Search search = new Search(CallGraph.of(sourceFiles), files, reported, violations, delegated);
         for (SourceFile sourceFile : sourceFiles) {
             for (MethodCallExpr read : sourceFile.findAll(MethodCallExpr.class)) {
                 if (!isHolderRead(read) || TestClasses.isInside(read) || isContextSetUp(read)) {
                     continue;
                 }
                 String holder = read.getScope().map(Object::toString).orElse("");
-                Optional<String> place = asyncPlace(read);
+                Optional<String> place = asyncPlace(read, holder, delegated);
                 if (place.isPresent() && reported.add(read)) {
                     violations.add(violation(sourceFile, read, message(holder, place.get(), "")));
                     continue;
@@ -114,12 +112,37 @@ public class SecurityContextInAsyncRule extends AbstractRule implements ProjectR
      * @param files    файл по его дереву разбора: место вызова может лежать в другом файле
      * @param reported места, о которых уже сообщили
      */
-    private record Search(CallGraph graph, Map<CompilationUnit, SourceFile> files, Set<Node> reported, List<Violation> violations) {
+    private record Search(CallGraph graph, Map<CompilationUnit, SourceFile> files, Set<Node> reported, List<Violation> violations, Set<String> delegated) {
     }
 
-    private boolean configuresPropagation(SourceFile sourceFile) {
-        String text = sourceFile.text();
-        return PROPAGATION.stream().anyMatch(text::contains);
+    // Передача контекста привязана к конкретному исполнителю и виду контекста.
+    private Set<String> delegatedExecutors(List<SourceFile> files) {
+        Set<String> names = new java.util.HashSet<>();
+        for (var file : files) for (var bean : file.findAll(MethodDeclaration.class)) {
+            var annotation = Annotations.find(bean,"Bean");
+            if (annotation.isEmpty() || bean.getBody().isEmpty()) continue;
+            var returns = bean.findAll(com.github.javaparser.ast.stmt.ReturnStmt.class);
+            if (returns.isEmpty() || returns.stream().anyMatch(r -> r.getExpression().filter(this::delegating).isEmpty()))
+                continue;
+            var explicit = AnnotationValues.expressions(annotation.get(),Set.of("name","value"));
+            if (explicit.isEmpty()) names.add(bean.getNameAsString());
+            else for (var n : explicit) if (n.isStringLiteralExpr()) names.add(n.asStringLiteralExpr().asString());
+        }
+        return names;
+    }
+
+    private boolean delegating(com.github.javaparser.ast.expr.Expression expr) {
+        return expr instanceof ObjectCreationExpr c && c.getType().getNameAsString().startsWith(DELEGATING);
+    }
+
+    private boolean delegated(LambdaExpr lambda, Set<String> names) {
+        if (!(lambda.getParentNode().orElse(null) instanceof MethodCallExpr call)) return false;
+        var pool = call.getNameAsString().endsWith("Async")
+                ? call.getArguments().size()==2 ? call.getArgument(1) : null : call.getScope().orElse(null);
+        if (pool == null) return false;
+        return names.contains(pool.toString()) || delegating(pool)
+                || LocalTypes.findInitializer(pool).filter(this::delegating).isPresent()
+                || LocalTypes.typeOf(pool).filter(t -> t.startsWith(DELEGATING)).isPresent();
     }
 
     // Идем вверх по вызовам: кто из другого потока добирается до метода, читающего контекст
@@ -130,7 +153,7 @@ public class SecurityContextInAsyncRule extends AbstractRule implements ProjectR
             List<MethodDeclaration> next = new ArrayList<>();
             for (MethodDeclaration method : frontier) {
                 for (CallGraph.Call call : search.graph().callsTo(method)) {
-                    Optional<String> place = asyncPlace(call.site());
+                    Optional<String> place = asyncPlace(call.site(),holder,search.delegated);
                     Optional<SourceFile> file = call.site().findCompilationUnit().map(search.files()::get);
                     if (place.isPresent() && file.isPresent() && search.reported().add(call.site())) {
                         search.violations().add(violation(file.get(), call.site(),
@@ -157,9 +180,17 @@ public class SecurityContextInAsyncRule extends AbstractRule implements ProjectR
 
     // Задача сама задает контекст: SecurityContextHolder.getContext().setAuthentication(systemUser)
     private boolean isContextSetUp(MethodCallExpr read) {
+        var lane = read.findAncestor(LambdaExpr.class).orElse(null);
+        boolean request = read.getScope().map(Object::toString).filter(REQUEST_HOLDER::equals).isPresent();
         return Nodes.enclosingCallable(read).stream()
                 .flatMap(callable -> callable.findAll(MethodCallExpr.class).stream())
-                .anyMatch(call -> CONTEXT_SETTERS.contains(call.getNameAsString()));
+                .filter(call -> CONTEXT_SETTERS.contains(call.getNameAsString()))
+                .filter(call -> request == call.getNameAsString().equals("setRequestAttributes"))
+                .filter(call -> call.findAncestor(LambdaExpr.class).orElse(null) == lane)
+                .anyMatch(call -> Nodes.isInside(read,call) || call.getEnd().isPresent() && read.getBegin().isPresent()
+                        && call.getEnd().get().isBefore(read.getBegin().get())
+                        && call.findAncestor(com.github.javaparser.ast.stmt.BlockStmt.class)
+                        .filter(block -> Nodes.isInside(read,block)).isPresent());
     }
 
     private boolean isHolderRead(MethodCallExpr call) {
@@ -171,13 +202,13 @@ public class SecurityContextInAsyncRule extends AbstractRule implements ProjectR
     /**
      * @return описание места, если код в нем выполняется не в потоке запроса
      */
-    private Optional<String> asyncPlace(Node node) {
+    private Optional<String> asyncPlace(Node node, String holder, Set<String> names) {
         Node current = node.getParentNode().orElse(null);
         while (current != null && !(current instanceof MethodDeclaration)) {
             if (current instanceof LambdaExpr lambda) {
                 Optional<String> start = asyncStart(lambda);
                 if (start.isPresent()) {
-                    return start;
+                    return SECURITY_HOLDER.equals(holder) && delegated(lambda,names) ? Optional.empty() : start;
                 }
             }
             current = current.getParentNode().orElse(null);
@@ -185,10 +216,13 @@ public class SecurityContextInAsyncRule extends AbstractRule implements ProjectR
         if (!(current instanceof MethodDeclaration method)) {
             return Optional.empty();
         }
-        boolean asyncClass = method.findAncestor(ClassOrInterfaceDeclaration.class)
-                .filter(type -> Annotations.has(type, ASYNC))
-                .isPresent() && method.isPublic();
-        if (Annotations.has(method, ASYNC) || asyncClass) {
+        if (TransactionScopes.isAsync(method)) {
+            var annotation = Annotations.findEffective(method,Set.of(ASYNC)).or(() ->
+                    method.findAncestor(ClassOrInterfaceDeclaration.class).flatMap(t -> Annotations.find(t,ASYNC)));
+            var executor = annotation.map(a -> AnnotationValues.expressions(a,Set.of("value"))).orElse(List.of());
+            String name = executor.isEmpty() ? "taskExecutor" : executor.getFirst().isStringLiteralExpr()
+                    ? executor.getFirst().asStringLiteralExpr().asString() : "";
+            if (SECURITY_HOLDER.equals(holder) && names.contains(name)) return Optional.empty();
             return Optional.of("@Async-методе '" + method.getNameAsString() + "'");
         }
         return Annotations.has(method, SCHEDULED)

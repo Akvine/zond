@@ -12,17 +12,16 @@ import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.Review;
 import ru.akvine.zond.rules.support.SpringBeans;
+import ru.akvine.zond.rules.support.SpringConditions;
 
 import java.util.HashSet;
 import java.util.List;
-import java.util.regex.Pattern;
 import java.util.Set;
 
-import static ru.akvine.zond.rules.support.Evidence.*;
+import static ru.akvine.zond.rules.support.Evidence.annotation;
 
 @Component
 public class ProfileSpecificBeanMissingRule extends EnterpriseRule {
-    private static final Pattern PROFILE = Pattern.compile("!?[a-zA-Z0-9_-]+");
 
     public ProfileSpecificBeanMissingRule() {
         super(RuleCodes.PROFILE_SPECIFIC_BEAN_MISSING_RULE_CODE,
@@ -32,35 +31,32 @@ public class ProfileSpecificBeanMissingRule extends EnterpriseRule {
 
     @Override
     protected void inspect(Review scan) {
-        String active = scan.setting("spring.profiles.active").orElse("");
-        if (!active.matches("[a-zA-Z0-9_-]+") || scan.setting("spring.profiles.include").isPresent()) return;
+        var conditions = SpringConditions.of(scan.context());
         List<ClassOrInterfaceDeclaration> beans = scan.classes().all().stream().filter(SpringBeans::isBean).toList();
         Set<String> available = new HashSet<>();
         Set<String> excluded = new HashSet<>();
         for (ClassOrInterfaceDeclaration bean : beans) {
-            Set<String> types = enabled(bean, active) ? available : excluded;
+            Set<String> types = conditions.match(bean) == SpringConditions.Match.NO ? excluded : available;
             types.add(bean.getNameAsString());
             bean.getImplementedTypes().forEach(i -> types.add(i.getNameAsString()));
             bean.getExtendedTypes().forEach(i -> types.add(i.getNameAsString()));
         }
-        scan.methods().filter(m -> Annotations.has(m, "Bean")).forEach(m -> available.add(m.getTypeAsString()));
+        scan.methods().filter(m -> Annotations.has(m, "Bean")).forEach(m -> {
+            boolean off = conditions.match(m) == SpringConditions.Match.NO || m.findAncestor(ClassOrInterfaceDeclaration.class)
+                    .filter(c -> conditions.match(c) == SpringConditions.Match.NO).isPresent();
+            (off ? excluded : available).add(m.getTypeAsString());
+        });
         excluded.removeAll(available);
         if (excluded.isEmpty()) return;
         for (ClassOrInterfaceDeclaration bean : beans) {
-            if (!enabled(bean, active)) continue;
+            if (conditions.match(bean) != SpringConditions.Match.YES) continue;
             for (SpringBeans.Dependency d : SpringBeans.findDependencies(bean)) {
                 if (d.deferred() || d.declaredType().findAncestor(FieldDeclaration.class)
                         .filter(f -> "false".equals(annotation(f, "Autowired", "required")) || Annotations.has(f, "Nullable")).isPresent()
                         || d.declaredType().findAncestor(Parameter.class).filter(p -> Annotations.has(p, "Nullable")).isPresent()) continue;
                 if (!excluded.contains(d.type())) continue;
-                scan.report(d.declaredType(), "Профиль " + active + " исключает найденные реализации " + d.type());
+                scan.report(d.declaredType(), "Условия конфигурации исключают найденные реализации " + d.type());
             }
         }
-    }
-
-    private boolean enabled(ClassOrInterfaceDeclaration bean, String active) {
-        String profile = annotation(bean, "Profile", "value");
-        if (!PROFILE.matcher(profile).matches()) return true;
-        return profile.startsWith("!") ? !profile.substring(1).equals(active) : active.equals(profile);
     }
 }

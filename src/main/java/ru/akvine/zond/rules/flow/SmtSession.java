@@ -1,6 +1,7 @@
 package ru.akvine.zond.rules.flow;
 
 import com.github.javaparser.ast.body.CallableDeclaration;
+import com.github.javaparser.ast.expr.Expression;
 
 import java.util.HashMap;
 import java.util.IdentityHashMap;
@@ -17,6 +18,7 @@ final class SmtSession implements AutoCloseable {
     private final SmtOptions options;
     private final Supplier<SmtBackend> factory;
     private final Map<Query, Proof> cache = new HashMap<>();
+    private final Map<Expression,Verdict> probes = new IdentityHashMap<>();
     private final Map<CallableDeclaration<?>, Integer> used = new IdentityHashMap<>();
     private SmtBackend backend;
     private boolean disabled;
@@ -32,6 +34,28 @@ final class SmtSession implements AutoCloseable {
     }
 
     boolean enabled() { return !disabled; }
+
+    Verdict violation(CallableDeclaration<?> method, Expression expr, boolean floating) {
+        // Проба заново строит путь от параметров метода без подстановок из места вызова.
+        if (probes.containsKey(expr)) return probes.get(expr);
+        int count = used.getOrDefault(method, 0);
+        if (disabled || count >= options.maxQueriesPerMethod()) return Verdict.UNKNOWN;
+        used.put(method, count + 1);
+        try {
+            if (backend == null) backend = factory.get();
+            if (backend instanceof Z3Backend z3) {
+                var verdict = z3.probe().violation(method, expr, floating);
+                if (options.cache() && probes.size() + cache.size() < CACHE_LIMIT) probes.put(expr,verdict);
+                return verdict;
+            }
+        } catch (RuntimeException | LinkageError failure) {
+            if (backend == null || failure instanceof LinkageError) {
+                disabled = true;
+                LOG.log(System.Logger.Level.WARNING, "SMT недоступен. Анализ продолжен без Z3", failure);
+            } else LOG.log(System.Logger.Level.DEBUG, "Теория SMT недоступна", failure);
+        }
+        return Verdict.UNKNOWN;
+    }
 
     Proof prove(CallableDeclaration<?> method, FlowState state, Fact goal) {
         if (disabled || goal == null) return Proof.UNKNOWN;
@@ -57,7 +81,7 @@ final class SmtSession implements AutoCloseable {
         try {
             if (backend == null) backend = factory.get();
             Proof result = backend.classify(query);
-            if (options.cache() && cache.size() < CACHE_LIMIT) cache.put(query, result);
+            if (options.cache() && cache.size() + probes.size() < CACHE_LIMIT) cache.put(query, result);
             return result;
         } catch (RuntimeException | LinkageError failure) {
             disabled = true;
@@ -69,6 +93,7 @@ final class SmtSession implements AutoCloseable {
     @Override public void close() {
         disabled = true;
         cache.clear();
+        probes.clear();
         used.clear();
         if (backend == null) return;
         try {

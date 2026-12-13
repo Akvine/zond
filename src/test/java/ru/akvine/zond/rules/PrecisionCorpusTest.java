@@ -25,6 +25,7 @@ class PrecisionCorpusTest {
 
     @Test
     void predictionsMatchExceptionsOnJvm(TestReporter reporter) throws IOException {
+        var box = new PrecisionCases.Box(3);
         List<IntSupplier> examples = List.of(
                 PrecisionCases::alias, PrecisionCases::reassigned,
                 () -> PrecisionCases.guarded(0), () -> PrecisionCases.checked(0),
@@ -40,7 +41,19 @@ class PrecisionCorpusTest {
                 PrecisionCases::linked, PrecisionCases::detached,
                 () -> PrecisionCases.exceptional(0), () -> PrecisionCases.normal(2),
                 PrecisionCases::stride, PrecisionCases::earlyBreak,
-                PrecisionCases::rounded, PrecisionCases::precise);
+                PrecisionCases::rounded, PrecisionCases::precise,
+                () -> PrecisionCases.negative(-3), () -> PrecisionCases.positive(3),
+                () -> PrecisionCases.sameBox(box, box), () -> PrecisionCases.otherBox(box, new PrecisionCases.Box(7)),
+                () -> PrecisionCases.alternatives(0), () -> PrecisionCases.reassignedAlternative(0),
+                () -> PrecisionCases.recursion(8), () -> PrecisionCases.guardedRecursion(8),
+                () -> PrecisionCases.readAfterWrite(new int[4], 2, 2, 7),
+                () -> PrecisionCases.readAfterUpdate(new int[4], 2, 2, 7),
+                () -> PrecisionCases.indexFromCell(new int[4], 2, 2),
+                () -> PrecisionCases.validCell(new int[4], 2, 2),
+                () -> PrecisionCases.matchingText("hello"), () -> PrecisionCases.longerText("hello!"),
+                () -> PrecisionCases.paired(5), () -> PrecisionCases.otherOffset(5),
+                PrecisionCases::async, PrecisionCases::asyncUpdated,
+                PrecisionCases::floor, PrecisionCases::floorNegative);
         Set<Issue> actual = new HashSet<>();
         for (IntSupplier example : examples) {
             try {
@@ -54,7 +67,8 @@ class PrecisionCorpusTest {
                 actual.add(new Issue(kind, line));
             }
         }
-        assertThat(actual).hasSize(15);
+        assertThat(examples).hasSize(50);
+        assertThat(actual).hasSize(25);
 
         Path path = Path.of("src/test/java/ru/akvine/zond/rules/PrecisionCases.java");
         var sources = RuleTests.project(Map.of(path.getFileName().toString(), Files.readString(path)));
