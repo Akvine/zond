@@ -34,6 +34,8 @@ import java.util.Set;
  */
 @Component
 public class VirtualThreadPitfallRule extends AbstractContextRule {
+    @org.springframework.beans.factory.annotation.Value("${zond.scan.target-java:0}")
+    private int targetJava;
     private static final String VIRTUAL_ENABLED_KEY = "spring.threads.virtual.enabled";
     private static final String TRUE = "true";
     private static final List<String> VIRTUAL_MARKERS = List.of(
@@ -83,7 +85,7 @@ public class VirtualThreadPitfallRule extends AbstractContextRule {
                                     + " Executors.newVirtualThreadPerTaskExecutor(), а число одновременных обращений"
                                     + " к ресурсу ограничивайте через Semaphore").withLevel(ErrorLevel.MINOR));
                 }
-                blockingUnderMonitor(node).ifPresent(blocking -> violations.add(violation(sourceFile, blocking,
+                if (targetJava < 24) blockingUnderMonitor(node).ifPresent(blocking -> violations.add(violation(sourceFile, blocking,
                         "Блокирующий вызов '" + describe(blocking) + "' внутри synchronized в проекте с"
                                 + " виртуальными потоками: до JDK 24 виртуальный поток, который блокируется внутри"
                                 + " synchronized, не отпускает поток-носитель (pinning). Носителей столько же, сколько"

@@ -2,6 +2,9 @@ package ru.akvine.zond.rules.flow;
 
 import com.github.javaparser.ast.stmt.CatchClause;
 import com.github.javaparser.ast.type.Type;
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
+import ru.akvine.zond.loaders.ProjectDeclarations;
+import java.util.HashSet;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -60,7 +63,7 @@ final class ExceptionPaths {
             if (matches) {
                 caught = FlowState.join(caught, entry.getValue());
                 entries.remove();
-            } else if (!RUNTIME.contains(thrown)) {
+            } else if (!RUNTIME.contains(thrown) && !hierarchy(type, thrown).contains("Throwable")) {
                 // Для типов из проекта и throw переменной иерархия может быть неизвестна.
                 caught = FlowState.join(caught, entry.getValue().copy());
             }
@@ -70,11 +73,33 @@ final class ExceptionPaths {
 
     private boolean accepts(Type type, String thrown) {
         String name = type.asClassOrInterfaceType().getNameAsString();
+        Set<String> ancestors = hierarchy(type, thrown);
+        if (ancestors.contains(name)) return true;
+        if (ancestors.contains("Throwable")) return false;
         return name.equals(thrown) || name.equals("Throwable")
                 || name.equals("Exception") && (RUNTIME.contains(thrown) || thrown.endsWith("Exception"))
                 || name.equals("RuntimeException") && RUNTIME.contains(thrown)
                 || name.equals("IllegalArgumentException") && thrown.equals("NumberFormatException")
                 || name.equals("IndexOutOfBoundsException") && thrown.equals("ArrayIndexOutOfBoundsException");
+    }
+
+    private Set<String> hierarchy(Type usage, String thrown) {
+        Set<String> chain = new HashSet<>();
+        var project = ProjectDeclarations.of(usage);
+        String current = thrown;
+        while (!current.isEmpty() && chain.size() < 24 && chain.add(current)) {
+            if (current.equals("Throwable")) break;
+            if (current.equals("Exception") || current.equals("Error")) { current = "Throwable"; continue; }
+            if (current.equals("RuntimeException") || current.equals("IOException")
+                    || current.equals("SQLException")) { current = "Exception"; continue; }
+            if (current.equals("NumberFormatException")) { current = "IllegalArgumentException"; continue; }
+            if (current.equals("ArrayIndexOutOfBoundsException")) { current = "IndexOutOfBoundsException"; continue; }
+            if (RUNTIME.contains(current)) { current = "RuntimeException"; continue; }
+            var type = project.find(current,usage).orElse(null);
+            if (!(type instanceof ClassOrInterfaceDeclaration c) || c.getExtendedTypes().size() != 1) break;
+            current = c.getExtendedTypes().get(0).getNameAsString();
+        }
+        return chain;
     }
 
     FlowState merged() {

@@ -13,7 +13,8 @@ import static com.github.javaparser.ast.expr.BinaryExpr.Operator.*;
 /** Корни анализа по выбранным правилам. Сводки зависимостей вычисляются при первом обращении. */
 record FlowDemand(Set<FlowAnalysis.Kind> kinds) {
     static final FlowDemand ALL = new FlowDemand(Set.of());
-    private static final Set<FlowAnalysis.Kind> SUPPORTED = Set.of(DIVISION_BY_ZERO, INDEX_OUT_OF_BOUNDS, EMPTY_OPTIONAL);
+    private static final Set<FlowAnalysis.Kind> SUPPORTED = Set.of(DIVISION_BY_ZERO, INDEX_OUT_OF_BOUNDS,
+            EMPTY_OPTIONAL, NULL_ARGUMENT, NON_FINITE_ARITHMETIC, NULL_DEREFERENCE, POSSIBLE_NULL_DEREFERENCE);
     private static final Set<String> INDEX = Set.of("get", "charAt", "substring");
 
     static FlowDemand forRules(Set<FlowAnalysis.Kind> requested) {
@@ -36,6 +37,17 @@ record FlowDemand(Set<FlowAnalysis.Kind> kinds) {
     }
 
     private boolean relevant(MethodDeclaration method) {
+        if (kinds.contains(NON_FINITE_ARITHMETIC) && (method.findFirst(BinaryExpr.class).isPresent()
+                || method.findFirst(AssignExpr.class).isPresent() || method.findFirst(CastExpr.class).isPresent()
+                || method.findFirst(UnaryExpr.class).isPresent())) return true;
+        if (kinds.contains(NULL_ARGUMENT) && method.findFirst(MethodCallExpr.class,c -> !c.getArguments().isEmpty()).isPresent())
+            return true;
+        if ((kinds.contains(NULL_DEREFERENCE) || kinds.contains(POSSIBLE_NULL_DEREFERENCE))
+                && (method.findFirst(MethodCallExpr.class).isPresent() || method.findFirst(FieldAccessExpr.class).isPresent()
+                || method.findFirst(ArrayAccessExpr.class).isPresent() || method.findFirst(MethodReferenceExpr.class).isPresent()
+                || method.findFirst(com.github.javaparser.ast.stmt.ForEachStmt.class).isPresent()
+                || method.findFirst(com.github.javaparser.ast.stmt.SynchronizedStmt.class).isPresent()
+                || method.findFirst(com.github.javaparser.ast.stmt.SwitchStmt.class).isPresent())) return true;
         if (kinds.contains(DIVISION_BY_ZERO) && (method.findFirst(BinaryExpr.class,
                 b -> b.getOperator()==DIVIDE || b.getOperator()==REMAINDER).isPresent()
                 || method.findFirst(AssignExpr.class, a -> a.getOperator()==AssignExpr.Operator.DIVIDE

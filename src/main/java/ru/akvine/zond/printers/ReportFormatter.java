@@ -67,6 +67,7 @@ public class ReportFormatter {
                     .append(result.lowConfidenceCount()).append(newLine);
         }
 
+        result.insights().summary().forEach(s -> report.append(s).append(newLine));
         if (result.hasViolations()) {
             report.append(newLine);
             for (Violation violation : result.violations()) {
@@ -77,6 +78,7 @@ public class ReportFormatter {
                         .append('[').append(violation.ruleCode()).append("] ")
                         .append(violation.file()).append(':').append(violation.line())
                         .append(" - ").append(violation.reportMessage())
+                        .append(result.insights().extra(violation, showConfidence))
                         .append(" (").append(violation.ruleName()).append(')')
                         .append(newLine);
             }

@@ -5,6 +5,7 @@ import com.github.javaparser.ast.body.*;
 import com.github.javaparser.ast.expr.*;
 import com.github.javaparser.ast.stmt.*;
 import ru.akvine.zond.models.Violation.Step;
+import ru.akvine.zond.models.AnalysisRun;
 
 import java.util.*;
 
@@ -23,7 +24,9 @@ public final class TaskInterleavings {
             "ScheduledExecutorService", "ForkJoinPool", "TaskExecutor", "AsyncTaskExecutor", "ThreadPoolTaskExecutor");
     private static final Set<String> ATOMICS = Set.of("AtomicInteger", "AtomicLong", "AtomicBoolean", "AtomicReference");
     private static final PerSources<List<Issue>> CACHE = new PerSources<>();
-    private static final int LIMIT = 256;
+    private final int limit;
+    private final MethodDeclaration root;
+    private final CallGraph graph;
     private final List<BitSet> edges = new ArrayList<>();
     private final List<Access> events = new ArrayList<>();
     private final Map<String,Integer> ends = new HashMap<>(), serial = new HashMap<>();
@@ -54,7 +57,7 @@ public final class TaskInterleavings {
                     }));
             scan.methods().filter(m -> m.getBody().isPresent() && m.getParentNode().orElse(null) instanceof TypeDeclaration<?>
                     && m.findFirst(MethodCallExpr.class, c -> async.containsKey(c) || START.contains(c.getNameAsString())).isPresent())
-                    .forEach(m -> new TaskInterleavings(m,async,scan.classes()).check(result));
+                    .forEach(m -> new TaskInterleavings(m,async,scan.classes(),scan.graph()).check(result));
             return List.copyOf(result);
         });
         Set<Node> reported = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -95,7 +98,11 @@ public final class TaskInterleavings {
         }
     }
 
-    private TaskInterleavings(MethodDeclaration method, Map<MethodCallExpr,MethodDeclaration> async, ProjectClasses classes) {
+    private TaskInterleavings(MethodDeclaration method, Map<MethodCallExpr,MethodDeclaration> async,
+                              ProjectClasses classes, CallGraph graph) {
+        this.root = method;
+        this.graph = graph;
+        this.limit = AnalysisRun.of(method).map(AnalysisRun::eventLimit).orElse(2048);
         this.classes = classes;
         this.async = async;
         owner = (TypeDeclaration<?>) method.getParentNode().orElseThrow();
@@ -104,7 +111,7 @@ public final class TaskInterleavings {
     }
 
     private int step(Lane lane) {
-        if (edges.size() >= LIMIT) return -1;
+        if (edges.size() >= limit) return -1;
         int i = edges.size();
         edges.add(new BitSet());
         edge(lane.previous,i);
@@ -117,7 +124,7 @@ public final class TaskInterleavings {
     }
 
     private void visitMethod(MethodDeclaration method, Lane lane) {
-        if (lane.depth >= 3 || method.getBody().isEmpty()) return;
+        if (lane.depth >= 6 || method.getBody().isEmpty()) return;
         String monitor = method.isStatic() ? owner.getNameAsString()+".class" : receiver;
         boolean acquired = method.isSynchronized() && lane.locks.add(monitor);
         lane.depth++;
@@ -129,7 +136,7 @@ public final class TaskInterleavings {
     private void helper(String name, List<Expression> args, Lane lane) {
         var methods = owner.getMethodsByName(name).stream()
                 .filter(m -> m.getParameters().size() == args.size()).toList();
-        if (methods.size() != 1 || lane.depth >= 3) return;
+        if (methods.size() != 1 || lane.depth >= 6) return;
         var saved = new IdentityHashMap<>(bindings);
         bind(methods.getFirst(), args);
         visitMethod(methods.getFirst(),lane);
@@ -146,7 +153,7 @@ public final class TaskInterleavings {
     }
 
     private void visit(Node node, Lane lane) {
-        if (edges.size() >= LIMIT || node instanceof LambdaExpr || node instanceof MethodReferenceExpr
+        if (edges.size() >= limit || node instanceof LambdaExpr || node instanceof MethodReferenceExpr
                 || node instanceof BodyDeclaration<?> && !(node instanceof VariableDeclarator)) return;
         if (node instanceof SynchronizedStmt s) {
             String lock = key(s.getExpression());
@@ -156,7 +163,7 @@ public final class TaskInterleavings {
         } else if (node instanceof IfStmt branch) {
             visit(branch.getCondition(),lane);
             String prev = lane.guard;
-            lane.guard = key(branch.getCondition());
+            lane.guard = getKey(branch.getCondition());
             int id = ++nextBranch;
             branches.put(id,true);
             lane.conditional++;
@@ -263,7 +270,53 @@ public final class TaskInterleavings {
                 && LocalTypes.typeOf(scope).filter(ATOMICS::contains).isPresent()) {
             access(scope,handle+".atomic",lane,true,depends(call.getArgument(0),handle+".atomic",lane),false);
         }
+        if (scope != null && handle != null && LocalTypes.typeOf(scope).filter(ATOMICS::contains).isPresent()
+                && Set.of("compareAndSet","compareAndExchange","incrementAndGet","decrementAndGet",
+                "getAndAdd","addAndGet","getAndIncrement","updateAndGet","getAndSet").contains(method)) {
+            access(scope, handle+".atomic", lane,true,false,false);
+        }
+        String location = varHandle(call);
+        if (location != null) {
+            boolean read = method.startsWith("get") && !method.startsWith("getAnd");
+            boolean ordered = Set.of("getAcquire","setRelease","getVolatile","setVolatile",
+                    "compareAndSet","compareAndExchange","getAndAdd","getAndSet").contains(method);
+            boolean signal = method.startsWith("set") && call.getArguments().size()==2
+                    && call.getArgument(1).isBooleanLiteralExpr() && call.getArgument(1).asBooleanLiteralExpr().getValue();
+            if (edges.size() < limit) events.add(new Access(step(lane),lane.id,location,call,Set.copyOf(lane.locks),
+                    !read,false,ordered,signal,lane.guard,Map.copyOf(branches),lane.launches));
+            return;
+        }
         if (scope == null || scope.isThisExpr()) helper(method, call.getArguments(), lane);
+        else if (handle != null && lane.depth < 6 && graph.targetsOf(call).size()==1) {
+            var target = graph.targetsOf(call).getFirst();
+            if (target.getParentNode().orElse(null) instanceof TypeDeclaration<?> type
+                    && !target.isStatic() && !async.containsKey(call)
+                    && target.getParameters().size() == call.getArguments().size()) {
+                var previous = owner;
+                var before = receiver;
+                var saved = new IdentityHashMap<>(bindings);
+                bind(target,call.getArguments());
+                owner = type;
+                receiver = handle;
+                visitMethod(target,lane);
+                bindings.clear();
+                bindings.putAll(saved);
+                receiver = before;
+                owner = previous;
+            }
+        }
+    }
+
+    private String varHandle(MethodCallExpr c) {
+        if (c.getArguments().isEmpty() || c.getScope().isEmpty()
+                || !Set.of("get","getOpaque","set","setOpaque","getAcquire","setRelease","getVolatile",
+                "setVolatile","compareAndSet","compareAndExchange","getAndAdd","getAndSet").contains(c.getNameAsString()))
+            return null;
+        if (!(initializer(c.getScope().get()) instanceof MethodCallExpr lookup)
+                || !lookup.getNameAsString().equals("findVarHandle") || lookup.getArguments().size()!=3
+                || !lookup.getArgument(1).isStringLiteralExpr()) return null;
+        String target = key(c.getArgument(0));
+        return target == null ? null : target + "." + lookup.getArgument(1).asStringLiteralExpr().asString();
     }
 
     private void launchAsync(MethodCallExpr call, MethodDeclaration method, String bean, Lane caller) {
@@ -364,6 +417,12 @@ public final class TaskInterleavings {
     }
 
     private String getKey(Expression e) {
+        e = Nodes.unwrap(e);
+        if (e instanceof CastExpr cast) e = Nodes.unwrap(cast.getExpression());
+        if (e instanceof MethodCallExpr access) {
+            String field = varHandle(access);
+            if (field != null) return field;
+        }
         if (e instanceof MethodCallExpr c && c.getNameAsString().equals("get") && c.getScope().isPresent()
                 && LocalTypes.typeOf(c.getScope().get()).filter(ATOMICS::contains).isPresent()) {
             String base = key(c.getScope().get());
@@ -386,7 +445,7 @@ public final class TaskInterleavings {
     }
 
     private void access(Expression e, String name, Lane lane, boolean write, boolean update, boolean signal) {
-        if (name == null || !name.contains(".") && !name.contains("[") || edges.size() >= LIMIT) return;
+        if (name == null || !name.contains(".") && !name.contains("[") || edges.size() >= limit) return;
         boolean visible = name.endsWith(".atomic") || volatileField(e);
         events.add(new Access(step(lane),lane.id,name,e,Set.copyOf(lane.locks),write,update,visible,signal,lane.guard,
                 Map.copyOf(branches), lane.launches));
@@ -400,38 +459,49 @@ public final class TaskInterleavings {
     }
 
     private void check(List<Issue> out) {
-        if (tasks == 0 || edges.size() >= LIMIT) return;
+        if (edges.size() >= limit) AnalysisRun.limit(root, "Лимит событий графа задач");
+        if (tasks == 0) return;
         releases.forEach((key,signals) -> {
             if (signals.size() == latchCounts.get(key))
                 waits.getOrDefault(key,List.of()).forEach(i -> signals.forEach(signal -> edge(signal, i)));
         });
-        for (int k=0;k<edges.size();k++)
-            for (BitSet row : edges) if (row.get(k)) row.or(edges.get(k));
-        if (java.util.stream.IntStream.range(0,edges.size()).anyMatch(i -> edges.get(i).get(i))) return;
+        if (!closure()) {
+            AnalysisRun.limit(root,"Цикл ожиданий задач");
+            return;
+        }
+        Map<String,List<Access>> byLocation = new LinkedHashMap<>();
+        for (Access a : events) byLocation.computeIfAbsent(a.key,k -> new ArrayList<>()).add(a);
+        // Локальные данные, не покидающие задачу, исключаем из попарного сравнения.
+        byLocation.values().removeIf(list -> list.stream().noneMatch(a -> a.task != list.getFirst().task));
         Set<String> seen = new HashSet<>();
         Set<Long> published = new HashSet<>();
+        Map<String,Access> onlySignal = new HashMap<>();
+        for (var group : byLocation.entrySet()) {
+            var writers = group.getValue().stream().filter(Access::write).limit(2).toList();
+            if (writers.size() == 1 && writers.getFirst().signal) onlySignal.put(group.getKey(),writers.getFirst());
+        }
+        Map<Integer,Map<String,Access>> latest = new HashMap<>();
         for (Access read : events) {
+            if (!read.write && onlySignal.containsKey(read.key))
+                latest.computeIfAbsent(read.task,k -> new HashMap<>()).put(read.key,read);
             if (read.guard == null || read.write || read.visible) continue;
-            for (Access write : events) {
+            Access signal = onlySignal.get(read.guard);
+            Access flag = latest.getOrDefault(read.task,Map.of()).get(read.guard);
+            if (signal == null || flag == null || flag.index >= read.index) continue;
+            for (Access write : byLocation.getOrDefault(read.key,List.of())) {
                 if (!write.write || !conflict(write,read)) continue;
-                Access signal = events.stream().filter(s -> s.task==write.task && s.signal && s.index>write.index
-                        && s.key.equals(read.guard)).findFirst().orElse(null);
-                if (signal == null || !signal.branches.equals(write.branches)
-                        || events.stream().filter(s -> s.write && s.key.equals(signal.key)).count()!=1) continue;
-                Access flag = events.stream().filter(f -> f.task==read.task && !f.write && f.index<read.index
-                        && f.key.equals(read.guard)).reduce((a,b) -> b).orElse(null);
-                if (flag == null) continue;
+                if (signal.task != write.task || signal.index <= write.index || !signal.branches.equals(write.branches)) continue;
                 published.add(pair(read,write));
                 published.add(pair(signal,flag));
-                if (!signal.visible && conflict(signal,flag) && seen.add("flag"+signal.key))
+                if (!(signal.visible && flag.visible) && conflict(signal,flag) && seen.add("flag"+signal.key))
                     out.add(new Issue(Kind.PUBLICATION,flag.site,"Чтение " + read.site + " зависит от флага "
                             + flag.site + " без гарантированного порядка между задачами", List.of(write,signal,flag,read)));
             }
         }
         Set<String> updates = new HashSet<>();
-        for (Access a : events) for (Access b : events)
+        for (var group : byLocation.values()) for (Access a : group) for (Access b : group)
             if (a.update && b.write && conflict(a,b)) updates.add(a.key);
-        for (Access a : events) for (Access b : events) {
+        for (var group : byLocation.values()) for (Access a : group) for (Access b : group) {
             if (a.index >= b.index || !conflict(a,b) || published.contains(pair(a,b))) continue;
             boolean split = a.write && b.write && (a.update || b.update);
             if (!split && (a.visible || b.visible || updates.contains(a.key))) continue;
@@ -444,7 +514,25 @@ public final class TaskInterleavings {
         }
     }
 
+    // В обратном топологическом порядке множества потомков уже вычислены.
+    private boolean closure() {
+        int[] incoming = new int[edges.size()];
+        for (BitSet row : edges) row.stream().forEach(i -> incoming[i]++);
+        var order = new ArrayList<Integer>();
+        for (int i=0;i<incoming.length;i++) if (incoming[i]==0) order.add(i);
+        for (int p=0;p<order.size();p++) edges.get(order.get(p)).stream().forEach(i -> {
+            if (--incoming[i]==0) order.add(i);
+        });
+        if (order.size()!=edges.size()) return false;
+        for (int node : order.reversed()) {
+            var row = edges.get(node);
+            var direct = (BitSet) row.clone();
+            direct.stream().forEach(i -> row.or(edges.get(i)));
+        }
+        return true;
+    }
+
     private static long pair(Access a, Access b) {
-        return (long) Math.min(a.index,b.index)*LIMIT + Math.max(a.index,b.index);
+        return ((long) Math.min(a.index,b.index)<<32) | Math.max(a.index,b.index);
     }
 }

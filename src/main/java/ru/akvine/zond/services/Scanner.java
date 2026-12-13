@@ -1,6 +1,9 @@
 package ru.akvine.zond.services;
 
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
+import ru.akvine.zond.models.AnalysisRun;
+import ru.akvine.zond.models.MethodStore;
 import org.springframework.stereotype.Service;
 import ru.akvine.zond.config.RuleSettings;
 import ru.akvine.zond.enums.Confidence;
@@ -54,6 +57,14 @@ public class Scanner {
     private final ScanProgressListener progressListener;
     private final RuleSettings ruleSettings;
 
+    @Value("${zond.scan.incremental:true}") private boolean incremental = true;
+    @Value("${zond.scan.cache-dir:}") private String cacheDir = "";
+    @Value("${zond.scan.memory-mb:0}") private int memoryMb;
+    @Value("${zond.scan.target-java:0}") private int targetJava;
+    @Value("${zond.report.insights:false}") private boolean insights;
+    @Value("${zond.report.baseline:}") private String baseline = "";
+    @Value("${zond.report.save-baseline:}") private String saveBaseline = "";
+
     public ScanResult scan(Path root) {
         return scan(root, ScanOptions.defaults());
     }
@@ -70,6 +81,8 @@ public class Scanner {
                 .filter(file -> options.scans(file.type().getKind()))
                 .toList();
         ScanContext context = new ScanContext(root, loaded.sources(), configFiles, textFiles);
+        MethodStore store = new MethodStore(root, !incremental || cacheDir.isBlank() ? null : Path.of(cacheDir), memoryMb);
+        AnalysisRun analysis = new AnalysisRun(loaded.sources(), store, memoryMb);
         // Правила, которым нужен проект целиком (граф вызовов, поиск неиспользуемого, сверка со схемой БД),
         // получают его весь и при проверке только измененных файлов: иначе выводы были бы неверными. Правила,
         // которые смотрят файл сам по себе, запускаются только на измененных
@@ -154,6 +167,7 @@ public class Scanner {
         // Проверка идет по правилам, а читать отчет удобнее по файлам
         violations.sort(Comparator.comparing((Violation violation) -> violation.file().toString())
                 .thenComparingInt(Violation::line));
+        store.save();
         return new ScanResult(
                 root,
                 loaded.sources().size() + configFiles.size() + textFiles.size(),
@@ -168,7 +182,10 @@ public class Scanner {
                         .map(rule -> new RuleTiming(rule.code(), rule.name(), spent.getOrDefault(rule, 0L)))
                         .toList(),
                 checkNanos,
-                options.changedOnly() ? changedCount(options, loaded, configFiles, textFiles) : null);
+                options.changedOnly() ? changedCount(options, loaded, configFiles, textFiles) : null,
+                FindingsReview.build(context, violations, analysis, insights, baseline, saveBaseline,
+                        activeRules, options, loaded.failedFiles().isEmpty() && !analysis.partial(),
+                        ruleSettings.analysisKey() + "|" + targetJava));
     }
 
     // Сколько из прочитанных файлов изменено: по ним и показаны находки

@@ -57,6 +57,7 @@ public class MarkdownPrinter implements Printer {
     private void appendSummary(StringBuilder markdown, ScanResult result) {
         item(markdown, "Версия Zond", ZondVersion.current());
         item(markdown, "Путь", code(result.root().toAbsolutePath().normalize().toString()));
+        result.insights().summary().forEach(s -> item(markdown, "Анализ", code(s)));
         item(markdown, "Файлов проверено",
                 result.filesCount() + (result.testsSkipped() ? " (каталоги test пропущены)" : ""));
         if (result.changedFilesCount() != null) {
@@ -110,19 +111,19 @@ public class MarkdownPrinter implements Printer {
                     ? "| Строка | Уровень | Правило | Уверенность | Описание |" + NEW_LINE + "|---:|---|---|---|---|"
                     : "| Строка | Уровень | Правило | Описание |" + NEW_LINE + "|---:|---|---|---|").append(NEW_LINE);
             for (Violation violation : violations) {
-                appendRow(markdown, violation);
+                appendRow(markdown, violation, result.insights().extra(violation, showConfidence));
             }
         });
     }
 
-    private void appendRow(StringBuilder markdown, Violation violation) {
+    private void appendRow(StringBuilder markdown, Violation violation, String extra) {
         markdown.append("| ").append(violation.line() > 0 ? String.valueOf(violation.line()) : "")
                 .append(" | ").append(violation.errorLevel())
                 .append(" | ").append(code(violation.ruleCode())).append(' ').append(cell(violation.ruleName()));
         if (showConfidence) {
             markdown.append(" | ").append(violation.confidenceOrDefault().getTitle());
         }
-        markdown.append(" | ").append(cell(violation.reportMessage())).append(" |").append(NEW_LINE);
+        markdown.append(" | ").append(cell(violation.reportMessage() + extra)).append(" |").append(NEW_LINE);
     }
 
     private void appendFailedFiles(StringBuilder markdown, ScanResult result) {

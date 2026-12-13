@@ -34,10 +34,14 @@ final class RecursiveReturns {
             String param = method.getParameter(0).getNameAsString();
             boolean positive = false;
             for (Statement s : method.getBody().get().getStatements()) {
-                if (s instanceof IfStmt guard && guard.getElseStmt().isEmpty() && guard.getThenStmt().isReturnStmt()) {
-                    if (!read(guard.getThenStmt().asReturnStmt().getExpression().orElseThrow(),eq,lookup,param,positive))
+                if (s instanceof IfStmt guard && returned(guard.getThenStmt()) != null) {
+                    if (!read(returned(guard.getThenStmt()),eq,lookup,param,positive))
                         return null;
                     positive |= baseCase(guard.getCondition(),param);
+                    if (guard.getElseStmt().isPresent()) {
+                        Expression other = returned(guard.getElseStmt().get());
+                        if (other == null || !read(other, eq, lookup, param, positive)) return null;
+                    }
                 } else if (s instanceof ReturnStmt ret && ret.getExpression().isPresent()) {
                     if (!read(ret.getExpression().get(), eq, lookup, param,positive)) return null;
                 } else return null;
@@ -66,6 +70,11 @@ final class RecursiveReturns {
         return joined;
     }
 
+    private static Expression returned(Statement s) {
+        if (s instanceof BlockStmt block && block.getStatements().size()==1) s = block.getStatement(0);
+        return s instanceof ReturnStmt ret ? ret.getExpression().orElse(null) : null;
+    }
+
     private static boolean baseCase(Expression raw, String parameter) {
         if (!(Nodes.unwrap(raw) instanceof BinaryExpr test) || !test.getLeft().toString().equals(parameter)) return false;
         String right = test.getRight().toString();
@@ -89,7 +98,8 @@ final class RecursiveReturns {
             var arg = Nodes.unwrap(call.getArgument(0));
             if (arg.toString().equals(parameter)) eq.unchanged.add(method.get());
             else if (!positive || !(arg instanceof BinaryExpr b) || b.getOperator()!=BinaryExpr.Operator.MINUS
-                    || !b.getLeft().toString().equals(parameter) || !b.getRight().toString().equals("1")) return false;
+                    || !b.getLeft().toString().equals(parameter) || !b.getRight().isIntegerLiteralExpr()
+                    || b.getRight().asIntegerLiteralExpr().asNumber().intValue() <= 0) return false;
             eq.calls.add(method.get());
             return true;
         }

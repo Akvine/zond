@@ -53,6 +53,12 @@ public class RuleSettings {
 
     public boolean explainPaths() { return explainPaths; }
 
+    public String analysisKey() {
+        var sorted = new java.util.TreeMap<String,Map<String,String>>();
+        configured.forEach((rule,values) -> sorted.put(rule,new java.util.TreeMap<>(values)));
+        return new java.util.TreeMap<>(common) + "|" + sorted;
+    }
+
     @Autowired
     public RuleSettings(ConfigurableEnvironment environment) {
         this(read(environment));

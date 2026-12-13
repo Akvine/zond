@@ -162,6 +162,11 @@ public class HtmlPrinter implements Printer {
                 .append("</div>\n");
 
         appendStats(html, result);
+        if (!result.insights().summary().isEmpty()) {
+            html.append("<details open><summary>Покрытие и сравнение</summary><ul>");
+            result.insights().summary().forEach(s -> html.append("<li>").append(escape(s)).append("</li>"));
+            html.append("</ul></details>");
+        }
         if (result.hasViolations()) {
             appendFilters(html, result);
             appendFiles(html, result);
@@ -273,16 +278,16 @@ public class HtmlPrinter implements Printer {
             html.append("<details class=\"file\" open>\n<summary>").append(escape(file))
                     .append(" <span>(").append(violations.size()).append(")</span></summary>\n<div class=\"rows\">\n");
             for (Violation violation : violations) {
-                appendRow(html, file, violation);
+                appendRow(html, file, violation, result.insights().extra(violation, showConfidence));
             }
             html.append("</div>\n</details>\n");
         });
     }
 
-    private void appendRow(StringBuilder html, String file, Violation violation) {
+    private void appendRow(StringBuilder html, String file, Violation violation, String extra) {
         // Текст для поиска: по нему находку можно найти по файлу, правилу и сообщению
         String confidence = showConfidence ? violation.confidenceOrDefault().getTitle() : "";
-        String searchText = String.join(" ", file, violation.ruleCode(), violation.ruleName(), violation.reportMessage(),
+        String searchText = String.join(" ", file, violation.ruleCode(), violation.ruleName(), violation.reportMessage(), extra,
                         describe(violation.errorType()), confidence)
                 .toLowerCase(Locale.ROOT);
         html.append("<div class=\"row ").append(violation.errorLevel()).append("\" data-level=\"")
@@ -292,7 +297,7 @@ public class HtmlPrinter implements Printer {
                 .append("<span class=\"badge\">").append(violation.errorLevel()).append("</span>")
                 .append("<span class=\"line\">").append(violation.line() > 0 ? ":" + violation.line() : "").append("</span>")
                 .append("<span class=\"code\">").append(escape(violation.ruleCode())).append("</span>")
-                .append("<span class=\"text\">").append(escape(violation.message()));
+                .append("<span class=\"text\">").append(escape(violation.message())).append(escape(extra));
         if (!violation.steps().isEmpty()) {
             html.append("<details><summary>Путь ошибки</summary><ol>");
             violation.steps().forEach(step -> html.append("<li>").append(escape(step.describe())).append("</li>"));

@@ -117,6 +117,7 @@ public class XlsxPrinter implements Printer {
         row = writePair(sheet, row, "Найдено проблем", result.violations().size());
         row = writePair(sheet, row, "Скрыто комментариями zond:ignore", result.suppressedCount());
         row = writePair(sheet, row, "Файлов не удалось разобрать", result.failedFiles().size());
+        for (String line : result.insights().summary()) row = writePair(sheet, row, "Анализ", line);
 
         // Все уровни, включая те, по которым ничего не найдено: так сразу видно, чего нет
         row = writeHeader(sheet, row + 1, styles, "По уровням");
@@ -166,7 +167,7 @@ public class XlsxPrinter implements Printer {
             line.createCell(5).setCellValue(violation.line());
 
             Cell message = line.createCell(6);
-            String text = violation.reportMessage();
+            String text = violation.reportMessage() + result.insights().extra(violation,showConfidence);
             message.setCellValue(text.length() <= 32767 ? text : text.substring(0, 32766) + "…");
             message.setCellStyle(styles.wrapped());
             if (showConfidence) {

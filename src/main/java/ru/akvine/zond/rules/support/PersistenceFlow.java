@@ -59,8 +59,10 @@ public final class PersistenceFlow {
         Set<Node> reported = Collections.newSetFromMap(new IdentityHashMap<>());
         Set<MethodDeclaration> seen = Collections.newSetFromMap(new IdentityHashMap<>());
         List<MethodDeclaration> roots = new ArrayList<>();
+        boolean transactionBound = scan.setting("spring.jpa.open-in-view").filter("false"::equalsIgnoreCase).isPresent();
         scan.methods().filter(m -> m.getBody().isPresent() && m.findFirst(MethodCallExpr.class,
-                PersistenceFlow::contextOperation).isPresent())
+                c -> contextOperation(c) || transactionBound && kind == Kind.SESSION && repositoryRead(c)
+                        && c.getScope().flatMap(s -> RepositoryEntities.entityOf(s,scan.classes())).isPresent()).isPresent())
                 .filter(seen::add).forEach(roots::add);
         if (roots.isEmpty()) return;
         var graph = scan.graph();
@@ -73,13 +75,45 @@ public final class PersistenceFlow {
                 }
             }
         }
-        boolean transactionBound = scan.setting("spring.jpa.open-in-view").filter("false"::equalsIgnoreCase).isPresent();
         for (var method : roots) {
             Budget budget = new Budget();
             budget.transactionBound = transactionBound;
             budget.stack.add(method);
             new PersistenceFlow(scan, kind, budget, reported).block(method.getBody().orElseThrow());
         }
+    }
+
+    private static boolean repositoryRead(MethodCallExpr call) {
+        var name = call.getNameAsString();
+        return name.startsWith("findBy") || name.startsWith("findFirstBy") || name.startsWith("findTopBy")
+                || Set.of("getReferenceById","getById","getOne").contains(name);
+    }
+
+    private int repository(MethodCallExpr call) {
+        var repo = call.getScope().flatMap(s -> RepositoryEntities.repositoryOf(s,scan.classes())).orElse(null);
+        if (repo == null || repo.getExtendedTypes().stream().noneMatch(t -> t.getNameAsString().endsWith("Repository")))
+            return 0;
+        var type = RepositoryEntities.entityOf(repo,scan.classes()).filter(t -> Annotations.has(t,"Entity")).orElse(null);
+        if (type == null) return 0;
+        String entity = type.getNameAsString();
+        for (var m : repo.getMethodsByName(call.getNameAsString())) {
+            if (m.getParameters().size() != call.getArguments().size()) continue;
+            if (!Set.of(entity,"Optional<" + entity + ">").contains(m.getTypeAsString()) || m.getBody().isPresent()) return 0;
+        }
+        var fetched = RepositoryFetch.paths(call,scan.classes());
+        if (fetched.isEmpty()) return 0;
+        boolean active = budget.stack.stream().anyMatch(TransactionScopes::isTransactional)
+                || TransactionScopes.isInTransaction(call,scan.graph());
+        // Локальную переменную вне транзакции уже проверяет jr:83.
+        if (!active && budget.stack.size() == 1 && call.findAncestor(VariableDeclarator.class).isPresent()) return 0;
+        int context = ++budget.next;
+        budget.injected.add(context);
+        int id = ++budget.next;
+        entities.put(id,new Entity(context,entity,active ? Status.MANAGED : Status.DETACHED,
+                call.getNameAsString().startsWith("get")));
+        for (String name : fetched.get()) loaded.add(id + "." + name);
+        record(id,call,"загрузка " + entity + " через " + repo.getNameAsString());
+        return id;
     }
 
     private static boolean contextOperation(MethodCallExpr call) {
@@ -260,7 +294,12 @@ public final class PersistenceFlow {
             return budget.next;
         }
         if (contexts.contains(owner) && OPERATIONS.contains(method)) return operation(owner,call,args);
+        if (kind == Kind.SESSION && budget.transactionBound && repositoryRead(call)) {
+            int id = repository(call);
+            if (id != 0) return id;
+        }
         Entity entity = entities.get(owner);
+        if (entity != null && (method.equals("orElseThrow") || method.equals("get") && args.length == 0)) return owner;
         if (entity != null && method.startsWith("get") && method.length() > 3 && args.length == 0) {
             int relation = access(owner,entity,call);
             if (relation != 0) return relation;
@@ -286,6 +325,8 @@ public final class PersistenceFlow {
         var targets = scan.graph().targetsOf(call);
         if (targets.size() == 1) {
             var target = targets.getFirst();
+            if (budget.stack.size() > DEPTH || budget.calls == 0)
+                ru.akvine.zond.models.AnalysisRun.limit(target,"Лимит переходов JPA");
             if (target.getBody().isPresent() && target.getParameters().size() == args.length
                     && !(TransactionScopes.isAsync(target) && TransactionScopes.throughProxy(call, target))
                     && budget.stack.size() <= DEPTH && budget.calls > 0 && !budget.stack.contains(target)) {

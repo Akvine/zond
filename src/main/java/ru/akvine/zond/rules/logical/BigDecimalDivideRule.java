@@ -10,6 +10,7 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.ConstantOperations;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
 
@@ -35,6 +36,7 @@ public class BigDecimalDivideRule extends AbstractRule {
         // divide(divisor) с одним аргументом; варианты с масштабом, RoundingMode или MathContext безопасны
         return sourceFile.findAll(MethodCallExpr.class).stream()
                 .filter(call -> DIVIDE.equals(call.getNameAsString()) && call.getArguments().size() == 1)
+                .filter(call -> ConstantOperations.exact(call) == ConstantOperations.Exact.UNKNOWN)
                 .filter(call -> call.getScope().filter(this::isBigDecimal).isPresent()
                         || isBigDecimal(call.getArgument(0)))
                 .map(call -> violation(sourceFile, call,

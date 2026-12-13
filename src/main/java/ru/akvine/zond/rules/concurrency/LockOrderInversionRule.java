@@ -19,6 +19,7 @@ import ru.akvine.zond.rules.support.ControlFlow;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.TransactionScopes;
+import ru.akvine.zond.rules.support.DependencyCycles;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -55,8 +56,7 @@ public class LockOrderInversionRule extends AbstractRule {
 
     @Override
     public String description() {
-        return "Сканирует код и ищет два замка, которые разные методы класса захватывают в обратном порядке:"
-                + " так возникает взаимная блокировка";
+        return "Сканирует код и ищет циклы в порядке захвата блокировок";
     }
 
     @Override
@@ -85,6 +85,15 @@ public class LockOrderInversionRule extends AbstractRule {
                                 + " порядке. В '" + other.method() + "' сначала захватывается '" + other.outer()
                                 + "', а в '" + nesting.method() + "' сначала '" + nesting.outer()
                                 + "'. Возможна взаимная блокировка. Захватывайте замки в одном порядке"));
+            }
+            Map<String,List<Nesting>> edges = new LinkedHashMap<>();
+            for (var edge : first.entrySet()) {
+                if (!reported.contains(edge.getKey()))
+                    edges.computeIfAbsent(edge.getValue().outer(), key -> new ArrayList<>()).add(edge.getValue());
+            }
+            for (var cycle : DependencyCycles.find(edges,Nesting::inner,Nesting::place,3)) {
+                violations.add(violation(sourceFile,cycle.last().place(),
+                        "Цикл захвата блокировок " + String.join(" → ",cycle.path())));
             }
         }
         return violations;

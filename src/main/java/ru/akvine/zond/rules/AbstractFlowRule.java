@@ -82,6 +82,10 @@ public abstract class AbstractFlowRule extends AbstractRule implements ProjectRu
                 .map(located -> {
                     FlowAnalysis.Finding finding = located.finding();
                     Violation violation = violation(located.file(), finding.node(), finding.message());
+                    var root = finding;
+                    while (root.cause() != null) root = root.cause();
+                    var run = ru.akvine.zond.models.AnalysisRun.of(finding.node());
+                    if (run.isPresent()) run.get().cause(violation, root.origin() != null ? root.origin() : root.node());
                     if (paths != null) violation = violation.withSteps(paths.flow(finding));
                     // Аннотация - обещание тех, кто вызывает метод, а не гарантия: защитную проверку такого
                     // параметра оставляют намеренно

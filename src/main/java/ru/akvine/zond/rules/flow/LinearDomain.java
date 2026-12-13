@@ -108,7 +108,13 @@ record LinearDomain(List<Row> rows) {
 
     LinearDomain join(LinearDomain other) {
         if (this == other || rows.isEmpty()) return this;
-        return new LinearDomain(rows.stream().filter(other.rows::contains).toList());
+        // На обоих путях сохраняется слабейшая из двух верхних границ одной линейной формы.
+        var merged = new ArrayList<Row>();
+        for (Row row : rows) {
+            other.rows.stream().filter(r -> r.a.equals(row.a)).map(Row::b).min(BigInteger::compareTo)
+                    .ifPresent(bound -> merged.add(new Row(row.a, row.b.max(bound))));
+        }
+        return new LinearDomain(List.copyOf(merged));
     }
 
     Verdict classify(Comparison c, Operator opposite, FlowState state) {
@@ -125,7 +131,7 @@ record LinearDomain(List<Row> rows) {
                 grew |= vars.addAll(row.a.keySet());
             }
         } while (grew);
-        if (relevant.isEmpty() || vars.size() > 7 || vars.size() == 1) return Verdict.UNKNOWN;
+        if (relevant.isEmpty() || vars.size() > 12) return Verdict.UNKNOWN;
         for (Input x : vars) {
             var range = x.domain(state);
             if (range == null) return Verdict.UNKNOWN;
@@ -141,7 +147,7 @@ record LinearDomain(List<Row> rows) {
             return impossible(base, row, Operator.LESS) && impossible(base, row, Operator.GREATER);
         List<Row> system = new ArrayList<>(base);
         system.addAll(constraints(row, op));
-        return octagon(system) || eliminate(system);
+        return octagon(system) || system.size() <= MAX_ROWS && eliminate(system);
     }
 
     // Граф разностей для +x и -x. Отрицательный цикл опровергает совместность.
@@ -166,6 +172,12 @@ record LinearDomain(List<Row> rows) {
                 if (i == j && bound.signum() < 0) return true;
                 if (d[i][j] == null || d[i][j].compareTo(bound) > 0) d[i][j] = bound;
             }
+        }
+        // Целочисленное замыкание. 2x <= 3 даёт x <= 1, в том числе для отрицательных границ.
+        for (int i = 0; i < n; i += 2) {
+            BigInteger upper = d[i][i+1], lower = d[i+1][i];
+            if (upper != null && lower != null && upper.shiftRight(1).add(lower.shiftRight(1)).signum() < 0)
+                return true;
         }
         return false;
     }

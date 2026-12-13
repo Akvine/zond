@@ -6,6 +6,8 @@ import com.github.javaparser.ParserConfiguration;
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.DataKey;
 import ru.akvine.zond.models.SourceFile;
+import ru.akvine.zond.models.AnalysisRun;
+import ru.akvine.zond.models.MethodStore;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.SyntaxRule;
 
@@ -30,6 +32,7 @@ public final class IncrementalJava {
     private static final int MAX_BYTES = 4 * 1024 * 1024;
     private static final int MAX_FILES = 2048;
     private static final DataKey<Map<SyntaxRule.Key, List<Violation>>> RESULTS = new DataKey<>() {};
+    private static final DataKey<String> CONTENT = new DataKey<>() {};
     private final LinkedHashMap<Path, Entry> entries = new LinkedHashMap<>(64, 0.75f, true);
     private final LongAdder hits = new LongAdder();
     private int bytes;
@@ -61,7 +64,17 @@ public final class IncrementalJava {
     public static List<Violation> check(SyntaxRule rule, SourceFile source) {
         var unit = source.unit();
         if (!unit.containsData(RESULTS)) return rule.check(source);
-        return unit.getData(RESULTS).computeIfAbsent(rule.key(), k -> List.copyOf(rule.check(source)));
+        var store = AnalysisRun.of(unit).map(run -> run.store).filter(MethodStore::enabled).orElse(null);
+        var key = rule.key();
+        var results = unit.getData(RESULTS);
+        if (store == null || !unit.containsData(CONTENT))
+            return results.computeIfAbsent(key,k -> List.copyOf(rule.check(source)));
+        String identity = MethodStore.hash("syntax-v1\n" + unit.getData(CONTENT) + "\n" + source.path()
+                + "\n" + key.rule().getName() + "\n" + rule.description() + "\n" + key.settings().analysisKey());
+        if (store.previouslyClean(identity)) return List.of();
+        var issues = results.computeIfAbsent(key,k -> List.copyOf(rule.check(source)));
+        if (issues.isEmpty()) store.rememberClean(identity);
+        return issues;
     }
 
     private synchronized Entry lookup(Path path) {
@@ -102,6 +115,7 @@ public final class IncrementalJava {
         }
         unit.setStorage(path, StandardCharsets.UTF_8);
         unit.setData(RESULTS, entry.results);
+        unit.setData(CONTENT, MethodStore.hash(new String(content,StandardCharsets.ISO_8859_1)));
         return Optional.of(unit);
     }
 

@@ -280,6 +280,41 @@ class ConcurrencyModelTest {
     }
 
     @Test
+    void varHandlesAndPublication() {
+        String code = """
+                class Box { int value; boolean ready; }
+                class Client {
+                    final VarHandle flag=lookup.findVarHandle(Box.class,"ready",boolean.class);
+                    void run(Box box){
+                        new Thread(() -> {box.value=1;flag.setRelease(box,true);}).start();
+                        if((boolean)flag.getAcquire(box)) consume(box.value);
+                    }
+                }
+                """;
+        assertThat(RuleTests.lines(race,code)).isEmpty();
+        assertThat(RuleTests.lines(publish,code)).isEmpty();
+        assertThat(RuleTests.lines(publish,code.replace("setRelease","setOpaque"))).containsExactly(6);
+    }
+
+    @Test
+    void crossClassTransfersAndLargeGraph() {
+        String code = """
+                class Box { int value; }
+                class Writer { void set(Box box) { box.value=42; } }
+                class Client {
+                    Writer writer;
+                    void run(Box box, ExecutorService pool) throws Exception {
+                        Future<?> f=pool.submit(() -> writer.set(box));
+                        consume(box.value);
+                    }
+                }
+                """;
+        assertThat(RuleTests.lines(race,code)).containsExactly(7);
+        assertThat(RuleTests.lines(race,code.replace("consume(","f.get(); consume("))).isEmpty();
+        assertThat(RuleTests.lines(race,code.replace("consume(box.value);","consume(box.value);".repeat(300)))).isNotEmpty();
+    }
+
+    @Test
     void volatileFlagOnCapturedObject() {
         String code = """
                 class Box { int value; volatile boolean ready; }

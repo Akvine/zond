@@ -21,7 +21,7 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.ContextRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.support.AnnotationValues;
+import ru.akvine.zond.rules.support.RepositoryFetch;
 import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.CallGraph;
 import ru.akvine.zond.rules.support.CodeContexts;
@@ -66,11 +66,6 @@ public class LazyAccessOutsideTransactionRule extends AbstractRule implements Co
     private static final Set<String> EAGER_HINTS = Set.of("LazyCollectionOption.FALSE", "FetchMode.JOIN");
     private static final Set<String> HIBERNATE_FETCH = Set.of("LazyCollection", "Fetch");
 
-    // Запрос сам подгружает связи: @EntityGraph либо JOIN FETCH в тексте
-    private static final String ENTITY_GRAPH = "EntityGraph";
-    private static final String QUERY = "Query";
-    private static final Pattern JOIN_FETCH = Pattern.compile(
-            "(?i)\\bjoin\\s+fetch\\s+\\w+\\.(\\w+)");
 
     private static final String OPEN_IN_VIEW = "spring.jpa.open-in-view";
     private static final String DISABLED = "false";
@@ -232,31 +227,10 @@ public class LazyAccessOutsideTransactionRule extends AbstractRule implements Co
         return chain.stream().filter(Repositories::isRepositoryCall).findFirst();
     }
 
-    // @EntityGraph(attributePaths = "items") либо @Query("select o from Order o join fetch o.items ...")
     private Set<String> remainingRelations(MethodCallExpr load, ProjectClasses classes, Set<String> relations) {
-        var repository = load.getScope().flatMap(scope -> RepositoryEntities.repositoryOf(scope, classes));
-        if (repository.isEmpty() || relations.isEmpty()) return relations;
-        for (MethodDeclaration query : repository.get().getMethodsByName(load.getNameAsString())) {
-            if (query.getParameters().size() != load.getArguments().size()) continue;
-            var graph = Annotations.find(query, ENTITY_GRAPH);
-            if (graph.isPresent()) {
-                var paths = AnnotationValues.expressions(graph.get(), Set.of("attributePaths"));
-                // Именованный граф может быть описан в XML.
-                if (paths.isEmpty()) return Set.of();
-                for (Expression path : paths) {
-                    var value = AnnotationValues.text(path, classes);
-                    if (value.isEmpty()) return Set.of();
-                    relations.remove(value.get().split("\\.", 2)[0]);
-                }
-            }
-            Annotations.find(query, QUERY).ifPresent(a -> {
-                for (Expression expression : AnnotationValues.expressions(a, Set.of("value"))) {
-                    String jpql = AnnotationValues.text(expression, classes).orElse(expression.toString());
-                    var matches = JOIN_FETCH.matcher(jpql);
-                    while (matches.find()) relations.remove(matches.group(1));
-                }
-            });
-        }
+        var loaded = RepositoryFetch.paths(load,classes);
+        if (loaded.isEmpty()) return Set.of();
+        relations.removeAll(loaded.get());
         return relations;
     }
 

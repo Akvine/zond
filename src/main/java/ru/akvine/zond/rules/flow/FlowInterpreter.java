@@ -66,6 +66,7 @@ import ru.akvine.zond.rules.flow.SmtBackend.Proof;
 import ru.akvine.zond.rules.flow.SmtBackend.Verdict;
 import ru.akvine.zond.rules.flow.SmtFormula.Fact;
 import ru.akvine.zond.rules.support.CodeContexts;
+import ru.akvine.zond.rules.support.ConstantOperations;
 import ru.akvine.zond.rules.support.Guards;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
@@ -175,6 +176,7 @@ public final class FlowInterpreter {
         Optional<FlowSummary> summaryOf(MethodCallExpr call);
 
         default Optional<ClassOrInterfaceDeclaration> builderOwner(String name) { return Optional.empty(); }
+        default Optional<ClassOrInterfaceDeclaration> dto(String name) { return Optional.empty(); }
 
         default GeneratedMapping mapping(String owner, String name) { return null; }
 
@@ -337,6 +339,8 @@ public final class FlowInterpreter {
             if (!parameter.getType().isPrimitiveType()) {
                 String runtimeType = context == null ? null : context.runtimeTypes().get(index);
                 state.heap.allocate(parameter.getNameAsString(), runtimeType, index, null);
+                if (!overrides.containsKey(index) && callable instanceof MethodDeclaration m)
+                    validatedInput(m,parameter,state);
             }
         }
 
@@ -507,6 +511,36 @@ public final class FlowInterpreter {
             } else break;
         }
         return null;
+    }
+
+    private void validatedInput(MethodDeclaration m, Parameter p, FlowState state) {
+        String name = p.getNameAsString();
+        if (validated) {
+            var size = ValidationBounds.size(p);
+            if (size != null) {
+                var length = FlowValue.number(size).withReason("ограничение размера Bean Validation",p);
+                if (p.getType().isArrayType()) state.learn(name + ".length",length,Set.of(name));
+                else if (p.getTypeAsString().equals("String")) state.learn(name + ".length()",length,Set.of(name));
+                else learnSize(name,length,Set.of(name),state);
+            }
+        }
+        if (!ValidationBounds.cascades(m,p,host,validated)) return;
+        host.dto(p.getTypeAsString()).ifPresent(dto -> {
+            for (var field : dto.getFields()) {
+                if (field.isStatic()) continue;
+                for (var v : field.getVariables()) {
+                    String type = v.getTypeAsString();
+                    if (INTEGRAL_TYPES.contains(type)) {
+                        var base = IntegralRange.type(type);
+                        var range = ValidationBounds.limit(field,base);
+                        if (!base.equals(range)) state.heap.seed(name,v.getNameAsString(),
+                                FlowValue.number(range).withReason("поле проверено через @Valid",field));
+                    } else if (ValidationBounds.required(field)) {
+                        state.heap.seed(name,v.getNameAsString(),FlowValue.notNull("поле проверено через @Valid",field));
+                    }
+                }
+            }
+        });
     }
 
     private FlowValue parameterValue(Parameter parameter, int index) {
@@ -807,7 +841,8 @@ public final class FlowInterpreter {
         if (value != null && silent == 0 && methodBody.getStatements().size() == 1
                 && methodBody.getStatement(0) == statement) {
             Sequence sequence = sequenceOf(statement.getExpression().orElseThrow(), state);
-            if (sequence != null && Set.of(Sequence.Kind.FUTURE, Sequence.Kind.MONO, Sequence.Kind.FLUX).contains(sequence.kind()))
+            if (sequence != null && Set.of(Sequence.Kind.FUTURE, Sequence.Kind.MONO, Sequence.Kind.FLUX,
+                    Sequence.Kind.LIST, Sequence.Kind.SET, Sequence.Kind.MAP).contains(sequence.kind()))
                 returnedSequence = sequence;
         }
         if (value != null) {
@@ -1391,6 +1426,13 @@ public final class FlowInterpreter {
                     && creation.getArguments().isEmpty() && creation.getAnonymousClassBody().isEmpty()) {
                 sequences.put(creation, new Sequence(Sequence.Kind.LIST, List.of()));
             }
+            if (creation.getArguments().isEmpty() && creation.getAnonymousClassBody().isEmpty()) {
+                String type = creation.getType().getNameAsString();
+                if (Set.of("HashMap","LinkedHashMap").contains(type))
+                    sequences.put(creation,new Sequence(Sequence.Kind.MAP,List.of()));
+                if (Set.of("HashSet","LinkedHashSet").contains(type))
+                    sequences.put(creation,new Sequence(Sequence.Kind.SET,List.of()));
+            }
             return FlowValue.notNull("объект создан через new", expression);
         }
         if (expression instanceof ArrayCreationExpr creation) {
@@ -1584,6 +1626,8 @@ public final class FlowInterpreter {
                 original = key(call.getArgument(index), state);
             }
         }
+        if (source instanceof ConditionalExpr choice && state.heap.choice(name,
+                heapName(choice.getThenExpr(),state), heapName(choice.getElseExpr(),state))) return;
         if (original != null) {
             state.heap.alias(name, original);
             return;
@@ -2521,6 +2565,39 @@ public final class FlowInterpreter {
         if (scope == null) return null;
         String method = call.getNameAsString();
         String name = key(scope, state);
+        if (name != null && arguments.size() <= 1
+                && Set.of("apply","applyAsInt","applyAsLong","get","getAsInt","getAsLong","test").contains(method)
+                && ConstantOperations.stable(scope) instanceof LambdaExpr lambda
+                && lambda.getExpressionBody().filter(body -> body.findFirst(MethodCallExpr.class).isEmpty()
+                && body.findFirst(UnaryExpr.class, u -> u.getOperator().name().contains("CREMENT")).isEmpty()).isPresent()) {
+            var result = applyMapper(lambda,arguments.isEmpty() ? null : arguments.getFirst(),state);
+            if (result != null) return result.scalar();
+        }
+        if (source == null && name == null && method.equals("of")
+                && Set.of("Map","java.util.Map","Set","java.util.Set").contains(scope.toString())) {
+            Sequence map = Containers.factory(call, arguments);
+            if (map != null) {
+                sequences.put(call,map);
+                return FlowValue.notNull(scope + ".of",call);
+            }
+        }
+        if (source != null && (source.collection() || source.kind() == Sequence.Kind.MAP)) {
+            var change = Containers.apply(source, call, arguments);
+            if (change != null) {
+                if (change.modified() && name != null) {
+                    state.heap.replaceSequence(name, change.next());
+                    int count = change.next().values().size();
+                    var size = FlowValue.number(count,count).withReason("размер после " + method + "()",call);
+                    state.forgetObservations(name);
+                    for (String alias : state.heap.aliases(name,true)) {
+                        learnSize(alias,size,Set.of(alias),state);
+                    }
+                }
+                return method.equals("isEmpty") || method.equals("contains") || method.equals("containsKey")
+                        ? change.value().withReason("содержимое известно",call) : change.value();
+            }
+            if (source.kind() == Sequence.Kind.MAP) return null;
+        }
         if (name == null) {
             FlowValue contract = LibraryContracts.evaluate(call, scope.toString(), arguments);
             if (contract != null) return contract;
@@ -2652,11 +2729,30 @@ public final class FlowInterpreter {
         if (summary.isEmpty()) {
             if (exceptions != null && lambdaDepth == 0) exceptions.add("", state);
             FlowValue modeled = bytecode == null ? null : bytecode.evaluate(call, arguments, formulas, primitiveTypes);
+            if (bytecode != null) {
+                var meta = bytecode.annotations(call);
+                for (int index : meta.nonNull()) if (index < arguments.size() && arguments.get(index).isNull()) {
+                    report(FlowAnalysis.Kind.NULL_ARGUMENT, call.getArgument(index),
+                            "Вызов " + method + "() передаёт null параметру с контрактом @NotNull из JAR",
+                            Confidence.PROBABLE, arguments.get(index).origin());
+                }
+                if (modeled == null && meta.nullable()) modeled = FlowValue.maybeNull("контракт @Nullable из JAR",call);
+                if (modeled == null && meta.required()) modeled = FlowValue.notNull("контракт @NotNull из JAR",call);
+            }
             if (modeled == null) modeled = modeledCall(call, state, owner, source, arguments);
             if (modeled != null) {
                 lastSummaries.remove(call);
                 return modeled;
             }
+        }
+        if (boundary || summary.isEmpty() && !FlowLibrary.isQuery(method)) {
+            for (Expression argument : call.getArguments()) {
+                String ref = heapName(argument,state);
+                if (ref != null) state.heap.escape(ref);
+                if (argument instanceof LambdaExpr || argument instanceof MethodReferenceExpr)
+                    for (String capture : namesIn(argument)) state.heap.escape(capture);
+            }
+            state.heap.invalidateEscaped().forEach(state::forgetObservations);
         }
         // Общие сводки и проверки гипотез о null не зависят от текущего стека уточнений.
         Optional<FlowAnalysis.Specialization> specific = reporting && !boundary

@@ -22,6 +22,43 @@ class DeepAnalysisTest {
     }
 
     @Test
+    void mapAndListSnapshots() {
+        assertThat(lines("""
+                int bad() { Map<String,Integer> m=new HashMap<>(); m.put("k",0); return 1/m.get("k"); }
+                int safe() { Map<String,Integer> m=new HashMap<>(); m.put("k",0); m.put("k",2); return 1/m.get("k"); }
+                int alias() { Map<String,Integer> m=new HashMap<>(); var a=m; a.put("k",0); return 1/m.get("k"); }
+                int defaults() { var m=Map.of("b",2); return 1/m.getOrDefault("a",0); }
+                int read(Map<String,Integer> m) { return m.get("k"); }
+                int other() { var m=Map.of("k",0); return 1/read(m); }
+                int list() { var n = new ArrayList<Integer>(); n.add(4); n.set(0,0); return 1/n.get(0); }
+                int keys() { var a=Map.of(1,0,"1",42); return 1/a.get("1"); }
+                """)).containsExactly(1,3,4,6,7);
+    }
+
+    @Test
+    void callbacksAndEscapes() {
+        assertThat(lines("""
+                static class Box { int n; }
+                int call() { IntUnaryOperator minus = x -> x-4; return 10/minus.applyAsInt(4); }
+                int positive() { IntUnaryOperator minus = x -> x-4; return 10/minus.applyAsInt(5); }
+                int indirect() { IntSupplier value = () -> 0; return 10/value.getAsInt(); }
+                int escape(Box b) { b.n=0; unknown(b); return 10/b.n; }
+                int async(Box b) { b.n=0; executor.submit(() -> b.n=1); return 10/b.n; }
+                """)).containsExactly(2,4);
+    }
+
+    @Test
+    void validatedStringSizeAndPatterns() {
+        assertThat(lines("""
+                @Service @Validated static class Checked {
+                    public int bad(@NotNull @Size(max=0) String text) { return 1/text.length(); }
+                    public int ok(@NotNull @Size(min=1) String text) { return 1/text.length(); }
+                }
+                int text() { return 1/("Ax".replace("x","B").concat("c").length()-3); }
+                """)).containsExactly(2,5);
+    }
+
+    @Test
     void guardedReturns() {
         assertThat(lines("""
                 static int adjust(int x) { if (x < 0) return x-1; if (x == 0) return 7; return x+1; }
@@ -43,6 +80,34 @@ class DeepAnalysisTest {
                     return 0;
                 }
                 """, false)).containsExactly(2, 7);
+    }
+
+    @Test
+    void deepDelegationIncludesArgumentValues() {
+        StringBuilder methods = new StringBuilder();
+        for (int i=0; i<10; i++) methods.append("int step").append(i)
+                .append("(int x) { return step").append(i+1).append("(x); }\n");
+        methods.append("""
+                int step10(int x) { return 100/x; }
+                int bad() { return step0(0); }
+                int safe() { return step0(1); }
+                """);
+        assertThat(lines(methods.toString())).containsExactly(12);
+    }
+
+    @Test
+    void nestedExceptionsAndRecursionWithBlocks() {
+        assertThat(lines("""
+                static class Parent extends RuntimeException {}
+                static class Child extends Parent {}
+                int caught() { int n=1; try { n=0; throw new Child(); }
+                    catch(ArithmeticException other) { return 1/n; }
+                    catch(Parent | IllegalArgumentException p) { return 1/n; } }
+                static int step(int n) { if(n<=0) { return 0; } else { return step(n-3); } }
+                int bad(int n) { return 1/step(n); }
+                static int same(int n) { if(n<=0) { return 1; } else { return same(n-3); } }
+                int safe(int n) { return 1/same(n); }
+                """)).containsExactly(5,7);
     }
 
     @Test
@@ -117,12 +182,17 @@ class DeepAnalysisTest {
         var file = root.resolve("Lib.java");
         java.nio.file.Files.writeString(file, """
                 package external;
+                @interface NotNull {}
+                @interface Nullable {}
                 public final class Lib {
                     static { if (System.nanoTime() != 0) throw new AssertionError(); }
                     public static int minus(int x) { return x-4; }
                     public static int minus(String x) { return 1; }
                     public static String none() { return null; }
                     public static int maybe(int x) { return x > 0 ? 1 : 0; }
+                    public static void take(@NotNull String value) {}
+                    public static void take(Integer value) {}
+                    @Nullable public static String text(boolean b) { return b ? null : "ok"; }
                 }
                 """);
         assertThat(javax.tools.ToolProvider.getSystemJavaCompiler().run(null, null, null,
@@ -143,12 +213,14 @@ class DeepAnalysisTest {
                     int safe() { return 10/Lib.minus("4"); }
                     int nullValue() { return Lib.none().length(); }
                     int possible(int n) { return 1/Lib.maybe(n); }
+                    void args() { Lib.take((String)null); Lib.take((Integer)null); }
+                    int maybeNull(boolean b) { return Lib.text(b).length(); }
                 }
                 """);
         var sources = new ru.akvine.zond.loaders.FileSystemSourceLoader().load(dir,p -> true,List.of(jar),1).sources();
         var analysis = FlowAnalysis.of(sources);
-        assertThat(analysis.findings(Set.of(DIVISION_BY_ZERO,NULL_DEREFERENCE)))
-                .extracting(f -> f.finding().node().getBegin().orElseThrow().line).containsExactlyInAnyOrder(3,5);
+        assertThat(analysis.findings(Set.of(DIVISION_BY_ZERO,NULL_DEREFERENCE,NULL_ARGUMENT,POSSIBLE_NULL_DEREFERENCE)))
+                .extracting(f -> f.finding().node().getBegin().orElseThrow().line).containsExactlyInAnyOrder(3,5,7,8);
     }
 
     @Test

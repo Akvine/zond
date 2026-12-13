@@ -20,6 +20,60 @@ public final class BytecodeContracts {
     private final List<Path> jars;
     private final Map<MethodCallExpr,List<Instruction>> sites = new IdentityHashMap<>();
     private final Map<String, Map<String, List<Instruction>>> classes = new ConcurrentHashMap<>();
+    private final Map<String,Annotations> annotations = new ConcurrentHashMap<>();
+    private final Map<MethodCallExpr,Annotations> resolved = new IdentityHashMap<>();
+
+    record Annotations(boolean nullable, boolean required, Set<Integer> nonNull) {
+        static final Annotations EMPTY = new Annotations(false,false,Set.of());
+    }
+
+    private static final class Metadata extends MethodVisitor {
+        private final Set<Integer> nonNull = new HashSet<>();
+        private final Map<String,Annotations> destination;
+        private final String key;
+        private boolean nullable, required;
+        Metadata(MethodVisitor body, String key, Map<String,Annotations> destination) {
+            super(ASM9,body);
+            this.key = key;
+            this.destination = destination;
+        }
+        private AnnotationVisitor annotation(String descriptor, int index) {
+            String name = Type.getType(descriptor).getClassName();
+            name = name.substring(name.lastIndexOf('.')+1);
+            if (Set.of("NotNull","NonNull","Nonnull","NotBlank","NotEmpty").contains(name)) {
+                if (index < 0) required = true;
+                else nonNull.add(index);
+            } else if (index < 0 && Set.of("Nullable","CheckForNull").contains(name)) nullable = true;
+            return null;
+        }
+        @Override public AnnotationVisitor visitAnnotation(String desc, boolean visible) {
+            return annotation(desc,-1);
+        }
+        @Override public AnnotationVisitor visitParameterAnnotation(int param, String desc, boolean visible) {
+            return annotation(desc,param);
+        }
+        @Override public AnnotationVisitor visitTypeAnnotation(int ref, TypePath path, String desc, boolean visible) {
+            if (path != null && path.getLength() != 0) return null;
+            TypeReference type = new TypeReference(ref);
+            return switch (type.getSort()) {
+                case TypeReference.METHOD_RETURN -> annotation(desc,-1);
+                case TypeReference.METHOD_FORMAL_PARAMETER -> annotation(desc,type.getFormalParameterIndex());
+                default -> null;
+            };
+        }
+        @Override public void visitEnd() {
+            super.visitEnd();
+            if (nullable || required || !nonNull.isEmpty())
+                destination.put(key,new Annotations(nullable, required && !nullable, Set.copyOf(nonNull)));
+        }
+    }
+
+    Annotations annotations(MethodCallExpr call) {
+        synchronized (sites) {
+            sites.computeIfAbsent(call, this::resolve);
+            return resolved.getOrDefault(call,Annotations.EMPTY);
+        }
+    }
 
     public BytecodeContracts(List<Path> jars) { this.jars = List.copyOf(jars); }
 
@@ -46,12 +100,13 @@ public final class BytecodeContracts {
             reader.accept(new ClassVisitor(ASM9) {
                 @Override public MethodVisitor visitMethod(int access, String name, String descriptor,
                                                            String signature, String[] exceptions) {
-                    if ((access & (ACC_ABSTRACT | ACC_NATIVE | ACC_BRIDGE | ACC_SYNTHETIC)) != 0
-                            || ((access & (ACC_STATIC | ACC_FINAL | ACC_PRIVATE)) == 0 && (reader.getAccess() & ACC_FINAL) == 0))
-                        return null;
+                    if ((access & (ACC_BRIDGE | ACC_SYNTHETIC)) != 0) return null;
+                    boolean simple = (access & (ACC_ABSTRACT | ACC_NATIVE)) == 0
+                            && ((access & (ACC_STATIC | ACC_FINAL | ACC_PRIVATE)) != 0 || (reader.getAccess() & ACC_FINAL) != 0);
                     Type[] parameters = Type.getArgumentTypes(descriptor);
-                    for (var p : parameters) if (p.getSize() != 1) return null;
-                    return new Code(result, name + descriptor, (access & ACC_STATIC) != 0 ? 0 : 1);
+                    for (var p : parameters) if (p.getSize() != 1) simple = false;
+                    var body = simple ? new Code(result, name + descriptor, (access & ACC_STATIC) != 0 ? 0 : 1) : null;
+                    return new Metadata(body, classFile + "#" + name + descriptor, annotations);
                 }
             }, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
             return Map.copyOf(result);
@@ -113,7 +168,10 @@ public final class BytecodeContracts {
             if (!(call.resolve() instanceof JavassistMethodDeclaration target)
                     || target.getNumberOfParams()!=call.getArguments().size()) return List.of();
             String file = target.declaringType().getQualifiedName().replace('.', '/') + ".class";
-            return classes.computeIfAbsent(file, this::parse).getOrDefault(target.getName()+target.toDescriptor(),List.of());
+            String key = target.getName()+target.toDescriptor();
+            var methods = classes.computeIfAbsent(file, this::parse);
+            resolved.put(call,annotations.getOrDefault(file+"#"+key,Annotations.EMPTY));
+            return methods.getOrDefault(key,List.of());
         } catch (RuntimeException ignored) {
             return List.of();
         }

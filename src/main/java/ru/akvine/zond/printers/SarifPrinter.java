@@ -83,6 +83,13 @@ public class SarifPrinter implements Printer {
                         "{ " + pair("confidence", string(violation.confidenceOrDefault().name())) + " }"));
             }
             fields.add(pair("locations", "[ " + location(result.root(), violation) + " ]"));
+            var detail = result.insights().details().get(violation);
+            if (detail != null) {
+                fields.add(pair("partialFingerprints", object(5, pair("zond/v1", string(detail.fingerprint())))));
+                if (!detail.state().isEmpty()) fields.add(pair("baselineState",string(detail.state())));
+                String extra = detail.describe(showConfidence);
+                if (!extra.isEmpty()) fields.set(3, pair("message", object(5, pair("text",string(violation.message()+extra)))));
+            }
             if (!violation.steps().isEmpty()) fields.add(pair("codeFlows", codeFlows(result.root(), violation)));
             resultItems.add(object(4, fields.toArray(String[]::new)));
         }
@@ -91,9 +98,13 @@ public class SarifPrinter implements Printer {
                 pair("name", string(TOOL_NAME)),
                 pair("version", string(ZondVersion.current())),
                 pair("rules", array(5, ruleItems)));
-        String run = object(2,
+        List<String> runFields = new ArrayList<>(List.of(
                 pair("tool", "{\n" + INDENT.repeat(4) + pair("driver", driver) + "\n" + INDENT.repeat(3) + "}"),
-                pair("results", array(3, resultItems)));
+                pair("results", array(3, resultItems))));
+        if (!result.insights().summary().isEmpty()) runFields.add(pair("properties", object(3,
+                pair("analysis",array(4,result.insights().summary().stream().map(this::string).toList())),
+                pair("absent",array(4,result.insights().absent().stream().map(this::string).toList())))));
+        String run = object(2,runFields.toArray(String[]::new));
         return object(0,
                 pair("$schema", string(SCHEMA)),
                 pair("version", string(VERSION)),

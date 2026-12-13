@@ -13,8 +13,8 @@ import java.util.Set;
  * неизменяемые снимки. Через неоднозначную ссылку возможна только слабая запись.
  */
 final class HeapState {
-    private static final int MAX_TARGETS = 6;
-    static final int MAX_PROPERTIES = 32;
+    private static final int MAX_TARGETS = 12;
+    static final int MAX_PROPERTIES = 64;
 
     static final class Ref {
         final String type;
@@ -60,8 +60,45 @@ final class HeapState {
     private final Map<Integer, Ref> parameters = new HashMap<>();
     private boolean linked;
     private final Set<Integer> changed = new HashSet<>();
+    private final Set<Ref> escaped = new HashSet<>();
+
+    void escape(String name) {
+        escaped.addAll(reachable(resolve(name)));
+    }
+
+    Set<String> invalidateEscaped() {
+        if (escaped.isEmpty()) return Set.of();
+        Set<Ref> changed = reachable(escaped);
+        Set<String> names = new HashSet<>();
+        points.forEach((name,refs) -> {
+            if (!java.util.Collections.disjoint(changed,refs)) names.add(name);
+        });
+        for (var ref : changed) {
+            markChanged(ref);
+            objects.remove(ref);
+        }
+        return names;
+    }
+
+    boolean choice(String name, String left, String right) {
+        if (left == null || right == null) return false;
+        var a = resolve(left);
+        var b = resolve(right);
+        if (a.isEmpty() || b.isEmpty()) return false;
+        Set<Ref> union = new HashSet<>(a);
+        union.addAll(b);
+        if (union.size() > MAX_TARGETS) {
+            invalidate(left);
+            invalidate(right);
+            return false;
+        }
+        points.put(name, Set.copyOf(union));
+        return true;
+    }
 
     void adopt(HeapState source) {
+        escaped.clear();
+        escaped.addAll(source.escaped);
         linked = source.linked;
         points.clear();
         points.putAll(source.points);
@@ -98,6 +135,7 @@ final class HeapState {
         r.properties.forEach((key, value) -> cells.merge(key, value, Cell::merge));
         objects.put(x, new Data(Map.copyOf(cells), Objects.equals(l.sequence, r.sequence) ? l.sequence : null));
         objects.remove(y);
+        if (escaped.remove(y)) escaped.add(x);
         points.replaceAll((key, refs) -> replace(refs, y, x));
         parameters.replaceAll((index, ref) -> ref == y ? x : ref);
         linked = true;
@@ -240,14 +278,15 @@ final class HeapState {
     // Снимок для кэша вызовов не содержит Ref и узлов AST. Каноническое имя первой
     // ссылки восстанавливает общие объекты и циклы при входе в вызываемый метод.
     record Slot(String owner, String property, FlowValue value, SmtFormula.Term term, String target) {}
-    record Slice(Map<String, String> aliases, List<Slot> slots) {
-        boolean empty() { return aliases.isEmpty() && slots.isEmpty(); }
+    record Slice(Map<String, String> aliases, List<Slot> slots, Map<String,Sequence> sequences) {
+        boolean empty() { return aliases.isEmpty() && slots.isEmpty() && sequences.isEmpty(); }
     }
 
     Slice capture(Map<String, String> names, SsaValues versions, Map<SmtFormula.Term, SmtFormula.Term> bindings) {
         Map<Ref, String> paths = new HashMap<>();
         Map<String, String> aliases = new HashMap<>();
         var slots = new ArrayList<Slot>();
+        var sequences = new HashMap<String,Sequence>();
         record Visit(Ref ref, String formal, String actual, int depth) {}
         var queue = new java.util.ArrayDeque<Visit>();
         names.forEach((formal, actual) -> {
@@ -262,11 +301,12 @@ final class HeapState {
             Visit visit = queue.removeFirst();
             Data data = objects.get(visit.ref);
             if (data == null) continue;
+            if (data.sequence != null && sequences.size() < 12) sequences.put(visit.formal, data.sequence);
             for (var entry : data.properties.entrySet()) {
                 Cell cell = entry.getValue();
                 String key = entry.getKey();
                 String target = null;
-                if (visit.depth < 3 && cell.targets.size() == 1) {
+                if (visit.depth < 5 && cell.targets.size() == 1) {
                     Ref child = cell.targets.iterator().next();
                     target = paths.get(child);
                     if (target == null) {
@@ -281,7 +321,7 @@ final class HeapState {
                 if (slots.size() >= MAX_PROPERTIES) break;
             }
         }
-        return new Slice(Map.copyOf(aliases), List.copyOf(slots));
+        return new Slice(Map.copyOf(aliases), List.copyOf(slots), Map.copyOf(sequences));
     }
 
     void seed(Slice slice) {
@@ -290,6 +330,8 @@ final class HeapState {
             Set<Ref> targets = slot.target == null ? Set.of() : ensure(slot.target);
             put(ensure(slot.owner), slot.property, new Cell(slot.value, slot.term, targets), false);
         }
+        slice.sequences.forEach((name,seq) -> resolve(name).forEach(ref ->
+                objects.put(ref,new Data(objects.getOrDefault(ref,Data.EMPTY).properties,seq))));
     }
 
     // Запись по пути p.child.value меняет и объект, достижимый из параметра p.
@@ -349,6 +391,8 @@ final class HeapState {
     }
 
     void join(HeapState a, HeapState b) {
+        escaped.addAll(a.escaped);
+        escaped.addAll(b.escaped);
         linked = a.linked || b.linked;
         parameters.putAll(a.parameters);
         changed.addAll(a.changed);

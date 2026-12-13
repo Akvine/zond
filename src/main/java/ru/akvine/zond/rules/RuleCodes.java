@@ -644,4 +644,12 @@ public class RuleCodes {
     public final static String UNORDERED_SHARED_ACCESS_RULE_CODE = "jr:635";
     public final static String SPLIT_ATOMIC_UPDATE_RULE_CODE = "jr:636";
     public final static String UNSAFE_TASK_PUBLICATION_RULE_CODE = "jr:637";
+    public final static String EXACT_DECIMAL_ARITHMETIC_RULE_CODE = "jr:638";
+    public final static String REVERSED_TIME_INTERVAL_RULE_CODE = "jr:639";
+    public final static String MISSING_REACTOR_CONTEXT_RULE_CODE = "jr:640";
+    public final static String EARLY_MESSAGE_ACKNOWLEDGEMENT_RULE_CODE = "jr:641";
+    public final static String EXECUTOR_WAIT_CYCLE_RULE_CODE = "jr:642";
+    public final static String INDEPENDENT_TRANSACTION_COMMIT_RULE_CODE = "jr:643";
+    public final static String RECURSIVE_SPRING_EVENT_RULE_CODE = "jr:644";
+    public final static String REDELIVERY_AFTER_WRITE_RULE_CODE = "jr:645";
 }

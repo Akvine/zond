@@ -2,7 +2,7 @@ package ru.akvine.zond.rules.flow;
 
 import java.util.*;
 
-/** До шести совместных состояний для различающихся скалярных значений на выходе из if. */
+/** Бюджет на число пар (ветвь, переменная). Слияние не выбрасывает отдельные пути. */
 record Alternatives(List<Map<String, FlowValue>> arms) {
     static final Alternatives EMPTY = new Alternatives(List.of());
 
@@ -15,7 +15,14 @@ record Alternatives(List<Map<String, FlowValue>> arms) {
             if (y != null && (!Objects.equals(x.range(), y.range()) || x.nullness() != y.nullness())) keys.add(key);
         }
         keys.removeIf(k -> !a.has(k) || !b.has(k));
-        if (keys.size() < 2 || keys.size() > 10) return EMPTY;
+        if (keys.size() < 2) return EMPTY;
+        if (keys.size() > 12) {
+            // Сначала значения с точными константами, null и возможным нулевым делителем.
+            keys = new LinkedHashSet<>(keys.stream().sorted(Comparator
+                    .<String>comparingInt(k -> priority(a.get(k)) + priority(b.get(k)))
+                    .reversed().thenComparing(k -> k)).limit(12).toList());
+        }
+        int maxArms = Math.min(24, 96 / keys.size());
         List<Map<String, FlowValue>> result = new ArrayList<>();
         for (FlowState source : List.of(a, b)) {
             var variants = source.alternatives.arms;
@@ -24,10 +31,14 @@ record Alternatives(List<Map<String, FlowValue>> arms) {
                 Map<String, FlowValue> values = new HashMap<>();
                 for (String key : keys) values.put(key, variant.getOrDefault(key, source.get(key)));
                 if (!result.contains(values)) result.add(Map.copyOf(values));
-                if (result.size() > 6) return EMPTY;
+                if (result.size() > maxArms) return EMPTY;
             }
         }
         return new Alternatives(List.copyOf(result));
+    }
+
+    private static int priority(FlowValue value) {
+        return value.isNull() || value.isConstant(0) ? 3 : value.numeric() && value.min() == value.max() ? 2 : 1;
     }
 
     Alternatives forget(String key) {

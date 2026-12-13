@@ -20,6 +20,7 @@ import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.models.SourceFile;
+import ru.akvine.zond.models.AnalysisRun;
 import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.PerSources;
 import ru.akvine.zond.rules.support.ProjectClasses;
@@ -107,6 +108,7 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
     }
 
     private final CallGraph callGraph;
+    private final IncrementalSummary persisted;
     private final ProjectClasses classes;
     private final Map<MethodDeclaration, FlowSummary> summaries = new IdentityHashMap<>();
     private final Set<MethodDeclaration> inProgress = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -114,9 +116,11 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
     private final Map<MethodCallExpr, FlowValue> annotations = new IdentityHashMap<>();
 
     // Ключом внешней карты служит само объявление: одинаково написанные методы в разных классах независимы.
-    private static final int MAX_SPECIALIZATION_DEPTH = 5;
+    private static final int MAX_SPECIALIZATION_DEPTH = 8;
+    private static final int MAX_FORWARDING_DEPTH = 12;
     private static final int MAX_CONTEXTS_PER_METHOD = 24;
     private static final int MAX_CONTEXTS_PER_SCAN = 12_000;
+    private final int contextLimit;
     private final Map<MethodDeclaration, Map<ContextKey, Specialization>> contexts = new IdentityHashMap<>();
     private final Set<MethodDeclaration> active = Collections.newSetFromMap(new IdentityHashMap<>());
     private int contextCount;
@@ -159,6 +163,10 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
 
     private FlowAnalysis(List<SourceFile> sources, SmtSession session, FlowDemand demand) {
         this.smt = session;
+        var runInfo = sources.isEmpty() ? Optional.<AnalysisRun>empty() : AnalysisRun.of(sources.getFirst().unit());
+        this.contextLimit = runInfo.map(AnalysisRun::contextLimit).orElse(MAX_CONTEXTS_PER_SCAN);
+        this.persisted = runInfo
+                .filter(run -> run.store.enabled()).map(run -> new IncrementalSummary(run.store, this::targetOf)).orElse(null);
         this.callGraph = CallGraph.of(sources);
         this.classes = ProjectClasses.of(sources);
         for (SourceFile source : sources) {
@@ -212,10 +220,12 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
                 continue;
             }
             FlowInterpreter interpreter = new FlowInterpreter(this, true, smt);
+            AnalysisRun.visit(callable);
             try {
                 interpreter.run(callable, Map.of());
             } catch (RuntimeException exception) {
                 // Конструкция, которую интерпретатор не понял: по этому методу находок не будет
+                AnalysisRun.failed(callable);
                 continue;
             }
             for (Finding finding : interpreter.findings()) {
@@ -359,21 +369,30 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
                                               FlowState state, Function<Expression, SmtFormula.Term> expression) {
         MethodDeclaration target = dispatch(call, state);
         if (target == null) target = targetOf(call).orElse(null);
-        if (target == null || active.size() >= MAX_SPECIALIZATION_DEPTH) return Optional.empty();
+        if (target == null) return Optional.empty();
         if (active.contains(target)) {
             recursionCount++;
             return Optional.empty();
         }
         CallContext input = CallContext.capture(call, target, arguments, state, expression);
         if (input.empty()) return Optional.empty();
-        ContextKey key = new ContextKey(input, MAX_SPECIALIZATION_DEPTH - active.size());
+        // Цепочки геттеров и делегатов дёшевы. Не увеличиваем глубину для ветвящихся тел.
+        if (active.size() >= MAX_FORWARDING_DEPTH || active.size() >= MAX_SPECIALIZATION_DEPTH
+                && target.getBody().filter(body -> body.getStatements().size() == 1
+                && body.getStatement(0).isReturnStmt() && body.findAll(MethodCallExpr.class).size() <= 1).isEmpty()) {
+            AnalysisRun.limit(target,"Глубина межпроцедурного анализа");
+            return Optional.empty();
+        }
+        ContextKey key = new ContextKey(input, MAX_FORWARDING_DEPTH - active.size());
         Map<ContextKey, Specialization> cache = contexts.computeIfAbsent(target, ignored -> new HashMap<>());
         Specialization result = cache.get(key);
         if (result == null) {
-            if (cache.size() >= MAX_CONTEXTS_PER_METHOD || contextCount >= MAX_CONTEXTS_PER_SCAN) {
+            if (cache.size() >= MAX_CONTEXTS_PER_METHOD || contextCount >= contextLimit) {
+                AnalysisRun.limit(target,"Лимит контекстов вызова");
                 return Optional.empty();
             }
             active.add(target);
+            AnalysisRun.visit(target);
             contextCount++;
             int cyclesBefore = recursionCount;
             try {
@@ -385,6 +404,7 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
                 if (cyclesBefore == recursionCount) cache.put(key, result);
             } catch (RuntimeException exception) {
                 // Частичная сводка не должна заменять результат обычного разбора.
+                AnalysisRun.limit(target,"Не удалось уточнить сводку вызова");
                 return Optional.empty();
             } finally {
                 active.remove(target);
@@ -462,6 +482,9 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
         }
         return Map.copyOf(bindings);
     }
+
+    @Override
+    public Optional<ClassOrInterfaceDeclaration> dto(String name) { return classes.find(name); }
 
     @Override
     public Optional<ClassOrInterfaceDeclaration> builderOwner(String name) {
@@ -546,6 +569,7 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
             return FlowSummary.unknown();
         }
         summaryStack.push(method);
+        AnalysisRun.visit(method);
         FlowSummary summary;
         try {
             summary = compute(method);
@@ -554,6 +578,7 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
                 if (value != null) summary = summary.withReturned(value);
             }
         } catch (RuntimeException exception) {
+            AnalysisRun.limit(method,"Не удалось построить сводку метода");
             summary = FlowSummary.unknown();
         } finally {
             summaryStack.pop();
@@ -564,6 +589,10 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
     }
 
     private FlowSummary compute(MethodDeclaration method) {
+        if (persisted != null) {
+            var cached = persisted.reuse(method);
+            if (cached != null) return cached;
+        }
         FlowSummary base = new FlowInterpreter(this, false, smt).run(method, Map.of());
         if (base.returned().isNullish() && method.getParameters().size() <= MAX_CHECKED_PARAMETERS) {
             base = base.withNonNullIfArgument(nonNullIfArgument(method));

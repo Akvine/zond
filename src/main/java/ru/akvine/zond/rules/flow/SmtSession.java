@@ -2,6 +2,7 @@ package ru.akvine.zond.rules.flow;
 
 import com.github.javaparser.ast.body.CallableDeclaration;
 import com.github.javaparser.ast.expr.Expression;
+import ru.akvine.zond.models.AnalysisRun;
 
 import java.util.HashMap;
 import java.util.IdentityHashMap;
@@ -39,11 +40,17 @@ final class SmtSession implements AutoCloseable {
         // Проба заново строит путь от параметров метода без подстановок из места вызова.
         if (probes.containsKey(expr)) return probes.get(expr);
         int count = used.getOrDefault(method, 0);
-        if (disabled || count >= options.maxQueriesPerMethod()) return Verdict.UNKNOWN;
+        if (disabled) return Verdict.UNKNOWN;
+        if (count >= options.maxQueriesPerMethod()) {
+            AnalysisRun.limit(method,"Лимит запросов SMT");
+            return Verdict.UNKNOWN;
+        }
         used.put(method, count + 1);
         try {
             if (backend == null) backend = factory.get();
             if (backend instanceof Z3Backend z3) {
+                z3.budget(floating ? 60 : 30,count,options.maxQueriesPerMethod());
+                AnalysisRun.of(method).ifPresent(r -> r.count("Запросы SMT"));
                 var verdict = z3.probe().violation(method, expr, floating);
                 if (options.cache() && probes.size() + cache.size() < CACHE_LIMIT) probes.put(expr,verdict);
                 return verdict;
@@ -66,22 +73,38 @@ final class SmtSession implements AutoCloseable {
         for (Input input : goal.inputs()) domains.put(input, input.domain(state));
         int cost = goal.cost();
         for (Fact fact : path) {
-            if ((cost += fact.cost()) > 160) return Proof.UNKNOWN;
+            if ((cost += fact.cost()) > 256) {
+                AnalysisRun.limit(method,"Размер формулы SMT");
+                return Proof.UNKNOWN;
+            }
             for (Input input : fact.inputs()) {
                 if (!domains.containsKey(input)) domains.put(input, input.domain(state));
             }
         }
-        if (domains.size() > 12 || domains.containsValue(null)) return Proof.UNKNOWN;
+        if (domains.size() > 16 || domains.containsValue(null)) {
+            AnalysisRun.limit(method,"Область значений SMT");
+            return Proof.UNKNOWN;
+        }
         Query query = new Query(path, Map.copyOf(domains), goal.condition());
         Proof cached = cache.get(query);
         if (cached != null) return cached;
         int count = used.getOrDefault(method, 0);
-        if (count >= options.maxQueriesPerMethod()) return Proof.UNKNOWN;
+        if (count >= options.maxQueriesPerMethod()) {
+            AnalysisRun.limit(method,"Лимит запросов SMT");
+            return Proof.UNKNOWN;
+        }
         used.put(method, count + 1);
         try {
             if (backend == null) backend = factory.get();
+            if (backend instanceof Z3Backend z3) z3.budget(cost, count, options.maxQueriesPerMethod());
+            int before = backend instanceof Z3Backend z3 ? z3.refinements() : 0;
             Proof result = backend.classify(query);
-            if (options.cache() && cache.size() + probes.size() < CACHE_LIMIT) cache.put(query, result);
+            AnalysisRun.of(method).ifPresent(r -> {
+                r.count("Запросы SMT");
+                if (backend instanceof Z3Backend z3 && z3.refinements() > before) r.count("Запросы с уточнением CEGAR");
+            });
+            if (backend instanceof Z3Backend z3 && z3.incomplete()) AnalysisRun.limit(method,"SMT не завершил проверку");
+            else if (options.cache() && cache.size() + probes.size() < CACHE_LIMIT) cache.put(query, result);
             return result;
         } catch (RuntimeException | LinkageError failure) {
             disabled = true;

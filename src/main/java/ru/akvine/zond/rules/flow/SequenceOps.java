@@ -66,6 +66,9 @@ final class SequenceOps {
                     case "indexOf" -> number(s.indexOf(needle));
                     case "lastIndexOf" -> number(s.lastIndexOf(needle));
                     case "contains" -> bool(s.contains(needle));
+                    case "equalsIgnoreCase" -> bool(s.equalsIgnoreCase(needle));
+                    case "concat" -> string(s + needle);
+                    case "matches" -> matches(s, needle);
                     case "startsWith" -> bool(s.startsWith(needle));
                     case "endsWith" -> bool(s.endsWith(needle));
                     case "equals" -> bool(s.equals(needle));
@@ -79,6 +82,11 @@ final class SequenceOps {
                 if (name.equals("charAt") && i >= 0 && i < s.length()) return number(s.charAt(i));
             }
         }
+        if (name.equals("replace") && args.size() == 2) {
+            String a = text(args.get(0)), b = text(args.get(1));
+            if (a != null && b != null && !a.isEmpty() && (long)s.length() * (1+b.length()) <= 4096)
+                return string(s.replace(a,b));
+        }
         if (name.equals("substring") && args.size() <= 2 && args.stream().allMatch(FlowValue::isConstant)) {
             long start = args.getFirst().min();
             long end = args.size() == 2 ? args.getLast().min() : s.length();
@@ -88,6 +96,19 @@ final class SequenceOps {
     }
 
     private static FlowValue number(long n) { return FlowValue.number(n, n); }
+
+    // Только один класс символов с простым квантификатором. Произвольный regex из проекта не выполняем.
+    private static FlowValue matches(String value, String pattern) {
+        if (pattern.length() > 40 || value.length() > 4096) return null;
+        if (pattern.matches("[a-zA-Z0-9 _-]+")) return bool(value.equals(pattern));
+        for (String token : java.util.List.of("[0-9]","[a-z]","[A-Z]","[a-zA-Z]","[a-zA-Z0-9]","\\d","\\w")) {
+            if (!pattern.startsWith(token)) continue;
+            String repeat = pattern.substring(token.length());
+            if (java.util.Set.of("", "+","*","?").contains(repeat) || repeat.matches("\\{[0-9]{1,3}\\}"))
+                return bool(value.matches(pattern));
+        }
+        return null;
+    }
     private static FlowValue bool(boolean b) { return number(b ? 1 : 0); }
 
     static Result factory(String scope, String method, List<FlowValue> args) {

@@ -31,7 +31,14 @@ public record ScanResult(
         int lowConfidenceCount,
         List<RuleTiming> timings,
         long checkNanos,
-        Integer changedFilesCount) {
+        Integer changedFilesCount, ScanInsights insights) {
+
+    public ScanResult(Path root, int filesCount, int rulesCount, int disabledRulesCount, List<Violation> violations,
+                      int suppressedCount, boolean testsSkipped, List<Path> failedFiles, int lowConfidenceCount,
+                      List<RuleTiming> timings, long checkNanos, Integer changedFilesCount) {
+        this(root, filesCount, rulesCount, disabledRulesCount, violations, suppressedCount, testsSkipped, failedFiles,
+                lowConfidenceCount, timings, checkNanos, changedFilesCount, ScanInsights.EMPTY);
+    }
 
     public ScanResult(
             Path root, int filesCount, int rulesCount, int disabledRulesCount, List<Violation> violations,

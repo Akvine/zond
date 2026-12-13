@@ -21,24 +21,36 @@ final class Z3Backend implements SmtBackend {
     private final Context ctx = new Context();
     private Solver shared;
     private int refinements;
+    private int timeout;
+    private boolean incomplete;
+    private boolean needsMoreTime;
+    private final java.util.Set<Fact> refined = new java.util.HashSet<>();
+
+    boolean incomplete() { return incomplete; }
+
+    void budget(int cost, int used, int max) {
+        int cap = options.timeoutMs();
+        int fraction = needsMoreTime || cost >= 60 || used == 0 ? 100 : cost >= 20 ? 85 : 65;
+        if (!needsMoreTime && used > max * 3L / 4 && cost < 20) fraction = 50;
+        timeout = (int)Math.min(cap, Math.max(15L, (long)cap * fraction / 100));
+    }
 
     int refinements() { return refinements; }
 
     Z3Backend(SmtOptions options) {
         this.options = options;
+        timeout = options.timeoutMs();
     }
 
-    TheoryProbe probe() { return new TheoryProbe(ctx, options.timeoutMs()); }
+    TheoryProbe probe() { return new TheoryProbe(ctx, timeout); }
 
     private Solver solver() {
         Solver solver = ctx.mkSolver("QF_BV");
-        var params = ctx.mkParams();
-        params.add("timeout", options.timeoutMs());
-        solver.setParameters(params);
         return solver;
     }
 
     @Override public Proof classify(Query query) {
+        incomplete = false;
         Encoding encoding = new Encoding();
         List<BoolExpr> common = new ArrayList<>();
         query.domains().entrySet().stream().sorted(Map.Entry.comparingByKey(
@@ -48,10 +60,11 @@ final class Z3Backend implements SmtBackend {
         // ограничения добавляются по контрпримеру отдельно для каждой полярности.
         for (Fact fact : query.path()) {
             BoolExpr clause = encoding.condition(fact.condition());
-            if (query.path().size() > 1 && (fact.complex()
-                    || java.util.Collections.disjoint(fact.inputs(), inputs(query.goal()))))
+            if (query.path().size() > 1 && !refined.contains(fact) && (fact.complex()
+                    || java.util.Collections.disjoint(fact.inputs(), inputs(query.goal())))) {
                 encoding.deferred.add(clause);
-            else common.add(clause);
+                encoding.sources.put(clause, fact);
+            } else common.add(clause);
         }
         BoolExpr goal = encoding.condition(query.goal());
         common.addAll(encoding.defined);
@@ -105,6 +118,7 @@ final class Z3Backend implements SmtBackend {
         private final Map<Input, BitVecExpr> variables = new HashMap<>();
         private final List<BoolExpr> defined = new ArrayList<>();
         private final List<BoolExpr> deferred = new ArrayList<>();
+        private final Map<BoolExpr,Fact> sources = new HashMap<>();
 
         Answer fresh(BoolExpr[] common, BoolExpr goal) {
             Solver local = solver();
@@ -113,12 +127,19 @@ final class Z3Backend implements SmtBackend {
         }
 
         Answer check(Solver solver, BoolExpr goal) {
+            var params = ctx.mkParams();
+            params.add("timeout", timeout);
+            solver.setParameters(params);
             solver.push();
             try {
                 solver.add(new BoolExpr[]{goal});
                 var pending = new ArrayList<>(deferred);
                 for (int pass = 0; pass <= 3; pass++) {
                     Status status = solver.check();
+                    if (status == Status.UNKNOWN) {
+                        incomplete = true;
+                        needsMoreTime = true;
+                    }
                     if (status != Status.SATISFIABLE) return new Answer(status, Map.of());
                     Model model = solver.getModel();
                     List<BoolExpr> violated = pending.stream().filter(f -> !model.eval(f, true).isTrue()).toList();
@@ -128,6 +149,8 @@ final class Z3Backend implements SmtBackend {
                             if (!model.eval(clause, true).isTrue()) return new Answer(Status.UNKNOWN, Map.of());
                         return new Answer(status, options.counterexamples() ? example(model) : Map.of());
                     }
+                    // При последующих проверках того же ограничения сразу включаем его в абстракцию.
+                    if (refined.size() < 512) violated.forEach(v -> refined.add(sources.get(v)));
                     var refine = pass < 2 ? violated : List.copyOf(pending);
                     solver.add(refine.toArray(BoolExpr[]::new));
                     pending.removeAll(refine);

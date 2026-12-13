@@ -3,6 +3,7 @@ package ru.akvine.zond.rules.flow;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
+import com.github.javaparser.ast.nodeTypes.NodeWithAnnotations;
 import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.UnaryExpr;
@@ -26,12 +27,37 @@ final class ValidationBounds {
                 && Annotations.find(method, "Validated").stream().allMatch(a -> AnnotationValues.expressions(a, VALUE).isEmpty());
     }
 
-    static boolean required(Parameter parameter) {
+    static boolean cascades(MethodDeclaration method, Parameter p, FlowInterpreter.Host host, boolean validated) {
+        if (!Annotations.has(p,"Valid") || Annotations.has(p,"ConvertGroup")
+                || Annotations.has(p,"Validated") || host.hasDirectCaller(method)) return false;
+        if (validated) return true;
+        return Annotations.hasAny(p,Set.of("RequestBody","RequestPart","ModelAttribute"))
+                && Annotations.hasAny(method,Set.of("RequestMapping","GetMapping","PostMapping","PutMapping","PatchMapping","DeleteMapping"))
+                && method.getParentNode().filter(n -> n instanceof ClassOrInterfaceDeclaration t
+                && Annotations.hasAny(t,Set.of("Controller","RestController")) && !Annotations.has(t,"Validated")).isPresent()
+                && !Annotations.has(method,"Validated")
+                && method.getParameters().stream().noneMatch(a -> Set.of("Errors","BindingResult").contains(a.getTypeAsString()));
+    }
+
+    static IntegralRange size(Parameter p) {
+        long min = 0, max = Integer.MAX_VALUE;
+        for (var a : p.getAnnotations()) {
+            if (!AnnotationValues.expressions(a,GROUPS).isEmpty()) continue;
+            if (a.getName().getIdentifier().equals("NotEmpty")) min = Math.max(1,min);
+            if (!a.getName().getIdentifier().equals("Size")) continue;
+            Long lo = bound(a,Set.of("min")), hi = bound(a,Set.of("max"));
+            if (lo != null) min = Math.max(min,lo);
+            if (hi != null) max = Math.min(max,hi);
+        }
+        return min <= max && (min > 0 || max < Integer.MAX_VALUE) ? IntegralRange.of(min,max,false) : null;
+    }
+
+    static boolean required(NodeWithAnnotations<?> parameter) {
         return parameter.getAnnotations().stream().anyMatch(a -> REQUIRED.contains(a.getName().getIdentifier())
                 && AnnotationValues.expressions(a, GROUPS).isEmpty());
     }
 
-    static IntegralRange limit(Parameter parameter, IntegralRange base) {
+    static IntegralRange limit(NodeWithAnnotations<?> parameter, IntegralRange base) {
         long lo = base.min(), hi = base.max();
         for (AnnotationExpr annotation : parameter.getAnnotations()) {
             if (!AnnotationValues.expressions(annotation, GROUPS).isEmpty()) continue;
@@ -42,7 +68,7 @@ final class ValidationBounds {
                 case "Negative" -> hi = Math.min(hi, -1);
                 case "NegativeOrZero" -> hi = Math.min(hi, 0);
                 case "Min", "Max" -> {
-                    Long value = bound(annotation);
+                    Long value = bound(annotation,VALUE);
                     if (value == null) continue;
                     if (name.equals("Min")) lo = Math.max(lo, value);
                     else hi = Math.min(hi, value);
@@ -52,8 +78,8 @@ final class ValidationBounds {
         return lo <= hi ? IntegralRange.of(lo, hi, base.wide()) : base;
     }
 
-    private static Long bound(AnnotationExpr a) {
-        for (Expression expr : AnnotationValues.expressions(a, VALUE)) {
+    private static Long bound(AnnotationExpr a, Set<String> attributes) {
+        for (Expression expr : AnnotationValues.expressions(a, attributes)) {
             boolean negative = expr instanceof UnaryExpr u && u.getOperator() == UnaryExpr.Operator.MINUS;
             Expression literal = negative ? expr.asUnaryExpr().getExpression() : expr;
             if (!literal.isIntegerLiteralExpr() && !literal.isLongLiteralExpr()) continue;

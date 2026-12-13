@@ -1,0 +1,102 @@
+package ru.akvine.zond.services;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import ru.akvine.zond.config.RuleSettings;
+import ru.akvine.zond.loaders.*;
+import ru.akvine.zond.models.*;
+import ru.akvine.zond.rules.logical.DivisionByZeroRule;
+import java.nio.file.*;
+import java.util.*;
+
+import static org.assertj.core.api.Assertions.*;
+import static org.springframework.test.util.ReflectionTestUtils.setField;
+
+class InsightsTest {
+    @TempDir Path temp;
+    private static final String CODE = """
+            class Sample {
+                static int n() { return 2; }
+                static int delta() { return n()-2; }
+                int divide() { return 1/delta(); }
+            }
+            """;
+
+    private Scanner scanner() {
+        var scan = new Scanner(new FileSystemSourceLoader(), new FileSystemConfigLoader(),
+                new FileSystemTextFileLoader(),List.of(new DivisionByZeroRule()),(n,total,r) -> {},RuleSettings.empty());
+        setField(scan,"insights",true);
+        setField(scan,"cacheDir",temp.resolve("cache").toString());
+        return scan;
+    }
+
+    @Test
+    void compareAndReuseWithTransitiveInvalidation() throws Exception {
+        Path root = Files.createDirectory(temp.resolve("src"));
+        Path source = Files.writeString(root.resolve("Sample.java"),CODE);
+        Path snapshot = temp.resolve("initial.txt");
+        var first = scanner();
+        setField(first,"saveBaseline",snapshot.toString());
+        var result = first.scan(root);
+        assertThat(result.violations()).hasSize(1);
+        assertThat(Files.readString(snapshot)).doesNotContain("return ");
+        var original = result.insights().details().values().iterator().next();
+        assertThat(original.suggestion()).isNotBlank();
+        Files.writeString(source,"\n\n" + CODE);
+        var second = scanner();
+        setField(second,"baseline",snapshot.toString());
+        var next = second.scan(root);
+        assertThat(next.insights().summary()).anyMatch(s -> s.matches("Повторно использовано сводок · [1-9][0-9]*"));
+        assertThat(next.insights().details().values()).singleElement().satisfies(d -> {
+            assertThat(d.fingerprint()).isEqualTo(original.fingerprint());
+            assertThat(d.state()).isEqualTo("unchanged");
+        });
+        Files.writeString(source,CODE.replace("return 2;", "return 3;"));
+        var changed = second.scan(root);
+        assertThat(changed.violations()).isEmpty();
+        assertThat(changed.insights().absent()).hasSize(1);
+        Files.writeString(source,CODE.replace("int divide","int renamed"));
+        assertThat(second.scan(root).insights().details().values()).extracting(ScanInsights.Detail::state).containsExactly("new");
+    }
+
+    @Test
+    void onlyUnchangedCleanSyntaxIsReusable() throws Exception {
+        Path root = Files.createDirectory(temp.resolve("src"));
+        Path source = Files.writeString(root.resolve("Sample.java"),CODE);
+        java.util.function.Supplier<Scanner> create = () -> {
+            var scan = new Scanner(new FileSystemSourceLoader(), new FileSystemConfigLoader(),
+                    new FileSystemTextFileLoader(),List.of(new ru.akvine.zond.rules.codesmell.TodoCommentRule()),
+                    (n,total,r) -> {},RuleSettings.empty());
+            setField(scan,"insights",true);
+            setField(scan,"cacheDir",temp.resolve("cache").toString());
+            return scan;
+        };
+        assertThat(create.get().scan(root).violations()).isEmpty();
+        assertThat(create.get().scan(root).insights().summary()).anyMatch(s -> s.contains("проверок синтаксиса · 1"));
+        Files.writeString(source,CODE+"// TODO test");
+        assertThat(create.get().scan(root).violations()).hasSize(1);
+        assertThat(create.get().scan(root).violations()).hasSize(1);
+    }
+
+    @Test
+    void incompleteScanAndInvalidSnapshot() throws Exception {
+        Path root = Files.createDirectory(temp.resolve("src"));
+        Path source = Files.writeString(root.resolve("Sample.java"),CODE);
+        Path snapshot = temp.resolve("baseline.txt");
+        var scan = scanner();
+        setField(scan,"saveBaseline",snapshot.toString());
+        scan.scan(root);
+        String old = Files.readString(snapshot);
+        setField(scan,"baseline",snapshot.toString());
+        Files.writeString(source,"class Sample {}");
+        var partial = scan.scan(root,ScanOptions.defaults().withChangedFiles(Set.of(source)));
+        assertThat(partial.insights().absent()).isEmpty();
+        assertThat(partial.insights().summary()).anyMatch(s -> s.contains("Неполная проверка"));
+        assertThat(Files.readString(snapshot)).isEqualTo(old);
+        Files.writeString(snapshot,"unrelated file");
+        assertThatThrownBy(() -> scan.scan(root)).isInstanceOf(java.io.UncheckedIOException.class);
+        assertThat(Files.readString(snapshot)).isEqualTo("unrelated file");
+        setField(scan,"saveBaseline","");
+        assertThat(scan.scan(root).insights().summary()).anyMatch(s -> s.contains("Сравнение пропущено"));
+    }
+}
