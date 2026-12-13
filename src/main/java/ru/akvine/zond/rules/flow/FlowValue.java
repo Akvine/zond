@@ -6,14 +6,26 @@ import com.github.javaparser.ast.Node;
  * Что известно о значении переменной или выражения в конкретной точке метода
  *
  * @param nullness может ли значение быть null
- * @param numeric  true для целых чисел и булевых значений: для них известен диапазон min..max
+ * @param range    диапазоны целого числа либо null для нечислового значения
  *                 (false и true записываются как 0 и 1)
  * @param param    номер параметра метода, из которого значение пришло без изменений, либо -1
  * @param length   длина массива, если она известна, либо -1
  * @param reason   почему значение считается null либо не null - для текста находки
  * @param origin   место в коде, где это стало известно
  */
-public record FlowValue(Nullness nullness, boolean numeric, long min, long max, int param, long length, String reason, Node origin) {
+public record FlowValue(Nullness nullness, IntegralRange range, int param, long length, String reason, Node origin) {
+    public FlowValue(Nullness nullness, boolean numeric, long min, long max, int param, long length, String reason, Node origin) {
+        this(nullness, numeric ? IntegralRange.of(min, max, false) : null, param, length, reason, origin);
+    }
+
+    public boolean numeric() { return range != null; }
+    public long min() { return numeric() ? range.min() : MIN; }
+    public long max() { return numeric() ? range.max() : MAX; }
+
+    public static FlowValue number(IntegralRange range) {
+        return new FlowValue(Nullness.NOT_NULL, range, NO_PARAM, NO_LENGTH, "", null);
+    }
+
     public static final long MIN = Integer.MIN_VALUE;
     public static final long MAX = Integer.MAX_VALUE;
     public static final int NO_PARAM = -1;
@@ -77,15 +89,19 @@ public record FlowValue(Nullness nullness, boolean numeric, long min, long max, 
      * @return то же значение, о котором стало известно больше: после проверки или обращения
      */
     public FlowValue withNullness(Nullness refined, String newReason, Node newOrigin) {
-        return new FlowValue(refined, numeric, min, max, param, length, newReason, newOrigin);
+        return new FlowValue(refined, range, param, length, newReason, newOrigin);
     }
 
     public FlowValue withRange(long newMin, long newMax) {
-        return new FlowValue(nullness, true, newMin, newMax, param, length, reason, origin);
+        return withRange(IntegralRange.of(newMin, newMax, numeric() && range.wide()));
+    }
+
+    public FlowValue withRange(IntegralRange updated) {
+        return new FlowValue(nullness, updated, param, length, reason, origin);
     }
 
     public FlowValue withReason(String newReason, Node newOrigin) {
-        return new FlowValue(nullness, numeric, min, max, param, length, newReason, newOrigin);
+        return new FlowValue(nullness, range, param, length, newReason, newOrigin);
     }
 
     public boolean isNull() {
@@ -104,18 +120,18 @@ public record FlowValue(Nullness nullness, boolean numeric, long min, long max, 
     }
 
     public boolean isConstant() {
-        return numeric && min == max;
+        return numeric() && range.single();
     }
 
     public boolean isConstant(long value) {
-        return isConstant() && min == value;
+        return isConstant() && min() == value;
     }
 
     /**
      * @return true, если о числе известно хоть что-то: диапазон уже полного
      */
     public boolean isBounded() {
-        return numeric && (min > MIN || max < MAX);
+        return numeric() && !range.equals(IntegralRange.full(range.wide()));
     }
 
     public int line() {
@@ -132,12 +148,10 @@ public record FlowValue(Nullness nullness, boolean numeric, long min, long max, 
         Nullness joined = join(nullness, other.nullness);
         // Причину берем у той стороны, с которой пришел null: ее и нужно показать в находке
         FlowValue source = other.isNullish() && !isNullish() ? other : this;
-        boolean bothNumeric = numeric && other.numeric;
+        boolean bothNumeric = numeric() && other.numeric();
         return new FlowValue(
                 joined,
-                bothNumeric,
-                bothNumeric ? Math.min(min, other.min) : MIN,
-                bothNumeric ? Math.max(max, other.max) : MAX,
+                bothNumeric ? range.union(other.range) : null,
                 param == other.param ? param : NO_PARAM,
                 length == other.length ? length : NO_LENGTH,
                 source.reason,

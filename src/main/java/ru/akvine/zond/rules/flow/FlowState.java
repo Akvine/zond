@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -11,6 +12,7 @@ import java.util.Set;
  * объекта. Поле хранится под именем this.имя.
  */
 public final class FlowState {
+    final PathFacts paths = new PathFacts();
     private final Map<String, FlowValue> values = new HashMap<>();
     private final List<Correlation> correlations = new ArrayList<>();
     private final List<Implication> implications = new ArrayList<>();
@@ -65,6 +67,7 @@ public final class FlowState {
     public FlowState copy() {
         FlowState copy = new FlowState();
         copy.values.putAll(values);
+        copy.paths.adopt(paths);
         copy.correlations.addAll(correlations);
         copy.facts.putAll(facts);
         copy.implications.addAll(implications);
@@ -80,6 +83,7 @@ public final class FlowState {
         }
         values.clear();
         values.putAll(other.values);
+        paths.adopt(other.paths);
         correlations.clear();
         correlations.addAll(other.correlations);
         facts.clear();
@@ -128,11 +132,16 @@ public final class FlowState {
         return values.keySet();
     }
 
+    boolean propagateBounds() {
+        return paths.propagate(values);
+    }
+
     /**
      * Переменной присвоено новое значение: все, что было связано с прежним, больше не действует
      */
     public void assign(String name, FlowValue value) {
         values.put(name, value);
+        paths.forget(name);
         correlations.removeIf(correlation -> correlation.variable().equals(name) || correlation.names().contains(name));
         facts.values().removeIf(fact -> fact.names().contains(name));
         implications.removeIf(implication -> implication.variable().equals(name) || implication.target().equals(name));
@@ -213,15 +222,17 @@ public final class FlowState {
      *
      * @param keepNull   true - переменная, равная null, остается "возможно null": присваивание могло
      *                   и не выполниться (исключение в try до него)
-     * @param primitives переменные примитивных типов: они и после изменения остаются числами
+     * @param primitiveTypes типы переменных, чьи допустимые границы известны и после изменения
      */
-    public void forget(Set<String> names, boolean keepNull, Set<String> primitives) {
+    public void forget(Set<String> names, boolean keepNull, Map<String, String> primitiveTypes) {
         for (String name : names) {
             FlowValue value = values.get(name);
             if (value == null) {
                 continue;
             }
-            FlowValue forgotten = primitives.contains(name) ? FlowValue.anyNumber() : FlowValue.unknown();
+            String type = primitiveTypes.get(name);
+            FlowValue forgotten = type == null || "double".equals(type) || "float".equals(type)
+                    ? FlowValue.unknown() : FlowValue.number(IntegralRange.type(type));
             assign(name, keepNull && value.isNullish() ? value.join(forgotten) : forgotten);
         }
     }
@@ -231,14 +242,14 @@ public final class FlowState {
      */
     public boolean sameAs(FlowState other) {
         // Известное о выражениях тоже часть состояния: без него условие в теле цикла вычислится иначе
-        if (!values.keySet().equals(other.values.keySet()) || !facts.keySet().equals(other.facts.keySet())) {
+        if (!values.keySet().equals(other.values.keySet()) || !facts.equals(other.facts)
+                || !paths.sameAs(other.paths)) {
             return false;
         }
         for (Map.Entry<String, FlowValue> entry : values.entrySet()) {
             FlowValue mine = entry.getValue();
             FlowValue theirs = other.values.get(entry.getKey());
-            boolean isSame = mine.nullness() == theirs.nullness() && mine.numeric() == theirs.numeric()
-                    && mine.min() == theirs.min() && mine.max() == theirs.max()
+            boolean isSame = mine.nullness() == theirs.nullness() && Objects.equals(mine.range(), theirs.range())
                     && mine.length() == theirs.length() && mine.param() == theirs.param();
             if (!isSame) {
                 return false;
@@ -251,15 +262,22 @@ public final class FlowState {
      * Состояние в начале цикла после очередного прохода: слияние прежнего с новым. Граница числа, которая
      * сдвинулась, сразу отодвигается до предела - иначе счетчик цикла рос бы по единице без конца
      */
-    public FlowState widenedBy(FlowState next) {
+    public FlowState widenedBy(FlowState next, Map<String, String> primitiveTypes) {
         FlowState joined = join(copy(), next).copy();
         for (Map.Entry<String, FlowValue> entry : joined.values.entrySet()) {
             FlowValue before = values.get(entry.getKey());
             FlowValue after = entry.getValue();
             if (before != null && before.numeric() && after.numeric()) {
-                entry.setValue(after.withRange(
-                        after.min() < before.min() ? FlowValue.MIN : after.min(),
-                        after.max() > before.max() ? FlowValue.MAX : after.max()));
+                IntegralRange widened = before.range().widen(after.range());
+                String type = primitiveTypes.get(entry.getKey());
+                if (type != null && !widened.equals(after.range())) {
+                    IntegralRange withinType = widened.intersect(IntegralRange.type(type));
+                    if (withinType != null) widened = withinType;
+                }
+                if (!widened.equals(after.range())) {
+                    joined.paths.forget(entry.getKey());
+                    entry.setValue(after.withRange(widened));
+                }
             }
         }
         return joined;
@@ -309,6 +327,7 @@ public final class FlowState {
         relate(first, second, joined);
         relateFlags(first, second, joined);
         relateFlags(second, first, joined);
+        joined.paths.join(first.paths, second.paths, first.values, second.values);
         return joined;
     }
 
