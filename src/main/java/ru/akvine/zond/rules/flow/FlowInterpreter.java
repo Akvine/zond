@@ -2017,7 +2017,7 @@ public final class FlowInterpreter {
             }
             report(FlowAnalysis.Kind.DIVISION_BY_ZERO, place,
                     "Делитель здесь всегда равен нулю. Проверьте его перед операцией, чтобы избежать ArithmeticException"
-                            + (zero.verdict() == Verdict.ALWAYS ? ". " + zero.explanation() + "." : ""));
+                            + (zero.verdict() == Verdict.ALWAYS ? ". " + zero.explanation() + "." : ""), null, right.origin());
         }
         return FlowValue.number(left.range().arithmetic(operator, right.range()));
     }
@@ -2119,11 +2119,11 @@ public final class FlowInterpreter {
                 BinaryExpr.Operator.LESS, name + ".length")) {
             report(FlowAnalysis.Kind.INDEX_OUT_OF_BOUNDS, access,
                     "По условиям этой ветки индекс не меньше длины массива " + snippet(access.getName()),
-                    Confidence.CONFIRMED);
+                    Confidence.CONFIRMED, index.origin());
         } else if (length != null && length.numeric() && index.numeric() && index.min() >= length.max()) {
             report(FlowAnalysis.Kind.INDEX_OUT_OF_BOUNDS, access,
                     "Индекс не меньше " + index.min() + ", а длина массива не превышает " + length.max(),
-                    Confidence.CONFIRMED);
+                    Confidence.CONFIRMED, index.origin());
         } else {
             if (!checkSymbolicIndex(access.getIndex(), index, array.length(), name, access, state)) {
                 Verdict theory = symbolic() && (access.getIndex().findFirst(ArrayAccessExpr.class).isPresent()
@@ -3229,14 +3229,15 @@ public final class FlowInterpreter {
             if (!isInSameCondition(value.origin(), place)) {
                 report(FlowAnalysis.Kind.NULL_DEREFERENCE, place,
                         "'" + snippet(unwrapped) + "' здесь всегда null (" + describe(unwrapped, value) + "): обращение '"
-                                + snippet(place) + "' завершится NullPointerException");
+                                + snippet(place) + "' завершится NullPointerException", null, value.origin());
             }
         } else if (value.nullness() == FlowValue.Nullness.MAYBE_NULL && !isAssertedAway(value)
                 && place.findAncestor(AssertStmt.class).isEmpty() && !CodeContexts.isCaught(place, NULL_POINTER)) {
             // Внутри assert обращение выполняется только с -ea, то есть в тестах, и опирается на инварианты автора
             report(FlowAnalysis.Kind.POSSIBLE_NULL_DEREFERENCE, place,
                     "'" + snippet(unwrapped) + "' может быть null (" + describe(unwrapped, value) + "), а обращение '"
-                            + snippet(place) + "' идет без проверки; добавьте проверку либо обработайте отсутствие значения");
+                            + snippet(place) + "' идет без проверки; добавьте проверку либо обработайте отсутствие значения",
+                    null, value.origin());
         } else if (value.nullness() == FlowValue.Nullness.UNKNOWN && value.param() >= 0 && conditionDepth == 0
                 && !exitedEarly) {
             dereferencedParams.add(value.param());
@@ -3812,8 +3813,12 @@ public final class FlowInterpreter {
      * @param confidence уверенность именно этой находки; null - как у правила
      */
     private void report(FlowAnalysis.Kind kind, Node node, String message, Confidence confidence) {
+        report(kind, node, message, confidence, null);
+    }
+
+    private void report(FlowAnalysis.Kind kind, Node node, String message, Confidence confidence, Node origin) {
         if (reporting && silent == 0 && (context == null || lambdaDepth == 0)) {
-            findings.add(new FlowAnalysis.Finding(kind, node, message, confidence));
+            findings.add(new FlowAnalysis.Finding(kind, node, message, confidence, null, origin));
         }
     }
 

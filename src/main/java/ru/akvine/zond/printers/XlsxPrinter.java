@@ -166,7 +166,8 @@ public class XlsxPrinter implements Printer {
             line.createCell(5).setCellValue(violation.line());
 
             Cell message = line.createCell(6);
-            message.setCellValue(violation.message());
+            String text = violation.reportMessage();
+            message.setCellValue(text.length() <= 32767 ? text : text.substring(0, 32766) + "…");
             message.setCellStyle(styles.wrapped());
             if (showConfidence) {
                 line.createCell(headers.size() - 1).setCellValue(violation.confidenceOrDefault().getTitle());

@@ -10,6 +10,7 @@ import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.rules.EnterpriseRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Annotations;
+import ru.akvine.zond.rules.support.Evidence;
 import ru.akvine.zond.rules.support.Review;
 import ru.akvine.zond.rules.support.SpringBeans;
 import ru.akvine.zond.rules.support.SpringConditions;
@@ -17,8 +18,6 @@ import ru.akvine.zond.rules.support.SpringConditions;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-
-import static ru.akvine.zond.rules.support.Evidence.annotation;
 
 @Component
 public class ProfileSpecificBeanMissingRule extends EnterpriseRule {
@@ -52,7 +51,7 @@ public class ProfileSpecificBeanMissingRule extends EnterpriseRule {
             if (conditions.match(bean) != SpringConditions.Match.YES) continue;
             for (SpringBeans.Dependency d : SpringBeans.findDependencies(bean)) {
                 if (d.deferred() || d.declaredType().findAncestor(FieldDeclaration.class)
-                        .filter(f -> "false".equals(annotation(f, "Autowired", "required")) || Annotations.has(f, "Nullable")).isPresent()
+                        .filter(f -> "false".equals(Evidence.annotation(f, "Autowired", "required")) || Annotations.has(f, "Nullable")).isPresent()
                         || d.declaredType().findAncestor(Parameter.class).filter(p -> Annotations.has(p, "Nullable")).isPresent()) continue;
                 if (!excluded.contains(d.type())) continue;
                 scan.report(d.declaredType(), "Условия конфигурации исключают найденные реализации " + d.type());

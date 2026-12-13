@@ -1,7 +1,6 @@
 package ru.akvine.zond.loaders;
 
 import com.github.javaparser.JavaParser;
-import com.github.javaparser.ParseResult;
 import com.github.javaparser.ParserConfiguration;
 import com.github.javaparser.Range;
 import com.github.javaparser.ast.CompilationUnit;
@@ -10,6 +9,7 @@ import com.github.javaparser.ast.Node;
 import com.github.javaparser.resolution.TypeSolver;
 import com.github.javaparser.symbolsolver.JavaSymbolSolver;
 import org.springframework.stereotype.Component;
+import org.springframework.beans.factory.annotation.Value;
 import ru.akvine.zond.models.LoadResult;
 import ru.akvine.zond.rules.flow.BytecodeContracts;
 import ru.akvine.zond.models.SourceFile;
@@ -22,6 +22,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -38,6 +39,11 @@ public class FileSystemSourceLoader implements SourceLoader {
     };
 
     private static final String JAVA_EXTENSION = ".java";
+    private final IncrementalJava cache = new IncrementalJava();
+    @Value("${zond.scan.incremental:true}")
+    private boolean incremental = true;
+
+    long cacheHits() { return cache.hits(); }
 
     @Override
     public LoadResult load(Path root, Predicate<Path> included, List<Path> classpath, int threads) {
@@ -47,13 +53,13 @@ public class FileSystemSourceLoader implements SourceLoader {
 
         // Разрешение типов ленивое: деревья получают ссылку на решатель, а считается тип только когда его спросит правило
         ProjectTypeSolver typeSolver = new ProjectTypeSolver(classpath);
-        ParserConfiguration configuration = configuration()
-                .setSymbolResolver(new JavaSymbolSolver(typeSolver.solver()));
+        ParserConfiguration configuration = configuration();
 
         List<Path> files = findJavaFiles(root, included);
+        Set<Path> reusable = incremental ? cache.plan(files) : Set.of();
         List<Optional<CompilationUnit>> units = threads <= 1
-                ? files.stream().map(file -> parse(file, configuration, typeSolver.solver())).toList()
-                : parseInParallel(files, configuration, typeSolver.solver(), threads);
+                ? files.stream().map(file -> parse(file, configuration, typeSolver.solver(), reusable.contains(file))).toList()
+                : parseInParallel(files, configuration, typeSolver.solver(), threads, reusable);
 
         List<SourceFile> sources = new ArrayList<>();
         List<Path> failedFiles = new ArrayList<>();
@@ -82,12 +88,12 @@ public class FileSystemSourceLoader implements SourceLoader {
 
     // Файлы независимы друг от друга, а порядок результата задается списком файлов, а не тем, кто раньше закончил
     private List<Optional<CompilationUnit>> parseInParallel(
-            List<Path> files, ParserConfiguration configuration, TypeSolver solver, int threads) {
+            List<Path> files, ParserConfiguration configuration, TypeSolver solver, int threads, Set<Path> reusable) {
         ExecutorService executor = Executors.newFixedThreadPool(threads);
         try {
             List<Future<Optional<CompilationUnit>>> futures = new ArrayList<>();
             for (Path file : files) {
-                futures.add(executor.submit(() -> parse(file, configuration, solver)));
+                futures.add(executor.submit(() -> parse(file, configuration, solver, reusable.contains(file))));
             }
             List<Optional<CompilationUnit>> units = new ArrayList<>();
             for (Future<Optional<CompilationUnit>> future : futures) {
@@ -111,13 +117,14 @@ public class FileSystemSourceLoader implements SourceLoader {
     }
 
     // Разборщик хранит состояние и не рассчитан на несколько потоков - на каждый файл создается свой
-    private Optional<CompilationUnit> parse(Path file, ParserConfiguration configuration, TypeSolver solver) {
+    private Optional<CompilationUnit> parse(Path file, ParserConfiguration configuration, TypeSolver solver,
+                                            boolean reusable) {
         try {
-            ParseResult<CompilationUnit> result = new JavaParser(configuration).parse(file);
-            if (!result.isSuccessful() || result.getResult().isEmpty()) {
-                return Optional.empty();
-            }
-            CompilationUnit unit = result.getResult().get();
+            var result = reusable ? cache.parse(file, configuration)
+                    : IncrementalJava.result(new JavaParser(configuration).parse(file));
+            if (result.isEmpty()) return Optional.empty();
+            CompilationUnit unit = result.get();
+            unit.setData(Node.SYMBOL_RESOLVER_KEY, new JavaSymbolSolver(solver));
             unit.setData(TYPE_SOLVER, solver);
             // Правила в разных потоках печатают узлы одного файла. Печать настраивается сейчас, пока с файлом
             // работает один поток, чтобы правила потом только читали дерево

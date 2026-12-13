@@ -11,7 +11,7 @@ import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
-import ru.akvine.zond.rules.AbstractRule;
+import ru.akvine.zond.rules.SyntaxRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Nodes;
 
@@ -19,7 +19,7 @@ import java.util.List;
 import java.util.Set;
 
 @Component
-public class IdenticalOperandsRule extends AbstractRule {
+public class IdenticalOperandsRule extends SyntaxRule {
     // Для + и * одинаковые операнды - обычное дело (a + a, a * a), поэтому их здесь нет
     private static final Set<BinaryExpr.Operator> OPERATORS = Set.of(
             BinaryExpr.Operator.EQUALS, BinaryExpr.Operator.NOT_EQUALS,

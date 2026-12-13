@@ -11,7 +11,7 @@ import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
-import ru.akvine.zond.rules.AbstractRule;
+import ru.akvine.zond.rules.SyntaxRule;
 import ru.akvine.zond.rules.RuleCodes;
 
 import java.util.ArrayList;
@@ -19,7 +19,7 @@ import java.util.List;
 import java.util.Optional;
 
 @Component
-public class EmptyStatementRule extends AbstractRule {
+public class EmptyStatementRule extends SyntaxRule {
 
     @Override
     public String code() {

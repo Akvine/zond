@@ -11,6 +11,97 @@ class ConcurrencyModelTest {
     private final Rule publish = new UnsafeTaskPublicationRule();
 
     @Test
+    void nestedHelpersTransferObjectsAndDoNotOrderReassignedFutures() {
+        String source = """
+                class Runner {
+                    class Box { int value; }
+                    void write(Box b) { b.value=1; }
+                    void launch(ExecutorService pool, Box box) throws Exception {
+                        Future<?> f=pool.submit(() -> write(box));
+                        f=pool.submit(() -> {});
+                        f.get();
+                        use(box.value);
+                    }
+                }
+                """;
+        assertThat(RuleTests.lines(race,source)).containsExactly(8);
+        assertThat(RuleTests.lines(race,source.replace("f=pool.submit(() -> {});",""))).isEmpty();
+    }
+
+    @Test
+    void nestedWorkersOutliveParentUnlessJoined() {
+        String source = """
+                class A {
+                    int n;
+                    void run(ExecutorService first, ExecutorService other) throws Exception {
+                        Future<?> outer=first.submit(() -> {
+                            other.submit(() -> n=1);
+                        });
+                        outer.get();
+                        consume(n);
+                    }
+                }
+                """;
+        assertThat(RuleTests.lines(race,source)).containsExactly(8);
+        assertThat(RuleTests.lines(race,source.replace("other.submit(() -> n=1);",
+                "CompletableFuture.runAsync(() -> n=1,other).join();"))).isEmpty();
+    }
+
+    @Test
+    void completionBarriersAndLateStages() {
+        String source = """
+                class A {
+                    int n, m;
+                    void run() {
+                        var a=CompletableFuture.runAsync(() -> n=1);
+                        var b=CompletableFuture.runAsync(() -> m=1);
+                        CompletableFuture.allOf(a,b).join();
+                        consume(n);
+                        consume(m);
+                    }
+                }
+                """;
+        assertThat(RuleTests.lines(race,source)).isEmpty();
+        assertThat(RuleTests.lines(race,source.replace(".join()", ""))).containsExactly(7,8);
+        assertThat(RuleTests.lines(race,source.replace("allOf(a,b)", "allOf(a)"))).containsExactly(8);
+        assertThat(RuleTests.lines(race, """
+                class A {
+                    int n;
+                    void run() {
+                        CompletableFuture.supplyAsync(() -> 1)
+                                .thenCompose(i -> CompletableFuture.runAsync(() -> n=i))
+                                .thenRun(() -> consume(n)).join();
+                        consume(n);
+                    }
+                }
+                """)).isEmpty();
+    }
+
+    @Test
+    void allLatchSignalsAndSharedSingleWorker() {
+        String source = """
+                class A {
+                    int n, m;
+                    void run(ExecutorService pool) throws Exception {
+                        var done = new CountDownLatch(2);
+                        pool.execute(() -> { n=1; done.countDown(); });
+                        pool.execute(() -> { m=1; done.countDown(); });
+                        done.await();
+                        consume(n);
+                        consume(m);
+                    }
+                    void serial() {
+                        var one=Executors.newFixedThreadPool(1);
+                        CompletableFuture.runAsync(() -> n=1, one);
+                        CompletableFuture.runAsync(() -> consume(n), one);
+                    }
+                }
+                """;
+        assertThat(RuleTests.lines(race,source)).isEmpty();
+        assertThat(RuleTests.lines(race,source.replace("Latch(2)", "Latch(1)"))).containsExactly(8,9);
+    }
+
+    @Test
     void capturedObjectAliasAndThreadEscape() {
         assertThat(RuleTests.lines(race, """
                 class A {

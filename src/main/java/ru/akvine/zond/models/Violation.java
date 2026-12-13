@@ -5,6 +5,8 @@ import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 
 import java.nio.file.Path;
+import java.util.List;
+import java.util.stream.Collectors;
 
 /**
  * Находка правила
@@ -14,7 +16,31 @@ import java.nio.file.Path;
  */
 public record Violation(
         ErrorLevel errorLevel, ErrorType errorType, String ruleCode, String ruleName, Path file, int line,
-        String message, Confidence confidence) {
+        String message, Confidence confidence, List<Step> steps) {
+
+    public record Step(Path file, int line, String action, int task) {
+        public String describe() {
+            return (task == 0 ? "" : "Задача " + task + " · ") + file.getFileName() + ":" + line + " — " + action;
+        }
+    }
+
+    public Violation {
+        steps = List.copyOf(steps);
+    }
+
+    public Violation(ErrorLevel errorLevel, ErrorType errorType, String ruleCode, String ruleName,
+                     Path file, int line, String message, Confidence confidence) {
+        this(errorLevel, errorType, ruleCode, ruleName, file, line, message, confidence, List.of());
+    }
+
+    public Violation withSteps(List<Step> path) {
+        return new Violation(errorLevel, errorType, ruleCode, ruleName, file, line, message, confidence, path);
+    }
+
+    public String reportMessage() {
+        return steps.isEmpty() ? message : message + " Путь ошибки · "
+                + steps.stream().map(Step::describe).collect(Collectors.joining(" → "));
+    }
 
     public Violation(
             ErrorLevel errorLevel, ErrorType errorType, String ruleCode, String ruleName, Path file, int line,
@@ -23,11 +49,11 @@ public record Violation(
     }
 
     public Violation withConfidence(Confidence value) {
-        return new Violation(errorLevel, errorType, ruleCode, ruleName, file, line, message, value);
+        return new Violation(errorLevel, errorType, ruleCode, ruleName, file, line, message, value, steps);
     }
 
     public Violation withLevel(ErrorLevel level) {
-        return new Violation(level, errorType, ruleCode, ruleName, file, line, message, confidence);
+        return new Violation(level, errorType, ruleCode, ruleName, file, line, message, confidence, steps);
     }
 
     /**

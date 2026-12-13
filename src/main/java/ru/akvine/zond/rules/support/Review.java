@@ -1,7 +1,6 @@
 package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.body.MethodDeclaration;
-import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.Node;
 import ru.akvine.zond.enums.TextFileType;
@@ -19,16 +18,17 @@ public final class Review {
     private final Rule rule;
     private final Set<Violation> results = new LinkedHashSet<>();
     private Index index;
+    private final boolean explainPaths;
 
     private static final class Index {
-        final Map<CompilationUnit, Path> paths = new IdentityHashMap<>();
+        final ErrorPath steps;
         final List<MethodDeclaration> methods = new ArrayList<>();
         final Set<String> publishers = new HashSet<>();
         final Map<String, List<MethodCallExpr>> calls = new HashMap<>();
 
         Index(List<SourceFile> files) {
+            steps = new ErrorPath(files);
             for (SourceFile file : files) {
-                paths.put(file.unit(), file.path());
                 for (MethodDeclaration method : file.findAll(MethodDeclaration.class)) {
                     methods.add(method);
                     if (ReactiveFacts.returnsPublisher(method)) publishers.add(method.getNameAsString());
@@ -41,8 +41,25 @@ public final class Review {
     }
 
     public Review(ScanContext context, Rule rule) {
+        this(context, rule, false);
+    }
+
+    public Review(ScanContext context, Rule rule, boolean explainPaths) {
         this.context = context;
         this.rule = rule;
+        this.explainPaths = explainPaths;
+    }
+
+    public boolean explainPaths() { return explainPaths; }
+    public Violation.Step step(Node node, String action, int task) {
+        return index().steps.step(node, action, task);
+    }
+
+    public void report(Node node, String detail, List<Violation.Step> steps) {
+        index().steps.file(node).ifPresent(path ->
+                results.add(new Violation(rule.errorLevel(), rule.errorType(), rule.code(), rule.name(), path,
+                        node.getBegin().map(p -> p.line).orElse(1), rule.description() + ". " + detail,
+                        rule.confidence(), steps)));
     }
 
     private Index index() {
@@ -68,8 +85,7 @@ public final class Review {
     }
 
     public void report(Node node, String detail) {
-        node.findCompilationUnit().map(index().paths::get).ifPresent(path ->
-                report(path, node.getBegin().map(p -> p.line).orElse(1), detail));
+        report(node, detail, List.of());
     }
 
     public void report(Path path, int line, String detail) {

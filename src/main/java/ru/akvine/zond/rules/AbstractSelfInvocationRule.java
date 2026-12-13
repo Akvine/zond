@@ -9,6 +9,7 @@ import com.github.javaparser.ast.expr.MethodCallExpr;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.support.Annotations;
+import ru.akvine.zond.rules.support.ErrorPath;
 import ru.akvine.zond.rules.support.MethodCalls;
 
 import java.util.ArrayList;
@@ -41,7 +42,7 @@ public abstract class AbstractSelfInvocationRule extends AbstractRule {
 
             // На приватных методах прокси не работает в принципе
             List<MethodDeclaration> proxied = type.getMethods().stream()
-                    .filter(method -> !method.isPrivate())
+                    .filter(method -> !method.isPrivate() && !method.isStatic())
                     .filter(method -> Annotations.hasAny(method, annotations()))
                     .toList();
             if (proxied.isEmpty()) {
@@ -54,13 +55,15 @@ public abstract class AbstractSelfInvocationRule extends AbstractRule {
                         continue;
                     }
                     MethodCalls.findCallee(call, proxied).ifPresent(callee -> {
-                        String annotation = Annotations.find(callee, annotations())
+                        String annotation = Annotations.findEffective(callee, annotations())
                                 .map(AnnotationExpr::getNameAsString)
                                 .orElse("");
-                        violations.add(violation(sourceFile, call,
+                        Violation issue = violation(sourceFile, call,
                                 "Вызов @" + annotation + "-метода '" + callee.getNameAsString() + "' из метода '"
                                         + caller.getNameAsString() + "' того же класса идет в обход Spring-прокси: "
-                                        + consequence(annotation)));
+                                        + consequence(annotation));
+                        violations.add(explainPaths()
+                                ? ErrorPath.selfInvocation(issue, sourceFile, call, callee, annotation) : issue);
                     });
                 }
             }

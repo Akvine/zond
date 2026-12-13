@@ -8,6 +8,7 @@ import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.FileKind;
 import ru.akvine.zond.loaders.ConfigLoader;
 import ru.akvine.zond.loaders.SourceLoader;
+import ru.akvine.zond.loaders.IncrementalJava;
 import ru.akvine.zond.loaders.TextFileLoader;
 import ru.akvine.zond.models.ConfigFile;
 import ru.akvine.zond.models.GeneratedSources;
@@ -26,6 +27,7 @@ import ru.akvine.zond.rules.ContextRule;
 import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.Rule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.SyntaxRule;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -277,6 +279,7 @@ public class Scanner {
         if (rule instanceof ProjectRule projectRule) {
             return parts.stream().flatMap(part -> projectRule.checkProject(part.sources()).stream()).toList();
         }
-        return perFile.sources().stream().flatMap(source -> rule.check(source).stream()).toList();
+        return perFile.sources().stream().flatMap(source -> (rule instanceof SyntaxRule syntax
+                ? IncrementalJava.check(syntax, source) : rule.check(source)).stream()).toList();
     }
 }

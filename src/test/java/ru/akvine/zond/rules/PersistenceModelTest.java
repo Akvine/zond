@@ -2,10 +2,120 @@ package ru.akvine.zond.rules;
 
 import org.junit.jupiter.api.Test;
 import ru.akvine.zond.rules.logical.*;
+import ru.akvine.zond.models.ConfigFile;
+import ru.akvine.zond.models.ConfigProperty;
+import ru.akvine.zond.models.ScanContext;
+
+import java.nio.file.Path;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class PersistenceModelTest {
+    @Test
+    void springTransactionEndRequiresEvidenceAndRespectsOuterScope() {
+        String code = """
+                class Order { @OneToMany List<Item> items; }
+                @Repository class Repo {
+                    @PersistenceContext EntityManager em;
+                    @Transactional public Order fetch() { return em.find(Order.class, 1); }
+                    @Transactional(propagation=Propagation.REQUIRES_NEW)
+                    public Order separate() { return em.find(Order.class, 2); }
+                }
+                @Service class Client {
+                    @Autowired Repo repo;
+                    int bad() { return repo.fetch().getItems().size(); }
+                    @Transactional public int safe() { return repo.fetch().getItems().size(); }
+                    @Transactional public int separate() { return repo.separate().getItems().size(); }
+                }
+                """;
+        var rule = new ClosedHibernateSessionRule();
+        assertThat(RuleTests.lines(rule, code)).isEmpty();
+        var settings = new ConfigFile(Path.of("application.properties"),
+                List.of(new ConfigProperty("spring.jpa.open-in-view", "false", 1)), java.util.Set.of());
+        var source = RuleTests.parse(Path.of("Client.java"), code);
+        assertThat(rule.checkContext(new ScanContext(Path.of("."),List.of(source),List.of(settings),List.of())))
+                .extracting(v -> v.line()).containsExactlyInAnyOrder(10,12);
+        var extended = RuleTests.parse(Path.of("Client.java"),
+                code.replace("@PersistenceContext", "@PersistenceContext(type=PersistenceContextType.EXTENDED)"));
+        assertThat(rule.checkContext(new ScanContext(Path.of("."),List.of(extended),List.of(settings),List.of()))).isEmpty();
+    }
+
+    @Test
+    void lazyRelationCanEscapeAsCollection() {
+        String code = """
+                class Order { @OneToMany List<Item> items; }
+                class Repo {
+                    List<Item> read(Session s) {
+                        Order o=s.find(Order.class, 1);
+                        var items=o.getItems();
+                        s.close();
+                        return items;
+                    }
+                    int use(Session s) { return 1 + read(s).size(); }
+                }
+                """;
+        var rule = new ClosedHibernateSessionRule();
+        assertThat(RuleTests.lines(rule,code)).containsExactly(9);
+        assertThat(RuleTests.lines(rule,code.replace("s.close()", "Hibernate.initialize(items); s.close()"))).isEmpty();
+    }
+
+    @Test
+    void followsSessionsEntitiesAndInitializationAcrossMethods() {
+        String code = """
+                class Order { @OneToMany List<Item> items; }
+                class Repo {
+                    SessionFactory factory;
+                    Order load() {
+                        try (Session session = factory.openSession()) {
+                            return session.find(Order.class, 1);
+                        }
+                    }
+                    void init(Order order) { Hibernate.initialize(order.getItems()); }
+                    void end(Session s) { s.close(); }
+                    void detach(EntityManager m, Order o) { m.detach(o); }
+                }
+                class Client {
+                    Repo repo;
+                    Order fetch() { return repo.load(); }
+                    int bad() { return fetch().getItems().size(); }
+                    void ok(Session s) {
+                        Order o=s.find(Order.class, 1);
+                        repo.init(o);
+                        repo.end(s);
+                        o.getItems().size();
+                        s.flush();
+                    }
+                    void remove(EntityManager em) {
+                        Order o=em.find(Order.class, 1);
+                        repo.detach(em, o);
+                        em.remove(o);
+                    }
+                }
+                """;
+        assertThat(RuleTests.lines(new ClosedHibernateSessionRule(),code)).containsExactlyInAnyOrder(16,22);
+        assertThat(RuleTests.lines(new InvalidEntityStateRule(),code)).containsExactly(27);
+    }
+
+    @Test
+    void conditionalAndAmbiguousEffectsAreNotUnconditional() {
+        String code = """
+                interface Handler { void finish(Session s); }
+                class One implements Handler { public void finish(Session s) { s.close(); } }
+                class Two implements Handler { public void finish(Session s) {} }
+                class Client {
+                    void maybe(Session s, boolean keep) { if (keep) return; s.close(); }
+                    void use(Session s, boolean keep, Handler handler) {
+                        maybe(s, keep);
+                        s.flush();
+                        handler.finish(s);
+                        s.flush();
+                    }
+                }
+                """;
+        assertThat(RuleTests.lines(new ClosedHibernateSessionRule(),code)).isEmpty();
+    }
+
     @Test
     void mergeReturnsADifferentManagedInstance() {
         assertThat(RuleTests.lines(new InvalidEntityStateRule(), """

@@ -76,7 +76,7 @@ class DeadCode {
                         violation.file(), violation.line(),
                         violation.message() + " [класс '" + range.type() + "' в проекте не используется, поэтому"
                                 + " ошибка пока проявиться не может: см. находку jr:206 на самом классе]",
-                        Confidence.SUSPICION);
+                        Confidence.SUSPICION, violation.steps());
             }
         }
         return violation;

@@ -83,6 +83,7 @@ public class SarifPrinter implements Printer {
                         "{ " + pair("confidence", string(violation.confidenceOrDefault().name())) + " }"));
             }
             fields.add(pair("locations", "[ " + location(result.root(), violation) + " ]"));
+            if (!violation.steps().isEmpty()) fields.add(pair("codeFlows", codeFlows(result.root(), violation)));
             resultItems.add(object(4, fields.toArray(String[]::new)));
         }
 
@@ -99,14 +100,32 @@ public class SarifPrinter implements Printer {
                 pair("runs", "[\n" + INDENT.repeat(2) + run + "\n" + INDENT + "]")) + "\n";
     }
 
+    private String codeFlows(Path root, Violation violation) {
+        Map<Integer, List<String>> threads = new LinkedHashMap<>();
+        for (Violation.Step step : violation.steps()) {
+            String item = object(9, physical(root, step.file(), step.line()),
+                    pair("message", "{ " + pair("text", string(step.action())) + " }"));
+            threads.computeIfAbsent(step.task(), ignored -> new ArrayList<>())
+                    .add(object(8, pair("location", item)));
+        }
+        List<String> flows = new ArrayList<>();
+        threads.forEach((id, locations) -> flows.add(object(7, pair("id", string(id.toString())),
+                pair("locations", array(8, locations)))));
+        return "[ " + object(5, pair("threadFlows", array(6, flows))) + " ]";
+    }
+
     private String location(Path root, Violation violation) {
-        String artifact = "{ " + pair("uri", string(ReportFiles.relativize(root, violation.file()))) + ", "
+        return "{ " + physical(root, violation.file(), violation.line()) + " }";
+    }
+
+    private String physical(Path root, Path file, int line) {
+        String artifact = "{ " + pair("uri", string(ReportFiles.relativize(root, file))) + ", "
                 + pair("uriBaseId", string(SOURCE_ROOT)) + " }";
         // Строки в SARIF считаются с единицы; у находки на весь файл строки нет
-        String region = violation.line() > 0
-                ? ", " + pair("region", "{ " + pair("startLine", String.valueOf(violation.line())) + " }")
+        String region = line > 0
+                ? ", " + pair("region", "{ " + pair("startLine", String.valueOf(line)) + " }")
                 : "";
-        return "{ " + pair("physicalLocation", "{ " + pair("artifactLocation", artifact) + region + " }") + " }";
+        return pair("physicalLocation", "{ " + pair("artifactLocation", artifact) + region + " }");
     }
 
     private String levelOf(ErrorLevel level) {

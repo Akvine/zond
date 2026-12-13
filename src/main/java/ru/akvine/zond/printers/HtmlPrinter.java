@@ -282,7 +282,7 @@ public class HtmlPrinter implements Printer {
     private void appendRow(StringBuilder html, String file, Violation violation) {
         // Текст для поиска: по нему находку можно найти по файлу, правилу и сообщению
         String confidence = showConfidence ? violation.confidenceOrDefault().getTitle() : "";
-        String searchText = String.join(" ", file, violation.ruleCode(), violation.ruleName(), violation.message(),
+        String searchText = String.join(" ", file, violation.ruleCode(), violation.ruleName(), violation.reportMessage(),
                         describe(violation.errorType()), confidence)
                 .toLowerCase(Locale.ROOT);
         html.append("<div class=\"row ").append(violation.errorLevel()).append("\" data-level=\"")
@@ -292,8 +292,13 @@ public class HtmlPrinter implements Printer {
                 .append("<span class=\"badge\">").append(violation.errorLevel()).append("</span>")
                 .append("<span class=\"line\">").append(violation.line() > 0 ? ":" + violation.line() : "").append("</span>")
                 .append("<span class=\"code\">").append(escape(violation.ruleCode())).append("</span>")
-                .append("<span class=\"text\">").append(escape(violation.message()))
-                .append("<div class=\"rule\">").append(escape(describe(violation.errorType()))).append(" · ")
+                .append("<span class=\"text\">").append(escape(violation.message()));
+        if (!violation.steps().isEmpty()) {
+            html.append("<details><summary>Путь ошибки</summary><ol>");
+            violation.steps().forEach(step -> html.append("<li>").append(escape(step.describe())).append("</li>"));
+            html.append("</ol></details>");
+        }
+        html.append("<div class=\"rule\">").append(escape(describe(violation.errorType()))).append(" · ")
                 .append(confidence.isEmpty() ? "" : confidence + " · ")
                 .append(escape(violation.ruleName())).append("</div></span></div>\n");
     }

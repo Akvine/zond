@@ -1,13 +1,18 @@
 package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
+import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.body.FieldDeclaration;
+import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import lombok.experimental.UtilityClass;
+import ru.akvine.zond.loaders.ProjectDeclarations;
 
 import java.util.Collections;
 import java.util.IdentityHashMap;
@@ -108,29 +113,46 @@ public class TransactionScopes {
     }
 
     public boolean isAsync(MethodDeclaration method) {
-        return Annotations.findEffective(method, Set.of("Async")).isPresent() || method.isPublic()
-                && method.getParentNode().orElse(null) instanceof TypeDeclaration<?> owner
-                && Annotations.has(owner, "Async");
+        if (Annotations.has(method, "Async")) return true;
+        if (!method.isPublic() || !(method.getParentNode().orElse(null) instanceof TypeDeclaration<?> owner))
+            return false;
+        if (Annotations.has(owner, "Async")) return true;
+        return ProjectDeclarations.of(method).ancestors(owner).stream().anyMatch(type ->
+                Annotations.has(type, "Async") || type.getMethodsByName(method.getNameAsString()).stream()
+                        .anyMatch(m -> Annotations.has(m, "Async") && MethodSignatures.overrides(method,m)));
     }
 
     // Локальная ссылка на this сохраняет способ вызова. Внедрённая ссылка на прокси отличается.
     public boolean selfCall(MethodCallExpr site) {
+        Expression scope = receiver(site);
+        return scope == null || scope.isThisExpr() && scope.asThisExpr().getTypeName().isEmpty();
+    }
+
+    // Учитываем цепочку локальных ссылок и final-поля. При перезаписи происхождение неизвестно.
+    private Expression receiver(MethodCallExpr site) {
         Expression scope = site.getScope().map(Nodes::unwrap).orElse(null);
-        if (scope == null || scope.isThisExpr() && scope.asThisExpr().getTypeName().isEmpty()) return true;
-        if (!(scope.isNameExpr() && LocalTypes.findDeclaration(scope).orElse(null)
-                instanceof com.github.javaparser.ast.body.VariableDeclarator alias)
-                || alias.getParentNode().filter(n -> n instanceof com.github.javaparser.ast.expr.VariableDeclarationExpr).isEmpty()
-                || alias.getInitializer().map(Nodes::unwrap).filter(e -> e.isThisExpr()
-                && e.asThisExpr().getTypeName().isEmpty()).isEmpty()) return false;
-        return Nodes.enclosingCallable(site).filter(m -> m.findAll(com.github.javaparser.ast.expr.AssignExpr.class)
-                .stream().noneMatch(a -> a.getTarget().toString().equals(alias.getNameAsString()))).isPresent();
+        for (int i = 0; i < 6 && scope != null && (scope.isNameExpr() || scope.isFieldAccessExpr()); i++) {
+            if (!(LocalTypes.findDeclaration(scope).orElse(null) instanceof VariableDeclarator v)
+                    || v.getInitializer().isEmpty()) break;
+            if (v.getParentNode().orElse(null) instanceof FieldDeclaration f) {
+                if (!f.isFinal() || scope.isFieldAccessExpr() && !scope.asFieldAccessExpr().getScope().isThisExpr()) break;
+            } else if (Nodes.enclosingCallable(site).stream().flatMap(m -> m.findAll(AssignExpr.class).stream())
+                    .anyMatch(a -> LocalTypes.findDeclaration(a.getTarget()).orElse(null) == v)) break;
+            scope = Nodes.unwrap(v.getInitializer().get());
+        }
+        return scope;
     }
 
     // Вызов своего метода обходит Spring-прокси: даже @Async и REQUIRES_NEW при нем не срабатывают.
     public boolean throughProxy(MethodCallExpr site, MethodDeclaration target) {
-        return !target.isPrivate() && !target.isStatic() && !selfCall(site) && site.getScope().map(Nodes::unwrap)
-                .filter(scope -> !scope.isThisExpr() && !scope.isSuperExpr() && !scope.isObjectCreationExpr())
-                .isPresent();
+        if (target.isPrivate() || target.isStatic()) return false;
+        Expression scope = receiver(site);
+        if (scope == null || scope.isThisExpr() || scope.isSuperExpr() || scope.isObjectCreationExpr()) return false;
+        // Вызов через конкретный класс требует переопределяемого метода. Интерфейс допускает JDK-прокси.
+        if (target.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration owner
+                && (target.isFinal() || owner.isFinal())
+                && LocalTypes.typeOf(scope).filter(owner.getNameAsString()::equals).isPresent()) return false;
+        return true;
     }
 
     /** NESTED оставляет то же соединение и ставит точку сохранения в текущей транзакции. */

@@ -18,7 +18,7 @@ import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.RuleParameter;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
-import ru.akvine.zond.rules.AbstractRule;
+import ru.akvine.zond.rules.SyntaxRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.TestClasses;
@@ -29,7 +29,7 @@ import java.util.List;
 import java.util.stream.Stream;
 
 @Component
-public class CyclomaticComplexityRule extends AbstractRule {
+public class CyclomaticComplexityRule extends SyntaxRule {
     private static final RuleParameter MAX_COMPLEXITY =
             new RuleParameter("max-complexity", 10, "Допустимая цикломатическая сложность метода");
     private static final String METHOD = "метода";

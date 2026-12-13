@@ -10,9 +10,13 @@ import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.nodeTypes.NodeWithAnnotations;
 import com.github.javaparser.ast.type.Type;
+import com.github.javaparser.ast.stmt.ReturnStmt;
 import lombok.experimental.UtilityClass;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
@@ -125,47 +129,118 @@ public class SpringBeans {
         return false;
     }
 
+    /** Индекс фабрик строится один раз на граф. Не подменяем произвольный return конкретным классом. */
+    static final class Factories {
+        private final Map<String,List<MethodDeclaration>> byType = new HashMap<>();
+
+        Factories(ProjectClasses classes) {
+            for (var owner : classes.all()) {
+                if (!isBean(owner)) continue;
+                for (var method : owner.getMethods()) {
+                    if (Annotations.has(method, "Bean"))
+                        byType.computeIfAbsent(LocalTypes.typeName(method.getType()), k -> new ArrayList<>()).add(method);
+                }
+            }
+        }
+
+        private Optional<ClassOrInterfaceDeclaration> product(MethodDeclaration factory, ProjectClasses classes) {
+            var returns = factory.findAll(ReturnStmt.class, r -> Nodes.enclosingCallable(r).orElse(null) == factory);
+            if (returns.size() != 1) return Optional.empty();
+            return returns.getFirst().getExpression().map(Nodes::unwrap).filter(Expression::isObjectCreationExpr)
+                    .map(Expression::asObjectCreationExpr).filter(c -> c.getAnonymousClassBody().isEmpty())
+                    .flatMap(c -> classes.resolve(c.getType()));
+        }
+    }
+
+    private record Candidate(MethodDeclaration target, Set<String> names, NodeWithAnnotations<?> bean,
+                             SpringConditions.Match active) {}
+
     /** Выбор единственной реализации при внедрении в поле или через конструктор, включая Lombok. */
     public Optional<MethodDeclaration> select(Expression receiver, List<MethodDeclaration> targets,
                                                ProjectClasses classes) {
+        return select(receiver, targets, classes, new Factories(classes));
+    }
+
+    Optional<MethodDeclaration> select(Expression receiver, List<MethodDeclaration> targets,
+                                       ProjectClasses classes, Factories factories) {
         if (!(LocalTypes.findDeclaration(receiver).orElse(null) instanceof VariableDeclarator v)
                 || !(v.getParentNode().orElse(null) instanceof FieldDeclaration field)
                 || !(field.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration owner)
-                || !isBean(owner) || !isInjectedField(field, owner) || Annotations.has(field, VALUE)
-                || Annotations.has(field, "Resource")) return Optional.empty();
+                || !isBean(owner) || Annotations.has(field, VALUE) || field.isStatic() || hasInitializer(field))
+            return Optional.empty();
 
         NodeWithAnnotations<?> injection = field;
-        if (!Annotations.hasAny(field, INJECTION_ANNOTATIONS) && !owner.getConstructors().isEmpty()) {
-            if (owner.getConstructors().size() != 1) return Optional.empty();
-            ConstructorDeclaration ctor = owner.getConstructors().getFirst();
-            Optional<Parameter> parameter = ctor.findAll(AssignExpr.class).stream()
-                    .filter(a -> LocalTypes.findDeclaration(a.getTarget()).orElse(null) == v)
-                    .map(a -> Nodes.unwrap(a.getValue())).filter(Expression::isNameExpr)
-                    .flatMap(e -> ctor.getParameterByName(e.asNameExpr().getNameAsString()).stream()).findFirst();
-            if (parameter.isEmpty()) return Optional.empty();
-            injection = parameter.get();
+        if (!Annotations.hasAny(field, INJECTION_ANNOTATIONS)) {
+            var setters = owner.getMethods().stream().filter(m -> Annotations.hasAny(m, INJECTION_ANNOTATIONS))
+                    .filter(m -> m.findAll(AssignExpr.class).stream()
+                            .anyMatch(a -> LocalTypes.findDeclaration(a.getTarget()).orElse(null) == v)).toList();
+            if (!setters.isEmpty() || !owner.getConstructors().isEmpty()) {
+                var ctors = owner.getConstructors().stream().filter(c -> owner.getConstructors().size() == 1
+                        || Annotations.hasAny(c, INJECTION_ANNOTATIONS)).toList();
+                if (setters.size() > 1 || setters.isEmpty() && ctors.size() != 1) return Optional.empty();
+                var source = setters.isEmpty() ? ctors.getFirst() : setters.getFirst();
+                var assignments = source.findAll(AssignExpr.class).stream()
+                        .filter(a -> LocalTypes.findDeclaration(a.getTarget()).orElse(null) == v).toList();
+                if (assignments.size() != 1) return Optional.empty();
+                Expression value = Nodes.unwrap(assignments.getFirst().getValue());
+                if (!value.isNameExpr()) return Optional.empty();
+                var parameter = source.getParameterByName(value.asNameExpr().getNameAsString());
+                if (parameter.isEmpty()) return Optional.empty();
+                injection = parameter.get();
+                if (Annotations.has(source, "Resource") || Annotations.has(source, "Qualifier")) injection = source;
+            } else if (!isInjectedField(field, owner)) return Optional.empty();
         }
-        Optional<String> qualifier = annotationName(injection, Set.of("Qualifier"), classes);
-        if (Annotations.has(injection, "Qualifier") && qualifier.isEmpty()) return Optional.empty();
-        List<MethodDeclaration> candidates = new ArrayList<>();
-        List<MethodDeclaration> primary = new ArrayList<>();
+        var conditions = SpringConditions.forNode(receiver);
+        List<Candidate> candidates = new ArrayList<>();
+        Set<String> types = new HashSet<>();
+        types.add(LocalTypes.typeName(v.getType()));
         for (MethodDeclaration target : targets) {
             if (!(target.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration bean)
-                    || !isBean(bean) || bean.isAbstract()) continue;
-            var active = SpringConditions.forNode(receiver).match(bean);
-            if (active == SpringConditions.Match.NO) continue;
-            if (active == SpringConditions.Match.UNKNOWN) return Optional.empty();
-            if (qualifier.isPresent()) {
+                    || bean.isAbstract()) continue;
+            types.add(bean.getNameAsString());
+            if (isBean(bean)) {
                 String name = annotationName(bean, STEREOTYPES, classes)
                         .orElseGet(() -> java.beans.Introspector.decapitalize(bean.getNameAsString()));
-                if (!qualifier.get().equals(name)
-                        && !annotationName(bean, Set.of("Qualifier"), classes).equals(qualifier)) continue;
+                candidates.add(new Candidate(target, Set.of(name), bean, conditions.match(bean)));
             }
-            candidates.add(target);
-            if (Annotations.has(bean, "Primary")) primary.add(target);
         }
-        if (primary.size() == 1) return Optional.of(primary.getFirst());
-        return candidates.size() == 1 ? Optional.of(candidates.getFirst()) : Optional.empty();
+        for (String type : types) {
+            for (var factory : factories.byType.getOrDefault(type, List.of())) {
+                var config = factory.findAncestor(ClassOrInterfaceDeclaration.class).orElseThrow();
+                var active = conditions.match(config);
+                if (active == SpringConditions.Match.NO || conditions.match(factory) == SpringConditions.Match.NO) continue;
+                if (active == SpringConditions.Match.YES) active = conditions.match(factory);
+                var product = factories.product(factory, classes);
+                var target = targets.stream().filter(t -> t.getParentNode().orElse(null) == product.orElse(null)).findFirst();
+                var names = Annotations.find(factory, Set.of("Bean"))
+                        .map(a -> AnnotationValues.keys(a, Set.of("name","value"), classes)).orElse(List.of());
+                if (names.stream().anyMatch(n -> n.startsWith("<"))) return Optional.empty();
+                candidates.add(new Candidate(target.orElse(null), names.isEmpty()
+                        ? Set.of(factory.getNameAsString()) : Set.copyOf(names), factory, active));
+            }
+        }
+        candidates.removeIf(c -> c.active == SpringConditions.Match.NO);
+        if (Annotations.has(injection, "Resource")) {
+            var names = Annotations.find(injection, Set.of("Resource"))
+                    .map(a -> AnnotationValues.keys(a, Set.of("name"), classes)).orElse(List.of());
+            String name = names.isEmpty() ? v.getNameAsString() : names.getFirst();
+            if (!names.isEmpty() || candidates.stream().anyMatch(c -> c.names.contains(name)))
+                candidates.removeIf(c -> !c.names.contains(name));
+        }
+        Set<String> qualifiers = Set.of("Qualifier", "Named");
+        Optional<String> qualifier = annotationName(injection, qualifiers, classes);
+        if (Annotations.hasAny(injection, qualifiers) && qualifier.isEmpty()) return Optional.empty();
+        qualifier.ifPresent(q -> candidates.removeIf(c -> !c.names.contains(q)
+                && !annotationName(c.bean, qualifiers, classes).equals(qualifier)));
+        if (candidates.stream().anyMatch(c -> c.active == SpringConditions.Match.UNKNOWN || c.target == null))
+            return Optional.empty();
+        var primary = candidates.stream().filter(c -> Annotations.has(c.bean, "Primary")).toList();
+        if (!primary.isEmpty()) candidates.retainAll(primary);
+        if (candidates.size() > 1 && primary.isEmpty() && qualifier.isEmpty() && injection == field) {
+            var named = candidates.stream().filter(c -> c.names.contains(v.getNameAsString())).toList();
+            if (named.size() == 1) return Optional.of(named.getFirst().target);
+        }
+        return candidates.size() == 1 ? Optional.of(candidates.getFirst().target) : Optional.empty();
     }
 
     private Optional<String> annotationName(NodeWithAnnotations<?> node, Set<String> names, ProjectClasses classes) {

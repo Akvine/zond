@@ -18,6 +18,7 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.flow.FlowAnalysis;
 import ru.akvine.zond.rules.flow.SmtOptions;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.ErrorPath;
 
 import java.util.List;
 import java.util.Optional;
@@ -74,12 +75,14 @@ public abstract class AbstractFlowRule extends AbstractRule implements ProjectRu
     }
 
     public List<Violation> checkProject(List<SourceFile> sourceFiles, Set<FlowAnalysis.Kind> requested) {
+        ErrorPath paths = explainPaths() ? new ErrorPath(sourceFiles) : null;
         return FlowAnalysis.forRules(sourceFiles, smt, requested).findings(kinds()).stream()
                 .filter(located -> !isGuardedThroughVariable(located.finding()))
                 .filter(located -> !isUsedUnderAssignmentCondition(located.finding()))
                 .map(located -> {
                     FlowAnalysis.Finding finding = located.finding();
                     Violation violation = violation(located.file(), finding.node(), finding.message());
+                    if (paths != null) violation = violation.withSteps(paths.flow(finding));
                     // Аннотация - обещание тех, кто вызывает метод, а не гарантия: защитную проверку такого
                     // параметра оставляют намеренно
                     if (finding.kind() == FlowAnalysis.Kind.CONSTANT_CONDITION

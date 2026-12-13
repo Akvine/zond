@@ -39,7 +39,7 @@ public abstract class EnterpriseRule extends AbstractContextRule {
 
     @Override
     public final List<Violation> checkContext(ScanContext context) {
-        Review scan = new Review(context, this);
+        Review scan = new Review(context, this, explainPaths());
         inspect(scan);
         return scan.results();
     }

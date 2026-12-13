@@ -49,10 +49,14 @@ public class RuleSettings {
     private final List<String> malformedKeys = new ArrayList<>();
     // Параметр -> значение, общее для всех правил
     private final Map<String, String> common = new LinkedHashMap<>();
+    private boolean explainPaths;
+
+    public boolean explainPaths() { return explainPaths; }
 
     @Autowired
     public RuleSettings(ConfigurableEnvironment environment) {
         this(read(environment));
+        explainPaths = environment.getProperty("zond.report.explain-paths", Boolean.class, false);
         String depth = environment.getProperty(COMMON_PREFIX + MAX_CALL_DEPTH);
         if (depth != null && !depth.isBlank()) {
             common.put(MAX_CALL_DEPTH, depth.trim());

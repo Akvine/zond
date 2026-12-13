@@ -39,6 +39,7 @@ public final class CallGraph {
     // Файл и позиция объявления -> метод: по ним находим свой узел для метода, который нашел решатель
     private final Map<String, MethodDeclaration> byLocation = new HashMap<>();
     private final ProjectClasses classes;
+    private final SpringBeans.Factories factories;
     private final Map<String, List<MethodDeclaration>> byTypeName = new HashMap<>();
     private final Map<TypeDeclaration<?>, List<TypeDeclaration<?>>> subtypes = new IdentityHashMap<>();
     private final Set<String> methodNames = new HashSet<>();
@@ -75,6 +76,7 @@ public final class CallGraph {
 
     private CallGraph(List<SourceFile> sources) {
         classes = ProjectClasses.of(sources);
+        factories = new SpringBeans.Factories(classes);
         for (SourceFile source : sources) {
             index(source);
         }
@@ -165,7 +167,7 @@ public final class CallGraph {
             List<MethodDeclaration> targets = withImplementations(declared);
             if (declared.size() == 1 && declared.getFirst().getBody().isEmpty()
                     && site.getScope().isPresent() && !targets.isEmpty()) {
-                Optional<MethodDeclaration> bean = SpringBeans.select(site.getScope().get(), targets, classes);
+                Optional<MethodDeclaration> bean = SpringBeans.select(site.getScope().get(), targets, classes, factories);
                 if (bean.isPresent()) {
                     injectedSites.add(site);
                     targets = List.of(bean.get());

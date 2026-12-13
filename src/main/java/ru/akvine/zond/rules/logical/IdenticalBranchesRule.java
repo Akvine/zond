@@ -8,7 +8,7 @@ import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
-import ru.akvine.zond.rules.AbstractRule;
+import ru.akvine.zond.rules.SyntaxRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Nodes;
 
@@ -19,7 +19,7 @@ import java.util.Optional;
 import java.util.Set;
 
 @Component
-public class IdenticalBranchesRule extends AbstractRule {
+public class IdenticalBranchesRule extends SyntaxRule {
 
     @Override
     public String code() {

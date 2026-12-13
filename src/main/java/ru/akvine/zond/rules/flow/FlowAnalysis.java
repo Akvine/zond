@@ -82,7 +82,11 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
     /**
      * Находка анализа, еще не привязанная к правилу
      */
-    public record Finding(Kind kind, Node node, String message, Confidence confidence, Finding cause) {
+    public record Finding(Kind kind, Node node, String message, Confidence confidence, Finding cause, Node origin) {
+        public Finding(Kind kind, Node node, String message, Confidence confidence, Finding cause) {
+            this(kind, node, message, confidence, cause, null);
+        }
+
         public Finding(Kind kind, Node node, String message, Confidence confidence) {
             this(kind, node, message, confidence, null);
         }
@@ -262,10 +266,10 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
         if (site.getScope().isEmpty()) return false;
         MethodDeclaration method = dispatch(site, state);
         if (method == null) method = targetOf(site).orElse(null);
-        return method != null && !method.isFinal() && TransactionScopes.isAsync(method)
+        return method != null && TransactionScopes.isAsync(method)
                 && TransactionScopes.throughProxy(site, method)
-                && method.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration owner
-                && ru.akvine.zond.rules.support.SpringBeans.isBean(owner);
+                && (callGraph.isInjected(site) || method.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration owner
+                && ru.akvine.zond.rules.support.SpringBeans.isBean(owner));
     }
 
     // Динамическая цель зависит от пути. Кэш по одному вызову здесь использовать нельзя.

@@ -1,8 +1,10 @@
 package ru.akvine.zond.rules.support;
 
+import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.*;
 import com.github.javaparser.ast.expr.*;
 import com.github.javaparser.ast.stmt.*;
+import ru.akvine.zond.models.Violation.Step;
 
 import java.beans.Introspector;
 import java.util.*;
@@ -23,25 +25,80 @@ public final class PersistenceFlow {
 
     private final Review scan;
     private final Kind kind;
-    private int next;
+    private static final int DEPTH = 6;
+    private static final class Budget {
+        int next;
+        int calls = 64;
+        boolean transactionBound;
+        final Set<Integer> injected = new HashSet<>();
+        final Set<MethodDeclaration> stack = Collections.newSetFromMap(new IdentityHashMap<>());
+    }
+    private record Exit(int value, PersistenceFlow state) {}
+    private final Budget budget;
+    private final Set<Node> reported;
+    private List<Exit> exits = new ArrayList<>();
+    private String receiver = "@root.";
+    private final Map<Integer,List<Step>> history = new HashMap<>();
+    private final List<Step> calls = new ArrayList<>();
     private final Map<String,Integer> names = new HashMap<>();
     private final Map<Integer,Entity> entities = new HashMap<>();
+    private record Relation(int entity, String name) {}
+    private final Map<Integer,Relation> relations = new HashMap<>();
     private final Set<Integer> contexts = new HashSet<>(), closed = new HashSet<>();
     private final Set<String> loaded = new HashSet<>();
 
-    private PersistenceFlow(Review scan, Kind kind) { this.scan = scan; this.kind = kind; }
+    private PersistenceFlow(Review scan, Kind kind, Budget budget, Set<Node> reported) {
+        this.scan = scan;
+        this.kind = kind;
+        this.budget = budget;
+        this.reported = reported;
+    }
 
     public static void inspect(Review scan, Kind kind) {
+        // Начинаем также с вызывающих методов, даже если в них нет ни одного вызова JPA.
+        Set<Node> reported = Collections.newSetFromMap(new IdentityHashMap<>());
+        Set<MethodDeclaration> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        List<MethodDeclaration> roots = new ArrayList<>();
         scan.methods().filter(m -> m.getBody().isPresent() && m.findFirst(MethodCallExpr.class,
-                c -> OPERATIONS.contains(c.getNameAsString())).isPresent())
-                .forEach(m -> new PersistenceFlow(scan,kind).block(m.getBody().orElseThrow()));
+                PersistenceFlow::contextOperation).isPresent())
+                .filter(seen::add).forEach(roots::add);
+        if (roots.isEmpty()) return;
+        var graph = scan.graph();
+        int first = 0;
+        for (int d = 0; d < DEPTH && first < roots.size(); d++) {
+            int end = roots.size();
+            for (; first < end; first++) {
+                for (var call : graph.callsTo(roots.get(first))) {
+                    if (seen.add(call.caller())) roots.add(call.caller());
+                }
+            }
+        }
+        boolean transactionBound = scan.setting("spring.jpa.open-in-view").filter("false"::equalsIgnoreCase).isPresent();
+        for (var method : roots) {
+            Budget budget = new Budget();
+            budget.transactionBound = transactionBound;
+            budget.stack.add(method);
+            new PersistenceFlow(scan, kind, budget, reported).block(method.getBody().orElseThrow());
+        }
+    }
+
+    private static boolean contextOperation(MethodCallExpr call) {
+        if (!OPERATIONS.contains(call.getNameAsString()) || call.getScope().isEmpty()) return false;
+        if (call.getNameAsString().equals("get") && call.getArguments().size() < 2) return false;
+        return call.getScope().flatMap(LocalTypes::typeOf)
+                .map(type -> CONTEXTS.contains(type) || type.equals("var")).orElse(true);
+    }
+
+    private boolean returned(ReturnStmt ret) {
+        int value = ret.getExpression().map(this::eval).orElse(0);
+        if (budget.stack.size() > 1) exits.add(new Exit(value, fork()));
+        return false;
     }
 
     private boolean block(BlockStmt block) {
         for (Statement statement : block.getStatements()) {
             if (statement instanceof ReturnStmt ret) {
-                ret.getExpression().ifPresent(this::eval);
-                return false;
+                return returned(ret);
             }
             if (statement instanceof ThrowStmt) return false;
             if (statement instanceof ExpressionStmt e) eval(e.getExpression());
@@ -51,8 +108,17 @@ public final class PersistenceFlow {
             else if (statement instanceof TryStmt t && t.getCatchClauses().isEmpty()) {
                 List<Integer> resources = new ArrayList<>();
                 for (var resource : t.getResources()) resources.add(eval(resource));
+                int start = exits.size();
                 boolean normal = block(t.getTryBlock());
-                resources.stream().filter(contexts::contains).forEach(this::close);
+                var pending = new ArrayList<>(exits.subList(start, exits.size()));
+                exits.subList(start, exits.size()).clear();
+                for (Exit exit : pending) {
+                    var state = exit.state;
+                    state.finishResources(resources, t);
+                    if (t.getFinallyBlock().isEmpty() || state.block(t.getFinallyBlock().get())) exits.add(exit);
+                }
+                if (!normal && budget.stack.size() > 1) return false;
+                finishResources(resources, t);
                 if (t.getFinallyBlock().isPresent() && !block(t.getFinallyBlock().get())) return false;
                 if (!normal) return false;
             } else if (statement instanceof IfStmt branch) {
@@ -66,12 +132,7 @@ public final class PersistenceFlow {
                     adopt(yes);
                     continue;
                 }
-                next = Math.max(next,yes.next);
-                // Факт сохраняется только на всех продолжающихся путях.
-                names.entrySet().removeIf(e -> !e.getValue().equals(yes.names.get(e.getKey())));
-                entities.entrySet().removeIf(e -> !e.getValue().equals(yes.entities.get(e.getKey())));
-                closed.retainAll(yes.closed);
-                loaded.addAll(yes.loaded);
+                intersect(yes);
             } else {
                 names.clear();
                 entities.clear();
@@ -84,8 +145,7 @@ public final class PersistenceFlow {
     private boolean body(Statement stmt) {
         if (stmt instanceof BlockStmt block) return block(block);
         if (stmt instanceof ReturnStmt r) {
-            r.getExpression().ifPresent(this::eval);
-            return false;
+            return returned(r);
         }
         if (stmt instanceof ThrowStmt) return false;
         if (stmt instanceof ExpressionStmt e) eval(e.getExpression());
@@ -93,12 +153,30 @@ public final class PersistenceFlow {
         return true;
     }
 
+    private void finishResources(List<Integer> resources, TryStmt statement) {
+        for (int id : resources) if (contexts.contains(id)) {
+            closed.add(id);
+            record(id, statement, "закрытие ресурса try");
+            detachAll(id, statement, "закрытие ресурса try");
+        }
+    }
+
+    private void intersect(PersistenceFlow other) {
+        names.entrySet().removeIf(e -> !e.getValue().equals(other.names.get(e.getKey())));
+        entities.entrySet().removeIf(e -> !e.getValue().equals(other.entities.get(e.getKey())));
+        closed.retainAll(other.closed);
+        loaded.addAll(other.loaded);
+    }
+
     private void adopt(PersistenceFlow branch) {
-        next = branch.next;
+        history.clear();
+        history.putAll(branch.history);
         names.clear();
         names.putAll(branch.names);
         entities.clear();
         entities.putAll(branch.entities);
+        relations.clear();
+        relations.putAll(branch.relations);
         contexts.clear();
         contexts.addAll(branch.contexts);
         closed.clear();
@@ -108,14 +186,19 @@ public final class PersistenceFlow {
     }
 
     private PersistenceFlow fork() {
-        var copy = new PersistenceFlow(scan,kind);
+        var copy = new PersistenceFlow(scan,kind,budget,reported);
+        copy.exits = exits;
+        copy.receiver = receiver;
+        copy.calls.addAll(calls);
         copy.adopt(this);
         return copy;
     }
 
-    private static String reference(Expression e) {
+    private String reference(Expression e) {
+        if (e instanceof FieldAccessExpr field && field.getScope().isThisExpr())
+            return receiver + field.getNameAsString();
         if (e.isNameExpr() && LocalTypes.findDeclaration(e).flatMap(n -> n.getParentNode())
-                .filter(FieldDeclaration.class::isInstance).isPresent()) return "this." + e;
+                .filter(FieldDeclaration.class::isInstance).isPresent()) return receiver + e;
         return e.toString();
     }
 
@@ -126,32 +209,44 @@ public final class PersistenceFlow {
             for (var v : declaration.getVariables()) {
                 id = v.getInitializer().map(this::eval).orElse(0);
                 if (CONTEXTS.contains(LocalTypes.typeName(v.getType()))) {
-                    if (id == 0) id = ++next;
+                    if (id == 0) id = ++budget.next;
                     contexts.add(id);
                 }
                 names.put(v.getNameAsString(), id);
             }
             return id;
         }
-        if (e instanceof AssignExpr assignment && assignment.getTarget().isNameExpr()) {
+        if (e instanceof AssignExpr assignment && (assignment.getTarget().isNameExpr()
+                || assignment.getTarget().isFieldAccessExpr())) {
             int id = eval(assignment.getValue());
             names.put(reference(assignment.getTarget()), id);
             return id;
         }
         if (e instanceof ObjectCreationExpr object) {
-            int id = ++next;
+            int id = ++budget.next;
             entities.put(id,new Entity(0,object.getType().getNameAsString(),Status.NEW,false));
+            record(id, e, "создание объекта");
             return id;
         }
         if (e instanceof NameExpr || e instanceof FieldAccessExpr) {
             String name = reference(e);
             if (names.containsKey(name)) return names.get(name);
             if (LocalTypes.typeOf(e).filter(CONTEXTS::contains).isPresent()) {
-                int id = ++next;
+                int id = ++budget.next;
                 names.put(name,id);
                 contexts.add(id);
+                if (budget.transactionBound && LocalTypes.findDeclaration(e).flatMap(Node::getParentNode)
+                        .filter(FieldDeclaration.class::isInstance).map(FieldDeclaration.class::cast)
+                        .flatMap(f -> Annotations.find(f, "PersistenceContext"))
+                        .filter(a -> !a.toString().contains("EXTENDED")).isPresent()) budget.injected.add(id);
                 return id;
             }
+        }
+        if (e instanceof BinaryExpr binary) {
+            eval(binary.getLeft());
+            if (binary.getOperator() != BinaryExpr.Operator.AND && binary.getOperator() != BinaryExpr.Operator.OR)
+                eval(binary.getRight());
+            return 0;
         }
         if (!(e instanceof MethodCallExpr call)) return 0;
         String method = call.getNameAsString();
@@ -160,100 +255,219 @@ public final class PersistenceFlow {
         if (Set.of("openSession","createEntityManager").contains(method)
                 && call.getScope().flatMap(LocalTypes::typeOf).filter(t -> t.equals("SessionFactory")
                 || t.equals("EntityManagerFactory")).isPresent()) {
-            contexts.add(++next);
-            return next;
+            contexts.add(++budget.next);
+            record(budget.next, call, method + "()");
+            return budget.next;
         }
         if (contexts.contains(owner) && OPERATIONS.contains(method)) return operation(owner,call,args);
         Entity entity = entities.get(owner);
-        if (entity != null && method.startsWith("get") && method.length() > 3 && args.length == 0)
-            access(owner,entity,call);
+        if (entity != null && method.startsWith("get") && method.length() > 3 && args.length == 0) {
+            int relation = access(owner,entity,call);
+            if (relation != 0) return relation;
+        }
+        if (relations.containsKey(owner) && !Set.of("getClass","getId").contains(method)) {
+            loadRelation(relations.get(owner),call);
+            return 0;
+        }
+        if (method.equals("initialize") && args.length == 1 && relations.containsKey(args[0])
+                && call.getScope().filter(s -> s.toString().endsWith("Hibernate")).isPresent()) {
+            loadRelation(relations.get(args[0]),call);
+            return 0;
+        }
         if (method.equals("initialize") && args.length == 1 && entities.containsKey(args[0])
                 && call.getScope().filter(s -> s.toString().endsWith("Hibernate")).isPresent()) {
             var value = entities.get(args[0]);
             if (value.status==Status.MANAGED) loaded.add(args[0]+".*");
             if (kind==Kind.SESSION && value.proxy && value.status==Status.DETACHED && !loaded.contains(args[0]+".*"))
-                scan.report(call,"Инициализация отсоединённого прокси без открытой сессии");
+                report(args[0],call,"Инициализация отсоединённого прокси без открытой сессии");
             return 0;
         }
         if (method.equals("unwrap") && contexts.contains(owner)) return owner;
+        var targets = scan.graph().targetsOf(call);
+        if (targets.size() == 1) {
+            var target = targets.getFirst();
+            if (target.getBody().isPresent() && target.getParameters().size() == args.length
+                    && !(TransactionScopes.isAsync(target) && TransactionScopes.throughProxy(call, target))
+                    && budget.stack.size() <= DEPTH && budget.calls > 0 && !budget.stack.contains(target)) {
+                return invoke(call, target, owner, args);
+            }
+        }
         for (int id : args) {
             if (contexts.contains(id)) entities.entrySet().removeIf(it -> it.getValue().context == id);
         }
         return 0;
     }
 
+    private int invoke(MethodCallExpr call, MethodDeclaration method, int owner, int[] args) {
+        budget.calls--;
+        budget.stack.add(method);
+        var callee = fork();
+        callee.exits = new ArrayList<>();
+        callee.names.keySet().removeIf(k -> !k.startsWith("@"));
+        if (call.getScope().isPresent() && !TransactionScopes.selfCall(call)) {
+            String ref = reference(call.getScope().get());
+            callee.receiver = owner == 0 ? receiver + ref + "." : "@" + owner + ".";
+        }
+        if (scan.explainPaths()) callee.calls.add(scan.step(call, "вызов " + method.getNameAsString() + "()", 0));
+        for (int i = 0; i < args.length; i++) {
+            var param = method.getParameter(i);
+            if (args[i] != 0) callee.names.put(param.getNameAsString(), args[i]);
+        }
+        boolean normal = callee.block(method.getBody().orElseThrow());
+        budget.stack.remove(method);
+        if (normal) callee.exits.add(new Exit(0, callee));
+        if (callee.exits.isEmpty()) {
+            // Нет нормального возврата. Не делаем выводов из прежнего состояния.
+            names.clear();
+            entities.clear();
+            closed.clear();
+            return 0;
+        }
+        Exit first = callee.exits.getFirst();
+        int value = first.value;
+        for (int i = 1; i < callee.exits.size(); i++) {
+            Exit exit = callee.exits.get(i);
+            first.state.intersect(exit.state);
+            if (value != exit.value) value = 0;
+        }
+        Map<String,Integer> locals = new HashMap<>(names);
+        adopt(first.state);
+        names.keySet().removeIf(k -> !k.startsWith("@"));
+        locals.forEach((key, id) -> { if (!key.startsWith("@")) names.put(key, id); });
+        int returned = relations.containsKey(value) ? relations.get(value).entity : value;
+        Entity entity = entities.get(returned);
+        if (entity != null && entity.status == Status.MANAGED && budget.injected.contains(entity.context)
+                && endsTransaction(call, method)) {
+            entities.put(returned, entity.update(entity.context, Status.DETACHED));
+            record(returned, call, "завершение транзакции · сущность отсоединена");
+        }
+        if (returned != 0) record(returned, call, "возврат из " + method.getNameAsString() + "()");
+        return value;
+    }
+
+    // Учитываем только подтверждённый вызов Spring-бина при явно отключённом Open Session in View.
+    private boolean endsTransaction(MethodCallExpr call, MethodDeclaration method) {
+        var tx = TransactionalAnnotations.transactionOf(method);
+        if (tx.isEmpty() || !TransactionScopes.throughProxy(call, method)
+                || !(method.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration type)
+                || !(SpringBeans.isBean(type) || scan.graph().isInjected(call))
+                || TransactionalAnnotations.supportsOnly(tx.get()) || tx.get().toString().contains("MANDATORY"))
+            return false;
+        if (TransactionFacts.requiresNew(method)) return true;
+        return budget.stack.stream().noneMatch(TransactionScopes::isTransactional)
+                && !TransactionScopes.isInTransaction(call, scan.graph());
+    }
+
+    private void record(int id, Node node, String action) {
+        if (!scan.explainPaths()) return;
+        List<Step> path = new ArrayList<>(history.getOrDefault(id, List.of()));
+        for (Step step : calls) if (!path.contains(step)) path.add(step);
+        path.add(scan.step(node, action, 0));
+        history.put(id, List.copyOf(path));
+    }
+
+    private void report(int id, Node site, String detail) {
+        if (!reported.add(site)) return;
+        if (!scan.explainPaths()) {
+            scan.report(site, detail);
+            return;
+        }
+        List<Step> path = new ArrayList<>(history.getOrDefault(id, List.of()));
+        for (Step step : calls) if (!path.contains(step)) path.add(step);
+        path.add(scan.step(site, detail, 0));
+        scan.report(site, detail, path);
+    }
+
     private int operation(int owner, MethodCallExpr call, int[] args) {
         String method = call.getNameAsString();
         if (closed.contains(owner) && !method.equals("close")) {
-            if (kind == Kind.SESSION) scan.report(call, "Вызов " + method + " после close() у той же сессии");
+            if (kind == Kind.SESSION) report(owner,call, "Вызов " + method + " после close() у той же сессии");
             return 0;
         }
         if (method.equals("clear") || method.equals("close")) {
             if (method.equals("close")) closed.add(owner);
-            detachAll(owner);
+            record(owner, call, method + "()");
+            detachAll(owner, call, method + "()");
         }
         if (args.length == 0) return 0;
         if (Set.of("get","find","getReference","load").contains(method) && call.getArgument(0).isClassExpr()) {
             String type = LocalTypes.typeName(call.getArgument(0).asClassExpr().getType());
-            entities.put(++next,new Entity(owner,type, Status.MANAGED,method.equals("getReference") || method.equals("load")));
-            return next;
+            int id = ++budget.next;
+            entities.put(id,new Entity(owner,type, Status.MANAGED,method.equals("getReference") || method.equals("load")));
+            if (scan.explainPaths()) history.put(id, history.getOrDefault(owner, List.of()));
+            record(id, call, method + "() · " + type + " под управлением контекста");
+            return id;
         }
         int id = args[0];
         Entity entity = entities.get(id);
         if (method.equals("merge")) {
             if (entity != null && entity.status == Status.MANAGED && entity.context == owner) return id;
-            if (entity != null && entity.status == Status.REMOVED && entity.context == owner) invalid(call,entity);
-            entities.put(++next,new Entity(owner,entity == null ? "" : entity.type,Status.MANAGED,false));
-            return next;
+            if (entity != null && entity.status == Status.REMOVED && entity.context == owner) invalid(id,call,entity);
+            int copy = ++budget.next;
+            entities.put(copy,new Entity(owner,entity == null ? "" : entity.type,Status.MANAGED,false));
+            record(copy, call, "merge() возвращает управляемую копию");
+            return copy;
         }
         if (entity == null || entity.context != 0 && entity.context != owner) return 0;
         switch (method) {
             case "persist" -> {
-                if (entity.status == Status.DETACHED) invalid(call,entity);
+                if (entity.status == Status.DETACHED) invalid(id,call,entity);
                 else entities.put(id, entity.update(owner,Status.MANAGED));
             }
             case "detach", "evict" -> {
                 if (entity.status == Status.MANAGED) entities.put(id,entity.update(owner,Status.DETACHED));
             }
             case "remove" -> {
-                if (entity.status == Status.DETACHED) invalid(call,entity);
+                if (entity.status == Status.DETACHED) invalid(id,call,entity);
                 if (entity.status == Status.MANAGED) entities.put(id,entity.update(owner,Status.REMOVED));
             }
             case "refresh", "lock" -> {
-                if (entity.status != Status.MANAGED) invalid(call,entity);
+                if (entity.status != Status.MANAGED) invalid(id,call,entity);
             }
         }
+        if (entities.get(id) != entity) record(id, call, method + "() · " + entities.get(id).status);
         return 0;
     }
 
-    private void close(int owner) { closed.add(owner); detachAll(owner); }
-
-    private void detachAll(int owner) {
-        entities.replaceAll((id,entity) -> entity.context == owner && entity.status == Status.MANAGED
-                ? entity.update(owner,Status.DETACHED) : entity);
+    private void detachAll(int owner, Node site, String action) {
+        entities.replaceAll((id,entity) -> {
+            if (entity.context != owner || entity.status != Status.MANAGED) return entity;
+            record(id, site, action + " · сущность отсоединена");
+            return entity.update(owner,Status.DETACHED);
+        });
     }
 
-    private void invalid(MethodCallExpr call, Entity entity) {
-        if (kind == Kind.ENTITY) scan.report(call, call.getNameAsString() + " получает " + call.getArgument(0)
+    private void invalid(int id, MethodCallExpr call, Entity entity) {
+        if (kind == Kind.ENTITY) report(id,call, call.getNameAsString() + " получает " + call.getArgument(0)
                 + " в состоянии " + entity.status + ". Проверьте принадлежность текущему контексту");
     }
 
-    private void access(int id, Entity entity, MethodCallExpr call) {
-        if (kind != Kind.SESSION || entity.status == Status.NEW) return;
+    private void loadRelation(Relation relation, MethodCallExpr call) {
+        Entity entity = entities.get(relation.entity);
+        if (entity == null) return;
+        String key = relation.entity + "." + relation.name;
+        if (entity.status == Status.MANAGED) loaded.add(key);
+        else if (entity.status == Status.DETACHED && !loaded.contains(key))
+            report(relation.entity,call,"Доступ к " + relation.name
+                    + " после выхода сущности из контекста без известной инициализации");
+    }
+
+    private int access(int id, Entity entity, MethodCallExpr call) {
+        if (kind != Kind.SESSION || entity.status == Status.NEW) return 0;
         String name = Introspector.decapitalize(call.getNameAsString().substring(3));
-        if (name.equals("id") || name.equals("class")) return;
+        if (name.equals("id") || name.equals("class")) return 0;
         FieldDeclaration field = scan.classes().find(entity.type).flatMap(c -> c.getFieldByName(name)).orElse(null);
         boolean lazy = field != null && (Annotations.hasAny(field,TO_MANY) && !field.toString().contains("EAGER")
                 || Annotations.hasAny(field,TO_ONE) && field.toString().contains("LAZY"));
-        boolean deref = call.getParentNode().filter(n -> n instanceof MethodCallExpr m
-                && (m.getScope().orElse(null)==call || m.getNameAsString().equals("initialize"))).isPresent();
-        String key = id + "." + name;
         boolean proxy = entity.proxy && !loaded.contains(id+".*");
         if (entity.status == Status.MANAGED) {
             if (proxy) loaded.add(id+".*");
-            if (deref) loaded.add(key);
-        } else if (entity.status == Status.DETACHED && (proxy || lazy && deref && !loaded.contains(key))) {
-            scan.report(call,"Доступ к " + name + " после выхода сущности из контекста без известной инициализации");
+        } else if (entity.status == Status.DETACHED && proxy) {
+            report(id,call,"Доступ к " + name + " после выхода сущности из контекста без известной инициализации");
+            return 0;
         }
+        if (!lazy) return 0;
+        relations.put(++budget.next, new Relation(id, name));
+        return budget.next;
     }
 }

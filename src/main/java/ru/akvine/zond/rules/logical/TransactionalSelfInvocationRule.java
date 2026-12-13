@@ -11,7 +11,8 @@ import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
-import ru.akvine.zond.rules.Rule;
+import ru.akvine.zond.rules.AbstractRule;
+import ru.akvine.zond.rules.support.ErrorPath;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.TransactionalAnnotations;
@@ -23,12 +24,7 @@ import java.util.Optional;
 import java.util.Set;
 
 @Component
-public class TransactionalSelfInvocationRule implements Rule {
-
-    @Override
-    public String name() {
-        return getClass().getSimpleName();
-    }
+public class TransactionalSelfInvocationRule extends AbstractRule {
 
     @Override
     public String code() {
@@ -41,11 +37,6 @@ public class TransactionalSelfInvocationRule implements Rule {
     }
 
     @Override
-    public boolean enabled() {
-        return true;
-    }
-
-    @Override
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
         for (ClassOrInterfaceDeclaration type : sourceFile.findAll(ClassOrInterfaceDeclaration.class)) {
@@ -55,7 +46,7 @@ public class TransactionalSelfInvocationRule implements Rule {
 
             // Приватные не учитываем: на них @Transactional не работает в принципе, это ловит отдельное правило
             List<MethodDeclaration> transactionalMethods = type.getMethods().stream()
-                    .filter(method -> !method.isPrivate())
+                    .filter(method -> !method.isPrivate() && !method.isStatic())
                     .filter(TransactionalAnnotations::isPresent)
                     .toList();
             if (transactionalMethods.isEmpty()) {
@@ -67,16 +58,12 @@ public class TransactionalSelfInvocationRule implements Rule {
                     if (!isSelfCall(call, type)) {
                         continue;
                     }
-                    MethodCalls.findCallee(call, transactionalMethods)
-                            .flatMap(callee -> describeProblem(type, caller, callee))
-                            .ifPresent(message -> violations.add(new Violation(
-                                    errorLevel(),
-                                    errorType(),
-                                    code(),
-                                    name(),
-                                    sourceFile.path(),
-                                    call.getBegin().map(position -> position.line).orElse(0),
-                                    message)));
+                    MethodCalls.findCallee(call, transactionalMethods).ifPresent(callee ->
+                            describeProblem(type, caller, callee).ifPresent(message -> {
+                                Violation issue = violation(sourceFile, call, message);
+                                violations.add(explainPaths()
+                                        ? ErrorPath.selfInvocation(issue, sourceFile, call, callee, "Transactional") : issue);
+                            }));
                 }
             }
         }

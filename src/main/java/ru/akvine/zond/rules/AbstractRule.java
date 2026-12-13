@@ -14,6 +14,9 @@ public abstract class AbstractRule implements Rule {
     // Без Spring (в тестах) правило работает со значениями по умолчанию
     private RuleSettings settings = RuleSettings.empty();
 
+    protected boolean explainPaths() { return settings.explainPaths(); }
+    protected RuleSettings settings() { return settings; }
+
     @Autowired
     public void setSettings(RuleSettings settings) {
         this.settings = settings;

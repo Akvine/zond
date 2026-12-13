@@ -7,14 +7,14 @@ import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
-import ru.akvine.zond.rules.AbstractRule;
+import ru.akvine.zond.rules.SyntaxRule;
 import ru.akvine.zond.rules.RuleCodes;
 
 import java.util.List;
 import java.util.Set;
 
 @Component
-public class EmptyCatchRule extends AbstractRule {
+public class EmptyCatchRule extends SyntaxRule {
     // Имя переменной прямо говорит, что исключение пропускают намеренно
     private static final Set<String> BAD_INPUT = Set.of("NumberFormatException", "DateTimeParseException");
     private static final Set<String> IGNORED_NAMES = Set.of("ignored", "ignore", "expected");

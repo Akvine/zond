@@ -7,7 +7,7 @@ import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.RuleParameter;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
-import ru.akvine.zond.rules.AbstractRule;
+import ru.akvine.zond.rules.SyntaxRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.TestClasses;
 
@@ -15,7 +15,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 @Component
-public class LongMethodRule extends AbstractRule {
+public class LongMethodRule extends SyntaxRule {
     private static final RuleParameter MAX_LINES =
             new RuleParameter("max-lines", 50, "Допустимое число строк в методе");
 

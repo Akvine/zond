@@ -299,6 +299,7 @@ zond.report.statistic.green-percent=0
 | `zond.report.statistic.yellow-percent` | `3` | То же для желтого. |
 | `zond.report.statistic.green-percent` | `0` | То же для зеленого; правило с меньшей долей остается без цвета. |
 | `zond.report.confidence` | `true` | Показывать уверенность находок в отчете. |
+| `zond.report.explain-paths` | `false` | [Подробный путь ошибки](docs/deep-analysis.md#путь-ошибки) с файлами, строками и действиями. Поддерживают анализ потока данных, обход Spring-прокси, JPA и многопоточные проверки. |
 | `zond.scan.skip-tests` | `false` | Не проверять каталоги `test`. |
 | `zond.scan.changed-only` | `false` | Показывать находки только в измененных файлах. См. [Только измененные файлы](#только-измененные-файлы). |
 | `zond.scan.changed-since` | пусто — `HEAD` | С чем сравнивать рабочую копию git: ветка, тег или коммит. Пусто — только незакоммиченные изменения. Вне репозитория git не используется. |
@@ -309,6 +310,7 @@ zond.report.statistic.green-percent=0
 | `zond.scan.maven-repository` | `~/.m2/repository` | Локальный репозиторий Maven, если он лежит в другом месте. |
 | `zond.scan.exclude` | пусто | Пути, которые не нужно сканировать: шаблоны через запятую. |
 | `zond.scan.threads` | `1` | Число потоков сканирования от 0 до 128: `1` — в один поток, `0` — по числу ядер. |
+| `zond.scan.incremental` | `true` | [Инкрементальный анализ](docs/deep-analysis.md#инкрементальный-анализ) при повторных проверках в одном процессе. Кэш синтаксиса и локальных правил хранится в памяти. |
 | `zond.scan.sql`, `zond.scan.build-files`, `zond.scan.docker`, `zond.scan.config`, `zond.scan.messages`, `zond.scan.logging`, `zond.scan.kubernetes`, `zond.scan.ci` | `true` | Проверять ли этот вид файлов помимо Java. |
 | `zond.max-call-depth` | у каждого правила свое: от 3 до 6 | Глубина поиска по вызовам сразу для всех правил, у которых она есть. См. [Глубина поиска по вызовам](#глубина-поиска-по-вызовам). |
 | `zond.flow.library` | пусто | Свой справочник методов библиотек для анализа потока данных; дополняет встроенный. |

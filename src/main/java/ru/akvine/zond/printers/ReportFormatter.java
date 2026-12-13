@@ -76,7 +76,7 @@ public class ReportFormatter {
                         .append(showConfidence ? "[" + violation.confidenceOrDefault().getTitle() + "] " : "")
                         .append('[').append(violation.ruleCode()).append("] ")
                         .append(violation.file()).append(':').append(violation.line())
-                        .append(" - ").append(violation.message())
+                        .append(" - ").append(violation.reportMessage())
                         .append(" (").append(violation.ruleName()).append(')')
                         .append(newLine);
             }

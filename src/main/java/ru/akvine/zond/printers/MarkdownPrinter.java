@@ -122,7 +122,7 @@ public class MarkdownPrinter implements Printer {
         if (showConfidence) {
             markdown.append(" | ").append(violation.confidenceOrDefault().getTitle());
         }
-        markdown.append(" | ").append(cell(violation.message())).append(" |").append(NEW_LINE);
+        markdown.append(" | ").append(cell(violation.reportMessage())).append(" |").append(NEW_LINE);
     }
 
     private void appendFailedFiles(StringBuilder markdown, ScanResult result) {

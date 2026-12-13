@@ -16,14 +16,14 @@ import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.RuleParameter;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
-import ru.akvine.zond.rules.AbstractRule;
+import ru.akvine.zond.rules.SyntaxRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.TestClasses;
 
 import java.util.List;
 
 @Component
-public class DeepNestingRule extends AbstractRule {
+public class DeepNestingRule extends SyntaxRule {
     private static final RuleParameter MAX_DEPTH =
             new RuleParameter("max-depth", 4, "Допустимая глубина вложенности управляющих конструкций");
 

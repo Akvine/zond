@@ -7,7 +7,7 @@ import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
-import ru.akvine.zond.rules.AbstractRule;
+import ru.akvine.zond.rules.SyntaxRule;
 import ru.akvine.zond.rules.RuleCodes;
 
 import java.util.ArrayList;
@@ -16,7 +16,7 @@ import java.util.List;
 import java.util.regex.Pattern;
 
 @Component
-public class CommentedOutCodeRule extends AbstractRule {
+public class CommentedOutCodeRule extends SyntaxRule {
     private static final Pattern COMMENT_PREFIX = Pattern.compile("^\\s*\\*?\\s*");
     // Объявление члена класса: начинается с модификатора доступа
     private static final Pattern MEMBER_DECLARATION = Pattern.compile("^\\s*(private|public|protected)\\s+\\S.*$");
