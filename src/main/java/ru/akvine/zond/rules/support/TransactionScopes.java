@@ -93,9 +93,17 @@ public class TransactionScopes {
         }
         return Nodes.enclosingCallable(node).filter(MethodDeclaration.class::isInstance)
                 .map(MethodDeclaration.class::cast)
-                .filter(method -> isTransactional(method) || isAlwaysInTransaction(method, graph, CALLER_DEPTH,
+                .filter(method -> opensTransaction(method, graph) || isAlwaysInTransaction(method, graph, CALLER_DEPTH,
                         Collections.newSetFromMap(new IdentityHashMap<>())))
                 .isPresent();
+    }
+
+    private boolean opensTransaction(MethodDeclaration method, CallGraph graph) {
+        if (!isTransactional(method)) return false;
+        if (TransactionalAnnotations.transactionOf(method).isEmpty()) return true;
+        if (method.isPrivate() || method.isStatic()) return hasManualTransaction(method);
+        return graph.callsTo(method).stream().allMatch(call -> throughProxy(call.site(), method))
+                || hasManualTransaction(method);
     }
 
     public boolean isAsync(MethodDeclaration method) {
@@ -181,7 +189,7 @@ public class TransactionScopes {
                 if (callback.isPresent()) {
                     return !CodeContexts.isDeferred(call.site(), callback.get());
                 }
-                return !CodeContexts.isDeferred(call.site()) && (isTransactional(call.caller())
+                return !CodeContexts.isDeferred(call.site()) && (opensTransaction(call.caller(), graph)
                         || isAlwaysInTransaction(call.caller(), graph, depth - 1, seen));
             });
         } finally {

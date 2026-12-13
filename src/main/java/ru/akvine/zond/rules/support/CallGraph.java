@@ -31,6 +31,8 @@ import java.util.Set;
  */
 public final class CallGraph {
     // Узлы дерева сравниваются по содержимому, а два одинаковых по тексту метода - разные методы
+    private final Map<MethodCallExpr, List<MethodDeclaration>> targetsBySite = new IdentityHashMap<>();
+    private final Map<MethodCallExpr, MethodDeclaration> contracts = new IdentityHashMap<>();
     private final Map<MethodDeclaration, List<Call>> outgoing = new IdentityHashMap<>();
     private final Map<MethodDeclaration, List<Call>> incoming = new IdentityHashMap<>();
 
@@ -48,6 +50,12 @@ public final class CallGraph {
     // Вызовы, для которых нашелся метод проекта
     private final Set<MethodCallExpr> linkedSites = Collections.newSetFromMap(new IdentityHashMap<>());
     // Вызовы, цель которых определена разрешением типов: в них анализ уверен
+    private final Set<MethodCallExpr> injectedSites = Collections.newSetFromMap(new IdentityHashMap<>());
+
+    public boolean isInjected(MethodCallExpr site) {
+        return injectedSites.contains(site);
+    }
+
     private final Set<MethodCallExpr> exactSites = Collections.newSetFromMap(new IdentityHashMap<>());
 
     // Граф нужен нескольким правилам подряд на одном и том же списке файлов - строим его один раз на сканирование
@@ -95,11 +103,12 @@ public final class CallGraph {
      * @return методы проекта, на которые приходится вызов; пусто для вызова метода JDK или библиотеки
      */
     public List<MethodDeclaration> targetsOf(MethodCallExpr call) {
-        Optional<Node> caller = Nodes.enclosingCallable(call);
-        if (caller.isEmpty() || !(caller.get() instanceof MethodDeclaration method)) {
-            return List.of();
-        }
-        return callsFrom(method).stream().filter(edge -> edge.site() == call).map(Call::target).toList();
+        return targetsBySite.getOrDefault(call, List.of());
+    }
+
+    /** Единственное статическое объявление, включая методы интерфейса без тела. */
+    public Optional<MethodDeclaration> declarationOf(MethodCallExpr site) {
+        return Optional.ofNullable(contracts.get(site));
     }
 
     /**
@@ -153,7 +162,18 @@ public final class CallGraph {
             if (!declared.isEmpty()) {
                 linkedSites.add(site);
             }
-            for (MethodDeclaration target : withImplementations(declared)) {
+            List<MethodDeclaration> targets = withImplementations(declared);
+            if (declared.size() == 1 && declared.getFirst().getBody().isEmpty()
+                    && site.getScope().isPresent() && !targets.isEmpty()) {
+                Optional<MethodDeclaration> bean = SpringBeans.select(site.getScope().get(), targets, classes);
+                if (bean.isPresent()) {
+                    injectedSites.add(site);
+                    targets = List.of(bean.get());
+                }
+            }
+            if (declared.size() == 1) contracts.put(site, declared.getFirst());
+            if (!targets.isEmpty()) targetsBySite.put(site, List.copyOf(targets));
+            for (MethodDeclaration target : targets) {
                 Call call = new Call(site, caller, target);
                 outgoing.computeIfAbsent(caller, method -> new ArrayList<>()).add(call);
                 incoming.computeIfAbsent(target, method -> new ArrayList<>()).add(call);

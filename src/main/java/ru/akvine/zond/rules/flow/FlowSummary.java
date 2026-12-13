@@ -18,6 +18,7 @@ import java.util.Set;
  * @param nonNullIfArgument   номера параметров, при непустом значении которых метод null не вернет:
  *                            getString(key, def) возвращает null, только если null передали в def
  * @param boundsAfterCall     диапазоны неизменённых аргументов на всех нормальных выходах
+ * @param contract            ограничения по результату и записи в объекты, null для неизвестного тела
  */
 public record FlowSummary(
         FlowValue returned,
@@ -27,27 +28,28 @@ public record FlowSummary(
         boolean mutatesFields,
         Map<Integer, Boolean> resultForNullParam,
         Set<Integer> nonNullIfArgument,
-        Map<Integer, IntegralRange> boundsAfterCall) {
+        Map<Integer, IntegralRange> boundsAfterCall,
+        MethodContract contract) {
 
     /**
      * Сводка метода, о котором ничего не известно: рекурсивного либо без тела
      */
     public static FlowSummary unknown() {
-        return new FlowSummary(FlowValue.unknown(), Set.of(), Set.of(), false, true, Map.of(), Set.of(), Map.of());
+        return new FlowSummary(FlowValue.unknown(), Set.of(), Set.of(), false, true, Map.of(), Set.of(), Map.of(), null);
     }
 
     public FlowSummary withReturned(FlowValue value) {
         return new FlowSummary(value, dereferencedParams, nonNullAfterCall, neverReturns, mutatesFields,
-                resultForNullParam, nonNullIfArgument, boundsAfterCall);
+                resultForNullParam, nonNullIfArgument, boundsAfterCall, contract);
     }
 
     public FlowSummary withResultForNullParam(Map<Integer, Boolean> results) {
         return new FlowSummary(returned, dereferencedParams, nonNullAfterCall, neverReturns, mutatesFields, results,
-                nonNullIfArgument, boundsAfterCall);
+                nonNullIfArgument, boundsAfterCall, contract);
     }
 
     public FlowSummary withNonNullIfArgument(Set<Integer> parameters) {
         return new FlowSummary(returned, dereferencedParams, nonNullAfterCall, neverReturns, mutatesFields,
-                resultForNullParam, parameters, boundsAfterCall);
+                resultForNullParam, parameters, boundsAfterCall, contract);
     }
 }

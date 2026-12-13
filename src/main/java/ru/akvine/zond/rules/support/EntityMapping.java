@@ -67,7 +67,7 @@ public class EntityMapping {
         }
         // Наследник другой сущности без своей таблицы хранится в таблице предка
         boolean extendsEntity = classes.parent(entity).filter(parent -> Annotations.has(parent, ENTITY)).isPresent();
-        if (extendsEntity || Annotations.has(entity, TABLE) && explicit.isEmpty() && hasNameExpression(entity)) {
+        if (extendsEntity || Annotations.has(entity, TABLE) && hasNameExpression(entity)) {
             return Optional.empty();
         }
         return Optional.of(snakeCase(entity.getNameAsString()));

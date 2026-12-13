@@ -155,7 +155,8 @@ public record FlowValue(Nullness nullness, IntegralRange range, int param, long 
                 param == other.param ? param : NO_PARAM,
                 length == other.length ? length : NO_LENGTH,
                 source.reason,
-                source.origin);
+                source.origin instanceof com.github.javaparser.ast.expr.StringLiteralExpr
+                        && !java.util.Objects.equals(origin, other.origin) ? null : source.origin);
     }
 
     private static Nullness join(Nullness first, Nullness second) {

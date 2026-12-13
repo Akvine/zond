@@ -3,6 +3,8 @@ package ru.akvine.zond.rules.concurrency;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.stmt.SynchronizedStmt;
@@ -13,16 +15,19 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.ControlFlow;
+import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.TransactionScopes;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeSet;
+import java.util.Comparator;
 
 /**
  * transfer() берет synchronized (from), а внутри synchronized (to), а refund() - в обратном порядке: два потока,
@@ -61,22 +66,25 @@ public class LockOrderInversionRule extends AbstractRule {
             List<Nesting> nestings = new ArrayList<>();
             for (MethodDeclaration method : type.getMethods()) {
                 collectSynchronized(method, nestings);
+                collectHelperLocks(type, method, nestings);
                 collectExplicitLocks(method, nestings);
             }
-            Set<String> reported = new HashSet<>();
+            Map<Order, Nesting> first = new LinkedHashMap<>();
+            Set<Order> reported = new HashSet<>();
+            nestings.sort(Comparator.comparingInt(n -> line(n.place())));
             for (Nesting nesting : nestings) {
-                for (Nesting other : nestings) {
-                    boolean inverted = nesting.outer().equals(other.inner()) && nesting.inner().equals(other.outer());
-                    String key = String.join("|", new TreeSet<>(List.of(nesting.outer(), nesting.inner())));
-                    if (inverted && line(nesting.place()) > line(other.place()) && reported.add(key)) {
-                        violations.add(violation(sourceFile, nesting.place(),
-                                "Замки '" + nesting.outer() + "' и '" + nesting.inner() + "' берутся в разном"
-                                        + " порядке: в '" + other.method() + "' сначала '" + other.outer() + "', а в '"
-                                        + nesting.method() + "' сначала '" + nesting.outer() + "'; два потока,"
-                                        + " вызвавшие их одновременно, будут вечно ждать друг друга; берите замки"
-                                        + " везде в одном порядке"));
-                    }
-                }
+                Order order = new Order(nesting.outer(), nesting.inner());
+                Order reverse = new Order(nesting.inner(), nesting.outer());
+                first.putIfAbsent(order, nesting);
+                Nesting other = first.get(reverse);
+                if (other == null || reported.contains(order) || reported.contains(reverse)
+                        || other.place() == nesting.place()) continue;
+                reported.add(order);
+                violations.add(violation(sourceFile, nesting.place(),
+                        "Замки '" + nesting.outer() + "' и '" + nesting.inner() + "' берутся в разном"
+                                + " порядке. В '" + other.method() + "' сначала захватывается '" + other.outer()
+                                + "', а в '" + nesting.method() + "' сначала '" + nesting.outer()
+                                + "'. Возможна взаимная блокировка. Захватывайте замки в одном порядке"));
             }
         }
         return violations;
@@ -112,33 +120,101 @@ public class LockOrderInversionRule extends AbstractRule {
         }
     }
 
-    // first.lock(); try { second.lock(); ... } - замки, которые держатся в момент очередного lock()
-    private void collectExplicitLocks(MethodDeclaration method, List<Nesting> nestings) {
-        List<MethodCallExpr> calls = method.findAll(MethodCallExpr.class).stream()
-                .filter(call -> !Nodes.isInNestedScope(call, method) && call.getArguments().isEmpty())
-                .filter(call -> call.getScope().isPresent())
-                .sorted(Comparator.comparingInt(this::line))
-                .toList();
-        Map<String, MethodCallExpr> held = new LinkedHashMap<>();
-        for (MethodCallExpr call : calls) {
-            String name = call.getNameAsString();
-            String lock = lockName(call.getScope().get());
-            if (LOCK.equals(name) || LOCK_INTERRUPTIBLY.equals(name)) {
-                held.keySet().forEach(outer -> add(nestings, outer, lock, method, call));
-                held.put(lock, call);
-            } else if (UNLOCK.equals(name)) {
-                held.remove(lock);
+    // Синхронный вызов вспомогательного метода не освобождает мониторы вызывающего.
+    private void collectHelperLocks(ClassOrInterfaceDeclaration type, MethodDeclaration method,
+                                    List<Nesting> nestings) {
+        if (!method.isSynchronized() && method.findFirst(SynchronizedStmt.class).isEmpty()) return;
+        for (MethodCallExpr call : method.findAll(MethodCallExpr.class)) {
+            if (Nodes.isInNestedScope(call, method)) continue;
+            Set<String> held = new HashSet<>();
+            if (method.isSynchronized() && !method.isStatic()) held.add(THIS);
+            for (Node p = call.getParentNode().orElse(null); p != null && p != method; p = p.getParentNode().orElse(null)) {
+                if (p instanceof SynchronizedStmt s && Nodes.isInside(call, s.getBody()))
+                    held.add(lockName(s.getExpression()));
             }
+            if (held.isEmpty()) continue;
+            var acquired = new HashSet<String>();
+            helperMonitors(type, call, acquired, new HashSet<>(), 3);
+            for (String outer : held)
+                for (String inner : acquired) add(nestings, outer, inner, method, call);
         }
     }
 
+    private void helperMonitors(ClassOrInterfaceDeclaration type, MethodCallExpr call, Set<String> result,
+                                Set<String> visited, int depth) {
+        if (depth == 0 || call.getScope().filter(e -> !e.isThisExpr()).isPresent()) return;
+        var targets = type.getMethodsByName(call.getNameAsString()).stream()
+                .filter(m -> m.getParameters().size() == call.getArguments().size()).toList();
+        if (targets.size() != 1) return;
+        MethodDeclaration helper = targets.getFirst();
+        if (!(helper.isPrivate() || helper.isFinal() || type.isFinal()) || helper.isStatic()
+                || TransactionScopes.isAsync(helper) || !visited.add(helper.getSignature().asString())) return;
+        if (helper.isSynchronized()) result.add(THIS);
+        for (SynchronizedStmt sync : helper.findAll(SynchronizedStmt.class)) {
+            if (Nodes.isInNestedScope(sync, helper)) continue;
+            String name = lockName(sync.getExpression());
+            if (name.equals(THIS) || type.getFieldByName(name).isPresent()) result.add(name);
+        }
+        for (MethodCallExpr nested : helper.findAll(MethodCallExpr.class))
+            if (!Nodes.isInNestedScope(nested, helper)) helperMonitors(type, nested, result, visited, depth - 1);
+    }
+
+    private record Order(String outer, String inner) { }
+    private record Held(ControlFlow.Block block, Map<String, Integer> counts) { }
+
+    // Держим отдельные множества захваченных замков на альтернативных путях.
+    private void collectExplicitLocks(MethodDeclaration method, List<Nesting> nestings) {
+        if (method.getBody().isEmpty() || method.findFirst(MethodCallExpr.class, c -> acquire(c)
+                && c.getScope().isPresent() && !Nodes.isInNestedScope(c, method)).isEmpty()) return;
+        var graph = new ControlFlow(method.getBody().get());
+        if (!graph.complete()) return;
+        var queue = new ArrayDeque<Held>();
+        queue.add(new Held(graph.entry(), Map.of()));
+        var visited = new HashSet<Held>();
+        while (!queue.isEmpty() && visited.size() < 1024) {
+            Held current = queue.removeFirst();
+            if (!visited.add(current)) continue;
+            Map<String, Integer> held = new LinkedHashMap<>(current.counts);
+            Node node = current.block.node();
+            if (node != null) {
+                for (MethodCallExpr call : node.findAll(MethodCallExpr.class)) {
+                    if (call.getScope().isEmpty() || !call.getArguments().isEmpty()
+                            || Nodes.isInNestedScope(call, method)) continue;
+                    if (!acquire(call) && !UNLOCK.equals(call.getNameAsString())) continue;
+                    String lock = lockName(call.getScope().get());
+                    if (acquire(call)) {
+                        if (!held.containsKey(lock)) held.keySet().forEach(outer -> add(nestings, outer, lock, method, call));
+                        held.merge(lock, 1, (a, b) -> Math.min(3, a + b));
+                    } else {
+                        held.computeIfPresent(lock, (k, n) -> n <= 1 ? null : n - 1);
+                    }
+                }
+            }
+            for (var next : current.block.next()) queue.add(new Held(next, Map.copyOf(held)));
+        }
+    }
+
+    private boolean acquire(MethodCallExpr call) {
+        return LOCK.equals(call.getNameAsString()) || LOCK_INTERRUPTIBLY.equals(call.getNameAsString());
+    }
+
     private void add(List<Nesting> nestings, String outer, String inner, MethodDeclaration method, Node place) {
-        if (!outer.equals(inner)) {
+        if (!outer.equals(inner) && !outer.isEmpty() && !inner.isEmpty()) {
             nestings.add(new Nesting(outer, inner, method.getNameAsString(), place));
         }
     }
 
     private String lockName(Expression expression) {
+        if (Nodes.unwrap(expression).isNameExpr()
+                && LocalTypes.findDeclaration(expression).orElse(null) instanceof VariableDeclarator v
+                && v.getParentNode().orElse(null) instanceof com.github.javaparser.ast.expr.VariableDeclarationExpr) {
+            var method = expression.findAncestor(MethodDeclaration.class);
+            if (method.isPresent() && method.get().findFirst(AssignExpr.class, a ->
+                    a.getTarget().isNameExpr() && a.getTarget().asNameExpr().getNameAsString()
+                            .equals(v.getNameAsString())).isPresent()) return "";
+            if (v.getInitializer().isEmpty() || v.getInitializer().get().isObjectCreationExpr()) return "";
+            expression = v.getInitializer().get();
+        }
         String text = Nodes.unwrap(expression).toString();
         return text.startsWith(THIS_PREFIX) ? text.substring(THIS_PREFIX.length()) : text;
     }

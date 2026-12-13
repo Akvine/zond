@@ -15,6 +15,7 @@ import java.util.Set;
  * объекта. Поле хранится под именем this.имя.
  */
 public final class FlowState {
+    final HeapState heap = new HeapState();
     final PathFacts paths = new PathFacts();
     private final Map<String, FlowValue> values = new HashMap<>();
     private final List<Correlation> correlations = new ArrayList<>();
@@ -71,6 +72,7 @@ public final class FlowState {
         FlowState copy = new FlowState();
         copy.values.putAll(values);
         copy.paths.adopt(paths);
+        copy.heap.adopt(heap);
         copy.correlations.addAll(correlations);
         copy.facts.putAll(facts);
         copy.implications.addAll(implications);
@@ -87,6 +89,7 @@ public final class FlowState {
         values.clear();
         values.putAll(other.values);
         paths.adopt(other.paths);
+        heap.adopt(other.heap);
         correlations.clear();
         correlations.addAll(other.correlations);
         facts.clear();
@@ -141,12 +144,13 @@ public final class FlowState {
     public void assign(String name, FlowValue value) {
         values.put(name, value);
         paths.forget(name);
+        heap.detach(name);
         correlations.removeIf(correlation -> correlation.variable().equals(name) || correlation.names().contains(name));
         facts.values().removeIf(fact -> fact.names().contains(name));
         implications.removeIf(implication -> implication.variable().equals(name) || implication.target().equals(name));
-        forgetFactsOf(name);
+        removeObservations(name);
         if (name.startsWith(THIS)) {
-            forgetFactsOf(name.substring(THIS.length()));
+            removeObservations(name.substring(THIS.length()));
         }
     }
 
@@ -178,6 +182,19 @@ public final class FlowState {
      * @param receiver как объект записан в коде: errors, this.items
      */
     public void forgetFactsOf(String receiver) {
+        String key = !values.containsKey(receiver) && values.containsKey(THIS + receiver) ? THIS + receiver : receiver;
+        forgetObservations(key);
+        heap.invalidate(key);
+    }
+
+    void forgetObservations(String name) {
+        for (String alias : heap.aliases(name, false)) {
+            removeObservations(alias);
+            if (alias.startsWith(THIS)) removeObservations(alias.substring(THIS.length()));
+        }
+    }
+
+    private void removeObservations(String receiver) {
         String prefix = receiver + ".";
         facts.keySet().removeIf(expression -> expression.startsWith(prefix));
         implications.removeIf(implication -> implication.variable().startsWith(FACT + prefix));
@@ -188,6 +205,13 @@ public final class FlowState {
      */
     public void refine(String name, FlowValue value) {
         values.put(name, value);
+        if (!value.numeric() && (value.isNull() || value.isNotNull())) {
+            for (String alias : heap.aliases(name, true)) {
+                if (!alias.equals(name) && values.containsKey(alias)) {
+                    values.put(alias, values.get(alias).withNullness(value.nullness(), value.reason(), value.origin()));
+                }
+            }
+        }
         if (!value.isNull() && !value.isNotNull()) {
             return;
         }
@@ -242,7 +266,7 @@ public final class FlowState {
     public boolean sameAs(FlowState other) {
         // Известное о выражениях тоже часть состояния: без него условие в теле цикла вычислится иначе
         if (!values.keySet().equals(other.values.keySet()) || !facts.equals(other.facts)
-                || !paths.sameAs(other.paths)) {
+                || !paths.sameAs(other.paths) || !heap.sameAs(other.heap)) {
             return false;
         }
         for (Map.Entry<String, FlowValue> entry : values.entrySet()) {
@@ -263,6 +287,7 @@ public final class FlowState {
      */
     public FlowState widenedBy(FlowState next, Map<String, String> primitiveTypes) {
         FlowState joined = join(copy(), next).copy();
+        joined.heap.widen(heap);
         for (Map.Entry<String, FlowValue> entry : joined.values.entrySet()) {
             FlowValue before = values.get(entry.getKey());
             FlowValue after = entry.getValue();
@@ -326,6 +351,7 @@ public final class FlowState {
         relate(first, second, joined);
         relateFlags(first, second, joined);
         relateFlags(second, first, joined);
+        joined.heap.join(first.heap, second.heap);
         joined.paths.join(first.paths, second.paths, first.values, second.values);
         return joined;
     }

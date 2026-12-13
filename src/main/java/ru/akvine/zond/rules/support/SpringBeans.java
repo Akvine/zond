@@ -5,6 +5,7 @@ import com.github.javaparser.ast.body.ConstructorDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
+import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.nodeTypes.NodeWithAnnotations;
@@ -122,6 +123,54 @@ public class SpringBeans {
             }
         }
         return false;
+    }
+
+    /** Выбор единственной реализации при внедрении в поле или через конструктор, включая Lombok. */
+    public Optional<MethodDeclaration> select(Expression receiver, List<MethodDeclaration> targets,
+                                               ProjectClasses classes) {
+        if (!(LocalTypes.findDeclaration(receiver).orElse(null) instanceof VariableDeclarator v)
+                || !(v.getParentNode().orElse(null) instanceof FieldDeclaration field)
+                || !(field.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration owner)
+                || !isBean(owner) || !isInjectedField(field, owner) || Annotations.has(field, VALUE)
+                || Annotations.has(field, "Resource")) return Optional.empty();
+
+        NodeWithAnnotations<?> injection = field;
+        if (!Annotations.hasAny(field, INJECTION_ANNOTATIONS) && !owner.getConstructors().isEmpty()) {
+            if (owner.getConstructors().size() != 1) return Optional.empty();
+            ConstructorDeclaration ctor = owner.getConstructors().getFirst();
+            Optional<Parameter> parameter = ctor.findAll(AssignExpr.class).stream()
+                    .filter(a -> LocalTypes.findDeclaration(a.getTarget()).orElse(null) == v)
+                    .map(a -> Nodes.unwrap(a.getValue())).filter(Expression::isNameExpr)
+                    .flatMap(e -> ctor.getParameterByName(e.asNameExpr().getNameAsString()).stream()).findFirst();
+            if (parameter.isEmpty()) return Optional.empty();
+            injection = parameter.get();
+        }
+        Optional<String> qualifier = annotationName(injection, Set.of("Qualifier"), classes);
+        if (Annotations.has(injection, "Qualifier") && qualifier.isEmpty()) return Optional.empty();
+        List<MethodDeclaration> candidates = new ArrayList<>();
+        List<MethodDeclaration> primary = new ArrayList<>();
+        for (MethodDeclaration target : targets) {
+            if (!(target.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration bean)
+                    || !isBean(bean) || bean.isAbstract()) continue;
+            if (bean.getAnnotations().stream().map(a -> a.getName().getIdentifier())
+                    .anyMatch(a -> a.equals("Profile") || a.startsWith("Conditional"))) return Optional.empty();
+            if (qualifier.isPresent()) {
+                String name = annotationName(bean, STEREOTYPES, classes)
+                        .orElseGet(() -> java.beans.Introspector.decapitalize(bean.getNameAsString()));
+                if (!qualifier.get().equals(name)
+                        && !annotationName(bean, Set.of("Qualifier"), classes).equals(qualifier)) continue;
+            }
+            candidates.add(target);
+            if (Annotations.has(bean, "Primary")) primary.add(target);
+        }
+        if (primary.size() == 1) return Optional.of(primary.getFirst());
+        return candidates.size() == 1 ? Optional.of(candidates.getFirst()) : Optional.empty();
+    }
+
+    private Optional<String> annotationName(NodeWithAnnotations<?> node, Set<String> names, ProjectClasses classes) {
+        return Annotations.find(node, names).stream()
+                .flatMap(a -> AnnotationValues.expressions(a, Set.of("value")).stream())
+                .flatMap(e -> AnnotationValues.text(e, classes).stream()).filter(s -> !s.isBlank()).findFirst();
     }
 
     private boolean hasInitializer(FieldDeclaration field) {

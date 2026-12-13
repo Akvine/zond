@@ -21,6 +21,7 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.ContextRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.AnnotationValues;
 import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.CallGraph;
 import ru.akvine.zond.rules.support.CodeContexts;
@@ -38,7 +39,6 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -69,7 +69,8 @@ public class LazyAccessOutsideTransactionRule extends AbstractRule implements Co
     // Запрос сам подгружает связи: @EntityGraph либо JOIN FETCH в тексте
     private static final String ENTITY_GRAPH = "EntityGraph";
     private static final String QUERY = "Query";
-    private static final String FETCH = "fetch";
+    private static final Pattern JOIN_FETCH = Pattern.compile(
+            "(?i)\\bjoin\\s+fetch\\s+\\w+\\.(\\w+)");
 
     private static final String OPEN_IN_VIEW = "spring.jpa.open-in-view";
     private static final String DISABLED = "false";
@@ -178,7 +179,7 @@ public class LazyAccessOutsideTransactionRule extends AbstractRule implements Co
      */
     private Set<String> lazyRelationsOf(VariableDeclarator variable, ProjectClasses classes) {
         Optional<MethodCallExpr> load = variable.getInitializer().flatMap(this::repositoryCall);
-        if (load.isEmpty() || isFetchedWithRelations(load.get(), classes)) {
+        if (load.isEmpty()) {
             return Set.of();
         }
         // Order order = ...: тип записан; var order = repository.findById(id).orElseThrow(): сущность репозитория
@@ -189,6 +190,7 @@ public class LazyAccessOutsideTransactionRule extends AbstractRule implements Co
                 : load.get().getScope().flatMap(scope -> RepositoryEntities.entityOf(scope, classes));
         return entity.filter(type -> !type.isInterface() && Annotations.has(type, ENTITY))
                 .map(this::lazyRelations)
+                .map(relations -> remainingRelations(load.get(), classes, relations))
                 .orElse(Set.of());
     }
 
@@ -231,15 +233,31 @@ public class LazyAccessOutsideTransactionRule extends AbstractRule implements Co
     }
 
     // @EntityGraph(attributePaths = "items") либо @Query("select o from Order o join fetch o.items ...")
-    private boolean isFetchedWithRelations(MethodCallExpr load, ProjectClasses classes) {
-        return load.getScope()
-                .flatMap(scope -> RepositoryEntities.repositoryOf(scope, classes))
-                .stream()
-                .flatMap(declaration -> declaration.getMethodsByName(load.getNameAsString()).stream())
-                .anyMatch(query -> Annotations.has(query, ENTITY_GRAPH)
-                        || Annotations.find(query, QUERY)
-                        .filter(annotation -> annotation.toString().toLowerCase(Locale.ROOT).contains(FETCH))
-                        .isPresent());
+    private Set<String> remainingRelations(MethodCallExpr load, ProjectClasses classes, Set<String> relations) {
+        var repository = load.getScope().flatMap(scope -> RepositoryEntities.repositoryOf(scope, classes));
+        if (repository.isEmpty() || relations.isEmpty()) return relations;
+        for (MethodDeclaration query : repository.get().getMethodsByName(load.getNameAsString())) {
+            if (query.getParameters().size() != load.getArguments().size()) continue;
+            var graph = Annotations.find(query, ENTITY_GRAPH);
+            if (graph.isPresent()) {
+                var paths = AnnotationValues.expressions(graph.get(), Set.of("attributePaths"));
+                // Именованный граф может быть описан в XML.
+                if (paths.isEmpty()) return Set.of();
+                for (Expression path : paths) {
+                    var value = AnnotationValues.text(path, classes);
+                    if (value.isEmpty()) return Set.of();
+                    relations.remove(value.get().split("\\.", 2)[0]);
+                }
+            }
+            Annotations.find(query, QUERY).ifPresent(a -> {
+                for (Expression expression : AnnotationValues.expressions(a, Set.of("value"))) {
+                    String jpql = AnnotationValues.text(expression, classes).orElse(expression.toString());
+                    var matches = JOIN_FETCH.matcher(jpql);
+                    while (matches.find()) relations.remove(matches.group(1));
+                }
+            });
+        }
+        return relations;
     }
 
     // order.getItems().size() и for (Item item : order.getItems())

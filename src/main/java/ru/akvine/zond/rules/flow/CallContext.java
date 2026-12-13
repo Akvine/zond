@@ -18,7 +18,7 @@ import java.util.Set;
  * Вход в метод в терминах его параметров. В ключе нет узлов из вызывающего метода, имён его
  * локальных переменных и причин вывода. Два вызова с одинаковыми фактами используют одну сводку.
  */
-record CallContext(Map<Integer, FlowValue> parameters, Map<String, FlowValue> fields,
+record CallContext(Map<Integer, String> runtimeTypes, Map<Integer, FlowValue> parameters, Map<String, FlowValue> fields,
                    Map<String, FlowState.Fact> facts, List<Relation> relations) {
     private static final List<String> OBSERVATIONS = List.of(".length", ".size()", ".isEmpty()", ".isPresent()");
     private static final int MAX_RELATED_ARGUMENTS = 8;
@@ -29,6 +29,7 @@ record CallContext(Map<Integer, FlowValue> parameters, Map<String, FlowValue> fi
 
     static CallContext capture(MethodCallExpr call, MethodDeclaration target, List<FlowValue> arguments,
                                FlowState state) {
+        Map<Integer, String> runtimeTypes = new HashMap<>();
         Map<Integer, FlowValue> parameters = new HashMap<>();
         Map<String, FlowValue> fields = new HashMap<>();
         Map<String, FlowState.Fact> facts = new HashMap<>();
@@ -47,6 +48,12 @@ record CallContext(Map<Integer, FlowValue> parameters, Map<String, FlowValue> fi
             Expression actual = Nodes.unwrap(call.getArgument(i));
             String symbol = FlowInterpreter.symbol(actual, state);
             String name = formal.getNameAsString();
+            if (stable && !formal.getType().isPrimitiveType()) {
+                String type = actual.isObjectCreationExpr() && actual.asObjectCreationExpr().getAnonymousClassBody().isEmpty()
+                        ? actual.asObjectCreationExpr().getType().getNameAsString()
+                        : symbol == null ? null : state.heap.runtimeType(symbol);
+                if (type != null) runtimeTypes.put(i, type);
+            }
             Boolean present = FlowInterpreter.optionalFactory(actual, state);
             if (present != null) {
                 facts.put(name + ".isPresent()", flag(name, present));
@@ -74,7 +81,7 @@ record CallContext(Map<Integer, FlowValue> parameters, Map<String, FlowValue> fi
                 if (op != null) relations.add(new Relation(a.formal, op, b.formal));
             }
         }
-        return new CallContext(Map.copyOf(parameters), Map.copyOf(fields), Map.copyOf(facts), List.copyOf(relations));
+        return new CallContext(Map.copyOf(runtimeTypes), Map.copyOf(parameters), Map.copyOf(fields), Map.copyOf(facts), List.copyOf(relations));
     }
 
     private static boolean sameReceiver(MethodCallExpr call, MethodDeclaration target) {
@@ -115,7 +122,7 @@ record CallContext(Map<Integer, FlowValue> parameters, Map<String, FlowValue> fi
     }
 
     boolean empty() {
-        return parameters.isEmpty() && fields.isEmpty() && facts.isEmpty() && relations.isEmpty();
+        return runtimeTypes.isEmpty() && parameters.isEmpty() && fields.isEmpty() && facts.isEmpty() && relations.isEmpty();
     }
 
     void apply(FlowState state) {

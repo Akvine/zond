@@ -17,7 +17,10 @@ import com.github.javaparser.ast.expr.EnclosedExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.models.SourceFile;
+import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.PerSources;
+import ru.akvine.zond.rules.support.ProjectClasses;
+import ru.akvine.zond.rules.support.TransactionScopes;
 import ru.akvine.zond.rules.support.CallGraph;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.TestClasses;
@@ -93,6 +96,7 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
     }
 
     private final CallGraph callGraph;
+    private final ProjectClasses classes;
     private final Map<MethodDeclaration, FlowSummary> summaries = new IdentityHashMap<>();
     private final Set<MethodDeclaration> inProgress = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Map<MethodCallExpr, Optional<MethodDeclaration>> targets = new IdentityHashMap<>();
@@ -126,6 +130,7 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
 
     private FlowAnalysis(List<SourceFile> sources) {
         this.callGraph = CallGraph.of(sources);
+        this.classes = ProjectClasses.of(sources);
         for (SourceFile source : sources) {
             for (MethodDeclaration method : source.findAll(MethodDeclaration.class)) {
                 // Объявление без тела (метод интерфейса) другого поведения не дает: считаем только тела
@@ -213,6 +218,34 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
     }
 
     @Override
+    public Optional<FlowSummary> summaryOf(MethodCallExpr call, FlowState state) {
+        MethodDeclaration actual = dispatch(call, state);
+        if (actual == null) return summaryOf(call);
+        FlowSummary value = summary(actual);
+        FlowValue annotation = annotatedReturn(actual);
+        return Optional.of(annotation == null ? value : value.withReturned(annotation));
+    }
+
+    // Динамическая цель зависит от пути. Кэш по одному вызову здесь использовать нельзя.
+    private MethodDeclaration dispatch(MethodCallExpr call, FlowState state) {
+        if (call.getScope().isEmpty()) return null;
+        String receiver = FlowInterpreter.symbol(call.getScope().get(), state);
+        if (receiver == null) return null;
+        String type = state.heap.runtimeType(receiver);
+        if (type == null) return null;
+        MethodDeclaration selected = null;
+        for (MethodDeclaration candidate : callGraph.targetsOf(call)) {
+            if (!(candidate.getParentNode().orElse(null) instanceof TypeDeclaration<?> owner)
+                    || !type.equals(owner.getNameAsString()) || candidate.getBody().isEmpty()
+                    || candidate.getParameters().size() != call.getArguments().size()
+                    || candidate.getParameters().stream().anyMatch(Parameter::isVarArgs)) continue;
+            if (selected != null) return null;
+            selected = candidate;
+        }
+        return selected;
+    }
+
+    @Override
     public boolean isUsuallyUnchecked(MethodCallExpr call) {
         List<MethodDeclaration> targets = callGraph.targetsOf(call);
         return targets.size() == 1 && usuallyUnchecked.computeIfAbsent(targets.get(0), this::computeUsuallyUnchecked);
@@ -278,7 +311,8 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
     @Override
     public Optional<Specialization> specialize(MethodCallExpr call, FlowSummary base, List<FlowValue> arguments,
                                               FlowState state) {
-        MethodDeclaration target = targetOf(call).orElse(null);
+        MethodDeclaration target = dispatch(call, state);
+        if (target == null) target = targetOf(call).orElse(null);
         if (target == null || active.size() >= MAX_SPECIALIZATION_DEPTH) return Optional.empty();
         if (active.contains(target)) {
             recursionCount++;
@@ -313,10 +347,11 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
         // Контракт задаётся объявлением в месте вызова. У двух интерфейсов он может различаться
         // даже при общей реализации, поэтому накладываем его после чтения из кэша.
         FlowSummary specific = result.summary();
-        FlowValue returned = annotations.getOrDefault(call, specific.returned());
+        FlowValue returned = base.returned().origin() instanceof MethodDeclaration
+                ? base.returned() : annotations.getOrDefault(call, specific.returned());
         FlowSummary adjusted = new FlowSummary(returned, specific.dereferencedParams(), specific.nonNullAfterCall(),
                 specific.neverReturns(), specific.mutatesFields(), base.resultForNullParam(), base.nonNullIfArgument(),
-                specific.boundsAfterCall());
+                specific.boundsAfterCall(), specific.contract());
         return Optional.of(new Specialization(adjusted, result.errors()));
     }
 
@@ -327,6 +362,21 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
             case NULL_ARGUMENT, INDEX_OUT_OF_BOUNDS -> finding.confidence() == Confidence.CONFIRMED;
             default -> false;
         };
+    }
+
+    @Override
+    public Optional<ClassOrInterfaceDeclaration> builderOwner(String name) {
+        return classes.find(name)
+                .filter(t -> Annotations.hasAny(t, Set.of("Builder", "SuperBuilder")))
+                .filter(t -> t.getMethodsByName("builder").isEmpty() && t.getConstructors().isEmpty())
+                .filter(t -> t.getMembers().stream().noneMatch(m -> m instanceof ClassOrInterfaceDeclaration nested
+                        && nested.getNameAsString().endsWith("Builder")));
+    }
+
+    @Override
+    public boolean hasDirectCaller(MethodDeclaration method) {
+        return callGraph.callsTo(method).stream()
+                .anyMatch(c -> !TransactionScopes.throughProxy(c.site(), method));
     }
 
     private Optional<MethodDeclaration> targetOf(MethodCallExpr call) {
@@ -345,7 +395,7 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
     // либо в проекте нет другого метода с тем же именем и числом параметров. Метод, угаданный по имени среди
     // нескольких одноименных, мог оказаться чужим: threadPool.info(name).getMax() - не getMax() другого класса
     private boolean isFinalBehavior(MethodDeclaration method, MethodCallExpr call) {
-        if (method.isPrivate()) {
+        if (method.isPrivate() || callGraph.isInjected(call)) {
             return true;
         }
         boolean unique = signatures.getOrDefault(signature(method), 0) == 1;

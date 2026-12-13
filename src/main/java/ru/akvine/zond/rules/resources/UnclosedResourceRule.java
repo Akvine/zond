@@ -1,6 +1,7 @@
 package ru.akvine.zond.rules.resources;
 
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.ConstructorDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
@@ -8,6 +9,7 @@ import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.NameExpr;
+import com.github.javaparser.ast.stmt.BlockStmt;
 import com.github.javaparser.ast.stmt.ReturnStmt;
 import com.github.javaparser.ast.stmt.TryStmt;
 import org.springframework.stereotype.Component;
@@ -19,7 +21,9 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.CallGraph;
+import ru.akvine.zond.rules.support.ControlFlow;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Loggers;
 import ru.akvine.zond.rules.support.MethodCalls;
@@ -51,6 +55,7 @@ public class UnclosedResourceRule extends AbstractRule implements ProjectRule {
     // Уже посчитанное за это сканирование: до одного метода доходят разными путями, а ответ один.
     // Ключ - номер параметра и оставшаяся глубина
     private final Map<MethodDeclaration, Map<String, Fate>> knownFates = new IdentityHashMap<>();
+    private final Map<BlockStmt, ControlFlow> graphs = new IdentityHashMap<>();
     private final Map<MethodDeclaration, Map<Integer, Boolean>> knownOpeners = new IdentityHashMap<>();
 
     private static final RuleParameter MAX_CALL_DEPTH = new RuleParameter(
@@ -100,6 +105,7 @@ public class UnclosedResourceRule extends AbstractRule implements ProjectRule {
 
     @Override
     public List<Violation> checkProject(List<SourceFile> sourceFiles) {
+        graphs.clear();
         knownFates.clear();
         knownOpeners.clear();
         CallGraph graph = CallGraph.of(sourceFiles);
@@ -131,7 +137,7 @@ public class UnclosedResourceRule extends AbstractRule implements ProjectRule {
                 continue;
             }
 
-            Fate fate = fateOf(variable.getNameAsString(), callable.get(), graph, value(MAX_CALL_DEPTH));
+            Fate fate = fateOf(variable, variable.getNameAsString(), callable.get(), graph, value(MAX_CALL_DEPTH));
             if (fate.isLeaked()) {
                 violations.add(violation(sourceFile, variable,
                         "Ресурс '" + variable.getNameAsString() + "'" + origin.get() + " открыт и не закрыт"
@@ -154,6 +160,11 @@ public class UnclosedResourceRule extends AbstractRule implements ProjectRule {
      */
     private Optional<String> describeOpening(Expression initializer, CallGraph graph) {
         Expression value = Nodes.unwrap(initializer);
+        if (value instanceof MethodCallExpr call && (graph.declarationOf(call)
+                .filter(target -> Annotations.has(target, "MustBeClosed")).isPresent()
+                || graph.targetsOf(call).stream().anyMatch(target -> Annotations.has(target, "MustBeClosed")))) {
+            return Optional.of(", полученный из '" + call.getNameAsString() + "(...)' с @MustBeClosed,");
+        }
         // ConnectionManager.getInstance().getConnection(...) - свой метод проекта: открывает ли он ресурс,
         // видно по его телу. Соединение, которое он хранит в поле и отдает каждый раз, - общее, закрывать его нельзя
         if (value.isMethodCallExpr() && !graph.targetsOf(value.asMethodCallExpr()).isEmpty()
@@ -233,7 +244,26 @@ public class UnclosedResourceRule extends AbstractRule implements ProjectRule {
      * @param name     имя переменной или параметра с ресурсом
      * @param callable метод, в котором она объявлена
      */
-    private Fate fateOf(String name, Node callable, CallGraph graph, int depth) {
+    private Fate fateOf(VariableDeclarator opened, String name, Node callable, CallGraph graph, int depth) {
+        BlockStmt body = callable instanceof MethodDeclaration m ? m.getBody().orElse(null)
+                : callable instanceof ConstructorDeclaration c ? c.getBody() : null;
+        if (body != null && (opened == null || !Nodes.isInNestedScope(opened, body))) {
+            var flow = graphs.computeIfAbsent(body, ControlFlow::new);
+            Set<String> passed = new LinkedHashSet<>();
+            Optional<Boolean> leak = ResourcePaths.leaks(flow, opened, name, (call, use) -> {
+                Optional<Fate> effect = fateInCallee(call, use, graph, depth);
+                if (effect.isEmpty()) return !isObserved(call);
+                if (!effect.get().isLeaked()) return true;
+                passed.add(call.getNameAsString());
+                passed.addAll(effect.get().passed());
+                return false;
+            });
+            if (leak.isPresent()) return new Fate(false, !leak.get(), passed);
+        }
+        return fallback(name, callable, graph, depth);
+    }
+
+    private Fate fallback(String name, Node callable, CallGraph graph, int depth) {
         boolean closed = false;
         boolean escaped = false;
         Set<String> passed = new LinkedHashSet<>();
@@ -273,7 +303,14 @@ public class UnclosedResourceRule extends AbstractRule implements ProjectRule {
     private Optional<Fate> fateInCallee(MethodCallExpr call, NameExpr argument, CallGraph graph, int depth) {
         List<MethodDeclaration> targets = graph.targetsOf(call);
         int index = call.getArguments().indexOf(argument);
-        if (depth <= 0 || targets.isEmpty() || index < 0) {
+        if (index < 0) return Optional.empty();
+        var parameter = graph.declarationOf(call).filter(m -> index < m.getParameters().size())
+                .map(m -> m.getParameter(index));
+        if (parameter.isPresent()) {
+            if (Annotations.has(parameter.get(), "WillClose")) return Optional.of(new Fate(true, false, Set.of()));
+            if (Annotations.has(parameter.get(), "WillNotClose")) return Optional.of(new Fate(false, false, Set.of()));
+        }
+        if (depth <= 0 || targets.isEmpty()) {
             return Optional.empty();
         }
 
@@ -282,7 +319,13 @@ public class UnclosedResourceRule extends AbstractRule implements ProjectRule {
         Set<String> passed = new LinkedHashSet<>();
         for (MethodDeclaration target : targets) {
             // Аргументов больше, чем параметров (varargs), либо у метода нет тела: судить не можем
-            if (index >= target.getParameters().size() || target.getBody().isEmpty()) {
+            if (index >= target.getParameters().size()) return Optional.empty();
+            if (Annotations.has(target.getParameter(index), "WillClose")) {
+                closed = true;
+                continue;
+            }
+            if (Annotations.has(target.getParameter(index), "WillNotClose")) continue;
+            if (target.getBody().isEmpty()) {
                 return Optional.empty();
             }
             // Метод уже разбирается выше по цепочке (рекурсия): о ресурсе в нем ничего нового не узнать
@@ -294,7 +337,7 @@ public class UnclosedResourceRule extends AbstractRule implements ProjectRule {
                 String key = index + "/" + depth;
                 Fate fate = known.get(key);
                 if (fate == null) {
-                    fate = fateOf(target.getParameter(index).getNameAsString(), target, graph, depth - 1);
+                    fate = fateOf(null, target.getParameter(index).getNameAsString(), target, graph, depth - 1);
                     known.put(key, fate);
                 }
                 closed |= fate.closed();
