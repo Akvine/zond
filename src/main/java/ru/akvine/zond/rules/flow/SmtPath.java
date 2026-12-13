@@ -2,6 +2,7 @@ package ru.akvine.zond.rules.flow;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Set;
 
@@ -29,10 +30,42 @@ record SmtPath(List<Fact> facts) {
     }
 
     SmtPath forget(String name) {
+        if (facts.stream().noneMatch(f -> f.mentions(name))) return this;
+        // Смена версии локальной переменной не отменяет следствий для остальных входов.
+        // Для y = x+1, y*z == 0 сохраняем (x+1)*z == 0 даже после записи в y.
+        Fact definition=null;
+        Input old=null;
+        Term value=null;
         for (Fact fact : facts) {
-            if (fact.mentions(name)) return new SmtPath(facts.stream().filter(f -> !f.mentions(name)).toList());
+            if (!(fact.condition() instanceof Comparison c) || c.op()!=com.github.javaparser.ast.expr.BinaryExpr.Operator.EQUALS
+                    || !(c.left() instanceof Input input) || !input.name().equals(name)
+                    || input.kind()!=Kind.INT && input.kind()!=Kind.LONG) continue;
+            var dependencies=new HashSet<Input>();
+            if (SymbolicSummary.collect(c.right(),dependencies,32)>32
+                    || dependencies.stream().anyMatch(i -> i.name().equals(name))) continue;
+            old=input;
+            definition=fact;
+            value=SymbolicSummary.cast(input.kind()==Kind.LONG ? "long" : "int",c.right());
+            break;
         }
-        return this;
+        List<Fact> kept = new ArrayList<>();
+        for (Fact fact : facts) {
+            if (!fact.mentions(name)) { kept.add(fact); continue; }
+            if (definition==null || fact==definition || !fact.inputs().contains(old)
+                    || !(fact.condition() instanceof Comparison test)) continue;
+            var mapping=new HashMap<String,Term>();
+            for (Input i : fact.inputs()) mapping.put(i.name(),i);
+            if (mapping.size()!=fact.inputs().size()) continue;
+            mapping.put(name,value);
+            var projected=SymbolicSummary.substitute(test,mapping);
+            if (projected==null) continue;
+            var inputs=new HashSet<Input>();
+            int cost=1+SymbolicSummary.collect(projected.left(),inputs,48)
+                    +SymbolicSummary.collect(projected.right(),inputs,48);
+            if (cost<=48 && !inputs.isEmpty() && inputs.stream().noneMatch(i -> i.name().equals(name)))
+                kept.add(new Fact(projected,Set.copyOf(inputs),cost,true));
+        }
+        return kept.isEmpty() ? EMPTY : new SmtPath(List.copyOf(kept));
     }
 
     SmtPath join(SmtPath other, boolean allowChoice) {

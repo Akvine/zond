@@ -23,19 +23,22 @@ public final class BytecodeContracts {
     private final Map<String,Annotations> annotations = new ConcurrentHashMap<>();
     private final Map<MethodCallExpr,Annotations> resolved = new IdentityHashMap<>();
 
-    record Annotations(boolean nullable, boolean required, Set<Integer> nonNull) {
-        static final Annotations EMPTY = new Annotations(false,false,Set.of());
+    enum Read { NONE, FIELD, ABSTRACT_GETTER }
+    record Annotations(boolean nullable, boolean required, Set<Integer> nonNull, Read read) {
+        static final Annotations EMPTY = new Annotations(false,false,Set.of(),Read.NONE);
     }
 
     private static final class Metadata extends MethodVisitor {
         private final Set<Integer> nonNull = new HashSet<>();
         private final Map<String,Annotations> destination;
         private final String key;
+        private final boolean abstractGetter;
         private boolean nullable, required;
-        Metadata(MethodVisitor body, String key, Map<String,Annotations> destination) {
+        Metadata(MethodVisitor body, String key, Map<String,Annotations> destination,boolean abstractGetter) {
             super(ASM9,body);
             this.key = key;
             this.destination = destination;
+            this.abstractGetter=abstractGetter;
         }
         private AnnotationVisitor annotation(String descriptor, int index) {
             String name = Type.getType(descriptor).getClassName();
@@ -64,7 +67,9 @@ public final class BytecodeContracts {
         @Override public void visitEnd() {
             super.visitEnd();
             if (nullable || required || !nonNull.isEmpty())
-                destination.put(key,new Annotations(nullable, required && !nullable, Set.copyOf(nonNull)));
+                destination.put(key,new Annotations(nullable, required && !nullable, Set.copyOf(nonNull),
+                        mv instanceof Code code && code.readsField() ? Read.FIELD
+                                : abstractGetter ? Read.ABSTRACT_GETTER : Read.NONE));
         }
     }
 
@@ -98,6 +103,15 @@ public final class BytecodeContracts {
             var reader = new ClassReader(jar.getInputStream(entry));
             Map<String, List<Instruction>> result = new HashMap<>();
             reader.accept(new ClassVisitor(ASM9) {
+                private final Set<String> fields=new HashSet<>();
+
+                @Override public FieldVisitor visitField(int access, String name, String descriptor,
+                                                        String signature, Object value) {
+                    if ((access & (ACC_STATIC | ACC_VOLATILE))==0)
+                        fields.add(reader.getClassName()+"."+name+descriptor);
+                    return null;
+                }
+
                 @Override public MethodVisitor visitMethod(int access, String name, String descriptor,
                                                            String signature, String[] exceptions) {
                     if ((access & (ACC_BRIDGE | ACC_SYNTHETIC)) != 0) return null;
@@ -105,8 +119,13 @@ public final class BytecodeContracts {
                             && ((access & (ACC_STATIC | ACC_FINAL | ACC_PRIVATE)) != 0 || (reader.getAccess() & ACC_FINAL) != 0);
                     Type[] parameters = Type.getArgumentTypes(descriptor);
                     for (var p : parameters) if (p.getSize() != 1) simple = false;
-                    var body = simple ? new Code(result, name + descriptor, (access & ACC_STATIC) != 0 ? 0 : 1) : null;
-                    return new Metadata(body, classFile + "#" + name + descriptor, annotations);
+                    boolean getter=parameters.length==0 && (access & (ACC_ABSTRACT|ACC_NATIVE|ACC_STATIC))==0
+                            && !fields.isEmpty() && (descriptor.startsWith("()L") || descriptor.startsWith("()["));
+                    var body = simple || getter ? new Code(simple ? result : null, name + descriptor,
+                            (access & ACC_STATIC) != 0 ? 0 : 1, getter ? fields : Set.of()) : null;
+                    boolean abstractGetter=(access & ACC_ABSTRACT)!=0 && parameters.length==0 && name.length()>3
+                            && name.startsWith("get") && Character.isUpperCase(name.charAt(3));
+                    return new Metadata(body, classFile + "#" + name + descriptor, annotations,abstractGetter);
                 }
             }, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
             return Map.copyOf(result);
@@ -117,21 +136,31 @@ public final class BytecodeContracts {
         private final Map<String, List<Instruction>> output;
         private final String key;
         private final int offset;
+        private final Set<String> fields;
         private final List<Instruction> instructions = new ArrayList<>();
         private boolean valid = true;
 
-        Code(Map<String, List<Instruction>> output, String key, int offset) {
+        Code(Map<String, List<Instruction>> output, String key, int offset, Set<String> fields) {
             super(ASM9);
             this.output = output;
             this.key = key;
             this.offset = offset;
+            this.fields = fields;
+        }
+        // Разрешаем перенос проверки null только для точной последовательности this.field.
+        // Вызовы с изменением состояния, ветвлениями или чтением volatile сюда не попадают.
+        boolean readsField() {
+            return valid && instructions.size()==3 && instructions.get(0).opcode==ALOAD
+                    && instructions.get(0).operand==-1 && instructions.get(1).opcode==GETFIELD
+                    && instructions.get(2).opcode==ARETURN;
         }
         private void emit(int op, int operand) {
             if (instructions.size() >= 24) valid = false;
             if (valid) instructions.add(new Instruction(op, operand));
         }
         @Override public void visitVarInsn(int op, int slot) {
-            if ((op == ILOAD || op == ALOAD) && slot >= offset) emit(op, slot - offset);
+            if (op==ALOAD && slot==0 && !fields.isEmpty()) emit(ALOAD, -1);
+            else if ((op == ILOAD || op == ALOAD) && slot >= offset) emit(op, slot - offset);
             else valid = false;
         }
         @Override public void visitInsn(int op) {
@@ -150,7 +179,10 @@ public final class BytecodeContracts {
         }
         @Override public void visitJumpInsn(int op, Label target) { valid = false; }
         @Override public void visitTypeInsn(int op, String type) { valid = false; }
-        @Override public void visitFieldInsn(int op, String owner, String name, String desc) { valid = false; }
+        @Override public void visitFieldInsn(int op, String owner, String name, String desc) {
+            if (op==GETFIELD && fields.contains(owner+"."+name+desc)) emit(op,0);
+            else valid=false;
+        }
         @Override public void visitMethodInsn(int op, String owner, String name, String desc, boolean itf) { valid = false; }
         @Override public void visitInvokeDynamicInsn(String n, String d, Handle h, Object... args) { valid = false; }
         @Override public void visitIincInsn(int index, int increment) { valid = false; }
@@ -159,7 +191,9 @@ public final class BytecodeContracts {
         @Override public void visitLookupSwitchInsn(Label def, int[] keys, Label[] labels) { valid = false; }
         @Override public void visitTryCatchBlock(Label start, Label end, Label handler, String type) { valid = false; }
         @Override public void visitEnd() {
-            if (valid && !instructions.isEmpty()) output.put(key, List.copyOf(instructions));
+            if (valid && output!=null && !instructions.isEmpty() && instructions.stream()
+                    .noneMatch(i -> i.opcode==GETFIELD || i.opcode==ALOAD && i.operand<0))
+                output.put(key, List.copyOf(instructions));
         }
     }
 

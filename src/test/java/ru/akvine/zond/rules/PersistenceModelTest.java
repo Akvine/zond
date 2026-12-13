@@ -12,6 +12,28 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class PersistenceModelTest {
+    @Test void repositoryHelperKeepsTheCallingTransactionAcrossMixedCallers() {
+        String code="""
+                @Entity class Order { @OneToMany List<Item> items; }
+                interface Repo extends JpaRepository<Order,Long> { Optional<Order> findById(long key); }
+                @Service class Store {
+                    Repo repo;
+                    private Order lookup(){ return repo.findById(1).orElseThrow(); }
+                    public Order outside(){ return lookup(); }
+                    public int read(){ Order o=lookup(); return o.getItems().size(); }
+                }
+                @Service class Facade {
+                    Store store;
+                    @Transactional public int load(){ return store.read(); }
+                }
+                @@application.properties
+                spring.jpa.open-in-view=false
+                """;
+        EnterpriseSamples.verify(new ClosedHibernateSessionRule(),code.replace("@Transactional ",""),code);
+        EnterpriseSamples.verify(new ClosedHibernateSessionRule(),
+                code.replace("public int read", "@Transactional(propagation=Propagation.NOT_SUPPORTED) public int read"),code);
+    }
+
     @Test
     void springTransactionEndRequiresEvidenceAndRespectsOuterScope() {
         String code = """

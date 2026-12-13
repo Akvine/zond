@@ -16,7 +16,20 @@ public final class RepositoryFetch {
         if (repo.isEmpty()) return Optional.of(Set.of());
         var queries = repo.get().getMethodsByName(load.getNameAsString()).stream()
                 .filter(m -> m.getParameters().size() == load.getArguments().size()).toList();
-        if (queries.size() > 1) return Optional.empty();
+        if (queries.size() > 1) {
+            var target = Types.declaration(load).orElse(null);
+            if (target!=null && queries.stream().anyMatch(q -> q==target)) queries=List.of(target);
+            else queries = queries.stream().filter(q -> {
+                for (int i=0; i<q.getParameters().size(); i++) {
+                    var value=load.getArgument(i);
+                    String type = value.isStringLiteralExpr() ? "String" : value.isIntegerLiteralExpr() ? "int"
+                            : value.isLongLiteralExpr() ? "long" : LocalTypes.typeOf(value).orElse("");
+                    if (!q.getParameter(i).getTypeAsString().equals(type)) return false;
+                }
+                return true;
+            }).toList();
+            if (queries.size()!=1) return Optional.empty();
+        }
         Set<String> loaded = new HashSet<>();
         for (var query : queries) {
             var graph = Annotations.find(query,"EntityGraph");

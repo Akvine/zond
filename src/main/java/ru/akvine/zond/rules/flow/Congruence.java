@@ -43,6 +43,16 @@ record Congruence(long r, long m) {
         if (m > 1) state.residues.put(name, this);
     }
 
+    IntegralRange intersect(IntegralRange range) {
+        if (m<=1) return range;
+        long mod = Math.floorMod(r,m);
+        long up = Math.floorMod(mod-Math.floorMod(range.min(),m),m);
+        long down = Math.floorMod(Math.floorMod(range.max(),m)-mod,m);
+        if (range.min()>Long.MAX_VALUE-up || range.max()<Long.MIN_VALUE+down) return null;
+        long lo = range.min()+up, hi = range.max()-down;
+        return lo>hi ? null : range.intersect(IntegralRange.of(lo,hi,range.wide()));
+    }
+
     Long remainder(long divisor, FlowValue numerator) {
         if (divisor == 0 || divisor == Long.MIN_VALUE || m <= 1 || m % divisor != 0) return null;
         long d = Math.abs(divisor);

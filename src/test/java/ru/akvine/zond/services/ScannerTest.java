@@ -270,6 +270,48 @@ class ScannerTest {
     }
 
     @Test
+    void formatterCopyDoesNotHideNullableReturnOrProduceSelfDuplication(@TempDir Path dir) throws IOException {
+        var scanner = new Scanner(new FileSystemSourceLoader(), new FileSystemConfigLoader(),
+                new FileSystemTextFileLoader(), List.of(
+                        new ru.akvine.zond.rules.codesmell.DuplicateCodeRule(),
+                        new ru.akvine.zond.rules.logical.PossibleNullDereferenceRule()),
+                (number, total, rule) -> {}, RuleSettings.empty());
+        Path src = Files.createDirectories(dir.resolve("mod/src/main/java/sample"));
+        Path copy = Files.createDirectories(dir.resolve("mod/build/spotless-clean/spotlessJava/src/main/java/sample"));
+        Files.writeString(src.resolve("Client.java"), """
+                package sample;
+                class Client {
+                    int use(Store store, boolean found) { return store.lookup(found).length(); }
+                }
+                """);
+        String store = """
+                package sample;
+                class Store {
+                    String lookup(boolean found) {
+                        if (!found) {
+                            return null;
+                        }
+                        StringBuilder text = new StringBuilder();
+                        text.append("a");
+                        text.append("b");
+                        text.append("c");
+                        text.append("d");
+                        text.append("e");
+                        return text.toString();
+                    }
+                }
+                """;
+        Files.writeString(src.resolve("Store.java"), store);
+        Files.writeString(copy.resolve("Store.java"), store.replace("return null;", "return null; // formatted"));
+        for (int pass = 0; pass < 2; pass++) {
+            ScanResult result = scanner.scan(dir);
+            assertThat(result.filesCount()).isEqualTo(3);
+            assertThat(result.violations()).extracting(v -> v.ruleCode() + " " + v.file().getFileName() + ":" + v.line())
+                    .containsExactly("jr:324 Client.java:3");
+        }
+    }
+
+    @Test
     void findingsInVendoredCodeAreNotReported(@TempDir Path dir) throws IOException {
         String code = """
                 class Sample {

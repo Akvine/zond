@@ -153,7 +153,19 @@ public final class FlowState {
     }
 
     boolean propagateBounds() {
-        return paths.propagate(values);
+        if (!paths.propagate(values)) return false;
+        if (linear.rows().isEmpty() && residues.isEmpty()) return true;
+        for (int pass=0; pass<2; pass++) {
+            if (!linear.reduce(this)) return false;
+            for (var item : residues.entrySet()) {
+                var current = values.get(item.getKey());
+                if (current==null || !current.numeric()) continue;
+                var range = item.getValue().intersect(current.range());
+                if (range==null) return false;
+                if (!current.range().equals(range)) refine(item.getKey(),current.withRange(range));
+            }
+        }
+        return true;
     }
 
     /**
@@ -310,7 +322,7 @@ public final class FlowState {
      * Состояние в начале цикла после очередного прохода: слияние прежнего с новым. Граница числа, которая
      * сдвинулась, сразу отодвигается до предела - иначе счетчик цикла рос бы по единице без конца
      */
-    public FlowState widenedBy(FlowState next, Map<String, String> primitiveTypes) {
+    public FlowState widenedBy(FlowState next, Map<String, String> primitiveTypes, java.util.NavigableSet<Long> thresholds) {
         FlowState joined = join(copy(), next).copy();
         joined.alternatives = Alternatives.EMPTY;
         joined.heap.widen(heap);
@@ -320,6 +332,11 @@ public final class FlowState {
             FlowValue after = entry.getValue();
             if (before != null && before.numeric() && after.numeric()) {
                 IntegralRange widened = before.range().widen(after.range());
+                if (!thresholds.isEmpty() && !widened.equals(after.range())) {
+                    Long low = thresholds.floor(after.min()), high = thresholds.ceiling(after.max());
+                    widened = IntegralRange.of(low==null ? widened.min() : Math.max(low,widened.min()),
+                            high==null ? widened.max() : Math.min(high,widened.max()),widened.wide());
+                }
                 String type = primitiveTypes.get(entry.getKey());
                 if (type != null && !widened.equals(after.range())) {
                     IntegralRange withinType = widened.intersect(IntegralRange.type(type));
@@ -334,6 +351,20 @@ public final class FlowState {
             }
         }
         return joined;
+    }
+
+    void narrowLoop(FlowState initial,FlowState back) {
+        for (var pair : values.entrySet()) {
+            String name = pair.getKey();
+            var start = initial.get(name);
+            var end = back.get(name);
+            var current = pair.getValue();
+            if (start==null || end==null || !current.numeric() || !start.numeric() || !end.numeric()) continue;
+            var combined = start.join(end);
+            if (!combined.numeric()) continue;
+            var range = current.range().intersect(combined.range());
+            if (range!=null && !range.equals(current.range())) pair.setValue(current.withRange(range));
+        }
     }
 
     /**

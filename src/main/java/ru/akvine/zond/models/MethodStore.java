@@ -13,6 +13,8 @@ public final class MethodStore {
     private static final String VERSION = "zond-4";
     private final Map<String,Integer> previous = new HashMap<>();
     private final Map<String,Integer> current = new ConcurrentHashMap<>();
+    private final Map<String,String> previousProofs = new HashMap<>();
+    private final Map<String,String> proofs = new ConcurrentHashMap<>();
     private final Path file;
     private final int limit;
     private final java.util.concurrent.atomic.LongAdder reused = new java.util.concurrent.atomic.LongAdder();
@@ -30,12 +32,15 @@ public final class MethodStore {
                     String[] fields = line.split(" ");
                     if (fields.length == 3 && fields[0].matches("[a-f0-9]{64}")
                             && fields[2].equals(hash(fields[0] + " " + fields[1]))) {
-                        previous.put(fields[0], Integer.valueOf(fields[1]));
+                        if (fields[1].startsWith("P") && fields[1].length()<1024)
+                            previousProofs.put(fields[0],fields[1].substring(1));
+                        else previous.put(fields[0], Integer.valueOf(fields[1]));
                     }
                 });
             }
         } catch (IOException | RuntimeException unreadable) {
             previous.clear();
+            previousProofs.clear();
             failed = true;
         }
     }
@@ -63,6 +68,11 @@ public final class MethodStore {
     }
     public boolean failed() { return failed; }
 
+    public String proof(String key) { return previousProofs.get(key); }
+    public void rememberProof(String key,String result) {
+        if (proofs.size()<Math.min(4096,limit/4)) proofs.put(key,result);
+    }
+
     public int get(String key, IntSupplier calculate) {
         Integer cached = previous.get(key);
         if (cached != null) reused.increment();
@@ -72,13 +82,20 @@ public final class MethodStore {
     }
 
     public void save() {
-        if (file == null || current.isEmpty()) return;
+        if (file == null || current.isEmpty() && proofs.isEmpty()) return;
         Path tmp = null;
         try {
             Files.createDirectories(file.getParent());
             tmp = Files.createTempFile(file.getParent(), "analysis-", ".tmp");
             try (var out = Files.newBufferedWriter(tmp)) {
+                for (String key : new TreeSet<>(proofs.keySet())) {
+                    String payload = key + " P" + proofs.get(key);
+                    out.write(payload + " " + hash(payload));
+                    out.newLine();
+                }
+                int remaining=limit-proofs.size();
                 for (String key : new TreeSet<>(current.keySet())) {
+                    if (remaining--<=0) break;
                     String payload = key + " " + current.get(key);
                     out.write(payload + " " + hash(payload));
                     out.newLine();

@@ -60,6 +60,21 @@ class InsightsTest {
     }
 
     @Test
+    void persistentSmtProofIncludesPathAndDomain() throws Exception {
+        Path root=Files.createDirectory(temp.resolve("src"));
+        String program="class Sample { int run(int x,int y){ if(x*y==17)return 1/(x*y-17);return 0;} }";
+        var source=Files.writeString(root.resolve("Sample.java"),program);
+        var first=scanner().scan(root);
+        assertThat(first.violations()).hasSize(1);
+        var repeated=scanner().scan(root);
+        assertThat(repeated.violations()).extracting(Violation::message).isEqualTo(
+                first.violations().stream().map(Violation::message).toList());
+        assertThat(repeated.insights().summary()).anyMatch(s -> s.contains("доказательств SMT"));
+        Files.writeString(source,program.replace("==17","==18"));
+        assertThat(scanner().scan(root).violations()).isEmpty();
+    }
+
+    @Test
     void onlyUnchangedCleanSyntaxIsReusable() throws Exception {
         Path root = Files.createDirectory(temp.resolve("src"));
         Path source = Files.writeString(root.resolve("Sample.java"),CODE);

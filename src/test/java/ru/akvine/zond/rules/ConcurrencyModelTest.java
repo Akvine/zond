@@ -10,6 +10,114 @@ class ConcurrencyModelTest {
     private final Rule split = new SplitAtomicUpdateRule();
     private final Rule publish = new UnsafeTaskPublicationRule();
 
+    @Test void sharedPredicateAndConditionalBarrier() {
+        String source = """
+                class Runner {
+                    int n;
+                    void run(ExecutorService pool, boolean flag) throws Exception {
+                        Future<?> f=pool.submit(() -> { if(flag) n=1; });
+                        if(flag) { use(n); }
+                    }
+                }
+                """;
+        assertThat(RuleTests.lines(race,source)).containsExactly(5);
+        assertThat(RuleTests.lines(race,source.replace("if(flag) { use", "if(!flag) { use"))).isEmpty();
+        assertThat(RuleTests.lines(race,source.replace("use(n);","f.get(); use(n);"))).isEmpty();
+        assertThat(RuleTests.lines(race,source.replace("if(flag) n","n").replace("{ use(n); }","f.get(); use(n);")))
+                .containsExactly(5);
+    }
+
+    @Test void atomicFlagPublicationModes() {
+        String source = """
+                class Runner {
+                    int n; final AtomicBoolean ready=new AtomicBoolean();
+                    void run(ExecutorService pool) {
+                        pool.execute(() -> { n=1; ready.setRelease(true); });
+                        if(ready.getAcquire()) use(n);
+                    }
+                }
+                """;
+        assertThat(RuleTests.lines(publish,source)).isEmpty();
+        assertThat(RuleTests.lines(race,source)).isEmpty();
+        assertThat(RuleTests.lines(publish,source.replace("getAcquire","getOpaque"))).containsExactly(5);
+        assertThat(RuleTests.lines(publish,source.replace("setRelease","setPlain"))).containsExactly(5);
+        assertThat(RuleTests.lines(race,source.replace("n=1; ready.setRelease(true);","ready.setRelease(true); n=1;")))
+                .containsExactly(5);
+    }
+
+    @Test void structuredScopeJoinsChildren() {
+        String source = """
+                class Runner {
+                    int n;
+                    void run() throws Exception {
+                        try (var scope = new StructuredTaskScope<>()) {
+                            var sub = scope.fork(() -> { n=1; return 42; });
+                            use(n);
+                        }
+                    }
+                }
+                """;
+        assertThat(RuleTests.lines(race,source)).containsExactly(6);
+        assertThat(RuleTests.lines(race,source.replace("use(n);","scope.join(); use(n);"))).isEmpty();
+    }
+
+    @Test void freshObjectsArePrivateUnlessCaptured() {
+        String source = """
+                class Runner {
+                    class Box { int n; }
+                    void fill() { Box b=new Box(); b.n=1; }
+                    void run(ExecutorService pool) {
+                        pool.execute(this::fill);
+                        pool.execute(this::fill);
+                    }
+                }
+                """;
+        assertThat(RuleTests.lines(race,source)).isEmpty();
+        assertThat(RuleTests.lines(race,source.replace("void fill() { Box b=new Box();","Box b=new Box(); void fill() {")))
+                .containsExactly(3);
+    }
+
+    @Test void repeatedWorkerAllocatesFreshResourceInFactory() {
+        String source = """
+                class Scope implements AutoCloseable {
+                    long bytes;
+                    void finish() { bytes=1; }
+                    public void close() {}
+                }
+                class Factory {
+                    final Scope shared=new Scope();
+                    Scope open() { Scope value=new Scope(); return value; }
+                }
+                class Runner {
+                    void use(Scope scope) { scope.finish(); }
+                    void start(ExecutorService pool,Factory factory) {
+                        Runnable worker=()->{ try(Scope scope=factory.open()){ use(scope); } };
+                        pool.execute(worker);
+                        pool.execute(worker);
+                    }
+                }
+                """;
+        assertThat(RuleTests.lines(race,source)).isEmpty();
+        assertThat(RuleTests.lines(race,source.replace("return value;", "return shared;"))).containsExactly(3);
+    }
+
+    @Test void rejectedSubmissionAndItsFallbackCannotBothRun() {
+        String source = """
+                class Runner {
+                    int count;
+                    void run(ExecutorService pool) {
+                        try { pool.execute(() -> count++); }
+                        catch (RejectedExecutionException failure) { count++; }
+                    }
+                }
+                """;
+        assertThat(RuleTests.lines(split,source)).isEmpty();
+        assertThat(RuleTests.lines(split,source.replace("count++); }","count++); pool.execute(() -> {}); }")))
+                .containsExactly(5);
+        assertThat(RuleTests.lines(split,source.replace("catch (RejectedExecutionException failure)", "finally")))
+                .containsExactly(5);
+    }
+
     @Test
     void nestedHelpersTransferObjectsAndDoNotOrderReassignedFutures() {
         String source = """

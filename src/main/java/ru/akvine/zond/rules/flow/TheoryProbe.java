@@ -21,7 +21,16 @@ final class TheoryProbe {
     private final Map<String, BitVecExpr> ints = new HashMap<>();
     private final Map<String, FPExpr> floats = new HashMap<>();
     private final Map<String, SeqExpr<CharSort>> strings = new HashMap<>();
+    private final Map<SeqExpr<CharSort>,BitVecExpr> lengths = new HashMap<>();
     private final Map<String, Memory> arrays = new HashMap<>();
+    private final Map<String,CollectionState> containers = new HashMap<>();
+    private static final class CollectionState {
+        final boolean list;
+        final boolean stringKey;
+        final List<Expr<?>> keys = new ArrayList<>();
+        final List<BitVecExpr> values = new ArrayList<>();
+        CollectionState(boolean list,boolean stringKey) { this.list=list; this.stringKey=stringKey; }
+    }
     private final List<BoolExpr> path = new ArrayList<>();
     private final BitVecSort word;
     private int budget = 100;
@@ -158,6 +167,21 @@ final class TheoryProbe {
             for (var var : vars.getVariables()) {
                 String name = var.getNameAsString();
                 Expression expr = var.getInitializer().map(Nodes::unwrap).orElseThrow(Unsupported::new);
+                if (expr.isNameExpr() && containers.containsKey(expr.toString())) {
+                    containers.put(name,containers.get(expr.toString()));
+                    continue;
+                }
+                if (expr instanceof ObjectCreationExpr object && object.getArguments().isEmpty()
+                        && object.getAnonymousClassBody().isEmpty()
+                        && Set.of("ArrayList","HashMap","LinkedHashMap").contains(object.getType().getNameAsString())) {
+                    String type = (var.getType().isVarType() ? object.getTypeAsString() : var.getTypeAsString())
+                            .replace("java.util.","").replace("java.lang.","").replace(" ","");
+                    boolean list = object.getType().getNameAsString().equals("ArrayList");
+                    if (list ? !type.endsWith("List<Integer>") : !type.endsWith("Map<Integer,Integer>")
+                            && !type.endsWith("Map<String,Integer>")) throw new Unsupported();
+                    containers.put(name,new CollectionState(list,type.endsWith("Map<String,Integer>")));
+                    continue;
+                }
                 switch (var.getTypeAsString()) {
                     case "int" -> ints.put(name, integer(expr));
                     case "String" -> strings.put(name, string(expr));
@@ -178,6 +202,16 @@ final class TheoryProbe {
                     default -> throw new Unsupported();
                 }
             }
+        } else if (s.getExpression() instanceof MethodCallExpr call) {
+            var data = collection(call);
+            if (data==null || data.values.size()>=24) throw new Unsupported();
+            if (data.list && call.getNameAsString().equals("add") && call.getArguments().size()==1) {
+                data.keys.add(bv(data.values.size()));
+                data.values.add(integer(call.getArgument(0)));
+            } else if (!data.list && call.getNameAsString().equals("put") && call.getArguments().size()==2) {
+                data.keys.add(key(data,call.getArgument(0)));
+                data.values.add(integer(call.getArgument(1)));
+            } else throw new Unsupported();
         } else if (s.getExpression() instanceof AssignExpr a && a.getOperator() == AssignExpr.Operator.ASSIGN) {
             if (a.getTarget() instanceof ArrayAccessExpr cell) {
                 Memory memory = array(cell.getName());
@@ -185,8 +219,35 @@ final class TheoryProbe {
                 memory.data = z.mkStore(memory.data, index, integer(a.getValue()));
             } else if (a.getTarget().isNameExpr() && ints.containsKey(a.getTarget().toString()))
                 ints.put(a.getTarget().toString(), integer(a.getValue()));
+            else if (a.getTarget().isNameExpr() && strings.containsKey(a.getTarget().toString()))
+                strings.put(a.getTarget().toString(), string(a.getValue()));
             else throw new Unsupported();
         } else throw new Unsupported();
+    }
+
+    private CollectionState collection(MethodCallExpr call) {
+        return call.getScope().filter(Expression::isNameExpr).map(e -> containers.get(e.toString())).orElse(null);
+    }
+
+    private Expr<?> key(CollectionState data,Expression expr) {
+        return data.stringKey ? string(expr) : integer(expr);
+    }
+
+    private BoolExpr contains(CollectionState data,Expr<?> key) {
+        return z.mkOr(data.keys.stream().map(k -> z.mkEq(k,key)).toArray(BoolExpr[]::new));
+    }
+
+    private BitVecExpr lookup(CollectionState data,MethodCallExpr call) {
+        String method = call.getNameAsString();
+        if (data.list && method.equals("size") && call.getArguments().isEmpty()) return bv(data.values.size());
+        boolean fallback = !data.list && method.equals("getOrDefault") && call.getArguments().size()==2;
+        if (!fallback && !(method.equals("get") && call.getArguments().size()==1)) throw new Unsupported();
+        var index = key(data,call.getArgument(0));
+        if (!fallback) path.add(contains(data,index));
+        BitVecExpr result = fallback ? integer(call.getArgument(1)) : bv(0);
+        for (int i=0; i<data.keys.size(); i++)
+            result = (BitVecExpr) z.mkITE(z.mkEq(index,data.keys.get(i)),data.values.get(i),result);
+        return result;
     }
 
     private Memory array(Expression expr) {
@@ -214,8 +275,15 @@ final class TheoryProbe {
             return (BitVecExpr) z.mkSelect(m.data, index(a, m));
         }
         if (e instanceof FieldAccessExpr f && f.getNameAsString().equals("length")) return array(f.getScope()).size;
+        if (e instanceof MethodCallExpr c && collection(c)!=null) return lookup(collection(c),c);
+        if (e instanceof MethodCallExpr c && c.getNameAsString().equals("indexOf") && c.getArguments().size()==1) {
+            var text = string(c.getScope().orElseThrow(Unsupported::new));
+            var needle = string(c.getArgument(0));
+            if (path.contains(z.mkPrefixOf(needle,text))) return bv(0);
+            return z.mkInt2BV(32,z.mkIndexOf(text,needle,z.mkInt(0)));
+        }
         if (e instanceof MethodCallExpr call && call.getNameAsString().equals("length") && call.getArguments().isEmpty())
-            return z.mkInt2BV(32, z.mkLength(string(call.getScope().orElseThrow(Unsupported::new))));
+            return length(string(call.getScope().orElseThrow(Unsupported::new)));
         if (e instanceof BinaryExpr b) {
             var a = integer(b.getLeft());
             var c = integer(b.getRight());
@@ -233,9 +301,50 @@ final class TheoryProbe {
         if (--budget < 0) throw new Unsupported();
         Expression expr = Nodes.unwrap(raw);
         if (expr instanceof NameExpr n && strings.containsKey(n.getNameAsString())) return strings.get(n.getNameAsString());
+        if (expr instanceof BinaryExpr b && b.getOperator()==BinaryExpr.Operator.PLUS)
+            return concat(string(b.getLeft()),string(b.getRight()));
+        if (expr instanceof MethodCallExpr c && c.getScope().isPresent()) {
+            SeqExpr<CharSort> text = string(c.getScope().get());
+            if (c.getNameAsString().equals("concat") && c.getArguments().size()==1)
+                return concat(text,string(c.getArgument(0)));
+            if (c.getNameAsString().equals("substring") && (c.getArguments().size()==1 || c.getArguments().size()==2)) {
+                var start = z.mkBV2Int(integer(c.getArgument(0)),true);
+                var end = c.getArguments().size()==2 ? z.mkBV2Int(integer(c.getArgument(1)),true) : z.mkLength(text);
+                path.add(z.mkAnd(z.mkGe(start,z.mkInt(0)),z.mkGe(end,start),z.mkLe(end,z.mkLength(text))));
+                return z.mkExtract(text,start,z.mkSub(end,start));
+            }
+        }
         if (expr instanceof StringLiteralExpr s && s.asString().chars().allMatch(c -> c >= 32 && c < 127 && c != 92))
             return z.mkString(s.asString());
         throw new Unsupported();
+    }
+
+    private BitVecExpr length(SeqExpr<CharSort> text) {
+        return lengths.computeIfAbsent(text,k -> z.mkInt2BV(32,z.mkLength(k)));
+    }
+
+    private SeqExpr<CharSort> concat(SeqExpr<CharSort> a,SeqExpr<CharSort> b) {
+        var result = z.mkConcat(a,b);
+        lengths.put(result,z.mkBVAdd(length(a),length(b)));
+        path.add(z.mkLe(z.mkLength(result),z.mkInt(Integer.MAX_VALUE)));
+        return result;
+    }
+
+    // Поддерживаем только один ASCII-диапазон. Ограничиваем число разворачиваемых повторов.
+    private BoolExpr matches(SeqExpr<CharSort> text,Expression pattern) {
+        if (!pattern.isStringLiteralExpr()) throw new Unsupported();
+        String p = pattern.asStringLiteralExpr().asString().replace("\\d","[0-9]");
+        if (p.length()<5 || !Set.of("[0-9]","[a-z]","[A-Z]").contains(p.substring(0,5))) throw new Unsupported();
+        var atom = z.mkRange(z.mkString(p.substring(1,2)),z.mkString(p.substring(3,4)));
+        String repeat = p.substring(5);
+        if (repeat.isEmpty()) return z.mkInRe(text,atom);
+        if (repeat.equals("*")) return z.mkInRe(text,z.mkStar(atom));
+        if (repeat.equals("+")) return z.mkInRe(text,z.mkPlus(atom));
+        if (!repeat.matches("\\{[1-9][0-9]?(,[1-9][0-9]?)?}")) throw new Unsupported();
+        var counts = repeat.substring(1,repeat.length()-1).split(",");
+        int lo = Integer.parseInt(counts[0]), hi = Integer.parseInt(counts[counts.length-1]);
+        if (hi>32 || lo>hi) throw new Unsupported();
+        return z.mkInRe(text,z.mkLoop(atom,lo,hi));
     }
 
     private FPExpr fp(Expression raw) {
@@ -271,6 +380,9 @@ final class TheoryProbe {
         if (e instanceof MethodCallExpr c && c.getScope().isPresent()) {
             Expression scope = c.getScope().get();
             String method = c.getNameAsString();
+            if (method.equals("containsKey") && collection(c)!=null && c.getArguments().size()==1)
+                return contains(collection(c),key(collection(c),c.getArgument(0)));
+            if (method.equals("matches") && c.getArguments().size()==1) return matches(string(scope),c.getArgument(0));
             if (method.equals("isEmpty") && c.getArguments().isEmpty())
                 return z.mkEq(string(scope), z.mkString(""));
             if (c.getArguments().size() != 1) throw new Unsupported();
@@ -294,8 +406,14 @@ final class TheoryProbe {
             };
         }
         if (!(e instanceof BinaryExpr b)) throw new Unsupported();
-        if (b.getOperator() == BinaryExpr.Operator.AND) return z.mkAnd(condition(b.getLeft()), condition(b.getRight()));
-        if (b.getOperator() == BinaryExpr.Operator.OR) return z.mkOr(condition(b.getLeft()), condition(b.getRight()));
+        if (b.getOperator()==BinaryExpr.Operator.AND || b.getOperator()==BinaryExpr.Operator.OR) {
+            boolean and = b.getOperator()==BinaryExpr.Operator.AND;
+            var left = condition(b.getLeft());
+            int begin = path.size();
+            var right = condition(b.getRight());
+            for (int i=begin; i<path.size(); i++) path.set(i,z.mkImplies(and ? left : z.mkNot(left),path.get(i)));
+            return and ? z.mkAnd(left,right) : z.mkOr(left,right);
+        }
         if (b.findFirst(ArrayAccessExpr.class).isPresent()) throw new Unsupported();
         var l = integer(b.getLeft());
         var r = integer(b.getRight());

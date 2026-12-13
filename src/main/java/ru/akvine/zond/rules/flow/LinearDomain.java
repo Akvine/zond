@@ -103,7 +103,60 @@ record LinearDomain(List<Row> rows) {
 
     LinearDomain forget(String name) {
         if (rows.isEmpty()) return this;
-        return new LinearDomain(rows.stream().filter(r -> r.a.keySet().stream().noneMatch(i -> i.name().equals(name))).toList());
+        // Проекция на общие переменные до перезаписи. Из x<=t и t<=y остаётся x<=y.
+        var kept = new ArrayList<Row>();
+        var removed = new ArrayList<Row>();
+        for (Row row : rows) {
+            if (row.a.keySet().stream().anyMatch(i -> i.name().equals(name))) removed.add(row);
+            else kept.add(row);
+        }
+        if (removed.isEmpty()) return this;
+        for (Row p : removed) for (var entry : p.a.entrySet()) {
+            if (!entry.getKey().name().equals(name) || entry.getValue().signum()<=0) continue;
+            for (Row m : removed) {
+                var b = m.a.getOrDefault(entry.getKey(),ZERO);
+                if (b.signum()>=0 || kept.size()>=16) continue;
+                var combined = p.scale(b.negate()).plus(m.scale(entry.getValue()));
+                if (combined.a.isEmpty() || combined.b.bitLength()>128
+                        || combined.a.keySet().stream().anyMatch(i -> i.name().equals(name))
+                        || combined.a.values().stream().anyMatch(v -> v.bitLength()>64)) continue;
+                if (!kept.contains(combined)) kept.add(combined);
+            }
+        }
+        return new LinearDomain(List.copyOf(kept));
+    }
+
+    // Уточнение интервалов проекцией каждой строки на одну координату.
+    boolean reduce(FlowState state) {
+        for (Row row : rows) {
+            BigInteger min = ZERO;
+            boolean supported = true;
+            for (var part : row.a.entrySet()) {
+                var domain = part.getKey().domain(state);
+                if (domain==null) { supported=false; break; }
+                var a = part.getValue();
+                min = min.add(a.multiply(valueOf(a.signum()>0 ? domain.min() : domain.max())));
+            }
+            if (!supported) continue;
+            BigInteger room = row.b.subtract(min);
+            if (room.signum()<0) return false;
+            for (var part : row.a.entrySet()) {
+                Input x = part.getKey();
+                if (x.kind()!=Kind.INT && x.kind()!=Kind.LONG) continue;
+                FlowValue value = state.get(x.name());
+                var range = value.range();
+                var a = part.getValue();
+                var step = room.divide(a.abs());
+                var lo = valueOf(range.min());
+                var hi = valueOf(range.max());
+                if (a.signum()>0) hi = hi.min(lo.add(step));
+                else lo = lo.max(hi.subtract(step));
+                var narrowed = range.intersect(IntegralRange.of(lo.longValueExact(),hi.longValueExact(),range.wide()));
+                if (narrowed==null) return false;
+                if (!narrowed.equals(range)) state.refine(x.name(),value.withRange(narrowed));
+            }
+        }
+        return true;
     }
 
     LinearDomain join(LinearDomain other) {

@@ -652,4 +652,25 @@ public class RuleCodes {
     public final static String INDEPENDENT_TRANSACTION_COMMIT_RULE_CODE = "jr:643";
     public final static String RECURSIVE_SPRING_EVENT_RULE_CODE = "jr:644";
     public final static String REDELIVERY_AFTER_WRITE_RULE_CODE = "jr:645";
+    public final static String BEAN_DEPENDENCY_BEFORE_INJECTION_RULE_CODE = "jr:646";
+    public final static String RETRY_ADVICE_INSIDE_TRANSACTION_RULE_CODE = "jr:647";
+    public final static String CIRCULAR_PROPERTY_REFERENCE_RULE_CODE = "jr:648";
+    public final static String INVALID_TRANSACTION_TRANSITION_RULE_CODE = "jr:649";
+    public final static String DISCARDED_MANAGED_CHANGE_RULE_CODE = "jr:650";
+    public final static String QUERY_BEFORE_EXPLICIT_FLUSH_RULE_CODE = "jr:651";
+    public final static String UNKNOWN_SQL_COLUMN_RULE_CODE = "jr:652";
+    public final static String OBSOLETE_SQL_COLUMN_RULE_CODE = "jr:653";
+    public final static String INVALID_REACTIVE_DEMAND_RULE_CODE = "jr:654";
+    public final static String REMOTE_EFFECT_AFTER_ROLLBACK_RULE_CODE = "jr:655";
+    public final static String KAFKA_OFFSET_BEFORE_PROCESSING_RULE_CODE = "jr:656";
+    public final static String CACHE_PUT_ON_ROLLBACK_RULE_CODE = "jr:657";
+    public final static String REST_CLIENT_CONTRACT_MISMATCH_RULE_CODE = "jr:658";
+    public final static String INVALID_MAPPING_PATH_RULE_CODE = "jr:659";
+    public final static String INVALID_LIBRARY_ARGUMENT_RULE_CODE = "jr:660";
+    public final static String CROSS_METHOD_LOCK_CYCLE_RULE_CODE = "jr:661";
+    public final static String WORKER_THREAD_LOCAL_LEAK_RULE_CODE = "jr:662";
+    public final static String PREMATURE_SUBTASK_RESULT_RULE_CODE = "jr:663";
+    public final static String IGNORED_COMPARE_AND_SET_RULE_CODE = "jr:664";
+    public final static String SPLIT_CONCURRENT_MAP_ACTION_RULE_CODE = "jr:665";
+    public final static String ATOMIC_REFERENCE_ABA_RULE_CODE = "jr:666";
 }

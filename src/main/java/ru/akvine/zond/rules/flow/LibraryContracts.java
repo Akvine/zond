@@ -12,12 +12,39 @@ final class LibraryContracts {
         if (args.isEmpty()) return null;
         FlowValue first = args.getFirst();
         if (Set.of("Objects","java.util.Objects").contains(owner)) {
+            // После нормального возврата индексы проверены, значение результата совпадает с первым аргументом.
+            if (first.numeric() && first.min()>=0 && args.stream().allMatch(FlowValue::numeric)) {
+                if (method.equals("checkIndex") && args.size()==2 && first.max()<args.get(1).min()) return first;
+                if (args.size()==3) {
+                    FlowValue second=args.get(1), length=args.get(2);
+                    if (method.equals("checkFromToIndex") && first.max()<=second.min() && second.max()<=length.min()) return first;
+                    if (method.equals("checkFromIndexSize") && second.min()>=0 && length.min()>=0
+                            && first.max()<=length.min()-second.max()) return first;
+                }
+            }
             if (method.equals("requireNonNullElse") && args.size() == 2) {
                 if (first.isNotNull()) return first;
                 if (first.isNull() && args.get(1).isNotNull()) return args.get(1);
                 return FlowValue.notNull("Objects.requireNonNullElse", call);
             }
             if (method.equals("toString") && args.size() == 2 && first.isNull()) return args.get(1);
+        }
+        if (args.size()==1 && first.isNull() && method.equals("size")
+                && Set.of("CollectionUtils","org.apache.commons.collections4.CollectionUtils").contains(owner))
+            return FlowValue.number(0,0);
+        if (args.size()==1 && first.isConstant() && Set.of("Integer","java.lang.Integer","Long","java.lang.Long").contains(owner)) {
+            boolean wide=owner.endsWith("Long");
+            long value=first.min();
+            if (method.equals("bitCount")) {
+                int count=wide ? Long.bitCount(value) : Integer.bitCount((int)value);
+                return FlowValue.number(count,count);
+            }
+            if (method.equals("highestOneBit") || method.equals("lowestOneBit")) {
+                long bit=method.equals("highestOneBit")
+                        ? (wide ? Long.highestOneBit(value) : Integer.highestOneBit((int)value))
+                        : (wide ? Long.lowestOneBit(value) : Integer.lowestOneBit((int)value));
+                return FlowValue.number(IntegralRange.constant(bit,wide));
+            }
         }
         if (Set.of("StringUtils","org.apache.commons.lang3.StringUtils").contains(owner)) {
             if (method.equals("defaultString") && args.size() <= 2) {

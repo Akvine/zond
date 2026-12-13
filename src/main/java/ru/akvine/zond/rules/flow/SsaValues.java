@@ -59,6 +59,15 @@ final class SsaValues {
             Term second = no.get(name);
             if (second != null && !first.equals(second)) define(name, new Select(condition, first, second));
         });
+        yes.tests.forEach((name,first) -> {
+            Comparison second = no.condition(name);
+            if (second==null || first.equals(second)) return;
+            var zero = new Literal(0,false);
+            var one = new Literal(1,false);
+            Term phi = new Select(condition,new Select(first,one,zero),new Select(second,one,zero));
+            if (SymbolicSummary.collect(phi,null,48)<=48)
+                defineTest(name,new Comparison(phi,com.github.javaparser.ast.expr.BinaryExpr.Operator.EQUALS,one));
+        });
     }
 
     boolean sameAs(SsaValues other) {

@@ -108,6 +108,7 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
     }
 
     private final CallGraph callGraph;
+    private final AllocationFlow allocations;
     private final IncrementalSummary persisted;
     private final ProjectClasses classes;
     private final Map<MethodDeclaration, FlowSummary> summaries = new IdentityHashMap<>();
@@ -116,8 +117,10 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
     private final Map<MethodCallExpr, FlowValue> annotations = new IdentityHashMap<>();
 
     // Ключом внешней карты служит само объявление: одинаково написанные методы в разных классах независимы.
-    private static final int MAX_SPECIALIZATION_DEPTH = 8;
-    private static final int MAX_FORWARDING_DEPTH = 12;
+    private static final int MAX_SPECIALIZATION_COST = 24;
+    private static final int MAX_FORWARDING_DEPTH = 16;
+    private final Map<MethodDeclaration,Integer> costs = new IdentityHashMap<>();
+    private int activeCost;
     private static final int MAX_CONTEXTS_PER_METHOD = 24;
     private static final int MAX_CONTEXTS_PER_SCAN = 12_000;
     private final int contextLimit;
@@ -126,7 +129,7 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
     private int contextCount;
     private int recursionCount;
 
-    private record ContextKey(CallContext input, int remainingDepth) {}
+    private record ContextKey(CallContext input, int remainingDepth, int remainingCost) {}
 
     public record Specialization(FlowSummary summary, List<Finding> errors) {}
 
@@ -169,6 +172,7 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
                 .filter(run -> run.store.enabled()).map(run -> new IncrementalSummary(run.store, this::targetOf)).orElse(null);
         this.callGraph = CallGraph.of(sources);
         this.classes = ProjectClasses.of(sources);
+        this.allocations = new AllocationFlow(callGraph,classes,this::constructorFields);
         for (SourceFile source : sources) {
             for (MethodDeclaration method : source.findAll(MethodDeclaration.class)) {
                 // Объявление без тела (метод интерфейса) другого поведения не дает: считаем только тела
@@ -286,8 +290,9 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
     private MethodDeclaration dispatch(MethodCallExpr call, FlowState state) {
         if (call.getScope().isEmpty()) return null;
         String receiver = FlowInterpreter.heapName(call.getScope().get(), state);
-        if (receiver == null) return null;
-        String type = state.heap.runtimeType(receiver);
+        String type = receiver==null ? null : state.heap.runtimeType(receiver);
+        if (type==null && callGraph.targetsOf(call).size()>1)
+            type = allocations.runtimeType(call.getScope().get());
         if (type == null) return null;
         MethodDeclaration selected = null;
         for (MethodDeclaration candidate : callGraph.targetsOf(call)) {
@@ -364,6 +369,17 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
         return null;
     }
 
+    private int cost(MethodDeclaration target) {
+        var body=target.getBody().orElse(null);
+        if (body==null) return 3;
+        if (body.getStatements().size()==1 && body.getStatement(0).isReturnStmt()
+                && body.findAll(MethodCallExpr.class).size()<=1) return 1;
+        if (body.getStatements().size()>12 || body.findFirst(com.github.javaparser.ast.stmt.Statement.class,
+                s -> s.isForStmt() || s.isForEachStmt() || s.isDoStmt() || s.isWhileStmt() || s.isSwitchStmt()).isPresent())
+            return 3;
+        return 2;
+    }
+
     @Override
     public Optional<Specialization> specialize(MethodCallExpr call, FlowSummary base, List<FlowValue> arguments,
                                               FlowState state, Function<Expression, SmtFormula.Term> expression) {
@@ -376,14 +392,13 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
         }
         CallContext input = CallContext.capture(call, target, arguments, state, expression);
         if (input.empty()) return Optional.empty();
-        // Цепочки геттеров и делегатов дёшевы. Не увеличиваем глубину для ветвящихся тел.
-        if (active.size() >= MAX_FORWARDING_DEPTH || active.size() >= MAX_SPECIALIZATION_DEPTH
-                && target.getBody().filter(body -> body.getStatements().size() == 1
-                && body.getStatement(0).isReturnStmt() && body.findAll(MethodCallExpr.class).size() <= 1).isEmpty()) {
+        // Цена всей цепочки учитывает делегаты между методами с ветвлениями и циклами.
+        int cost=costs.computeIfAbsent(target,this::cost);
+        if (active.size() >= MAX_FORWARDING_DEPTH || activeCost+cost>MAX_SPECIALIZATION_COST) {
             AnalysisRun.limit(target,"Глубина межпроцедурного анализа");
             return Optional.empty();
         }
-        ContextKey key = new ContextKey(input, MAX_FORWARDING_DEPTH - active.size());
+        ContextKey key = new ContextKey(input, MAX_FORWARDING_DEPTH-active.size(), MAX_SPECIALIZATION_COST-activeCost);
         Map<ContextKey, Specialization> cache = contexts.computeIfAbsent(target, ignored -> new HashMap<>());
         Specialization result = cache.get(key);
         if (result == null) {
@@ -392,6 +407,7 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
                 return Optional.empty();
             }
             active.add(target);
+            activeCost+=cost;
             AnalysisRun.visit(target);
             contextCount++;
             int cyclesBefore = recursionCount;
@@ -407,6 +423,7 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
                 AnalysisRun.limit(target,"Не удалось уточнить сводку вызова");
                 return Optional.empty();
             } finally {
+                activeCost-=cost;
                 active.remove(target);
             }
         }

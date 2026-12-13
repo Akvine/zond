@@ -60,7 +60,7 @@ public class FileSystemConfigLoader implements ConfigLoader {
         Predicate<String> custom = customName(customNames);
         List<ConfigFile> files = new ArrayList<>();
         try (Stream<Path> paths = Files.walk(root)) {
-            for (Path path : paths.filter(Files::isRegularFile).filter(path -> isConfig(path, custom)).filter(included)
+            for (Path path : paths.filter(Files::isRegularFile).filter(path -> isConfig(root, path, custom)).filter(included)
                     .sorted().toList()) {
                 List<String> lines = Files.readAllLines(path, StandardCharsets.UTF_8);
                 boolean isProperties = path.getFileName().toString().endsWith(PROPERTIES_EXTENSION);
@@ -77,8 +77,8 @@ public class FileSystemConfigLoader implements ConfigLoader {
         return files;
     }
 
-    private boolean isConfig(Path path, Predicate<String> custom) {
-        for (Path part : path) {
+    private boolean isConfig(Path root, Path path, Predicate<String> custom) {
+        for (Path part : root.relativize(path)) {
             if (BUILD_DIRECTORIES.contains(part.toString())) {
                 return false;
             }

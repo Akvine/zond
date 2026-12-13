@@ -17,8 +17,8 @@ record GeneratedMapping(String type, Map<String, String> sources) {
                 && a.asNormalAnnotationExpr().getPairs().stream().anyMatch(p -> !p.getNameAsString().equals("componentModel")))
                 || mapper.getMethods().stream().anyMatch(m -> m.getBody().isPresent())) return null;
         String type = method.getType().asClassOrInterfaceType().getNameAsString();
-        var target = classes.find(type).orElse(null);
-        var source = classes.find(method.getParameter(0).getType().asClassOrInterfaceType().getNameAsString()).orElse(null);
+        var target = classes.resolve(method.getType().asClassOrInterfaceType()).orElse(null);
+        var source = classes.resolve(method.getParameter(0).getType().asClassOrInterfaceType()).orElse(null);
         if (target == null || source == null || !target.getConstructors().isEmpty()) return null;
         Map<String,String> names = new HashMap<>();
         for (var field : target.getFields()) if (!field.isStatic() && !field.isFinal() && (field.isPublic()
@@ -33,14 +33,35 @@ record GeneratedMapping(String type, Map<String, String> sources) {
             var from = AnnotationValues.expressions(annotation,Set.of("source"));
             if (!names.containsKey(key) || from.size()!=1 || !from.getFirst().isStringLiteralExpr()
                     || annotation.asNormalAnnotationExpr().getPairs().size()!=2) names.remove(key);
-            else names.put(key,from.getFirst().asStringLiteralExpr().asString());
+            else {
+                String path=from.getFirst().asStringLiteralExpr().asString();
+                String prefix=method.getParameter(0).getNameAsString()+".";
+                names.put(key,path.startsWith(prefix) ? path.substring(prefix.length()) : path);
+            }
         }
-        names.entrySet().removeIf(e -> source.getFieldByName(e.getValue()).filter(f -> !f.isStatic() && !f.isVolatile()
-                && (f.isPublic() || Annotations.hasAny(source, Set.of("Data","Getter","Value")))
-                && f.getElementType().equals(target.getFieldByName(e.getKey()).orElseThrow().getElementType())).isEmpty()
-                || !source.getMethodsByName(accessor("get",e.getValue())).isEmpty()
+        names.entrySet().removeIf(e -> !readable(source,e.getValue(),classes,target.getFieldByName(e.getKey())
+                .orElseThrow().getElementType())
                 || !target.getMethodsByName(accessor("set",e.getKey())).isEmpty());
         return new GeneratedMapping(type,Map.copyOf(names));
+    }
+
+    private static boolean readable(ClassOrInterfaceDeclaration owner, String path, ProjectClasses classes,
+                                    com.github.javaparser.ast.type.Type target) {
+        var parts=path.split("\\.",-1);
+        if (parts.length>10) return false;
+        for (int i=0; i<parts.length; i++) {
+            String name=parts[i];
+            if (owner==null || name.isEmpty() || !owner.getMethodsByName(accessor("get",name)).isEmpty()
+                    || !owner.getMethodsByName(accessor("is",name)).isEmpty()
+                    || Annotations.has(owner,"Accessors")) return false;
+            var field=owner.getFieldByName(name).orElse(null);
+            if (field==null || field.isStatic() || field.isVolatile() || !field.isPublic()
+                    && !Annotations.hasAny(owner,Set.of("Data","Value","Getter")) && !Annotations.has(field,"Getter")) return false;
+            var type=field.getVariables().stream().filter(v -> v.getNameAsString().equals(name)).findFirst().orElseThrow().getType();
+            if (i==parts.length-1) return type.equals(target);
+            owner=type.isClassOrInterfaceType() ? classes.resolve(type.asClassOrInterfaceType()).orElse(null) : null;
+        }
+        return false;
     }
 
     private static String accessor(String prefix,String name) {

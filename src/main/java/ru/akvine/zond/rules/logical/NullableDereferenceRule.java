@@ -1,6 +1,8 @@
 package ru.akvine.zond.rules.logical;
 
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.EnumDeclaration;
+import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.Expression;
@@ -21,8 +23,10 @@ import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.ReachingDefinitions;
 import ru.akvine.zond.rules.support.TestClasses;
+import ru.akvine.zond.rules.support.Types;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -106,7 +110,7 @@ public class NullableDereferenceRule extends AbstractRule {
         boolean isMapGet = GET.equals(method) && arguments == 1
                 && call.getScope().filter(scope -> LocalTypes.isAnyOf(scope, MAP_TYPES, () -> false)).isPresent();
         if (isMapGet) {
-            return Optional.of("Map.get(...)");
+            return coversEnum(call) ? Optional.empty() : Optional.of("Map.get(...)");
         }
         if (OR_ELSE.equals(method) && arguments == 1 && call.getArgument(0).isNullLiteralExpr()) {
             return Optional.of("orElse(null)");
@@ -116,6 +120,47 @@ public class NullableDereferenceRule extends AbstractRule {
             return Optional.empty();
         }
         return isReadByName(call) ? Optional.of(method + "(...)") : Optional.empty();
+    }
+
+    // У фабрик JDK ни один ключ не связан с null. Если перечислены все константы
+    // именно этого enum, то при нормальном возврате get значение всегда существует.
+    private boolean coversEnum(MethodCallExpr get) {
+        var variable = get.getScope().flatMap(LocalTypes::findDeclaration).orElse(null);
+        if (!(variable instanceof VariableDeclarator v)) return false;
+        if (v.getParentNode().orElse(null) instanceof FieldDeclaration field) {
+            if (!field.isFinal()) return false;
+        } else if (ConstantValues.isReassigned(v)) return false;
+        if (!(v.getInitializer().map(Nodes::unwrap).orElse(null) instanceof MethodCallExpr factory)
+                || !isMapFactory(factory, "of", "ofEntries")) return false;
+        var type = Types.projectType(get.getArgument(0)).orElse(null);
+        if (!(type instanceof EnumDeclaration enumeration) || enumeration.getEntries().isEmpty()) return false;
+        boolean entries = "ofEntries".equals(factory.getNameAsString());
+        int stride = entries ? 1 : 2;
+        if (factory.getArguments().size() != stride * enumeration.getEntries().size()) return false;
+        var missing = new HashSet<String>();
+        enumeration.getEntries().forEach(e -> missing.add(e.getNameAsString()));
+        for (int i = 0; i < factory.getArguments().size(); i += stride) {
+            Expression key = Nodes.unwrap(factory.getArgument(i));
+            if (entries) {
+                if (!(key instanceof MethodCallExpr entry) || entry.getArguments().size() != 2
+                        || !isMapFactory(entry, "entry")) return false;
+                key = Nodes.unwrap(entry.getArgument(0));
+            }
+            if (!(key instanceof FieldAccessExpr access) || !missing.remove(access.getNameAsString())
+                    || !(access.getScope() instanceof NameExpr owner) || LocalTypes.findDeclaration(owner).isPresent()
+                    || Types.resolveTypeName(owner).flatMap(Types::projectType).orElse(null) != enumeration) return false;
+        }
+        return missing.isEmpty();
+    }
+
+    private boolean isMapFactory(MethodCallExpr call, String... names) {
+        if (!List.of(names).contains(call.getNameAsString())) return false;
+        var scope = call.getScope().orElse(null);
+        if (scope instanceof NameExpr name && LocalTypes.findDeclaration(name).isEmpty()) {
+            return Types.resolveTypeName(name).filter(t -> t.isReferenceType()
+                    && "java.util.Map".equals(t.asReferenceType().getQualifiedName())).isPresent();
+        }
+        return scope != null && "java.util.Map".equals(scope.toString());
     }
 
     // request.getParameter("id") может вернуть null. method.getParameter(0), node.getAttribute(index) - элемент

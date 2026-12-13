@@ -70,6 +70,7 @@ public class FileSystemSourceLoader implements SourceLoader {
                     () -> failedFiles.add(file));
         }
 
+        List<Path> copies = separateCopies(root, sources);
         List<CompilationUnit> parsed = sources.stream().map(SourceFile::unit).toList();
         ProjectSubtypes subtypes = ProjectSubtypes.of(parsed);
         ProjectDeclarations declarations = ProjectDeclarations.of(parsed);
@@ -83,7 +84,49 @@ public class FileSystemSourceLoader implements SourceLoader {
         // Файлы, которые решатель разбирает сам, тоже должны уметь разрешать свои типы
         typeSolver.addSources(sources, configuration()
                 .setSymbolResolver(new JavaSymbolSolver(typeSolver.solver())));
-        return new LoadResult(sources, failedFiles);
+        return new LoadResult(sources, failedFiles, copies);
+    }
+
+    // У Spotless внутри build ещё раз встречается src/main/java. В индексе не должно
+    // появиться две реализации одного класса лишь из-за запуска форматтера.
+    private static List<Path> separateCopies(Path root, List<SourceFile> sources) {
+        if (sources.size() < 2) return List.of();
+        var originals = new java.util.HashMap<Path, CompilationUnit>();
+        for (var source : sources) originals.put(root.relativize(source.path()), source.unit());
+        var copies = new ArrayList<Path>();
+        sources.removeIf(source -> {
+            Path relative = root.relativize(source.path());
+            int build = -1;
+            boolean formatter = false;
+            for (int i = 0; i < relative.getNameCount() - 1; i++) {
+                String part = relative.getName(i).toString();
+                if (part.equals("src")) {
+                    if (build < 0) return false;
+                    Path suffix = relative.subpath(i, relative.getNameCount());
+                    Path original = build == 0 ? suffix : relative.subpath(0, build).resolve(suffix);
+                    var unit = originals.get(original);
+                    if (unit == null || !sameDeclarations(unit, source.unit())) return false;
+                    if (!formatter && !unit.equals(source.unit())) return false;
+                    copies.add(source.path());
+                    return true;
+                }
+                if (build < 0 && Set.of("build", "target", "out").contains(part)) build = i;
+                if (build >= 0 && part.equals("spotless-clean")) formatter = true;
+            }
+            return false;
+        });
+        return List.copyOf(copies);
+    }
+
+    private static boolean sameDeclarations(CompilationUnit first,CompilationUnit second) {
+        if (first.getTypes().isEmpty() || first.getTypes().size()!=second.getTypes().size()
+                || !first.getPackageDeclaration().map(p -> p.getNameAsString()).equals(
+                        second.getPackageDeclaration().map(p -> p.getNameAsString()))) return false;
+        for (int i=0;i<first.getTypes().size();i++) {
+            if (first.getType(i).getClass()!=second.getType(i).getClass()
+                    || !first.getType(i).getNameAsString().equals(second.getType(i).getNameAsString())) return false;
+        }
+        return true;
     }
 
     // Файлы независимы друг от друга, а порядок результата задается списком файлов, а не тем, кто раньше закончил

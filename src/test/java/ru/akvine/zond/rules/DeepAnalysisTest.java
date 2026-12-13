@@ -83,6 +83,108 @@ class DeepAnalysisTest {
     }
 
     @Test
+    void projectionAndBackwardSliceWithoutSolver() {
+        assertThat(lines(DIVISION_BY_ZERO,"""
+                int slice(int x,boolean b) { if(x<0||x>20)return 0; int a=x+1; int y; if(b)y=a*2;else y=a*2; if(y==6)return 1/(x-2);return 1; }
+                int changed(int x) { if(x<0||x>20)return 0; int a=x+1; int y=a*2; x=4; if(y==6)return 1/(x-2);return 1; }
+                int square(int x) { if(x>=0 && x<20 && x*x==9)return 1/(x-3); return 0; }
+                int wrap(int x) { if(x*x==0)return 1/x;return 0; }
+                int product(int x,int y) { if(x>=-8&&x<8&&y>0&&y<20&&x*y==0)return 1/x;return 0; }
+                int ambiguous(int x,int y){ if(x*y==0)return 1/x;return 0; }
+                """,false)).containsExactly(1,3,5);
+    }
+
+    @Test
+    void stridedIndexStaysWithinEvenSizedBuffer() {
+        String program="""
+                void ok(){ char[] a=new char[32];for(int i=0;i<a.length;i=i+2)a[i+1]='c'; }
+                void odd(){ char[] a=new char[31];for(int i=0;i<a.length;i=i+2)a[i+1]='c'; }
+                void reversed(){ char[] a=new char[32];for(int i=0;i<a.length;i=2+i)a[i+1]='c'; }
+                void unsafe(){ char[] a=new char[32];for(int i=0;i<a.length;i=i+2)a[i+2]='c'; }
+                """;
+        assertThat(lines(INDEX_OUT_OF_BOUNDS,program,false)).containsExactly(2,4);
+        assertThat(lines(INDEX_OUT_OF_BOUNDS,program,true)).containsExactly(2,4);
+    }
+
+    @Test
+    void loopAcceleration() {
+        assertThat(lines(DIVISION_BY_ZERO,"""
+                int sum(){ int x=0; for(int i=1;i<=100;i++)x+=i; return 1/(x-5050); }
+                int down(){ int x=3; for(int i=8;i>0;i-=2){x-=i;} return 1/(x+17); }
+                int early(boolean b){ int x=0; for(int i=1;i<=100;i++){ if(b)break; x+=i; } return 1/(x-5050); }
+                int untouched(){ int x=1; for(int i=20;i<11;i++)x+=3; return 1/x; }
+                int overflow(){ int x=2147483647; for(int i=1;i<=10;i++)x+=1; return 1/(x+2147483639); }
+                """,false)).containsExactly(1,2,5);
+    }
+
+    @Test
+    void symbolicMapsAndIndexes() {
+        assertThat(lines("""
+                int keys(int x,int y){ Map<Integer,Integer> m=new HashMap<>();m.put(x,0);if(x==y)return 1/m.getOrDefault(y,3);return 0; }
+                int overwrite(int x,int y){ Map<Integer,Integer> m=new HashMap<>();m.put(x,0);m.put(y,2);if(x==y)return 1/m.get(x);return 0; }
+                int list(int n){ List<Integer> a=new ArrayList<>();a.add(n);a.add(n+1);if(n==0)return 1/a.get(n);return 0; }
+                int names(String x,String y){ Map<String,Integer> m=new HashMap<>();m.put(x,0);if(x.equals(y))return 1/m.get(y);return 0; }
+                int missing(int x,int y){ Map<Integer,Integer> m=new HashMap<>();m.put(x,0);if(x!=y)return 1/m.getOrDefault(y,3);return 0; }
+                """)).containsExactly(1,3,4);
+    }
+
+    @Test
+    void symbolicText() {
+        assertThat(lines("""
+                int digits(String s){ if(s.matches("[0-9]{3}"))return 1/(s.length()-3);return 0; }
+                int shorter(String s){ if(s.matches("[0-9]{2,3}"))return 1/(s.length()-3);return 0; }
+                int prefix(String s){ if(s.startsWith("OK"))return 1/s.indexOf("OK");return 0; }
+                int concat(String s){ String t=s.concat("!");return 1/(t.length()-s.length()-1); }
+                int slice(String s){ if(s.length()>3)return 1/(s.substring(0,3).length()-3);return 0; }
+                """)).containsExactly(1,3,4,5);
+    }
+
+    @Test
+    void factoryAllocationsAndFieldPaths() {
+        assertThat(lines("""
+                interface Op { int n(); }
+                static class Zero implements Op { public int n(){return 0;} }
+                static class One implements Op { public int n(){return 1;} }
+                static Op forward(Op op){ return op; }
+                static Op create(){ return forward(new Zero()); }
+                int bad(){ Op op=create();return 1/op.n(); }
+                int good(){ Op op=forward(new One());return 1/op.n(); }
+                int uncertain(boolean b){ Op op=b ? new Zero() : new One();return 1/op.n(); }
+                static class Box { int n; }
+                static class Holder { Box box; Box getBox(){return box;} }
+                int access(Holder h){ h.box=new Box();h.box.n=0;Box v=h.getBox();return 1/v.n; }
+                """)).containsExactly(6,11);
+    }
+
+    @Test
+    void receiverFieldDependsOnFactorySite() {
+        assertThat(lines("""
+                interface Op { int n(); }
+                static class Zero implements Op { public int n(){return 0;} }
+                static class One implements Op { public int n(){return 1;} }
+                static class Box { final Op op; Box(Op o){this.op=o;} Op read(){return op;} }
+                static Box wrap(Op op){ return new Box(op); }
+                int bad(){ Box b=wrap(new Zero()); Op op=b.read(); return 1/op.n(); }
+                int good(){ Box b=wrap(new One()); Op op=b.read(); return 1/op.n(); }
+                int direct(){ Box b=wrap(new Zero()); Op op=b.op; return 1/op.n(); }
+                int uncertain(boolean v){ Box b=v ? wrap(new Zero()) : wrap(new One()); Op op=b.op; return 1/op.n(); }
+                """)).containsExactly(6,8);
+    }
+
+    @Test
+    void delegationBudgetAccountsForTheWholeChain() {
+        StringBuilder methods = new StringBuilder();
+        for (int i=0; i<14; i++) methods.append("int step").append(i)
+                .append("(int x) { return step").append(i+1).append("(x); }\n");
+        methods.append("""
+                int step14(int x) { if(x<0) return 1; return 100/x; }
+                int bad() { return step0(0); }
+                int safe() { return step0(1); }
+                """);
+        assertThat(lines(methods.toString())).containsExactly(16);
+    }
+
+    @Test
     void deepDelegationIncludesArgumentValues() {
         StringBuilder methods = new StringBuilder();
         for (int i=0; i<10; i++) methods.append("int step").append(i)
@@ -184,7 +286,16 @@ class DeepAnalysisTest {
                 package external;
                 @interface NotNull {}
                 @interface Nullable {}
-                public final class Lib {
+                public abstract class Lib {
+                    @Nullable public abstract String getSelection();
+                    private final String result = System.getProperty("example");
+                    private volatile String changing;
+                    private String value;
+                    @Nullable public String getValue() { return value; }
+                    public void reset() { value=null; }
+                    @Nullable public String getBody() { return result; }
+                    @Nullable public String getLatest() { return changing; }
+                    @Nullable public String poll() { return System.getProperty("example"); }
                     static { if (System.nanoTime() != 0) throw new AssertionError(); }
                     public static int minus(int x) { return x-4; }
                     public static int minus(String x) { return 1; }
@@ -215,12 +326,100 @@ class DeepAnalysisTest {
                     int possible(int n) { return 1/Lib.maybe(n); }
                     void args() { Lib.take((String)null); Lib.take((Integer)null); }
                     int maybeNull(boolean b) { return Lib.text(b).length(); }
+                    int checked(Lib r) { if(r.getBody()==null)return 0; return r.getBody().length(); }
+                    int unchecked(Lib r) { return r.getBody().length(); }
+                    int rebound(Lib r, Lib other) { if(r.getBody()==null)return 0; r=other; return r.getBody().length(); }
+                    int mutable(Lib r) { if(r.getLatest()==null)return 0; return r.getLatest().length(); }
+                    int poll(Lib r) { if(r.poll()==null)return 0; return r.poll().length(); }
+                    int guarded(Lib r) { if(r.getValue()!=null)return r.getValue().length(); return 0; }
+                    int changed(Lib r) { if(r.getValue()==null)return 0; r.reset(); return r.getValue().length(); }
+                    int guardView(Lib v) { if(v.getSelection()==null)return 0; return v.getSelection().length(); }
+                    int uncheckedView(Lib v) { return v.getSelection().length(); }
+                    int different(Lib r, Lib other) { if(r.getBody()==null)return 0; return other.getBody().length(); }
                 }
                 """);
         var sources = new ru.akvine.zond.loaders.FileSystemSourceLoader().load(dir,p -> true,List.of(jar),1).sources();
         var analysis = FlowAnalysis.of(sources);
         assertThat(analysis.findings(Set.of(DIVISION_BY_ZERO,NULL_DEREFERENCE,NULL_ARGUMENT,POSSIBLE_NULL_DEREFERENCE)))
-                .extracting(f -> f.finding().node().getBegin().orElseThrow().line).containsExactlyInAnyOrder(3,5,7,8);
+                .extracting(f -> f.finding().node().getBegin().orElseThrow().line)
+                .containsExactlyInAnyOrder(3,5,7,8,10,11,12,13,15,17,18);
+    }
+
+    @Test
+    void immutableEnumLookupNeedsEveryKeyOfTheRightType(@org.junit.jupiter.api.io.TempDir java.nio.file.Path root) throws Exception {
+        java.nio.file.Files.writeString(root.resolve("Mode.java"), "enum Mode { A, B }");
+        java.nio.file.Files.writeString(root.resolve("Client.java"), """
+                import java.util.Map;
+                enum Other { A, B }
+                class Client {
+                    static final Map<Mode, String> all = Map.of(Mode.A, "a", Mode.B, "b");
+                    static Map<Mode, String> mutable = Map.of(Mode.A, "a", Mode.B, "b");
+                    int ok(Mode key) { String s=all.get(key); return s.length(); }
+                    int wrong(Other key) { String s=all.get(key); return s.length(); }
+                    int changed(Mode key) { String s=mutable.get(key); return s.length(); }
+                    int partial(Mode k) { Map<Mode,String> m = Map.of(Mode.A,"a"); String s=m.get(k); return s.length(); }
+                    int entries(Mode k) {
+                        Map<Mode,String> m = Map.ofEntries(Map.entry(Mode.B,"b"),Map.entry(Mode.A,"a"));
+                        String s=m.get(k); return s.length();
+                    }
+                    int alias(Mode k, Map<Mode,String> second) {
+                        Map<Mode,String> m = Map.of(Mode.A,"a",Mode.B,"b");
+                        m=second; String s=m.get(k); return s.length();
+                    }
+                    int mixed(Mode k) {
+                        Map<Object,String> m = Map.of(Mode.A,"a",Other.B,"b");
+                        String s=m.get(k); return s.length();
+                    }
+                }
+                """);
+        var sources = new ru.akvine.zond.loaders.FileSystemSourceLoader().load(root,p -> true,List.of(),1).sources();
+        var rule = new ru.akvine.zond.rules.logical.NullableDereferenceRule();
+        assertThat(sources.stream().flatMap(source -> rule.check(source).stream()))
+                .extracting(ru.akvine.zond.models.Violation::line).containsExactlyInAnyOrder(7,8,9,16,20);
+    }
+
+    @Test
+    void absoluteFilePathAlwaysContainsPlatformSeparator(@org.junit.jupiter.api.io.TempDir java.nio.file.Path root) throws Exception {
+        java.nio.file.Files.writeString(root.resolve("Client.java"), """
+                import java.io.File;
+                class Client {
+                    String ok(File f) throws Exception { return f.getCanonicalPath().substring(0,f.getCanonicalPath().lastIndexOf(File.separator)); }
+                    String alsoOk(File f) { return f.getAbsolutePath().substring(f.getAbsolutePath().indexOf(File.separatorChar)); }
+                    String relative(File f) { return f.getPath().substring(0,f.getPath().lastIndexOf(File.separator)); }
+                    String extension(File f) { return f.getAbsolutePath().substring(0,f.getAbsolutePath().lastIndexOf('.')); }
+                    String offset(File f) { return f.getAbsolutePath().substring(f.getAbsolutePath().indexOf(File.separator, 5)); }
+                }
+                """);
+        java.nio.file.Files.writeString(root.resolve("Other.java"), """
+                package other;
+                class File { static final char separatorChar = '!'; }
+                class Other {
+                    String custom(java.io.File f) {
+                        return f.getAbsolutePath().substring(f.getAbsolutePath().indexOf(File.separatorChar));
+                    }
+                }
+                """);
+        var sources=new ru.akvine.zond.loaders.FileSystemSourceLoader().load(root,p -> true,List.of(),1).sources();
+        assertThat(FlowAnalysis.of(sources).findings(Set.of(INDEX_OUT_OF_BOUNDS)))
+                .extracting(f -> f.finding().node().getBegin().orElseThrow().line).containsExactlyInAnyOrder(5,6,7,5);
+    }
+
+    @Test
+    void nestedSourceAndBuilderDefault() {
+        assertThat(lines("""
+                static class Inner { public int value; }
+                static class A { public Inner inner; }
+                static class B { public int number; }
+                @Mapper interface Convert { @Mapping(source="a.inner.value", target="number") B convert(A a); }
+                int mapper(Convert c){ A a=new A(); Inner x=new Inner(); a.inner=x; x.value=0; B b=c.convert(a); return 1/b.number; }
+                int ok(Convert c){ A a=new A(); Inner x=new Inner(); a.inner=x; x.value=2; B b=c.convert(a); return 1/b.number; }
+                @Builder @Getter static class Settings { @Builder.Default int count=0; }
+                int defaults(){ return 1/Settings.builder().build().getCount(); }
+                int override(){ return 1/Settings.builder().count(1).build().getCount(); }
+                int checked(){ return 1/Objects.checkFromIndexSize(0,1,1); }
+                int safe(){ return 1/Long.bitCount(-1L); }
+                int bits(){ return 1/Integer.bitCount(0); }
+                """)).containsExactly(5,8,10,12);
     }
 
     @Test

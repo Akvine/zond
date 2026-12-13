@@ -30,7 +30,7 @@ public class FileSystemTextFileLoader implements TextFileLoader {
             return files;
         }
         try (Stream<Path> paths = Files.walk(root)) {
-            for (Path path : paths.filter(Files::isRegularFile).filter(this::isChecked).filter(included).sorted().toList()) {
+            for (Path path : paths.filter(Files::isRegularFile).filter(p -> isChecked(root,p)).filter(included).sorted().toList()) {
                 read(path, files);
             }
         } catch (IOException | RuntimeException exception) {
@@ -57,8 +57,8 @@ public class FileSystemTextFileLoader implements TextFileLoader {
         }
     }
 
-    private boolean isChecked(Path path) {
-        for (Path part : path) {
+    private boolean isChecked(Path root, Path path) {
+        for (Path part : root.relativize(path)) {
             if (SKIPPED_DIRECTORIES.contains(part.toString())) {
                 return false;
             }

@@ -18,6 +18,60 @@ import static ru.akvine.zond.rules.flow.SmtFormula.*;
 
 /** Индукция по единственному безусловному обновлению счётчика. Границы считаются без переполнения. */
 record LoopInvariant(String counter, long first, long step, IntegralRange head, Long last, String bound) {
+    static java.util.NavigableSet<Long> thresholds(Statement loop) {
+        var result = new java.util.TreeSet<Long>();
+        Expression condition = loop.isForStmt() ? loop.asForStmt().getCompare().orElse(null)
+                : loop.isWhileStmt() ? loop.asWhileStmt().getCondition()
+                : loop.isDoStmt() ? loop.asDoStmt().getCondition() : null;
+        if (condition!=null) for (var n : condition.findAll(Expression.class)) {
+            Long value = literal(n);
+            if (value==null) continue;
+            result.add(value);
+            if (value<Long.MAX_VALUE) result.add(value+1);
+            if (value>Long.MIN_VALUE) result.add(value-1);
+            if (result.size()>=12) break;
+        }
+        return result;
+    }
+
+    record Accumulator(String name, long value, boolean wide, Statement site) {
+        void apply(FlowState exit) {
+            exit.assign(name,FlowValue.number(IntegralRange.constant(value,wide))
+                    .withReason("сумма по итерациям цикла",site));
+            exit.versions.define(name,new Literal(value,wide));
+        }
+    }
+
+    // Арифметическая прогрессия. Приведение к разрядности аккумулятора моделирует переполнение Java.
+    Accumulator accelerate(Statement body,List<Expression> updates,FlowState before,Map<String,String> types) {
+        if (last==null || updates.size()!=1) return null;
+        Statement action = body;
+        if (body.isBlockStmt() && body.asBlockStmt().getStatements().size()==1)
+            action = body.asBlockStmt().getStatement(0);
+        if (!action.isExpressionStmt() || !(action.asExpressionStmt().getExpression() instanceof AssignExpr add)
+                || !(add.getTarget() instanceof com.github.javaparser.ast.expr.NameExpr target)
+                || add.getOperator()!=AssignExpr.Operator.PLUS && add.getOperator()!=AssignExpr.Operator.MINUS) return null;
+        String name = target.getNameAsString();
+        var initial = before.get(name);
+        if (name.equals(counter) || initial==null || !initial.isConstant()
+                || !("int".equals(types.get(name)) || "long".equals(types.get(name)))) return null;
+        BigInteger count = BigInteger.valueOf(last).subtract(BigInteger.valueOf(first)).divide(BigInteger.valueOf(step));
+        Expression term = Nodes.unwrap(add.getValue());
+        BigInteger total;
+        if (term.isNameExpr() && term.asNameExpr().getNameAsString().equals(counter)) {
+            var pair = BigInteger.valueOf(first).add(BigInteger.valueOf(last)).subtract(BigInteger.valueOf(step));
+            total = pair.multiply(count).shiftRight(1);
+        } else {
+            Long n = literal(term);
+            if (n==null) return null;
+            total = count.multiply(BigInteger.valueOf(term.isIntegerLiteralExpr() ? (int)(long)n : n));
+        }
+        if (add.getOperator()==AssignExpr.Operator.MINUS) total = total.negate();
+        var answer = total.add(BigInteger.valueOf(initial.min()));
+        boolean wide = types.get(name).equals("long");
+        return new Accumulator(name,wide ? answer.longValue() : answer.intValue(),wide,action);
+    }
+
     static LoopInvariant infer(Expression guard, Statement body, List<Expression> updates, FlowState before,
                                Map<String, String> types) {
         if (guard == null || !(Nodes.unwrap(guard) instanceof BinaryExpr test)
@@ -113,6 +167,15 @@ record LoopInvariant(String counter, long first, long step, IntegralRange head, 
             };
         }
         if (update instanceof AssignExpr a && a.getTarget().toString().equals(name)) {
+            if (a.getOperator()==AssignExpr.Operator.ASSIGN && Nodes.unwrap(a.getValue()) instanceof BinaryExpr b
+                    && (b.getOperator()==PLUS || b.getOperator()==MINUS)) {
+                var left=Nodes.unwrap(b.getLeft());
+                var right=Nodes.unwrap(b.getRight());
+                Long delta=left.isNameExpr() && left.toString().equals(name) ? literal(right)
+                        : b.getOperator()==PLUS && right.isNameExpr() && right.toString().equals(name) ? literal(left) : null;
+                if (delta==null || delta<=0) return 0;
+                return b.getOperator()==PLUS ? delta : -delta;
+            }
             Long amount = literal(a.getValue());
             if (amount == null) return 0;
             return switch (a.getOperator()) {
@@ -137,6 +200,17 @@ record LoopInvariant(String counter, long first, long step, IntegralRange head, 
         Term expected = new Operation(new Literal(initial.min(), head.wide()),
                 stride(update, other) == step ? PLUS : MINUS, offset);
         headState.smt = headState.smt.assume(SymbolicSummary.fact(new Comparison(new Input(other, kind), EQUALS, expected)));
+    }
+
+    // В вершине цикла возможно значение выхода. В теле последнее значение на шаг ближе к первому.
+    void enterBody(FlowState state) {
+        if (last==null || first==last) return;
+        var value=state.get(counter);
+        if (value==null || !value.numeric()) return;
+        long end=last-step;
+        var interval=IntegralRange.of(Math.min(first,end),Math.max(first,end),head.wide());
+        var range=value.range().intersect(interval);
+        if (range!=null) state.refine(counter,value.withRange(range));
     }
 
     void apply(FlowState state, boolean naturalExit, boolean symbolic) {

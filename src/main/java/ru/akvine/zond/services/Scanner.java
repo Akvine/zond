@@ -170,7 +170,7 @@ public class Scanner {
         store.save();
         return new ScanResult(
                 root,
-                loaded.sources().size() + configFiles.size() + textFiles.size(),
+                loaded.sources().size() + loaded.copies().size() + configFiles.size() + textFiles.size(),
                 activeRules.size(),
                 enabledRules.size() - activeRules.size(),
                 violations,
@@ -190,7 +190,8 @@ public class Scanner {
 
     // Сколько из прочитанных файлов изменено: по ним и показаны находки
     private int changedCount(ScanOptions options, LoadResult loaded, List<ConfigFile> configFiles, List<TextFile> textFiles) {
-        long sources = loaded.sources().stream().filter(source -> options.isChanged(source.path())).count();
+        long sources = loaded.sources().stream().filter(source -> options.isChanged(source.path())).count()
+                + loaded.copies().stream().filter(options::isChanged).count();
         long configs = configFiles.stream().filter(file -> options.isChanged(file.path())).count();
         long texts = textFiles.stream().filter(file -> options.isChanged(file.path())).count();
         return (int) (sources + configs + texts);

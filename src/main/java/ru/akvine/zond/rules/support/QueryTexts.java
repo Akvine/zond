@@ -22,7 +22,7 @@ import java.util.regex.Pattern;
 public class QueryTexts {
     // Похоже на запрос, а не на сообщение: SELECT ... FROM, UPDATE ... SET, DELETE FROM
     private static final Pattern QUERY = Pattern.compile(
-            "(?is).*\\b(select\\b.*\\bfrom|update\\b.*\\bset|delete\\s+from)\\b.*");
+            "(?is).*\\b(select\\b.*\\bfrom|update\\b.*\\bset|delete\\s+from|insert\\s+into)\\b.*");
     private static final Pattern STATEMENT_START = Pattern.compile("<(select|update|delete|insert)\\b");
     private static final Pattern STATEMENT_END = Pattern.compile("</(select|update|delete|insert)>");
 

@@ -58,12 +58,80 @@ public final class ConstantOperations {
     public static Expression stable(Expression e) {
         if (!(e instanceof NameExpr || e instanceof FieldAccessExpr)) return null;
         if (!(LocalTypes.findDeclaration(e).orElse(null) instanceof VariableDeclarator v)) return null;
+        if (ConstantValues.isReassigned(v)) return null;
         if (v.getParentNode().filter(n -> n instanceof com.github.javaparser.ast.body.FieldDeclaration f && f.isFinal()).isEmpty()) {
             var block = v.findAncestor(BlockStmt.class);
             if (block.isEmpty() || block.get().findFirst(AssignExpr.class,
                     a -> a.getTarget().toString().equals(v.getNameAsString())).isPresent()) return null;
         }
         return v.getInitializer().orElse(null);
+    }
+
+    // В аргументах request(long) и проверок границ переполнение int может произойти
+    // ещё до расширения выражения до long. Разрядность сохраняется на каждом шаге.
+    private record Word(long n,boolean wide) {
+        Word { if (!wide) n=(int)n; }
+    }
+
+    static Long number(Expression expression) {
+        try {
+            Word value=word(expression,8);
+            return value==null ? null : value.n;
+        } catch (NumberFormatException ignored) { return null; }
+    }
+
+    private static Word word(Expression expression,int depth) {
+        if (depth<=0) return null;
+        var e=Nodes.unwrap(expression);
+        if (e instanceof IntegerLiteralExpr i) return new Word(i.asNumber().intValue(),false);
+        if (e instanceof LongLiteralExpr l) return new Word(l.asNumber().longValue(),true);
+        if (e instanceof NameExpr || e instanceof FieldAccessExpr) {
+            var init=stable(e);
+            if (init!=null && LocalTypes.findDeclaration(e).orElse(null) instanceof VariableDeclarator v) {
+                var value=word(init,depth-1);
+                if (value==null) return null;
+                return switch (v.getTypeAsString()) {
+                    case "long","Long" -> new Word(value.n,true);
+                    case "int","Integer","short","byte","var" -> value;
+                    default -> null;
+                };
+            }
+            if (e instanceof FieldAccessExpr field && LocalTypes.findDeclaration(field.getScope()).isEmpty()) {
+                return switch (field.toString()) {
+                    case "Integer.MIN_VALUE","java.lang.Integer.MIN_VALUE" -> new Word(Integer.MIN_VALUE,false);
+                    case "Integer.MAX_VALUE","java.lang.Integer.MAX_VALUE" -> new Word(Integer.MAX_VALUE,false);
+                    case "Long.MIN_VALUE","java.lang.Long.MIN_VALUE" -> new Word(Long.MIN_VALUE,true);
+                    case "Long.MAX_VALUE","java.lang.Long.MAX_VALUE" -> new Word(Long.MAX_VALUE,true);
+                    default -> null;
+                };
+            }
+        }
+        if (e instanceof UnaryExpr u) {
+            var x=word(u.getExpression(),depth-1);
+            if (x==null) return null;
+            return switch (u.getOperator()) {
+                case MINUS -> new Word(-x.n,x.wide);
+                case PLUS -> x;
+                case BITWISE_COMPLEMENT -> new Word(~x.n,x.wide);
+                default -> null;
+            };
+        }
+        if (!(e instanceof BinaryExpr binary)) return null;
+        var x=word(binary.getLeft(),depth-1);
+        var y=word(binary.getRight(),depth-1);
+        if (x==null || y==null) return null;
+        boolean wide=x.wide || y.wide;
+        return switch (binary.getOperator()) {
+            case PLUS -> new Word(x.n+y.n,wide);
+            case MINUS -> new Word(x.n-y.n,wide);
+            case MULTIPLY -> new Word(x.n*y.n,wide);
+            case DIVIDE -> y.n==0 ? null : new Word(x.n/y.n,wide);
+            case REMAINDER -> y.n==0 ? null : new Word(x.n%y.n,wide);
+            case LEFT_SHIFT -> new Word(x.wide ? x.n<<y.n : (int)x.n<<y.n,x.wide);
+            case SIGNED_RIGHT_SHIFT -> new Word(x.wide ? x.n>>y.n : (int)x.n>>y.n,x.wide);
+            case UNSIGNED_RIGHT_SHIFT -> new Word(x.wide ? x.n>>>y.n : (int)x.n>>>y.n,x.wide);
+            default -> null;
+        };
     }
 
     private static BigDecimal decimal(Expression e, int depth) {

@@ -88,6 +88,15 @@ final class SmtSession implements AutoCloseable {
         Query query = new Query(path, Map.copyOf(domains), goal.condition());
         Proof cached = cache.get(query);
         if (cached != null) return cached;
+        var disk = options.cache() ? AnalysisRun.of(method).filter(r -> r.store.enabled())
+                .map(r -> new ProofCache(r,query,options.counterexamples())).orElse(null) : null;
+        if (disk!=null) {
+            Proof prior = disk.read();
+            if (prior!=null) {
+                if (cache.size()+probes.size()<CACHE_LIMIT) cache.put(query,prior);
+                return prior;
+            }
+        }
         int count = used.getOrDefault(method, 0);
         if (count >= options.maxQueriesPerMethod()) {
             AnalysisRun.limit(method,"Лимит запросов SMT");
@@ -98,11 +107,17 @@ final class SmtSession implements AutoCloseable {
             if (backend == null) backend = factory.get();
             if (backend instanceof Z3Backend z3) z3.budget(cost, count, options.maxQueriesPerMethod());
             int before = backend instanceof Z3Backend z3 ? z3.refinements() : 0;
+            int learned = backend instanceof Z3Backend z3 ? z3.interpolants() : 0;
+            int reused = backend instanceof Z3Backend z3 ? z3.reused() : 0;
             Proof result = backend.classify(query);
             AnalysisRun.of(method).ifPresent(r -> {
                 r.count("Запросы SMT");
                 if (backend instanceof Z3Backend z3 && z3.refinements() > before) r.count("Запросы с уточнением CEGAR");
+                if (backend instanceof Z3Backend z3 && z3.coreSize()>0) r.count("Запросы с выделенным ядром UNSAT");
+                if (backend instanceof Z3Backend z3 && z3.interpolants()>learned) r.count("Построено интерполянтов SMT");
+                if (backend instanceof Z3Backend z3 && z3.reused()>reused) r.count("Запросы с интерполянтами SMT");
             });
+            if (disk!=null && backend instanceof Z3Backend && result.verdict()!=Verdict.UNKNOWN) disk.write(result);
             if (backend instanceof Z3Backend z3 && z3.incomplete()) AnalysisRun.limit(method,"SMT не завершил проверку");
             else if (options.cache() && cache.size() + probes.size() < CACHE_LIMIT) cache.put(query, result);
             return result;

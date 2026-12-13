@@ -12,6 +12,8 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.HashSet;
 
 import static ru.akvine.zond.rules.flow.SmtFormula.*;
 
@@ -24,6 +26,14 @@ final class Z3Backend implements SmtBackend {
     private int timeout;
     private boolean incomplete;
     private boolean needsMoreTime;
+    private int coreSize;
+    int coreSize() { return coreSize; }
+    // Выражения живут только в том Context, где получены. На диске остаются лишь ответы на полные запросы.
+    private record Lemma(Set<BoolExpr> premises, BoolExpr consequence) {}
+    private final List<Lemma> lemmas = new ArrayList<>();
+    private int reused;
+    int interpolants() { return lemmas.size(); }
+    int reused() { return reused; }
     private final java.util.Set<Fact> refined = new java.util.HashSet<>();
 
     boolean incomplete() { return incomplete; }
@@ -51,6 +61,7 @@ final class Z3Backend implements SmtBackend {
 
     @Override public Proof classify(Query query) {
         incomplete = false;
+        coreSize = 0;
         Encoding encoding = new Encoding();
         List<BoolExpr> common = new ArrayList<>();
         query.domains().entrySet().stream().sorted(Map.Entry.comparingByKey(
@@ -60,11 +71,28 @@ final class Z3Backend implements SmtBackend {
         // ограничения добавляются по контрпримеру отдельно для каждой полярности.
         for (Fact fact : query.path()) {
             BoolExpr clause = encoding.condition(fact.condition());
+            if (fact.cost()>5) clause = (BoolExpr) clause.simplify();
+            if (clause.isTrue()) continue;
+            encoding.sources.put(clause,fact);
             if (query.path().size() > 1 && !refined.contains(fact) && (fact.complex()
                     || java.util.Collections.disjoint(fact.inputs(), inputs(query.goal())))) {
                 encoding.deferred.add(clause);
-                encoding.sources.put(clause, fact);
-            } else common.add(clause);
+            } else encoding.active.add(clause);
+        }
+        var path = new HashSet<>(common);
+        path.addAll(encoding.defined);
+        path.addAll(encoding.active);
+        path.addAll(encoding.deferred);
+        path.removeIf(BoolExpr::isTrue);
+        encoding.premises=Set.copyOf(path);
+        encoding.locals=new HashSet<>(encoding.variables.values());
+        for (var input : inputs(query.goal())) encoding.locals.remove(encoding.variables.get(input));
+        for (var lemma : lemmas) {
+            if (path.containsAll(lemma.premises)) {
+                common.add(lemma.consequence);
+                reused++;
+                break;
+            }
         }
         BoolExpr goal = encoding.condition(query.goal());
         common.addAll(encoding.defined);
@@ -106,8 +134,14 @@ final class Z3Backend implements SmtBackend {
     private static java.util.Set<Input> inputs(Condition goal) {
         var result = new java.util.HashSet<Input>();
         if (goal instanceof Comparison c) {
-            SymbolicSummary.collect(c.left(), result, 32);
-            SymbolicSummary.collect(c.right(), result, 32);
+            SymbolicSummary.collect(c.left(), result, 512);
+            SymbolicSummary.collect(c.right(), result, 512);
+        } else if (goal instanceof InBounds bounds) {
+            SymbolicSummary.collect(bounds.index(),result,512);
+            SymbolicSummary.collect(bounds.length(),result,512);
+        } else if (goal instanceof Choice choice) {
+            for (var facts : List.of(choice.first(),choice.second()))
+                for (Fact fact : facts) result.addAll(fact.inputs());
         }
         return result;
     }
@@ -118,7 +152,10 @@ final class Z3Backend implements SmtBackend {
         private final Map<Input, BitVecExpr> variables = new HashMap<>();
         private final List<BoolExpr> defined = new ArrayList<>();
         private final List<BoolExpr> deferred = new ArrayList<>();
+        private final List<BoolExpr> active = new ArrayList<>();
         private final Map<BoolExpr,Fact> sources = new HashMap<>();
+        private Set<BoolExpr> premises;
+        private Set<BitVecExpr> locals;
 
         Answer fresh(BoolExpr[] common, BoolExpr goal) {
             Solver local = solver();
@@ -134,8 +171,22 @@ final class Z3Backend implements SmtBackend {
             try {
                 solver.add(new BoolExpr[]{goal});
                 var pending = new ArrayList<>(deferred);
+                var required = new ArrayList<>(active);
                 for (int pass = 0; pass <= 3; pass++) {
-                    Status status = solver.check();
+                    Status status = solver.check(required.toArray(BoolExpr[]::new));
+                    if (status==Status.UNSATISFIABLE && !required.isEmpty()) {
+                        // Ядро ранжирует условия будущих запросов. Оно зависит от доменов и цели.
+                        for (var item : solver.getUnsatCore()) {
+                            Fact source = sources.get(item);
+                            if (source==null) continue;
+                            coreSize++;
+                            if (refined.size()<512) refined.add(source);
+                        }
+                        if (!locals.isEmpty() && lemmas.size()<64 && lemmas.stream().noneMatch(l -> l.premises.equals(premises))) {
+                            var projected=BitVectorProjection.interpolate(ctx,premises,locals);
+                            if (projected!=null) lemmas.add(new Lemma(premises,projected));
+                        }
+                    }
                     if (status == Status.UNKNOWN) {
                         incomplete = true;
                         needsMoreTime = true;
@@ -144,6 +195,8 @@ final class Z3Backend implements SmtBackend {
                     Model model = solver.getModel();
                     List<BoolExpr> violated = pending.stream().filter(f -> !model.eval(f, true).isTrue()).toList();
                     if (violated.isEmpty()) {
+                        for (BoolExpr clause : required)
+                            if (!model.eval(clause,true).isTrue()) return new Answer(Status.UNKNOWN,Map.of());
                         // SAT принимаем после подстановки модели во все утверждения исходного запроса.
                         for (BoolExpr clause : solver.getAssertions())
                             if (!model.eval(clause, true).isTrue()) return new Answer(Status.UNKNOWN, Map.of());
@@ -152,7 +205,7 @@ final class Z3Backend implements SmtBackend {
                     // При последующих проверках того же ограничения сразу включаем его в абстракцию.
                     if (refined.size() < 512) violated.forEach(v -> refined.add(sources.get(v)));
                     var refine = pass < 2 ? violated : List.copyOf(pending);
-                    solver.add(refine.toArray(BoolExpr[]::new));
+                    required.addAll(refine);
                     pending.removeAll(refine);
                     refinements++;
                 }
