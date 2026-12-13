@@ -1,6 +1,9 @@
 package ru.akvine.zond.rules.support;
 
+import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.body.Parameter;
+import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import lombok.experimental.UtilityClass;
@@ -42,26 +45,75 @@ public class MethodCalls {
     /**
      * @param candidates методы класса, среди которых ищется вызванный
      * @return метод, на который приходится вызов. Перегрузки различаются по разрешенному вызову,
-     * а если разрешить его не удалось - по числу аргументов
+     * а без решателя - по числу и известным типам аргументов
      */
     public Optional<MethodDeclaration> findCallee(MethodCallExpr call, List<MethodDeclaration> candidates) {
         List<MethodDeclaration> sameShape = candidates.stream()
-                .filter(method -> method.getNameAsString().equals(call.getNameAsString()))
-                .filter(method -> method.getParameters().size() == call.getArguments().size())
+                .filter(method -> matches(method, call))
                 .toList();
         if (sameShape.isEmpty()) {
             return Optional.empty();
         }
 
-        // save(Order) и save(Long): решатель знает, какая из перегрузок вызвана, - находим ее по строке объявления.
-        // Среди кандидатов нужной может и не быть: тогда вызов к ним не относится
-        Optional<Integer> line = Types.declarationLine(call);
-        if (line.isEmpty()) {
-            return sameShape.stream().findFirst();
+        Optional<MethodDeclaration> resolved = Types.declaration(call);
+        if (resolved.isPresent()) {
+            Optional<String> target = location(resolved.get());
+            return sameShape.stream().filter(method -> method == resolved.get()
+                    || target.isPresent() && target.equals(location(method))).findFirst();
         }
-        return sameShape.stream()
-                .filter(method -> method.getBegin().filter(position -> position.line == line.get()).isPresent())
-                .findFirst();
+        if (Types.isLibraryCall(call)) {
+            return Optional.empty();
+        }
+
+        // В candidates могут быть только аннотированные методы. Сначала выбираем из ВСЕХ перегрузок класса.
+        if (sameShape.getFirst().getParentNode().orElse(null) instanceof TypeDeclaration<?> owner) {
+            List<MethodDeclaration> overloads = owner.getMethodsByName(call.getNameAsString()).stream()
+                    .filter(method -> matches(method, call)).toList();
+            return selectOverload(call, overloads)
+                    .filter(selected -> sameShape.stream().anyMatch(method -> method == selected));
+        }
+        return selectOverload(call, sameShape);
+    }
+
+    public boolean matches(MethodDeclaration method, MethodCallExpr call) {
+        int size = method.getParameters().size();
+        int count = call.getArguments().size();
+        return method.getNameAsString().equals(call.getNameAsString())
+                && (size == count || size > 0 && method.getParameter(size - 1).isVarArgs() && count >= size - 1);
+    }
+
+    // В отсутствие решателя не угадываем между приведениями типов, автобоксингом и неизвестными аргументами.
+    static Optional<MethodDeclaration> selectOverload(MethodCallExpr call, List<MethodDeclaration> candidates) {
+        if (candidates.size() <= 1) {
+            return candidates.stream().findFirst();
+        }
+        List<String> types = call.getArguments().stream().map(arg -> LocalTypes.typeOf(arg).orElse("")).toList();
+        List<MethodDeclaration> exact = candidates.stream().filter(method -> exactParameters(method, types)).toList();
+        return exact.size() == 1 ? Optional.of(exact.getFirst()) : Optional.empty();
+    }
+
+    private boolean exactParameters(MethodDeclaration method, List<String> types) {
+        if (method.getParameters().size() != types.size()) {
+            return false;
+        }
+        for (int i = 0; i < types.size(); i++) {
+            Parameter parameter = method.getParameter(i);
+            String name = LocalTypes.typeName(parameter.getType()) + (parameter.isVarArgs() ? "[]" : "");
+            if (!name.equals(types.get(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Решатель может разобрать тот же файл второй раз. На одной строке бывает несколько объявлений.
+    static Optional<String> location(MethodDeclaration method) {
+        return method.findCompilationUnit().flatMap(unit -> {
+            String file = unit.getStorage().map(CompilationUnit.Storage::getPath)
+                    .map(path -> path.toAbsolutePath().normalize().toString())
+                    .orElseGet(() -> "unit@" + System.identityHashCode(unit));
+            return method.getBegin().map(position -> file + ":" + position.line + ":" + position.column);
+        });
     }
 
     // Имя типа в коде сравниваем по простому имени: так совпадают и короткая, и полная запись

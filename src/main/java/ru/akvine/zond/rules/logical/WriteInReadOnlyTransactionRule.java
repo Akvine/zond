@@ -4,12 +4,8 @@ import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
-import com.github.javaparser.ast.body.Parameter;
-import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
-import com.github.javaparser.ast.nodeTypes.NodeWithSimpleName;
-import com.github.javaparser.ast.type.Type;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
@@ -19,27 +15,29 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.CallChains;
 import ru.akvine.zond.rules.support.CallGraph;
+import ru.akvine.zond.rules.support.CodeContexts;
+import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.MethodCalls;
+import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.Repositories;
+import ru.akvine.zond.rules.support.TransactionScopes;
 import ru.akvine.zond.rules.support.TransactionalAnnotations;
 import ru.akvine.zond.rules.support.Types;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 @Component
 public class WriteInReadOnlyTransactionRule extends AbstractRule implements ProjectRule {
     private static final RuleParameter MAX_CALL_DEPTH = new RuleParameter(
             "max-call-depth", 3, "На сколько вызовов вглубь от readOnly-метода искать запись; 0 - не искать");
-    private static final String ASYNC = "Async";
+    private static final Set<String> STORAGE_TYPES = Set.of("EntityManager", "JdbcTemplate", "JdbcOperations",
+            "NamedParameterJdbcTemplate", "NamedParameterJdbcOperations", "MongoTemplate");
 
     // save, saveAll, deleteById, updateStatus, insert, removeAll, persist, merge и т.п.
     private static final List<String> WRITE_METHOD_PREFIXES =
@@ -93,7 +91,10 @@ public class WriteInReadOnlyTransactionRule extends AbstractRule implements Proj
     private void check(SourceFile sourceFile, MethodDeclaration method, CallGraph graph, List<Violation> violations) {
         Set<Integer> reportedLines = new HashSet<>();
         for (MethodCallExpr call : method.findAll(MethodCallExpr.class)) {
-            findWrite(call)
+            if (Nodes.enclosingCallable(call).orElse(null) != method || CodeContexts.isDeferred(call)) {
+                continue;
+            }
+            findWrite(call, graph)
                     .filter(write -> reportedLines.add(line(call)))
                     .ifPresent(write -> violations.add(violation(sourceFile, call,
                             "Вызов '" + write + "' в методе '" + method.getNameAsString() + "'"
@@ -106,7 +107,8 @@ public class WriteInReadOnlyTransactionRule extends AbstractRule implements Proj
             if (call.target() == method) {
                 continue;
             }
-            CallChains.find(graph, call.target(), value(MAX_CALL_DEPTH), this::hasOwnTransaction, this::findWrite)
+            CallChains.findFrom(graph, call, value(MAX_CALL_DEPTH), this::hasOwnTransaction,
+                            node -> findWrite(node, graph), CodeContexts::isDeferred)
                     .filter(found -> reportedLines.add(line(call.site())))
                     .ifPresent(found -> violations.add(violation(sourceFile, call.site(),
                             "Вызов '" + call.site().getNameAsString() + "(...)' в методе '"
@@ -119,10 +121,9 @@ public class WriteInReadOnlyTransactionRule extends AbstractRule implements Proj
 
     // Приватные не учитываем: на них @Transactional не работает в принципе, это ловит отдельное правило
     private boolean isReadOnlyEntry(MethodDeclaration method) {
-        return !method.isPrivate()
-                && method.getBody().isPresent()
+        return method.getBody().isPresent()
                 && isClassMethod(method)
-                && TransactionalAnnotations.findEffective(method)
+                && TransactionalAnnotations.transactionOf(method)
                 .filter(TransactionalAnnotations::isReadOnly)
                 .isPresent();
     }
@@ -136,39 +137,43 @@ public class WriteInReadOnlyTransactionRule extends AbstractRule implements Proj
     // Метод с REQUIRES_NEW открывает свою транзакцию, @Async уходит в другой поток - readOnly вызывающего
     // на них не действует; о readOnly-методе правило сообщит отдельно, когда дойдет до него самого.
     // Обычный @Transactional присоединяется к уже открытой readOnly-транзакции и от записи не спасает
-    private boolean hasOwnTransaction(MethodDeclaration method) {
-        return Annotations.has(method, ASYNC)
-                || isReadOnlyEntry(method)
-                || TransactionalAnnotations.find(method)
-                .flatMap(TransactionalAnnotations::findOwnBehaviorPropagation)
-                .isPresent();
+    private boolean hasOwnTransaction(CallGraph.Call call) {
+        return isReadOnlyEntry(call.target()) || TransactionScopes.leavesTransaction(call.site(), call.target());
     }
 
-    /**
-     * Записью считаем только вызов на поле класса (репозиторий, DAO, другой сервис); поле с типом из JDK
-     * (коллекция, StringBuilder, AtomicLong) хранилищем не является.
-     *
-     * @return описание записи вида repository.save, если узел - такой вызов
-     */
-    private Optional<String> findWrite(Node node) {
-        if (!(node instanceof MethodCallExpr call) || !isWriteMethod(call.getNameAsString())) {
+    private Optional<String> findWrite(Node node, CallGraph graph) {
+        if (!(node instanceof MethodCallExpr call) || call.getScope().isEmpty()) {
             return Optional.empty();
         }
-
-        Optional<ClassOrInterfaceDeclaration> type = enclosing(call, ClassOrInterfaceDeclaration.class);
-        Optional<MethodDeclaration> method = enclosing(call, MethodDeclaration.class);
-        if (type.isEmpty() || method.isEmpty()) {
+        String name = call.getNameAsString();
+        if (!isWriteMethod(name) && !"batchUpdate".equals(name)) {
             return Optional.empty();
         }
+        Expression scope = Nodes.unwrap(call.getScope().get());
+        if (!isStorage(scope, call)) {
+            return Optional.empty();
+        }
+        // audit.updateStatus(...) само похоже на запись, но у другого бина может быть своя транзакция.
+        List<MethodDeclaration> targets = graph.targetsOf(call);
+        if (!targets.isEmpty() && targets.stream().allMatch(target -> TransactionScopes.leavesTransaction(call, target))) {
+            return Optional.empty();
+        }
+        return Optional.of(MethodCalls.receiverName(scope) + "." + name);
+    }
 
-        Map<String, String> fieldTypes = findFieldTypes(type.get());
-        Set<String> localNames = findLocalNames(method.get());
-        return call.getScope()
-                .filter(scope -> !Types.isJdkType(scope))
-                .flatMap(scope -> fieldName(scope, localNames))
-                .filter(fieldTypes::containsKey)
-                .filter(field -> isStorageType(fieldTypes.get(field)))
-                .map(field -> field + "." + call.getNameAsString());
+    // У параметров и локальных переменных требуем явный тип хранилища. На полях учитываем и сервисы,
+    // через которые выполняют запись. Одноименная переменная в соседней лямбде поле не скрывает.
+    private boolean isStorage(Expression scope, MethodCallExpr call) {
+        if (Types.isJdkType(scope)) {
+            return false;
+        }
+        Optional<String> type = LocalTypes.typeOf(scope);
+        if (type.filter(STORAGE_TYPES::contains).isPresent() || Repositories.isRepositoryByType(call)) {
+            return true;
+        }
+        return LocalTypes.findDeclaration(scope)
+                .flatMap(Node::getParentNode).filter(FieldDeclaration.class::isInstance).isPresent()
+                && type.filter(this::isStorageType).isPresent();
     }
 
     // save, saveAll - да; saved, updatedAt - нет
@@ -177,54 +182,9 @@ public class WriteInReadOnlyTransactionRule extends AbstractRule implements Proj
                 && (methodName.length() == prefix.length() || Character.isUpperCase(methodName.charAt(prefix.length()))));
     }
 
-    // this.x - всегда поле; просто x - поле, только если в методе нет одноименной переменной или параметра
-    private Optional<String> fieldName(Expression scope, Set<String> localNames) {
-        if (scope.isFieldAccessExpr() && scope.asFieldAccessExpr().getScope().isThisExpr()) {
-            return Optional.of(scope.asFieldAccessExpr().getNameAsString());
-        }
-        if (scope.isNameExpr() && !localNames.contains(scope.asNameExpr().getNameAsString())) {
-            return Optional.of(scope.asNameExpr().getNameAsString());
-        }
-        return Optional.empty();
-    }
-
     private boolean isStorageType(String typeName) {
         return !NOT_STORAGE_TYPES.contains(typeName)
                 && NOT_STORAGE_TYPE_SUFFIXES.stream().noneMatch(typeName::endsWith);
-    }
-
-    private Map<String, String> findFieldTypes(ClassOrInterfaceDeclaration type) {
-        Map<String, String> fieldTypes = new HashMap<>();
-        for (FieldDeclaration field : type.getFields()) {
-            for (VariableDeclarator variable : field.getVariables()) {
-                fieldTypes.put(variable.getNameAsString(), simpleName(variable.getType()));
-            }
-        }
-        return fieldTypes;
-    }
-
-    // java.util.Map<String, String> -> Map
-    private String simpleName(Type type) {
-        return type.isClassOrInterfaceType() ? type.asClassOrInterfaceType().getNameAsString() : type.asString();
-    }
-
-    private Set<String> findLocalNames(MethodDeclaration method) {
-        Stream<String> variables = method.findAll(VariableDeclarator.class).stream()
-                .map(NodeWithSimpleName::getNameAsString);
-        Stream<String> parameters = method.findAll(Parameter.class).stream()
-                .map(NodeWithSimpleName::getNameAsString);
-        return Stream.concat(variables, parameters).collect(Collectors.toSet());
-    }
-
-    private <T extends Node> Optional<T> enclosing(Node node, Class<T> type) {
-        Node current = node.getParentNode().orElse(null);
-        while (current != null) {
-            if (type.isInstance(current)) {
-                return Optional.of(type.cast(current));
-            }
-            current = current.getParentNode().orElse(null);
-        }
-        return Optional.empty();
     }
 
     private int line(Node node) {

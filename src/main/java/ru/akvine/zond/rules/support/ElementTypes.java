@@ -14,6 +14,7 @@ import com.github.javaparser.ast.stmt.ForEachStmt;
 import com.github.javaparser.ast.type.Type;
 import com.github.javaparser.ast.type.TypeParameter;
 import lombok.experimental.UtilityClass;
+import ru.akvine.zond.loaders.ProjectDeclarations;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -101,6 +102,13 @@ public class ElementTypes {
         return writtenType(source.expression()).flatMap(type -> elementOf(type, source.view(), -1));
     }
 
+    /** Тип значения list.get(index), если он записан в объявлении списка. */
+    public Optional<Type> listElement(Expression list) {
+        return writtenType(Nodes.unwrap(list))
+                .filter(type -> LocalTypes.typeName(type).endsWith("List"))
+                .flatMap(type -> elementOf(type, View.ITSELF, -1));
+    }
+
     /**
      * @return выражение, элементы которого получает параметр лямбды или переменная цикла for-each: для
      * {@code orders.stream().filter(...).map(order -> ...)} это {@code orders.stream().filter(...)}
@@ -125,9 +133,13 @@ public class ElementTypes {
      * {@code orders.stream().filter(paid).sorted().map(order -> ...)} это sorted(), filter(paid), stream()
      */
     public List<MethodCallExpr> passedBy(Node declaration) {
+        return iteratedBy(declaration).map(ElementTypes::stepsBefore).orElse(List.of());
+    }
+
+    public List<MethodCallExpr> stepsBefore(Expression expression) {
         List<MethodCallExpr> passed = new ArrayList<>();
-        Expression current = iteratedBy(declaration).map(Nodes::unwrap).orElse(null);
-        while (current != null && current.isMethodCallExpr() && current.asMethodCallExpr().getScope().isPresent()
+        Expression current = Nodes.unwrap(expression);
+        while (current.isMethodCallExpr() && current.asMethodCallExpr().getScope().isPresent()
                 && SAME_ELEMENT_METHODS.contains(current.asMethodCallExpr().getNameAsString())) {
             passed.add(current.asMethodCallExpr());
             current = Nodes.unwrap(current.asMethodCallExpr().getScope().get());
@@ -190,6 +202,7 @@ public class ElementTypes {
             MethodCallExpr call = source.asMethodCallExpr();
             return Types.declaration(call)
                     .map(MethodDeclaration::getType)
+                    .or(() -> flatMapResult(call))
                     .or(() -> Lombok.getterFieldType(call));
         }
         Optional<Node> declaration = Optional.empty();
@@ -200,6 +213,24 @@ public class ElementTypes {
                     .map(Node.class::cast);
         }
         return declaration.flatMap(ElementTypes::typeOf);
+    }
+
+    // input.flatMap(x -> lookup(x)).map(value -> ...): при неполном classpath тип value
+    // все еще виден в объявлении Optional<Value> lookup(...).
+    private Optional<Type> flatMapResult(MethodCallExpr call) {
+        if (!"flatMap".equals(call.getNameAsString()) || call.getArguments().size() != 1
+                || !(call.getArgument(0) instanceof LambdaExpr lambda)
+                || !(lambda.getExpressionBody().orElse(null) instanceof MethodCallExpr lookup)) {
+            return Optional.empty();
+        }
+        return Types.declaration(lookup).or(() -> {
+            var owner = lookup.getScope().isEmpty()
+                    ? lookup.findAncestor(ClassOrInterfaceDeclaration.class)
+                    : lookup.getScope().filter(Expression::isNameExpr)
+                            .flatMap(scope -> ProjectDeclarations.of(scope).find(scope.toString(), scope))
+                            .flatMap(type -> type.toClassOrInterfaceDeclaration());
+            return owner.flatMap(type -> MethodCalls.findCallee(lookup, type.getMethodsByName(lookup.getNameAsString())));
+        }).map(MethodDeclaration::getType);
     }
 
     private Optional<Type> typeOf(Node declaration) {
@@ -258,7 +289,7 @@ public class ElementTypes {
     }
 
     // class Box<T> { List<T> items; }: T - не имя класса
-    private boolean isTypeVariable(Type type) {
+    static boolean isTypeVariable(Type type) {
         if (!type.isClassOrInterfaceType() || type.asClassOrInterfaceType().getScope().isPresent()) {
             return false;
         }

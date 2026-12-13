@@ -13,15 +13,11 @@ import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.expr.UnaryExpr;
-import com.github.javaparser.ast.nodeTypes.NodeWithExtends;
-import com.github.javaparser.ast.nodeTypes.NodeWithImplements;
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt;
 import com.github.javaparser.ast.stmt.SynchronizedStmt;
 import com.github.javaparser.ast.stmt.ThrowStmt;
-import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import ru.akvine.zond.models.SourceFile;
 
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -73,8 +69,6 @@ public final class SideEffects {
     private final CallGraph graph;
     // Классы проекта по простому имени: по конструктору видно, меняет ли что-то new Order(...)
     private final Map<String, TypeDeclaration<?>> types = new HashMap<>();
-    // Имя класса или интерфейса -> классы проекта, которые его расширяют или реализуют
-    private final Map<String, List<TypeDeclaration<?>>> subtypes = new HashMap<>();
     private final Map<MethodDeclaration, Boolean> known = new IdentityHashMap<>();
     private final Set<MethodDeclaration> inProgress = Collections.newSetFromMap(new IdentityHashMap<>());
 
@@ -84,14 +78,6 @@ public final class SideEffects {
             for (TypeDeclaration<?> type : source.findAll(TypeDeclaration.class).stream()
                     .map(found -> (TypeDeclaration<?>) found).toList()) {
                 types.putIfAbsent(type.getNameAsString(), type);
-                List<ClassOrInterfaceType> parents = new ArrayList<>();
-                if (type instanceof NodeWithExtends<?> withExtends) {
-                    parents.addAll(withExtends.getExtendedTypes());
-                }
-                if (type instanceof NodeWithImplements<?> withImplements) {
-                    parents.addAll(withImplements.getImplementedTypes());
-                }
-                parents.forEach(parent -> subtypes.computeIfAbsent(parent.getNameAsString(), name -> new ArrayList<>()).add(type));
             }
         }
     }
@@ -127,22 +113,7 @@ public final class SideEffects {
         if (method.isPrivate() || method.isStatic()) {
             return List.of();
         }
-        List<MethodDeclaration> found = new ArrayList<>();
-        method.findAncestor(TypeDeclaration.class)
-                .ifPresent(type -> collectOverrides(type.getNameAsString(), method, found, new HashSet<>()));
-        return found;
-    }
-
-    private void collectOverrides(String typeName, MethodDeclaration method, List<MethodDeclaration> found, Set<String> visited) {
-        if (!visited.add(typeName)) {
-            return;
-        }
-        for (TypeDeclaration<?> subtype : subtypes.getOrDefault(typeName, List.of())) {
-            subtype.getMethodsByName(method.getNameAsString()).stream()
-                    .filter(candidate -> candidate.getParameters().size() == method.getParameters().size())
-                    .forEach(found::add);
-            collectOverrides(subtype.getNameAsString(), method, found, visited);
-        }
+        return graph.overrides(method);
     }
 
     private boolean hasNoEffects(Node callable) {

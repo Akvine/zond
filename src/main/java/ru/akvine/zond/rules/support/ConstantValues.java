@@ -301,6 +301,10 @@ public class ConstantValues {
         return changed ? Optional.empty() : evaluate(variable.getInitializer().get(), depth + 1);
     }
 
+    public boolean isReassigned(Node variable) {
+        return Nodes.enclosingCallable(variable).map(callable -> changedIn(callable).contains(variable)).orElse(false);
+    }
+
     /**
      * Переменные, которым в методе что-то присваивают или которые меняют через ++ и --. Собираются один раз
      * на метод: иначе ради каждой переменной метод обходится заново

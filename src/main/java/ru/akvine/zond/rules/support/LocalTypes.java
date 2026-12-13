@@ -72,6 +72,12 @@ public class LocalTypes {
         if (value.isStringLiteralExpr() || value.isTextBlockLiteralExpr()) {
             return Optional.of("String");
         }
+        if (value.isBooleanLiteralExpr()) {
+            return Optional.of("boolean");
+        }
+        if (value.isCharLiteralExpr()) {
+            return Optional.of("char");
+        }
         if (value.isIntegerLiteralExpr()) {
             return Optional.of("int");
         }
@@ -109,12 +115,14 @@ public class LocalTypes {
             // берем объявление из ближайшей области видимости, в которой находится использование
             Optional<Node> nearest = candidates.stream()
                     .filter(candidate -> scopeOf(candidate).filter(scope -> Nodes.isInside(usage, scope)).isPresent())
+                    .filter(candidate -> candidate instanceof Parameter || candidate.getBegin().isEmpty()
+                            || usage.getBegin().isEmpty() || !candidate.getBegin().get().isAfter(usage.getBegin().get()))
                     .max(Comparator.comparingInt(candidate -> depth(scopeOf(candidate).get())));
             if (nearest.isPresent()) {
                 return nearest;
             }
 
-            if (!candidates.isEmpty()) {
+            if (!candidates.isEmpty() && findField(usage, name).isEmpty()) {
                 // Область видимости определить не удалось: при разных типах не гадаем, какое объявление нужное
                 Set<Optional<String>> types = candidates.stream()
                         .map(LocalTypes::declaredType)

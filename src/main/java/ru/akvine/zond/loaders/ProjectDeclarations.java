@@ -175,6 +175,14 @@ public final class ProjectDeclarations {
      * @return типы проекта, записанные у этого типа в extends и implements
      */
     public List<TypeDeclaration<?>> parents(TypeDeclaration<?> type) {
+        List<TypeDeclaration<?>> parents = new ArrayList<>();
+        for (ClassOrInterfaceType parent : declaredParents(type)) {
+            find(parent.getNameWithScope(), type).ifPresent(parents::add);
+        }
+        return parents;
+    }
+
+    public static List<ClassOrInterfaceType> declaredParents(TypeDeclaration<?> type) {
         List<ClassOrInterfaceType> written = new ArrayList<>();
         if (type instanceof NodeWithExtends<?> withExtends) {
             written.addAll(withExtends.getExtendedTypes());
@@ -182,11 +190,7 @@ public final class ProjectDeclarations {
         if (type instanceof NodeWithImplements<?> withImplements) {
             written.addAll(withImplements.getImplementedTypes());
         }
-        List<TypeDeclaration<?>> parents = new ArrayList<>();
-        for (ClassOrInterfaceType parent : written) {
-            find(parent.getNameWithScope(), type).ifPresent(parents::add);
-        }
-        return parents;
+        return written;
     }
 
     private void collectMeta(AnnotationDeclaration declaration, int depth, Set<AnnotationDeclaration> visited,

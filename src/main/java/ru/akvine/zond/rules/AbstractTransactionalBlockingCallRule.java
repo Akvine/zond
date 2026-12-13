@@ -5,9 +5,11 @@ import com.github.javaparser.ast.body.MethodDeclaration;
 import ru.akvine.zond.models.RuleParameter;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
-import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.CallChains;
 import ru.akvine.zond.rules.support.CallGraph;
+import ru.akvine.zond.rules.support.CodeContexts;
+import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.TransactionScopes;
 import ru.akvine.zond.rules.support.TransactionalAnnotations;
 
 import java.util.ArrayList;
@@ -23,7 +25,6 @@ import java.util.Set;
 public abstract class AbstractTransactionalBlockingCallRule extends AbstractRule implements ProjectRule {
     private static final RuleParameter MAX_CALL_DEPTH = new RuleParameter(
             "max-call-depth", 3, "На сколько вызовов вглубь от транзакционного метода искать операцию; 0 - не искать");
-    private static final String ASYNC = "Async";
 
     /**
      * @return описание операции (например, restTemplate.postForObject), если узел - блокирующий вызов
@@ -66,7 +67,8 @@ public abstract class AbstractTransactionalBlockingCallRule extends AbstractRule
         Set<Integer> reportedLines = new HashSet<>();
         for (Node node : method.getBody().get().findAll(Node.class)) {
             Optional<String> call = describeBlockingCall(node);
-            if (call.isPresent() && reportedLines.add(line(node))) {
+            if (call.isPresent() && Nodes.enclosingCallable(node).orElse(null) == method
+                    && !CodeContexts.isDeferred(node) && reportedLines.add(line(node))) {
                 violations.add(violation(sourceFile, node, message(method.getNameAsString(), call.get())));
             }
         }
@@ -76,8 +78,8 @@ public abstract class AbstractTransactionalBlockingCallRule extends AbstractRule
             if (call.target() == method) {
                 continue;
             }
-            CallChains.find(graph, call.target(), value(MAX_CALL_DEPTH), this::runsOutsideTransaction,
-                            this::describeBlockingCall)
+            CallChains.findFrom(graph, call, value(MAX_CALL_DEPTH), this::runsOutsideTransaction,
+                            this::describeBlockingCall, CodeContexts::isDeferred)
                     .filter(found -> reportedLines.add(line(call.site())))
                     .ifPresent(found -> violations.add(violation(sourceFile, call.site(), message(
                             method.getNameAsString(),
@@ -88,15 +90,14 @@ public abstract class AbstractTransactionalBlockingCallRule extends AbstractRule
 
     // На приватных методах @Transactional не работает в принципе, это ловит отдельное правило
     private boolean isTransactional(MethodDeclaration method) {
-        return !method.isPrivate()
-                && method.getBody().isPresent()
-                && TransactionalAnnotations.findEffective(method).isPresent();
+        return method.getBody().isPresent() && TransactionalAnnotations.transactionOf(method).isPresent();
     }
 
     // @Async-метод выполняется в другом потоке, вне транзакции вызывающего; о транзакционном методе
     // правило сообщит отдельно, когда дойдет до него самого
-    private boolean runsOutsideTransaction(MethodDeclaration method) {
-        return Annotations.has(method, ASYNC) || isTransactional(method);
+    private boolean runsOutsideTransaction(CallGraph.Call call) {
+        return TransactionScopes.leavesTransaction(call.site(), call.target())
+                || isTransactional(call.target()) && applies(call.target());
     }
 
     private int line(Node node) {

@@ -289,13 +289,9 @@ public class Types {
      * @return true, если вызванный метод объявлен в исходниках проверяемого проекта, а не в JDK или библиотеке
      */
     public synchronized boolean isDeclaredInProject(MethodCallExpr call) {
-        return declarationLine(call).isPresent();
+        return declaration(call).isPresent();
     }
 
-    /**
-     * @return строка, на которой объявлен вызванный метод, если он найден в исходниках проекта.
-     * По ней вызов сопоставляется с нужной из перегрузок
-     */
     public synchronized Optional<Integer> declarationLine(MethodCallExpr call) {
         return declaration(call).flatMap(Node::getBegin).map(position -> position.line);
     }
@@ -303,7 +299,7 @@ public class Types {
     /**
      * @return объявление вызванного метода, если оно найдено в исходниках проекта. Узел может принадлежать
      * не тому дереву, что проверяют правила: файл, которого загрузчик не читал, решатель разбирает сам.
-     * Сопоставлять нужно по файлу и строке
+     * Сопоставлять нужно по файлу, строке и столбцу
      */
     public synchronized Optional<MethodDeclaration> declaration(MethodCallExpr call) {
         return target(call).declaration()

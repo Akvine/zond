@@ -22,6 +22,8 @@ public class TransactionalAnnotations {
     // Режимы, при которых метод обязан получить собственное поведение, а не просто присоединиться к транзакции
     private final static Set<String> OWN_BEHAVIOR_PROPAGATIONS =
             Set.of("REQUIRES_NEW", "NESTED", "NOT_SUPPORTED", "NEVER");
+    private static final Set<String> WITHOUT_TRANSACTION = Set.of("NOT_SUPPORTED", "NEVER");
+    private static final Set<String> PROPAGATION_ATTRIBUTES = Set.of("propagation", "value");
 
     // rollbackFor / rollbackForClassName - spring, rollbackOn - jakarta / javax
     private final static Set<String> ROLLBACK_ATTRIBUTES = Set.of("rollbackFor", "rollbackForClassName", "rollbackOn");
@@ -61,7 +63,7 @@ public class TransactionalAnnotations {
         if (!method.isPrivate() && !method.isStatic()) {
             Optional<AnnotationExpr> onOverridden = ancestors.stream()
                     .flatMap(ancestor -> ancestor.getMethodsByName(method.getNameAsString()).stream())
-                    .filter(declared -> declared.getParameters().size() == method.getParameters().size())
+                    .filter(declared -> MethodSignatures.overrides(method, declared))
                     .map(TransactionalAnnotations::find)
                     .flatMap(Optional::stream)
                     .findFirst();
@@ -88,6 +90,16 @@ public class TransactionalAnnotations {
                 .anyMatch(pair -> READ_ONLY.equals(pair.getNameAsString())
                         && pair.getValue().isBooleanLiteralExpr()
                         && pair.getValue().asBooleanLiteralExpr().getValue());
+    }
+
+    /** Аннотация, при которой вызов через прокси выполняется в транзакции. */
+    public Optional<AnnotationExpr> transactionOf(MethodDeclaration method) {
+        return method.isPrivate() || method.isStatic() ? Optional.empty()
+                : findEffective(method).filter(annotation -> !excludesTransaction(annotation));
+    }
+
+    public boolean excludesTransaction(AnnotationExpr annotation) {
+        return findOwnBehaviorPropagation(annotation).filter(WITHOUT_TRANSACTION::contains).isPresent();
     }
 
     private boolean isInterface(TypeDeclaration<?> type) {
@@ -119,6 +131,7 @@ public class TransactionalAnnotations {
         }
         if (annotation.isNormalAnnotationExpr()) {
             return annotation.asNormalAnnotationExpr().getPairs().stream()
+                    .filter(pair -> PROPAGATION_ATTRIBUTES.contains(pair.getNameAsString()))
                     .map(pair -> pair.getValue())
                     .toList();
         }

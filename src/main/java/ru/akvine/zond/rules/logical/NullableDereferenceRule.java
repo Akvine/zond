@@ -2,7 +2,6 @@ package ru.akvine.zond.rules.logical;
 
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.VariableDeclarator;
-import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.FieldAccessExpr;
@@ -16,9 +15,11 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.ConstantValues;
 import ru.akvine.zond.rules.support.Guards;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.ReachingDefinitions;
 import ru.akvine.zond.rules.support.TestClasses;
 
 import java.util.ArrayList;
@@ -29,6 +30,9 @@ import java.util.function.Predicate;
 
 @Component
 public class NullableDereferenceRule extends AbstractRule {
+    private static final Set<String> POSITIVE_TESTS = Set.of("nonNull", "isNotBlank", "isNotEmpty", "hasText", "hasLength");
+    private static final Set<String> NEGATIVE_TESTS = Set.of("isNull", "isEmpty", "isBlank", "isNullOrEmpty");
+    private static final Set<String> ASSERTIONS = Set.of("requireNonNull", "notNull", "checkNotNull", "assertNotNull");
     private static final String GET = "get";
     private static final String OR_ELSE = "orElse";
     private static final String CONTAINS_KEY = "containsKey";
@@ -67,7 +71,7 @@ public class NullableDereferenceRule extends AbstractRule {
             Optional<String> source = variable.getInitializer().flatMap(this::describeNullableSource);
             Optional<Node> callable = Nodes.enclosingCallable(variable);
             if (source.isEmpty() || callable.isEmpty() || TestClasses.isInside(variable)
-                    || isKeyChecked(variable) || isReassigned(variable, callable.get())) {
+                    || isKeyChecked(variable)) {
                 continue;
             }
 
@@ -129,17 +133,12 @@ public class NullableDereferenceRule extends AbstractRule {
         if (isKeyFromKeySet(variable)) {
             return true;
         }
-        Optional<String> map = variable.getInitializer()
-                .map(Nodes::unwrap)
-                .filter(Expression::isMethodCallExpr)
-                .flatMap(call -> call.asMethodCallExpr().getScope())
-                .map(Expression::toString);
-        // if (map.get(key) == null) { ... } else { value = map.get(key); ... }: то же чтение уже сверили с null
-        String read = variable.getInitializer().map(Nodes::unwrap).map(Expression::toString).orElse("");
-        return map.isPresent() && Guards.isGuarded(variable, check -> Guards.isNullCheck(check, read)
-                || check.isMethodCallExpr()
-                && CONTAINS_KEY.equals(check.asMethodCallExpr().getNameAsString())
-                && check.asMethodCallExpr().getScope().filter(scope -> scope.toString().equals(map.get())).isPresent());
+        MethodCallExpr get = Nodes.unwrap(variable.getInitializer().orElseThrow()).asMethodCallExpr();
+        String read = get.toString();
+        return Guards.isProven(variable, (check, truth) -> provesNonNull(check, truth, read)
+                || truth && GET.equals(get.getNameAsString()) && check instanceof MethodCallExpr contains
+                && CONTAINS_KEY.equals(contains.getNameAsString()) && contains.getScope().equals(get.getScope())
+                && contains.getArguments().equals(get.getArguments()), call -> assertsNonNull(call, read));
     }
 
     private boolean isKeyFromKeySet(VariableDeclarator variable) {
@@ -188,28 +187,35 @@ public class NullableDereferenceRule extends AbstractRule {
         return value.isCastExpr() ? Nodes.unwrap(value.asCastExpr().getExpression()) : value;
     }
 
-    // if (lock != this) throw ...: после такой проверки lock - это this, а значит, не null
-    private boolean isSameObjectCheck(Expression check, String name) {
-        return check.isBinaryExpr()
-                && (check.asBinaryExpr().getOperator() == BinaryExpr.Operator.EQUALS
-                || check.asBinaryExpr().getOperator() == BinaryExpr.Operator.NOT_EQUALS)
-                && (isNamed(check.asBinaryExpr().getLeft(), name) && check.asBinaryExpr().getRight().isThisExpr()
-                || isNamed(check.asBinaryExpr().getRight(), name) && check.asBinaryExpr().getLeft().isThisExpr());
+    private boolean provesNonNull(Expression check, boolean truth, String name) {
+        if (check instanceof BinaryExpr binary && (binary.getOperator() == BinaryExpr.Operator.EQUALS
+                || binary.getOperator() == BinaryExpr.Operator.NOT_EQUALS)) {
+            boolean equal = truth == (binary.getOperator() == BinaryExpr.Operator.EQUALS);
+            return comparedWith(binary.getLeft(), binary.getRight(), name, equal)
+                    || comparedWith(binary.getRight(), binary.getLeft(), name, equal);
+        }
+        if (check.isInstanceOfExpr()) {
+            return truth && Nodes.unwrap(check.asInstanceOfExpr().getExpression()).toString().equals(name);
+        }
+        return check instanceof MethodCallExpr test && test.getArguments().size() == 1
+                && (truth ? POSITIVE_TESTS : NEGATIVE_TESTS).contains(test.getNameAsString())
+                && Nodes.unwrap(test.getArgument(0)).toString().equals(name);
     }
 
-    private boolean isNamed(Expression expression, String name) {
-        return expression.isNameExpr() && expression.asNameExpr().getNameAsString().equals(name);
+    private boolean comparedWith(Expression left, Expression right, String name, boolean equal) {
+        return (equal ? Nodes.unwrap(right).isThisExpr() : Nodes.unwrap(right).isNullLiteralExpr())
+                && Nodes.unwrap(left).toString().equals(name);
     }
 
-    // После нового присваивания переменная может уже не быть null
-    private boolean isReassigned(VariableDeclarator variable, Node callable) {
-        return callable.findAll(AssignExpr.class).stream()
-                .anyMatch(assign -> assign.getTarget().toString().equals(variable.getNameAsString()));
+    private boolean assertsNonNull(MethodCallExpr call, String name) {
+        return ASSERTIONS.contains(call.getNameAsString()) && !call.getArguments().isEmpty()
+                && Nodes.unwrap(call.getArgument(0)).toString().equals(name);
     }
 
     // Первое обращение value.method() или value.field, до которого выполнение доходит без проверки на null
     private Optional<NameExpr> findUncheckedUse(VariableDeclarator variable, Node callable) {
         String name = variable.getNameAsString();
+        ReachingDefinitions definitions = ConstantValues.isReassigned(variable) ? ReachingDefinitions.of(callable) : null;
         for (NameExpr usage : callable.findAll(NameExpr.class)) {
             // Та же переменная, а не другая с тем же именем: for (Override override : ...) в соседнем цикле
             if (!usage.getNameAsString().equals(name)
@@ -220,15 +226,18 @@ public class NullableDereferenceRule extends AbstractRule {
             boolean isDereference = parent instanceof MethodCallExpr call
                     && call.getScope().filter(scope -> scope == usage).isPresent()
                     || parent instanceof FieldAccessExpr;
-            if (isDereference) {
-                return Guards.isGuarded(usage,
-                        check -> Guards.isNullCheck(check, name) || isSameObjectCheck(check, name))
-                        ? Optional.empty()
-                        : Optional.of(usage);
+            if (!isDereference) {
+                continue;
             }
-            // Переменную передали в проверку вне условия: Objects.requireNonNull(value), Assert.notNull(value, ...)
-            if (parent instanceof Expression expression && Guards.isNullCheck(expression, name)) {
-                return Optional.empty();
+            // Новое значение после чтения не защищает это чтение. При слиянии присваиваний
+            // (if (value == null) value = fallback) не приписываем исходный null новому значению.
+            if (definitions != null && definitions.definitionsOf(usage)
+                    .filter(reached -> reached.size() == 1 && reached.contains(variable)).isEmpty()) {
+                continue;
+            }
+            if (!Guards.isProven(usage, (check, truth) -> provesNonNull(check, truth, name),
+                    call -> assertsNonNull(call, name))) {
+                return Optional.of(usage);
             }
         }
         return Optional.empty();

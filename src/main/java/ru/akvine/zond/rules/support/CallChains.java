@@ -5,6 +5,7 @@ import com.github.javaparser.ast.body.MethodDeclaration;
 import ru.akvine.zond.enums.Confidence;
 import lombok.experimental.UtilityClass;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
@@ -71,58 +72,68 @@ public class CallChains {
             Predicate<MethodDeclaration> skip,
             Function<Node, Optional<String>> operation,
             Predicate<Node> outside) {
-        int reached = -1;
-        // Сначала ищем на малой глубине и только потом глубже: так находится кратчайший путь к операции,
-        // и сообщение не зависит от того, насколько велик предел
-        for (int limit = 1; limit <= depth; limit++) {
-            Set<MethodDeclaration> visited = Collections.newSetFromMap(new IdentityHashMap<>());
-            Optional<Found> found = find(graph, method, limit, skip, operation, outside, visited);
-            if (found.isPresent()) {
-                return found;
-            }
-            // Глубже идти некуда: все достижимые методы уже просмотрены
-            if (visited.size() == reached) {
-                break;
-            }
-            reached = visited.size();
-        }
-        return Optional.empty();
+        return skip.test(method) ? Optional.empty()
+                : search(graph, method, depth, call -> skip.test(call.target()), operation, outside);
     }
 
-    private Optional<Found> find(
+    /** Решение о переходе зависит от места вызова: например, this.save() обходит прокси. */
+    public Optional<Found> findFrom(
+            CallGraph graph,
+            CallGraph.Call first,
+            int depth,
+            Predicate<CallGraph.Call> skip,
+            Function<Node, Optional<String>> operation,
+            Predicate<Node> outside) {
+        return depth <= 0 || outside.test(first.site()) || skip.test(first) ? Optional.empty()
+                : search(graph, first.target(), depth, skip, operation, outside);
+    }
+
+    private record Step(MethodDeclaration method, Step previous, int depth, boolean exact) {
+        List<String> path() {
+            List<String> names = new ArrayList<>();
+            for (Step step = this; step != null; step = step.previous()) {
+                names.add(step.method().getNameAsString());
+            }
+            Collections.reverse(names);
+            return names;
+        }
+    }
+
+    private Optional<Found> search(
             CallGraph graph,
             MethodDeclaration method,
             int depth,
-            Predicate<MethodDeclaration> skip,
+            Predicate<CallGraph.Call> skip,
             Function<Node, Optional<String>> operation,
-            Predicate<Node> outside,
-            Set<MethodDeclaration> visited) {
-        // Рекурсия и обход одного метода разными путями
-        if (depth <= 0 || method.getBody().isEmpty() || !visited.add(method) || skip.test(method)) {
+            Predicate<Node> outside) {
+        if (depth <= 0 || method.getBody().isEmpty()) {
             return Optional.empty();
         }
-
-        for (Node node : method.getBody().get().findAll(Node.class)) {
-            if (outside.test(node)) {
+        // Обход в ширину: к общему методу двух веток сначала приходим кратчайшим путем.
+        // Иначе длинная ветка может исчерпать глубину и пометить метод пройденным для короткой.
+        Set<MethodDeclaration> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        ArrayDeque<Step> queue = new ArrayDeque<>();
+        visited.add(method);
+        queue.add(new Step(method, null, 1, true));
+        while (!queue.isEmpty()) {
+            Step step = queue.removeFirst();
+            for (Node node : step.method().getBody().orElseThrow().findAll(Node.class)) {
+                Optional<String> found = operation.apply(node);
+                if (found.isPresent() && !outside.test(node)
+                        && Nodes.enclosingCallable(node).orElse(null) == step.method()) {
+                    return Optional.of(new Found(found.get(), step.path(), step.exact()));
+                }
+            }
+            if (step.depth() == depth) {
                 continue;
             }
-            Optional<String> found = operation.apply(node);
-            if (found.isPresent()) {
-                return Optional.of(new Found(found.get(), List.of(method.getNameAsString()), true));
-            }
-        }
-
-        for (CallGraph.Call call : graph.callsFrom(method)) {
-            if (outside.test(call.site())) {
-                continue;
-            }
-            Optional<Found> deeper = find(graph, call.target(), depth - 1, skip, operation, outside, visited);
-            if (deeper.isPresent()) {
-                List<String> path = new ArrayList<>();
-                path.add(method.getNameAsString());
-                path.addAll(deeper.get().path());
-                return Optional.of(new Found(deeper.get().operation(), path,
-                        deeper.get().exact() && graph.isExact(call.site())));
+            for (CallGraph.Call call : graph.callsFrom(step.method())) {
+                if (!visited.contains(call.target()) && call.target().getBody().isPresent()
+                        && !outside.test(call.site()) && !skip.test(call)) {
+                    visited.add(call.target());
+                    queue.addLast(new Step(call.target(), step, step.depth() + 1,
+                            step.exact() && graph.isExact(call.site())));
+                }
             }
         }
         return Optional.empty();

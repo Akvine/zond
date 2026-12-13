@@ -80,7 +80,7 @@ public class Handlers {
             }
             for (MethodDeclaration declared : contract.get().getMethodsByName(method.getNameAsString())) {
                 Optional<AnnotationExpr> mapping = Mappings.find(declared);
-                if (mapping.isPresent() && declared.getParameters().size() == method.getParameters().size()) {
+                if (mapping.isPresent() && MethodSignatures.overrides(method, declared)) {
                     return Optional.of(new Handler(method, mapping.get(), declared));
                 }
             }

@@ -45,6 +45,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -136,7 +137,10 @@ public class CodeContexts {
     // Вызовы, которые отдают лямбду на выполнение другому потоку
     private static final Set<String> EXECUTOR_METHODS = Set.of(
             "submit", "execute", "schedule", "scheduleAtFixedRate", "scheduleWithFixedDelay", "runAsync",
-            "supplyAsync", "invokeLater", "start");
+            "supplyAsync", "invokeLater", "start", "startVirtualThread", "thenApplyAsync", "thenAcceptAsync",
+            "thenComposeAsync", "thenRunAsync", "whenCompleteAsync", "handleAsync");
+    private static final Pattern EXECUTOR = Pattern.compile(".*(executor(service)?|pool)$",
+            Pattern.CASE_INSENSITIVE);
     // Вызовы, которые ставят задачу в расписание: тело лямбды выполняется позже и по расписанию, а не по числу
     // элементов цикла, из которого задачу регистрируют
     private static final Set<String> SCHEDULING_METHODS = Set.of(
@@ -821,7 +825,7 @@ public class CodeContexts {
     private boolean isInExecutorLambda(Node node) {
         return findWithinCallable(node, LambdaExpr.class)
                 .flatMap(Node::getParentNode)
-                .filter(parent -> parent instanceof MethodCallExpr call && EXECUTOR_METHODS.contains(call.getNameAsString())
+                .filter(parent -> parent instanceof MethodCallExpr call && isExecutorCall(call)
                         || parent instanceof ObjectCreationExpr creation && THREAD.equals(creation.getType().getNameAsString()))
                 .isPresent();
     }
@@ -832,7 +836,7 @@ public class CodeContexts {
      * Такой код выполняется позже и по расписанию, а не по числу элементов цикла, из которого задачу регистрируют
      */
     public boolean isInScheduledTask(Node node) {
-        return isInsideLambdaHandedTo(node, SCHEDULING_METHODS);
+        return isInsideTask(node, null, call -> SCHEDULING_METHODS.contains(call.getNameAsString()), false);
     }
 
     /**
@@ -840,13 +844,32 @@ public class CodeContexts {
      * {@code executor.submit(() -> handle(order))} либо то же через локальную переменную
      */
     public boolean isInExecutorTask(Node node) {
-        return isInsideLambdaHandedTo(node, EXECUTOR_METHODS);
+        return isInsideTask(node, null, CodeContexts::isExecutorCall, true);
     }
 
-    private boolean isInsideLambdaHandedTo(Node node, Set<String> methods) {
+    // У TransactionTemplate, JdbcTemplate и RetryTemplate тоже есть execute с синхронной лямбдой.
+    public boolean isExecutorCall(MethodCallExpr call) {
+        if (!EXECUTOR_METHODS.contains(call.getNameAsString())) {
+            return false;
+        }
+        return !"execute".equals(call.getNameAsString()) || call.getScope().filter(scope ->
+                EXECUTOR.matcher(LocalTypes.typeOf(scope).orElseGet(() -> MethodCalls.receiverName(scope))).matches()
+                        || Types.isKindOf(scope, Set.of("Executor", "TaskExecutor")).orElse(false)).isPresent();
+    }
+
+    public boolean isDeferred(Node node) {
+        return isDeferred(node, null);
+    }
+
+    static boolean isDeferred(Node node, Node boundary) {
+        return isInsideTask(node, boundary, call -> isExecutorCall(call)
+                || SCHEDULING_METHODS.contains(call.getNameAsString()), true);
+    }
+
+    private boolean isInsideTask(Node node, Node boundary, Predicate<MethodCallExpr> accepts, boolean threads) {
         Node current = node.getParentNode().orElse(null);
-        while (current != null && !(current instanceof BodyDeclaration<?>)) {
-            if (current instanceof LambdaExpr lambda && isHandedTo(lambda, methods)) {
+        while (current != null && current != boundary && !(current instanceof BodyDeclaration<?>)) {
+            if (current instanceof LambdaExpr lambda && isHandedTo(lambda, accepts, threads)) {
                 return true;
             }
             current = current.getParentNode().orElse(null);
@@ -855,10 +878,13 @@ public class CodeContexts {
     }
 
     // executor.submit(() -> ...) либо Runnable task = () -> ...; executor.submit(task)
-    private boolean isHandedTo(LambdaExpr lambda, Set<String> methods) {
+    private boolean isHandedTo(LambdaExpr lambda, Predicate<MethodCallExpr> accepts, boolean threads) {
         Node parent = lambda.getParentNode().orElse(null);
         if (parent instanceof MethodCallExpr call) {
-            return methods.contains(call.getNameAsString());
+            return accepts.test(call);
+        }
+        if (threads && parent instanceof ObjectCreationExpr creation) {
+            return THREAD.equals(creation.getType().getNameAsString());
         }
         if (!(parent instanceof VariableDeclarator variable)) {
             return false;
@@ -866,9 +892,10 @@ public class CodeContexts {
         String name = variable.getNameAsString();
         return Nodes.enclosingCallable(lambda).stream()
                 .flatMap(callable -> callable.findAll(MethodCallExpr.class).stream())
-                .anyMatch(call -> methods.contains(call.getNameAsString()) && call.getArguments().stream()
+                .anyMatch(call -> accepts.test(call) && call.getArguments().stream()
                         .anyMatch(argument -> argument.isNameExpr()
-                                && argument.asNameExpr().getNameAsString().equals(name)));
+                                && argument.asNameExpr().getNameAsString().equals(name)
+                                && LocalTypes.findDeclaration(argument).orElse(null) == variable));
     }
 
     /**

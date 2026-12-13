@@ -9,6 +9,7 @@ import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.ast.expr.SimpleName;
 import com.github.javaparser.ast.stmt.SynchronizedStmt;
 import org.springframework.stereotype.Component;
@@ -24,11 +25,15 @@ import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.BeanScopes;
 import ru.akvine.zond.rules.support.CodeContexts;
 import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.SpringBeans;
 import ru.akvine.zond.rules.support.ThreadReach;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -95,6 +100,9 @@ public class NonThreadSafeCollectionInBeanRule extends AbstractRule implements P
                                 .filter(method -> method.findAll(SimpleName.class).stream()
                                         .anyMatch(name -> name.getIdentifier().equals(collection)))
                                 .toList();
+                        if (field.isPrivate() && !field.isStatic() && guardedByBean(bean, methods, collection)) {
+                            continue;
+                        }
                         boolean singleThread = !methods.isEmpty()
                                 && methods.stream().allMatch(method -> reach.of(method) == ThreadReach.Reach.SINGLE);
                         Violation violation = violation(sourceFile, variable,
@@ -136,19 +144,67 @@ public class NonThreadSafeCollectionInBeanRule extends AbstractRule implements P
     private Set<String> findWriters(ClassOrInterfaceDeclaration bean, String collection) {
         Set<String> writers = new LinkedHashSet<>();
         for (MethodDeclaration method : bean.getMethods()) {
-            if (method.isSynchronized() || Annotations.has(method, POST_CONSTRUCT) || CodeContexts.isStartupMethod(method)
+            if (Annotations.has(method, POST_CONSTRUCT) || CodeContexts.isStartupMethod(method)
                     || isCalledOnlyOnStartup(bean, method)) {
                 continue;
             }
             boolean writes = method.findAll(MethodCallExpr.class).stream()
                     .filter(call -> MUTATING_METHODS.contains(call.getNameAsString()))
                     .filter(call -> call.getScope().filter(scope -> isOwnCollection(scope, collection)).isPresent())
-                    .anyMatch(call -> !isInsideSynchronized(call, method) && !CodeContexts.isUnderExplicitLock(call));
+                    .anyMatch(call -> CodeContexts.isDeferred(call) || !method.isSynchronized()
+                            && !isInsideSynchronized(call, method) && !CodeContexts.isUnderExplicitLock(call));
             if (writes) {
                 writers.add("'" + method.getNameAsString() + "'");
             }
         }
         return writers;
+    }
+
+    // Монитор synchronized-метода удерживается и в его приватных помощниках. Проверяем все пути
+    // к чтениям и записям. У рекурсивных помощников точка входа под монитором может быть общей.
+    private boolean guardedByBean(ClassOrInterfaceDeclaration bean, List<MethodDeclaration> methods, String field) {
+        if (bean.getMethods().stream().noneMatch(MethodDeclaration::isSynchronized)
+                || methods.stream().flatMap(method -> method.findAll(SimpleName.class).stream())
+                .anyMatch(name -> field.equals(name.getIdentifier()) && CodeContexts.isDeferred(name))) {
+            return false;
+        }
+        List<MethodCallExpr> calls = bean.findAll(MethodCallExpr.class);
+        List<MethodReferenceExpr> references = bean.findAll(MethodReferenceExpr.class);
+        Set<MethodDeclaration> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        ArrayDeque<MethodDeclaration> pending = new ArrayDeque<>(methods);
+        boolean locked = false;
+        while (!pending.isEmpty()) {
+            MethodDeclaration method = pending.removeFirst();
+            if (!seen.add(method)) {
+                continue;
+            }
+            if (method.isSynchronized() && !method.isStatic()) {
+                locked = true;
+                continue;
+            }
+            if (!method.isPrivate() || method.isStatic() || CodeContexts.isCalledByFramework(method)
+                    || references.stream().anyMatch(ref -> ref.getIdentifier().equals(method.getNameAsString()))) {
+                return false;
+            }
+            boolean called = false;
+            for (MethodCallExpr site : calls) {
+                if (!MethodCalls.matches(method, site)) {
+                    continue;
+                }
+                if (site.getScope().map(Nodes::unwrap).filter(scope -> !scope.isThisExpr()).isPresent()
+                        || CodeContexts.isDeferred(site)
+                        || !(Nodes.enclosingCallable(site).orElse(null) instanceof MethodDeclaration caller)
+                        || caller.getParentNode().orElse(null) != bean) {
+                    return false;
+                }
+                called = true;
+                pending.addLast(caller);
+            }
+            if (!called) {
+                return false;
+            }
+        }
+        return locked;
     }
 
     /**

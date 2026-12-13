@@ -9,7 +9,8 @@ import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import lombok.experimental.UtilityClass;
 
-import java.util.HashSet;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -67,7 +68,7 @@ public class TransactionScopes {
      * setAutoCommit(false), getTransaction(...) или commit()
      */
     public boolean isTransactional(MethodDeclaration method) {
-        if (TransactionalAnnotations.findEffective(method).isPresent()) {
+        if (TransactionalAnnotations.transactionOf(method).isPresent()) {
             return true;
         }
         boolean isContainerManaged = method.getParentNode()
@@ -82,22 +83,39 @@ public class TransactionScopes {
      * @return true, если код в этом месте выполняется в транзакции - своей либо открытой выше по цепочке вызовов
      */
     public boolean isInTransaction(Node node, CallGraph graph) {
-        if (enclosingCallback(node).isPresent()) {
-            return true;
+        Optional<MethodCallExpr> callback = enclosingCallback(node);
+        if (callback.isPresent()) {
+            // Задача может открыть свою транзакцию, а может быть запущена из транзакции.
+            return !CodeContexts.isDeferred(node, callback.get());
         }
-        Optional<MethodDeclaration> method = node.findAncestor(MethodDeclaration.class);
-        if (method.isEmpty()) {
+        if (CodeContexts.isDeferred(node)) {
             return false;
         }
-        // Метод анонимного класса или локального объекта выполняется внутри метода, в котором объявлен
-        for (Optional<MethodDeclaration> outer = method; outer.isPresent();
-             outer = outer.get().findAncestor(MethodDeclaration.class)) {
-            if (isTransactional(outer.get())
-                    || isAlwaysInTransaction(outer.get(), graph, CALLER_DEPTH, new HashSet<>())) {
-                return true;
-            }
-        }
-        return false;
+        return Nodes.enclosingCallable(node).filter(MethodDeclaration.class::isInstance)
+                .map(MethodDeclaration.class::cast)
+                .filter(method -> isTransactional(method) || isAlwaysInTransaction(method, graph, CALLER_DEPTH,
+                        Collections.newSetFromMap(new IdentityHashMap<>())))
+                .isPresent();
+    }
+
+    public boolean isAsync(MethodDeclaration method) {
+        return Annotations.has(method, "Async") || method.isPublic()
+                && method.getParentNode().orElse(null) instanceof TypeDeclaration<?> owner
+                && Annotations.has(owner, "Async");
+    }
+
+    // Вызов своего метода обходит Spring-прокси: даже @Async и REQUIRES_NEW при нем не срабатывают.
+    public boolean throughProxy(MethodCallExpr site, MethodDeclaration target) {
+        return !target.isPrivate() && !target.isStatic() && site.getScope().map(Nodes::unwrap)
+                .filter(scope -> !scope.isThisExpr() && !scope.isSuperExpr() && !scope.isObjectCreationExpr())
+                .isPresent();
+    }
+
+    /** NESTED оставляет то же соединение и ставит точку сохранения в текущей транзакции. */
+    public boolean leavesTransaction(MethodCallExpr site, MethodDeclaration target) {
+        return throughProxy(site, target) && (isAsync(target) || TransactionalAnnotations.findEffective(target)
+                .flatMap(TransactionalAnnotations::findOwnBehaviorPropagation)
+                .filter(mode -> !"NESTED".equals(mode)).isPresent());
     }
 
     // transactionTemplate.execute(status -> ...), new TransactionTemplate(manager).executeWithoutResult(...)
@@ -117,6 +135,12 @@ public class TransactionScopes {
     private boolean hasManualTransaction(MethodDeclaration method) {
         for (MethodCallExpr call : method.findAll(MethodCallExpr.class)) {
             String name = call.getNameAsString();
+            if (!MANUAL_START.contains(name) && !SET_AUTO_COMMIT.equals(name) && !BEGIN.equals(name)) {
+                continue;
+            }
+            if (Nodes.enclosingCallable(call).orElse(null) != method || CodeContexts.isDeferred(call)) {
+                continue;
+            }
             if (MANUAL_START.contains(name)) {
                 return true;
             }
@@ -148,8 +172,21 @@ public class TransactionScopes {
         if (callers.isEmpty() || depth == 0 || !seen.add(method)) {
             return false;
         }
-        return callers.stream().allMatch(call -> enclosingCallback(call.site()).isPresent()
-                || isTransactional(call.caller())
-                || isAlwaysInTransaction(call.caller(), graph, depth - 1, seen));
+        try {
+            return callers.stream().allMatch(call -> {
+                if (leavesTransaction(call.site(), method)) {
+                    return false;
+                }
+                Optional<MethodCallExpr> callback = enclosingCallback(call.site());
+                if (callback.isPresent()) {
+                    return !CodeContexts.isDeferred(call.site(), callback.get());
+                }
+                return !CodeContexts.isDeferred(call.site()) && (isTransactional(call.caller())
+                        || isAlwaysInTransaction(call.caller(), graph, depth - 1, seen));
+            });
+        } finally {
+            // Две ветки могут иметь общего вызывающего. Рекурсия замыкается только внутри текущего пути.
+            seen.remove(method);
+        }
     }
 }

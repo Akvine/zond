@@ -1,12 +1,15 @@
 package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.ConditionalExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.SwitchExpr;
+import com.github.javaparser.ast.expr.UnaryExpr;
+import com.github.javaparser.ast.nodeTypes.NodeWithStatements;
 import com.github.javaparser.ast.stmt.AssertStmt;
 import com.github.javaparser.ast.stmt.BlockStmt;
 import com.github.javaparser.ast.stmt.BreakStmt;
@@ -24,6 +27,7 @@ import lombok.experimental.UtilityClass;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BiPredicate;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
@@ -32,12 +36,13 @@ import java.util.regex.Pattern;
  * <p>
  * Проверка где-нибудь в методе защитой не считается: она должна либо охватывать использование
  * (условие if, цикла, тернарного оператора, левая часть && и ||), либо стоять выше и обрывать выполнение
- * (if (list.isEmpty()) return;). Смысл условия не разбирается: проверка isEmpty() и проверка !isEmpty()
- * считаются защитой одинаково - ошибку в самом условии этот анализ не найдет.
+ * (if (list.isEmpty()) return;). Для проверки с учетом направления ветки служит isProven.
  */
 @UtilityClass
 public class Guards {
     private static final String FAIL = "fail";
+    private static final Set<String> TRUE_ASSERTIONS = Set.of(
+            "isTrue", "state", "checkArgument", "checkState", "assertTrue", "verify");
     // Assert, Asserts, Assertions, Preconditions, Validate, Objects, Verify, Checks, Guard
     private static final Pattern ASSERTION_OWNER =
             Pattern.compile("(?i).*(assert|precondition|validate|objects|verify|checks?|guard|ensure|require)\\w*");
@@ -68,6 +73,102 @@ public class Guards {
             parent = parent.getParentNode().orElse(null);
         }
         return false;
+    }
+
+    /**
+     * @param proves проверка и ее результат на пути к использованию, например isEmpty() == false
+     * @param assertion вызов, который сам бросает исключение, если значение не подходит
+     */
+    public boolean isProven(Node usage, BiPredicate<Expression, Boolean> proves, Predicate<MethodCallExpr> assertion) {
+        Node boundary = Nodes.enclosingCallable(usage).orElse(null);
+        for (Node child = usage; child != boundary; ) {
+            Node parent = child.getParentNode().orElse(null);
+            if (parent == null) {
+                break;
+            }
+            if (provenOnBranch(parent, child, proves)
+                    || parent instanceof NodeWithStatements<?> block
+                    && provenBefore(block.getStatements(), child, proves, assertion)) {
+                return true;
+            }
+            child = parent;
+        }
+        return false;
+    }
+
+    private boolean provenOnBranch(Node parent, Node child, BiPredicate<Expression, Boolean> proves) {
+        if (parent instanceof IfStmt branch) {
+            return child != branch.getCondition() && implies(branch.getCondition(), child == branch.getThenStmt(), proves);
+        }
+        if (parent instanceof ConditionalExpr ternary) {
+            return child != ternary.getCondition() && implies(ternary.getCondition(), child == ternary.getThenExpr(), proves);
+        }
+        if (parent instanceof BinaryExpr binary && child == binary.getRight() && isShortCircuit(binary)) {
+            return implies(binary.getLeft(), binary.getOperator() == BinaryExpr.Operator.AND, proves);
+        }
+        if (parent instanceof WhileStmt loop) {
+            return child == loop.getBody() && implies(loop.getCondition(), true, proves);
+        }
+        // Условие for защищает и тело, и обновление, но не инициализацию.
+        return parent instanceof ForStmt loop && (child == loop.getBody() || loop.getUpdate().stream().anyMatch(e -> e == child))
+                && loop.getCompare().filter(test -> implies(test, true, proves)).isPresent();
+    }
+
+    private boolean provenBefore(List<Statement> statements, Node child, BiPredicate<Expression, Boolean> proves,
+                                 Predicate<MethodCallExpr> assertion) {
+        for (Statement statement : statements) {
+            if (statement == child) {
+                break;
+            }
+            if (statement instanceof IfStmt branch && provenAfter(branch, proves)
+                    || statement instanceof AssertStmt check && implies(check.getCheck(), true, proves)) {
+                return true;
+            }
+            if (statement.isExpressionStmt()
+                    && statement.asExpressionStmt().getExpression() instanceof MethodCallExpr call
+                    && (assertion.test(call) || TRUE_ASSERTIONS.contains(call.getNameAsString())
+                    && !call.getArguments().isEmpty() && implies(call.getArgument(0), true, proves))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Каждая ветка, которая доходит до следующего оператора, должна гарантировать свойство.
+    private boolean provenAfter(IfStmt branch, BiPredicate<Expression, Boolean> proves) {
+        boolean thenSafe = alwaysExits(branch.getThenStmt()) || implies(branch.getCondition(), true, proves);
+        return thenSafe && (implies(branch.getCondition(), false, proves)
+                || branch.getElseStmt().filter(other -> alwaysExits(other)
+                        || other instanceof IfStmt nested && provenAfter(nested, proves)).isPresent());
+    }
+
+    public boolean implies(Expression condition, boolean truth, BiPredicate<Expression, Boolean> proves) {
+        return implies(condition, truth, proves, true);
+    }
+
+    private boolean implies(Expression condition, boolean truth, BiPredicate<Expression, Boolean> proves,
+                            boolean followFlag) {
+        Expression value = Nodes.unwrap(condition);
+        if (value instanceof UnaryExpr unary && unary.getOperator() == UnaryExpr.Operator.LOGICAL_COMPLEMENT) {
+            return implies(unary.getExpression(), !truth, proves, followFlag);
+        }
+        if (value instanceof BinaryExpr binary && isShortCircuit(binary)) {
+            // При истинном && и ложном || известны обе части. Иначе свойство нужно на обоих путях.
+            boolean bothKnown = truth == (binary.getOperator() == BinaryExpr.Operator.AND);
+            boolean left = implies(binary.getLeft(), truth, proves, followFlag);
+            if (bothKnown) {
+                return left || implies(binary.getRight(), truth, proves, followFlag);
+            }
+            return left && implies(binary.getRight(), truth, proves, followFlag);
+        }
+        if (followFlag && value.isNameExpr()) {
+            return LocalTypes.findDeclaration(value)
+                    .filter(declared -> declared instanceof VariableDeclarator
+                            && !ConstantValues.isReassigned(declared))
+                    .flatMap(declared -> ((VariableDeclarator) declared).getInitializer())
+                    .filter(init -> implies(init, truth, proves, false)).isPresent();
+        }
+        return proves.test(value, truth);
     }
 
     /**

@@ -1,7 +1,6 @@
 package ru.akvine.zond.rules.concurrency;
 
 import com.github.javaparser.ast.Node;
-import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
@@ -18,12 +17,14 @@ import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.CallChains;
 import ru.akvine.zond.rules.support.CallGraph;
+import ru.akvine.zond.rules.support.CodeContexts;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.MethodReferences;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.ProjectClasses;
 import ru.akvine.zond.rules.support.Repositories;
 import ru.akvine.zond.rules.support.StreamChains;
+import ru.akvine.zond.rules.support.TransactionScopes;
 import ru.akvine.zond.rules.support.TransactionalAnnotations;
 
 import java.util.ArrayList;
@@ -79,7 +80,7 @@ public class TransactionalWithAsyncRule extends AbstractRule implements ProjectR
     private void check(SourceFile sourceFile, CallGraph graph, ProjectClasses classes, List<Violation> violations) {
         for (MethodDeclaration method : sourceFile.findAll(MethodDeclaration.class)) {
             // На приватных методах @Transactional не работает в принципе, это ловит отдельное правило
-            if (method.isPrivate() || TransactionalAnnotations.findEffective(method).isEmpty()) {
+            if (TransactionalAnnotations.transactionOf(method).isEmpty()) {
                 continue;
             }
 
@@ -91,6 +92,9 @@ public class TransactionalWithAsyncRule extends AbstractRule implements ProjectR
             }
 
             for (MethodCallExpr call : method.findAll(MethodCallExpr.class)) {
+                if (Nodes.enclosingCallable(call).orElse(null) != method || CodeContexts.isDeferred(call)) {
+                    continue;
+                }
                 Optional<String> storage = isParallelStart(call) ? storageInParallel(call, graph, classes) : Optional.empty();
                 if (storage.isPresent()) {
                     violations.add(violation(sourceFile, call.getName(),
@@ -183,14 +187,9 @@ public class TransactionalWithAsyncRule extends AbstractRule implements ProjectR
         }
         List<MethodDeclaration> targets = graph.targetsOf(call);
         // Вызов может вести в несколько реализаций: асинхронным его делает только то, что таковы они все
-        boolean async = !targets.isEmpty() && targets.stream().allMatch(this::isAsync);
+        boolean async = !targets.isEmpty() && targets.stream().allMatch(target ->
+                TransactionScopes.throughProxy(call, target) && TransactionScopes.isAsync(target));
         return async ? Optional.of(targets.get(0)) : Optional.empty();
-    }
-
-    private boolean isAsync(MethodDeclaration method) {
-        return Annotations.has(method, ASYNC) || method.findAncestor(ClassOrInterfaceDeclaration.class)
-                .filter(type -> Annotations.has(type, ASYNC))
-                .isPresent() && method.isPublic();
     }
 
     private boolean isAsyncStart(MethodCallExpr call) {
@@ -199,7 +198,7 @@ public class TransactionalWithAsyncRule extends AbstractRule implements ProjectR
             return call.getScope().isPresent() && !call.getArguments().isEmpty();
         }
         // execute есть и у JdbcTemplate, и у Statement, поэтому берем только execute с лямбдой или ссылкой на метод
-        if (EXECUTE.equals(name)) {
+        if (EXECUTE.equals(name) && CodeContexts.isExecutorCall(call)) {
             return call.getArguments().stream()
                     .anyMatch(argument -> argument.isLambdaExpr() || argument.isMethodReferenceExpr());
         }
