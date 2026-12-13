@@ -1,0 +1,214 @@
+package ru.akvine.zond.rules.flow;
+
+import com.microsoft.z3.BitVecExpr;
+import com.microsoft.z3.BitVecNum;
+import com.microsoft.z3.BoolExpr;
+import com.microsoft.z3.Context;
+import com.microsoft.z3.Model;
+import com.microsoft.z3.Solver;
+import com.microsoft.z3.Status;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import static ru.akvine.zond.rules.flow.SmtFormula.*;
+
+/** Знаковые битовые векторы JVM. Нативные объекты существуют только в пределах одного анализа. */
+final class Z3Backend implements SmtBackend {
+    private final SmtOptions options;
+    private final Context ctx = new Context();
+    private Solver shared;
+
+    Z3Backend(SmtOptions options) {
+        this.options = options;
+    }
+
+    private Solver solver() {
+        Solver solver = ctx.mkSolver("QF_BV");
+        var params = ctx.mkParams();
+        params.add("timeout", options.timeoutMs());
+        solver.setParameters(params);
+        return solver;
+    }
+
+    @Override public Proof classify(Query query) {
+        Encoding encoding = new Encoding();
+        List<BoolExpr> common = new ArrayList<>();
+        query.domains().entrySet().stream().sorted(Map.Entry.comparingByKey(
+                java.util.Comparator.comparing(Input::name).thenComparing(Input::kind)))
+                .forEach(entry -> common.add(encoding.domain(entry.getKey(), entry.getValue())));
+        for (Fact fact : query.path()) common.add(encoding.condition(fact.condition()));
+        BoolExpr goal = encoding.condition(query.goal());
+        common.addAll(encoding.defined);
+        BoolExpr[] assumptions = common.toArray(BoolExpr[]::new);
+        Answer yes;
+        Answer no;
+        if (options.incremental()) {
+            if (shared == null) shared = solver();
+            shared.push();
+            try {
+                shared.add(assumptions);
+                yes = encoding.check(shared, goal);
+                if (yes.status == Status.UNKNOWN) return Proof.UNKNOWN;
+                no = encoding.check(shared, ctx.mkNot(goal));
+            } finally {
+                shared.pop();
+            }
+        } else {
+            yes = encoding.fresh(assumptions, goal);
+            if (yes.status == Status.UNKNOWN) return Proof.UNKNOWN;
+            no = encoding.fresh(assumptions, ctx.mkNot(goal));
+        }
+        return switch (verdict(yes.status, no.status)) {
+            case ALWAYS -> new Proof(Verdict.ALWAYS, yes.values);
+            case NEVER -> new Proof(Verdict.NEVER, no.values);
+            case UNKNOWN -> Proof.UNKNOWN;
+        };
+    }
+
+    // UNSAT в обе стороны означает противоречивый вход. Тайм-аут даёт UNKNOWN.
+    static Verdict verdict(Status yes, Status no) {
+        if (yes == Status.SATISFIABLE && no == Status.UNSATISFIABLE) return Verdict.ALWAYS;
+        if (no == Status.SATISFIABLE && yes == Status.UNSATISFIABLE) return Verdict.NEVER;
+        return Verdict.UNKNOWN;
+    }
+
+    @Override public void close() { ctx.close(); }
+
+    private record Answer(Status status, Map<String, String> values) { }
+
+    private final class Encoding {
+        private final Map<Input, BitVecExpr> variables = new HashMap<>();
+        private final List<BoolExpr> defined = new ArrayList<>();
+
+        Answer fresh(BoolExpr[] common, BoolExpr goal) {
+            Solver local = solver();
+            local.add(common);
+            return check(local, goal);
+        }
+
+        Answer check(Solver solver, BoolExpr goal) {
+            solver.push();
+            try {
+                solver.add(new BoolExpr[]{goal});
+                Status result = solver.check();
+                return new Answer(result, result == Status.SATISFIABLE && options.counterexamples()
+                        ? example(solver.getModel()) : Map.of());
+            } finally {
+                solver.pop();
+            }
+        }
+
+        Map<String, String> example(Model model) {
+            Map<String, String> values = new HashMap<>();
+            variables.forEach((input, variable) -> {
+                var number = ((BitVecNum) model.eval(variable, true)).getBigInteger();
+                long value = input.kind() == Kind.LONG ? number.longValue() : number.intValue();
+                String key = input.name() + (input.kind() == Kind.LENGTH ? ".length" : "");
+                String text = switch (input.kind()) {
+                    case NULLNESS -> value == 1 ? "null" : "не null";
+                    case FLAG -> Boolean.toString(value == 1);
+                    default -> Long.toString(value);
+                };
+                values.put(key, text);
+            });
+            return Map.copyOf(values);
+        }
+
+        BoolExpr domain(Input input, IntegralRange domain) {
+            int bits = input.kind() == Kind.LONG ? 64 : 32;
+            BitVecExpr v = ctx.mkBVConst("v" + variables.size(), bits);
+            variables.put(input, v);
+            if (domain.equals(IntegralRange.full(bits == 64))) return ctx.mkTrue();
+            List<BoolExpr> alternatives = new ArrayList<>();
+            for (IntegralRange.Span span : domain.spans()) {
+                BitVecExpr low = ctx.mkBV(span.low(), bits);
+                alternatives.add(span.low() == span.high() ? ctx.mkEq(v, low)
+                        : ctx.mkAnd(ctx.mkBVSGE(v, low), ctx.mkBVSLE(v, ctx.mkBV(span.high(), bits))));
+            }
+            return ctx.mkOr(alternatives.toArray(BoolExpr[]::new));
+        }
+
+        BoolExpr conjunction(List<Fact> facts) {
+            int start = defined.size();
+            List<BoolExpr> clauses = new ArrayList<>();
+            for (Fact fact : facts) clauses.add(condition(fact.condition()));
+            // Ограничение на делитель действует только на пути, где деление выполнялось.
+            clauses.addAll(defined.subList(start, defined.size()));
+            defined.subList(start, defined.size()).clear();
+            return ctx.mkAnd(clauses.toArray(BoolExpr[]::new));
+        }
+
+        BoolExpr condition(Condition condition) {
+            if (condition instanceof Choice choice)
+                return ctx.mkOr(conjunction(choice.first()), conjunction(choice.second()));
+            if (condition instanceof InBounds bounds)
+                return ctx.mkBVULT(term(bounds.index()), term(bounds.length()));
+            Comparison test = (Comparison) condition;
+            BitVecExpr a = term(test.left()), b = term(test.right());
+            int bits = Math.max(a.getSortSize(), b.getSortSize());
+            a = resize(a, bits);
+            b = resize(b, bits);
+            return switch (test.op()) {
+                case EQUALS -> ctx.mkEq(a, b);
+                case NOT_EQUALS -> ctx.mkNot(ctx.mkEq(a, b));
+                case LESS -> ctx.mkBVSLT(a, b);
+                case LESS_EQUALS -> ctx.mkBVSLE(a, b);
+                case GREATER -> ctx.mkBVSGT(a, b);
+                case GREATER_EQUALS -> ctx.mkBVSGE(a, b);
+                default -> throw new IllegalArgumentException(test.op().name());
+            };
+        }
+
+        BitVecExpr resize(BitVecExpr v, int width) {
+            int delta = width - v.getSortSize();
+            if (delta == 0) return v;
+            return delta > 0 ? ctx.mkSignExt(delta, v) : ctx.mkExtract(width - 1, 0, v);
+        }
+
+        BitVecExpr term(Term term) {
+            if (term instanceof Input input) return variables.get(input);
+            if (term instanceof Literal n) return ctx.mkBV(n.value(), n.wide() ? 64 : 32);
+            if (term instanceof Cast cast) {
+                BitVecExpr value = term(cast.value());
+                return switch (cast.type()) {
+                    case "byte" -> resize(resize(value, 8), 32);
+                    case "short" -> resize(resize(value, 16), 32);
+                    case "char" -> ctx.mkZeroExt(16, resize(value, 16));
+                    case "int" -> resize(value, 32);
+                    case "long" -> resize(value, 64);
+                    default -> throw new IllegalArgumentException(cast.type());
+                };
+            }
+            Operation expr = (Operation) term;
+            BitVecExpr a = term(expr.left()), b = term(expr.right());
+            boolean shift = switch (expr.op()) {
+                case LEFT_SHIFT, SIGNED_RIGHT_SHIFT, UNSIGNED_RIGHT_SHIFT -> true;
+                default -> false;
+            };
+            int width = shift ? a.getSortSize() : Math.max(a.getSortSize(), b.getSortSize());
+            a = resize(a, width);
+            b = resize(b, width);
+            if (shift) b = ctx.mkBVAND(b, ctx.mkBV(width - 1, width));
+            return switch (expr.op()) {
+                case PLUS -> ctx.mkBVAdd(a, b);
+                case MINUS -> ctx.mkBVSub(a, b);
+                case MULTIPLY -> ctx.mkBVMul(a, b);
+                case DIVIDE, REMAINDER -> {
+                    defined.add(ctx.mkNot(ctx.mkEq(b, ctx.mkBV(0, width))));
+                    yield expr.op() == com.github.javaparser.ast.expr.BinaryExpr.Operator.DIVIDE
+                            ? ctx.mkBVSDiv(a, b) : ctx.mkBVSRem(a, b);
+                }
+                case BINARY_AND -> ctx.mkBVAND(a, b);
+                case BINARY_OR -> ctx.mkBVOR(a, b);
+                case XOR -> ctx.mkBVXOR(a, b);
+                case LEFT_SHIFT -> ctx.mkBVSHL(a, b);
+                case SIGNED_RIGHT_SHIFT -> ctx.mkBVASHR(a, b);
+                case UNSIGNED_RIGHT_SHIFT -> ctx.mkBVLSHR(a, b);
+                default -> throw new IllegalArgumentException(expr.op().name());
+            };
+        }
+    }
+}

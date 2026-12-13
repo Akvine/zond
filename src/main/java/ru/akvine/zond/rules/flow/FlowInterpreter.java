@@ -61,6 +61,9 @@ import com.github.javaparser.ast.stmt.WhileStmt;
 import com.github.javaparser.ast.stmt.YieldStmt;
 import com.github.javaparser.ast.type.Type;
 import ru.akvine.zond.enums.Confidence;
+import ru.akvine.zond.rules.flow.SmtBackend.Proof;
+import ru.akvine.zond.rules.flow.SmtBackend.Verdict;
+import ru.akvine.zond.rules.flow.SmtFormula.Fact;
 import ru.akvine.zond.rules.support.CodeContexts;
 import ru.akvine.zond.rules.support.Guards;
 import ru.akvine.zond.rules.support.LocalTypes;
@@ -209,6 +212,8 @@ public final class FlowInterpreter {
 
     private final Host host;
     private final boolean reporting;
+    private final SmtSession smt;
+    private CallableDeclaration<?> currentMethod;
     private CallContext context;
     private final List<FlowAnalysis.Finding> findings = new ArrayList<>();
 
@@ -257,6 +262,11 @@ public final class FlowInterpreter {
     private String deathReason = "";
 
     public FlowInterpreter(Host host, boolean reporting) {
+        this(host, reporting, null);
+    }
+
+    FlowInterpreter(Host host, boolean reporting, SmtSession smt) {
+        this.smt = smt;
         this.host = host;
         this.reporting = reporting;
     }
@@ -277,6 +287,7 @@ public final class FlowInterpreter {
      */
     FlowSummary run(CallableDeclaration<?> callable, Map<Integer, FlowValue> overrides, CallContext context) {
         this.context = context;
+        this.currentMethod = callable;
         Optional<BlockStmt> body = callable instanceof MethodDeclaration method
                 ? method.getBody()
                 : Optional.of(((ConstructorDeclaration) callable).getBody());
@@ -1420,8 +1431,20 @@ public final class FlowInterpreter {
         return OPTIONAL_OF.equals(method);
     }
 
+    private boolean symbolic() {
+        return smt != null && smt.enabled() && silent == 0 && lambdaDepth == 0;
+    }
+
+    private Proof prove(FlowState state, Fact goal) {
+        return goal == null ? Proof.UNKNOWN : smt.prove(currentMethod, state, goal);
+    }
+
     private void bind(String name, Expression initializer, FlowState state) {
         Expression source = unwrap(initializer);
+        if (symbolic() && primitiveTypes.containsKey(name) && state.get(name).numeric()
+                && !(source instanceof LiteralExpr)) {
+            state.smt = state.smt.assume(SmtFormula.definition(name, source, primitiveTypes));
+        }
         if (source instanceof BinaryExpr && primitiveTypes.containsKey(name)) computed.add(name);
         if (primitiveTypes.containsKey(name) || state.get(name).isNull()) return;
         String original = key(source, state);
@@ -1471,6 +1494,12 @@ public final class FlowInterpreter {
         }
         state.paths.rememberTests(flag, true, branches.whenTrue().paths);
         state.paths.rememberTests(flag, false, branches.whenFalse().paths);
+        if (symbolic() && !flag.startsWith(THIS)) {
+            // Сохраняем связь флага с ветками, в том числе для составного предиката.
+            SmtPath yes = branches.whenTrue().smt.forget(flag).assume(SmtFormula.flag(flag, SmtFormula.Kind.FLAG, true));
+            SmtPath no = branches.whenFalse().smt.forget(flag).assume(SmtFormula.flag(flag, SmtFormula.Kind.FLAG, false));
+            state.smt = yes.join(no, true);
+        }
         for (String name : new ArrayList<>(state.names())) {
             FlowValue whenTrue = branches.whenTrue().get(name);
             FlowValue whenFalse = branches.whenFalse().get(name);
@@ -1672,13 +1701,21 @@ public final class FlowInterpreter {
             // Сложение со строкой либо число неизвестного вида: результат в любом случае не null
             return FlowValue.notNull("результат выражения", place);
         }
-        if ((operator == BinaryExpr.Operator.DIVIDE || operator == BinaryExpr.Operator.REMAINDER) && right.isConstant(0)) {
+        boolean division = operator == BinaryExpr.Operator.DIVIDE || operator == BinaryExpr.Operator.REMAINDER;
+        Proof zero = Proof.UNKNOWN;
+        if (division && symbolic() && !right.isConstant() && right.range().contains(0)) {
+            Expression divisor = place instanceof BinaryExpr b ? b.getRight() : ((AssignExpr) place).getValue();
+            zero = prove(state, SmtFormula.zero(divisor, primitiveTypes));
+            if (zero.verdict() == Verdict.NEVER) right = right.withRange(right.range().excluding(0));
+        }
+        if (division && (right.isConstant(0) || zero.verdict() == Verdict.ALWAYS)) {
             if (exceptions != null && lambdaDepth == 0) {
                 exceptions.add("ArithmeticException", state);
                 terminate("деление на ноль");
             }
             report(FlowAnalysis.Kind.DIVISION_BY_ZERO, place,
-                    "Делитель здесь всегда равен нулю. Проверьте его перед операцией, чтобы избежать ArithmeticException");
+                    "Делитель здесь всегда равен нулю. Проверьте его перед операцией, чтобы избежать ArithmeticException"
+                            + (zero.verdict() == Verdict.ALWAYS ? ". " + zero.explanation() + "." : ""));
         }
         return FlowValue.number(left.range().arithmetic(operator, right.range()));
     }
@@ -1724,18 +1761,8 @@ public final class FlowInterpreter {
         if (!"MIN_VALUE".equals(name) && !"MAX_VALUE".equals(name) || key(access.getScope(), state) != null) {
             return null;
         }
-        String type = switch (access.getScope().toString()) {
-            case "Long", "java.lang.Long" -> "long";
-            case "Integer", "java.lang.Integer" -> "int";
-            case "Short", "java.lang.Short" -> "short";
-            case "Byte", "java.lang.Byte" -> "byte";
-            case "Character", "java.lang.Character" -> "char";
-            default -> null;
-        };
-        if (type == null) return null;
-        IntegralRange bounds = IntegralRange.type(type);
-        long value = "MIN_VALUE".equals(name) ? bounds.min() : bounds.max();
-        return FlowValue.number(IntegralRange.constant(value, bounds.wide()));
+        IntegralRange limit = IntegralRange.limit(access.getScope().toString(), name);
+        return limit == null ? null : FlowValue.number(limit);
     }
 
     private FlowValue evaluateFieldAccess(FieldAccessExpr access, FlowState state) {
@@ -1775,9 +1802,24 @@ public final class FlowInterpreter {
                     "Индекс не меньше " + index.min() + ", а длина массива не превышает " + length.max(),
                     Confidence.CONFIRMED);
         } else {
-            checkIndex(index, array.length(), access);
+            if (!checkSymbolicIndex(access.getIndex(), index, array.length(), name, access, state))
+                checkIndex(index, array.length(), access);
         }
         return FlowValue.unknown();
+    }
+
+    private boolean checkSymbolicIndex(Expression expr, FlowValue index, long length, String array, Node place,
+                                       FlowState state) {
+        if (!symbolic() || !index.numeric() || index.range().wide() || index.isConstant()
+                || index.min() >= 0 && index.max() < length) return false;
+        Proof safe = prove(state, SmtFormula.inBounds(expr, length, array, primitiveTypes));
+        if (safe.verdict() == Verdict.NEVER) {
+            String subject = place instanceof ArrayAccessExpr ? "массива" : "списка";
+            report(FlowAnalysis.Kind.INDEX_OUT_OF_BOUNDS, place,
+                    "Индекс '" + snippet(expr) + "' всегда выходит за границы " + subject + " на этом пути. "
+                            + safe.explanation() + ".", Confidence.CONFIRMED);
+        }
+        return safe.verdict() != Verdict.UNKNOWN;
     }
 
     /**
@@ -2141,7 +2183,8 @@ public final class FlowInterpreter {
         FlowValue textResult = SequenceOps.stringMethod(owner, source, method, arguments);
         if (textResult != null) return textResult;
         if (source != null && source.kind() == Sequence.Kind.LIST && "get".equals(method) && arguments.size() == 1) {
-            checkIndex(arguments.getFirst(), source.values().size(), call);
+            if (!checkSymbolicIndex(call.getArgument(0), arguments.getFirst(), source.values().size(), null, call, state))
+                checkIndex(arguments.getFirst(), source.values().size(), call);
         }
         if (source != null && source.kind() == Sequence.Kind.OPTIONAL && source.values().isEmpty()
                 && OPTIONAL_ACCESS.contains(method) && arguments.isEmpty()) {
@@ -2674,6 +2717,15 @@ public final class FlowInterpreter {
 
     private void dereference(Expression target, FlowValue value, Node place, FlowState state) {
         Expression unwrapped = unwrap(target);
+        String symbol = key(unwrapped, state);
+        if (symbolic() && symbol != null && !value.isNotNull() && !value.isNull()
+                && state.smt.tracksNullness(symbol)) {
+            Proof nullness = prove(state, SmtFormula.nullCheck(symbol, true));
+            if (nullness.verdict() == Verdict.ALWAYS)
+                value = value.withNullness(FlowValue.Nullness.NULL, "следует из условий пути. " + nullness.explanation(), null);
+            if (nullness.verdict() == Verdict.NEVER)
+                value = value.withNullness(FlowValue.Nullness.NOT_NULL, "следует из условий пути", null);
+        }
         if (suppliedNullish(value)) {
             // Находка относится к фактическому аргументу. Через обёртки переносим номер параметра.
             if (silent == 0 && lambdaDepth == 0) dereferencedParams.add(value.param());
@@ -2840,11 +2892,23 @@ public final class FlowInterpreter {
             }
             return new Branches(whenNull, state);
         }
+        Fact nullTest = symbolic() ? SmtFormula.nullCheck(variable, true) : null;
+        Proof nullness = nullTest != null && state.smt.tracksNullness(variable) ? prove(state, nullTest) : Proof.UNKNOWN;
         FlowState whenNull = state.copy();
+        if (nullTest != null) {
+            whenNull.smt = whenNull.smt.assume(nullTest);
+            state.smt = state.smt.assume(SmtFormula.nullCheck(variable, false));
+        }
         whenNull.refine(variable,
                 value.withNullness(FlowValue.Nullness.NULL, CHECKED_FOR_NULL, check));
         state.refine(variable,
                 value.withNullness(FlowValue.Nullness.NOT_NULL, "значение уже проверено на null", check));
+        if (nullness.verdict() != Verdict.UNKNOWN) {
+            boolean alwaysNull = nullness.verdict() == Verdict.ALWAYS;
+            reportConstant(check, alwaysNull == (check.getOperator() == BinaryExpr.Operator.EQUALS),
+                    "это следует из условий пути. " + nullness.explanation());
+            return alwaysNull ? new Branches(whenNull, null) : new Branches(null, state);
+        }
         return new Branches(whenNull, state);
     }
 
@@ -2869,14 +2933,24 @@ public final class FlowInterpreter {
             a = null;
         }
         BinaryExpr.Operator op = comparison.getOperator();
-        FlowState whenTrue = restrict(state.copy(), a, left, op, b, right);
-        FlowState whenFalse = restrict(state, a, left, negate(op), b, right);
+        Fact test = symbolic() ? SmtFormula.comparison(comparison, op, primitiveTypes) : null;
+        // Используем состояние до restrict. После него одна из проверок стала бы истинной по построению.
+        Proof truth = test != null && left.range().restrict(op, right.range()) != null
+                && left.range().restrict(negate(op), right.range()) != null ? prove(state, test) : Proof.UNKNOWN;
+        FlowState whenTrue = truth.verdict() == Verdict.NEVER ? null : restrict(state.copy(), a, left, op, b, right);
+        FlowState whenFalse = truth.verdict() == Verdict.ALWAYS ? null : restrict(state, a, left, negate(op), b, right);
+        if (test != null) {
+            if (whenTrue != null) whenTrue.smt = whenTrue.smt.assume(test);
+            if (whenFalse != null)
+                whenFalse.smt = whenFalse.smt.assume(SmtFormula.comparison(comparison, negate(op), primitiveTypes));
+        }
         if ((whenTrue == null) != (whenFalse == null)) {
             String reason = left.range().restrict(op, right.range()) != null
                     && left.range().restrict(negate(op), right.range()) != null
                     ? "это следует из предыдущих сравнений значений на этом пути"
                     : "'" + snippet(leftExpression) + "' здесь " + describeRange(left)
                             + ", '" + snippet(rightExpression) + "' — " + describeRange(right);
+            if (truth.verdict() != Verdict.UNKNOWN) reason = "это следует из условий пути. " + truth.explanation();
             reportConstant(comparison, whenFalse == null, reason);
         }
         return new Branches(whenTrue, whenFalse);
@@ -3036,6 +3110,10 @@ public final class FlowInterpreter {
             return new Branches(state.copy(), state);
         }
         FlowState whenTrue = state.copy();
+        if (symbolic() && !variable.startsWith(THIS) && BOOLEAN_TYPE.equals(primitiveTypes.get(variable))) {
+            whenTrue.smt = whenTrue.smt.assume(SmtFormula.flag(variable, SmtFormula.Kind.FLAG, true));
+            state.smt = state.smt.assume(SmtFormula.flag(variable, SmtFormula.Kind.FLAG, false));
+        }
         whenTrue.refine(variable, value.withRange(1, 1));
         state.refine(variable, value.withRange(0, 0));
         return new Branches(whenTrue.propagateBounds() ? whenTrue : null, state.propagateBounds() ? state : null);

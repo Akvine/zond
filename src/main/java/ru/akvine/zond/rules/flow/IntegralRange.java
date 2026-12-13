@@ -16,7 +16,9 @@ public final class IntegralRange {
     private static final IntegralRange INT = of(Integer.MIN_VALUE, Integer.MAX_VALUE, false);
     private static final IntegralRange LONG = of(Long.MIN_VALUE, Long.MAX_VALUE, true);
 
-    private record Span(long low, long high) {}
+    record Span(long low, long high) {}
+
+    List<Span> spans() { return parts; }
 
     private final List<Span> parts;
     private final boolean wide;
@@ -39,6 +41,21 @@ public final class IntegralRange {
             case "long" -> LONG;
             default -> INT;
         };
+    }
+
+    static IntegralRange limit(String owner, String field) {
+        if (!"MIN_VALUE".equals(field) && !"MAX_VALUE".equals(field)) return null;
+        String type = switch (owner) {
+            case "Long", "java.lang.Long" -> "long";
+            case "Integer", "java.lang.Integer" -> "int";
+            case "Short", "java.lang.Short" -> "short";
+            case "Byte", "java.lang.Byte" -> "byte";
+            case "Character", "java.lang.Character" -> "char";
+            default -> null;
+        };
+        if (type == null) return null;
+        IntegralRange bounds = type(type);
+        return constant("MIN_VALUE".equals(field) ? bounds.min() : bounds.max(), bounds.wide());
     }
 
     public static IntegralRange constant(long n, boolean wide) {

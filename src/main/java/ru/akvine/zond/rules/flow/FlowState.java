@@ -17,6 +17,7 @@ import java.util.Set;
 public final class FlowState {
     final HeapState heap = new HeapState();
     final PathFacts paths = new PathFacts();
+    SmtPath smt = SmtPath.EMPTY;
     private final Map<String, FlowValue> values = new HashMap<>();
     private final List<Correlation> correlations = new ArrayList<>();
     private final List<Implication> implications = new ArrayList<>();
@@ -72,6 +73,7 @@ public final class FlowState {
         FlowState copy = new FlowState();
         copy.values.putAll(values);
         copy.paths.adopt(paths);
+        copy.smt = smt;
         copy.heap.adopt(heap);
         copy.correlations.addAll(correlations);
         copy.facts.putAll(facts);
@@ -89,6 +91,7 @@ public final class FlowState {
         values.clear();
         values.putAll(other.values);
         paths.adopt(other.paths);
+        smt = other.smt;
         heap.adopt(other.heap);
         correlations.clear();
         correlations.addAll(other.correlations);
@@ -144,6 +147,7 @@ public final class FlowState {
     public void assign(String name, FlowValue value) {
         values.put(name, value);
         paths.forget(name);
+        smt = smt.forget(name);
         heap.detach(name);
         correlations.removeIf(correlation -> correlation.variable().equals(name) || correlation.names().contains(name));
         facts.values().removeIf(fact -> fact.names().contains(name));
@@ -266,7 +270,7 @@ public final class FlowState {
     public boolean sameAs(FlowState other) {
         // Известное о выражениях тоже часть состояния: без него условие в теле цикла вычислится иначе
         if (!values.keySet().equals(other.values.keySet()) || !facts.equals(other.facts)
-                || !paths.sameAs(other.paths) || !heap.sameAs(other.heap)) {
+                || !paths.sameAs(other.paths) || !heap.sameAs(other.heap) || !smt.equals(other.smt)) {
             return false;
         }
         for (Map.Entry<String, FlowValue> entry : values.entrySet()) {
@@ -288,6 +292,7 @@ public final class FlowState {
     public FlowState widenedBy(FlowState next, Map<String, String> primitiveTypes) {
         FlowState joined = join(copy(), next).copy();
         joined.heap.widen(heap);
+        joined.smt = smt.join(next.smt, false);
         for (Map.Entry<String, FlowValue> entry : joined.values.entrySet()) {
             FlowValue before = values.get(entry.getKey());
             FlowValue after = entry.getValue();
@@ -300,6 +305,7 @@ public final class FlowState {
                 }
                 if (!widened.equals(after.range())) {
                     joined.paths.forget(entry.getKey());
+                    joined.smt = joined.smt.forget(entry.getKey());
                     entry.setValue(after.withRange(widened));
                 }
             }
@@ -353,6 +359,7 @@ public final class FlowState {
         relateFlags(second, first, joined);
         joined.heap.join(first.heap, second.heap);
         joined.paths.join(first.paths, second.paths, first.values, second.values);
+        joined.smt = first.smt.join(second.smt, true);
         return joined;
     }
 

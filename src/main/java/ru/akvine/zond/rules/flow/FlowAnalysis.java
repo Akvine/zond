@@ -59,7 +59,8 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
             "ofNullable", "requireNonNull", "requireNonNullElse", "isNull", "nonNull", "defaultIfNull",
             "firstNonNull", "checkNotNull", "notNull");
 
-    private static final PerSources<FlowAnalysis> CACHE = new PerSources<>();
+    private static final PerSources<Map<SmtOptions, FlowAnalysis>> CACHE = new PerSources<>();
+    private final SmtSession smt;
 
     public enum Kind {
         NULL_DEREFERENCE,
@@ -125,10 +126,20 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
     private final Map<MethodDeclaration, Boolean> usuallyUnchecked = new IdentityHashMap<>();
 
     public static FlowAnalysis of(List<SourceFile> sources) {
-        return CACHE.get(sources, FlowAnalysis::new);
+        return of(sources, SmtOptions.DEFAULT);
     }
 
-    private FlowAnalysis(List<SourceFile> sources) {
+    public static FlowAnalysis of(List<SourceFile> sources, SmtOptions options) {
+        return CACHE.get(sources, ignored -> new java.util.concurrent.ConcurrentHashMap<>())
+                .computeIfAbsent(options, settings -> {
+                    try (var session = new SmtSession(settings)) {
+                        return new FlowAnalysis(sources, session);
+                    }
+                });
+    }
+
+    FlowAnalysis(List<SourceFile> sources, SmtSession session) {
+        this.smt = session;
         this.callGraph = CallGraph.of(sources);
         this.classes = ProjectClasses.of(sources);
         for (SourceFile source : sources) {
@@ -179,7 +190,7 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
             if (TestClasses.isInside(callable)) {
                 continue;
             }
-            FlowInterpreter interpreter = new FlowInterpreter(this, true);
+            FlowInterpreter interpreter = new FlowInterpreter(this, true, smt);
             try {
                 interpreter.run(callable, Map.of());
             } catch (RuntimeException exception) {
@@ -331,7 +342,7 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
             contextCount++;
             int cyclesBefore = recursionCount;
             try {
-                FlowInterpreter interpreter = new FlowInterpreter(this, true);
+                FlowInterpreter interpreter = new FlowInterpreter(this, true, smt);
                 FlowSummary summary = interpreter.run(target, input.parameters(), input);
                 List<Finding> errors = interpreter.findings().stream().filter(this::isCallError).toList();
                 result = new Specialization(summary, errors);
@@ -447,7 +458,7 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
     }
 
     private FlowSummary compute(MethodDeclaration method) {
-        FlowSummary base = new FlowInterpreter(this, false).run(method, Map.of());
+        FlowSummary base = new FlowInterpreter(this, false, smt).run(method, Map.of());
         if (base.returned().isNullish() && method.getParameters().size() <= MAX_CHECKED_PARAMETERS) {
             base = base.withNonNullIfArgument(nonNullIfArgument(method));
         }
@@ -464,7 +475,7 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
             if (parameter.getType().isPrimitiveType()) {
                 continue;
             }
-            FlowValue returned = new FlowInterpreter(this, false)
+            FlowValue returned = new FlowInterpreter(this, false, smt)
                     .run(method, FlowInterpreter.nullParameter(index, parameter))
                     .returned();
             if (returned.isConstant(1) || returned.isConstant(0)) {
@@ -482,7 +493,7 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
             if (parameter.getType().isPrimitiveType()) {
                 continue;
             }
-            FlowValue returned = new FlowInterpreter(this, false)
+            FlowValue returned = new FlowInterpreter(this, false, smt)
                     .run(method, FlowInterpreter.nonNullParameter(index, parameter))
                     .returned();
             if (!returned.isNullish()) {

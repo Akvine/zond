@@ -10,10 +10,13 @@ import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.stmt.BlockStmt;
 import com.github.javaparser.ast.stmt.IfStmt;
 import com.github.javaparser.ast.stmt.Statement;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.env.Environment;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.flow.FlowAnalysis;
+import ru.akvine.zond.rules.flow.SmtOptions;
 import ru.akvine.zond.rules.support.Nodes;
 
 import java.util.List;
@@ -27,6 +30,12 @@ import java.util.regex.Pattern;
  * и выполняется один раз за сканирование
  */
 public abstract class AbstractFlowRule extends AbstractRule implements ProjectRule {
+    private SmtOptions smt = SmtOptions.DEFAULT;
+
+    @Autowired
+    void configureSmt(Environment environment) {
+        smt = SmtOptions.from(environment);
+    }
 
     /**
      * @return виды находок анализа, о которых сообщает правило
@@ -55,7 +64,7 @@ public abstract class AbstractFlowRule extends AbstractRule implements ProjectRu
 
     @Override
     public List<Violation> checkProject(List<SourceFile> sourceFiles) {
-        return FlowAnalysis.of(sourceFiles).findings(kinds()).stream()
+        return FlowAnalysis.of(sourceFiles, smt).findings(kinds()).stream()
                 .filter(located -> !isGuardedThroughVariable(located.finding()))
                 .filter(located -> !isUsedUnderAssignmentCondition(located.finding()))
                 .map(located -> {
