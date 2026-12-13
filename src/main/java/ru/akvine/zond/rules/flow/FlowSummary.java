@@ -17,6 +17,7 @@ import java.util.Set;
  *                            isBlank(null) == true означает, что после !isBlank(x) значение x не null
  * @param nonNullIfArgument   номера параметров, при непустом значении которых метод null не вернет:
  *                            getString(key, def) возвращает null, только если null передали в def
+ * @param boundsAfterCall     диапазоны неизменённых аргументов на всех нормальных выходах
  */
 public record FlowSummary(
         FlowValue returned,
@@ -25,27 +26,28 @@ public record FlowSummary(
         boolean neverReturns,
         boolean mutatesFields,
         Map<Integer, Boolean> resultForNullParam,
-        Set<Integer> nonNullIfArgument) {
+        Set<Integer> nonNullIfArgument,
+        Map<Integer, IntegralRange> boundsAfterCall) {
 
     /**
      * Сводка метода, о котором ничего не известно: рекурсивного либо без тела
      */
     public static FlowSummary unknown() {
-        return new FlowSummary(FlowValue.unknown(), Set.of(), Set.of(), false, true, Map.of(), Set.of());
+        return new FlowSummary(FlowValue.unknown(), Set.of(), Set.of(), false, true, Map.of(), Set.of(), Map.of());
     }
 
     public FlowSummary withReturned(FlowValue value) {
         return new FlowSummary(value, dereferencedParams, nonNullAfterCall, neverReturns, mutatesFields,
-                resultForNullParam, nonNullIfArgument);
+                resultForNullParam, nonNullIfArgument, boundsAfterCall);
     }
 
     public FlowSummary withResultForNullParam(Map<Integer, Boolean> results) {
         return new FlowSummary(returned, dereferencedParams, nonNullAfterCall, neverReturns, mutatesFields, results,
-                nonNullIfArgument);
+                nonNullIfArgument, boundsAfterCall);
     }
 
     public FlowSummary withNonNullIfArgument(Set<Integer> parameters) {
         return new FlowSummary(returned, dereferencedParams, nonNullAfterCall, neverReturns, mutatesFields,
-                resultForNullParam, parameters);
+                resultForNullParam, parameters, boundsAfterCall);
     }
 }

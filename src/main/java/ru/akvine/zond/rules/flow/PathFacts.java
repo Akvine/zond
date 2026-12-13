@@ -102,6 +102,22 @@ final class PathFacts {
         return result;
     }
 
+    Operator comparison(String left, String right) {
+        return operator(outcomes(left, right));
+    }
+
+    private static Operator operator(int mask) {
+        return switch (mask) {
+            case LT -> Operator.LESS;
+            case LT | EQ -> Operator.LESS_EQUALS;
+            case GT -> Operator.GREATER;
+            case GT | EQ -> Operator.GREATER_EQUALS;
+            case EQ -> Operator.EQUALS;
+            case LT | GT -> Operator.NOT_EQUALS;
+            default -> null;
+        };
+    }
+
     boolean allows(String left, Operator op, String right) {
         return left == null || right == null || (outcomes(left, right) & mask(op)) != 0;
     }
@@ -177,14 +193,8 @@ final class PathFacts {
                 FlowValue a = values.get(pair.left);
                 FlowValue b = values.get(pair.right);
                 if (a == null || b == null || !a.numeric() || !b.numeric()) continue;
-                Operator op = switch (entry.getValue()) {
-                    case LT -> Operator.LESS;
-                    case LT | EQ -> Operator.LESS_EQUALS;
-                    case GT -> Operator.GREATER;
-                    case GT | EQ -> Operator.GREATER_EQUALS;
-                    case EQ -> Operator.EQUALS;
-                    default -> Operator.NOT_EQUALS;
-                };
+                Operator op = operator(entry.getValue());
+                if (op == null) continue;
                 IntegralRange narrowed = a.range().restrict(op, b.range());
                 if (narrowed == null) return false;
                 if (!narrowed.equals(a.range())) {

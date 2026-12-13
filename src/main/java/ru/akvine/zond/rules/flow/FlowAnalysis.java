@@ -24,6 +24,8 @@ import ru.akvine.zond.rules.support.TestClasses;
 import ru.akvine.zond.rules.support.Types;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -37,8 +39,8 @@ import java.util.Set;
  * Считается один раз на сканирование - правила разбирают готовые находки по видам.
  * <p>
  * Через вызов значение проходит по сводке метода: что он возвращает, к каким параметрам обращается без
- * проверки, бросает ли исключение всегда. Сводка считается при первом обращении и запоминается, поэтому
- * глубина цепочки вызовов не ограничена.
+ * проверки, бросает ли исключение всегда. Общая сводка не зависит от места вызова. Если аргументы
+ * или состояние объекта уточняют результат, рядом хранится сводка для конкретного входа.
  */
 public final class FlowAnalysis implements FlowInterpreter.Host {
     private static final String BOOLEAN_TYPE = "boolean";
@@ -70,7 +72,11 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
     /**
      * Находка анализа, еще не привязанная к правилу
      */
-    public record Finding(Kind kind, Node node, String message, Confidence confidence) {
+    public record Finding(Kind kind, Node node, String message, Confidence confidence, Finding cause) {
+        public Finding(Kind kind, Node node, String message, Confidence confidence) {
+            this(kind, node, message, confidence, null);
+        }
+
 
         /**
          * Находка, уверенность которой определяет правило
@@ -88,10 +94,23 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
 
     private final CallGraph callGraph;
     private final Map<MethodDeclaration, FlowSummary> summaries = new IdentityHashMap<>();
-    private final Set<MethodDeclaration> inProgress = new HashSet<>();
-    // Глубина разбора методов для конкретного места вызова: вложенные вызовы уточняются не глубже этого
-    private static final int MAX_SPECIALIZATION_DEPTH = 2;
-    private int specializing;
+    private final Set<MethodDeclaration> inProgress = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Map<MethodCallExpr, Optional<MethodDeclaration>> targets = new IdentityHashMap<>();
+    private final Map<MethodCallExpr, FlowValue> annotations = new IdentityHashMap<>();
+
+    // Ключом внешней карты служит само объявление: одинаково написанные методы в разных классах независимы.
+    private static final int MAX_SPECIALIZATION_DEPTH = 5;
+    private static final int MAX_CONTEXTS_PER_METHOD = 24;
+    private static final int MAX_CONTEXTS_PER_SCAN = 12_000;
+    private final Map<MethodDeclaration, Map<ContextKey, Specialization>> contexts = new IdentityHashMap<>();
+    private final Set<MethodDeclaration> active = Collections.newSetFromMap(new IdentityHashMap<>());
+    private int contextCount;
+    private int recursionCount;
+
+    private record ContextKey(CallContext input, int remainingDepth) {}
+
+    public record Specialization(FlowSummary summary, List<Finding> errors) {}
+
     // Имя и число параметров -> сколько таких методов в проекте
     private final Map<String, Integer> signatures = new HashMap<>();
     private final List<Located> findings = new ArrayList<>();
@@ -121,6 +140,24 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
         for (SourceFile source : sources) {
             analyze(source);
         }
+        removeRepeatedCalls();
+        contexts.clear();
+    }
+
+    // Самостоятельная ошибка внутри метода уже показана там. Переносим наружу только ошибки,
+    // возникающие из-за конкретного вызова. Сравнение по ссылке не смешивает узлы из разных файлов.
+    private void removeRepeatedCalls() {
+        Map<Node, Set<Kind>> reported = new IdentityHashMap<>();
+        for (Located located : findings) {
+            Finding issue = located.finding();
+            reported.computeIfAbsent(issue.node(), ignored -> EnumSet.noneOf(Kind.class)).add(issue.kind());
+        }
+        findings.removeIf(located -> {
+            for (Finding cause = located.finding().cause(); cause != null; cause = cause.cause()) {
+                if (reported.getOrDefault(cause.node(), Set.of()).contains(cause.kind())) return true;
+            }
+            return false;
+        });
     }
 
     public List<Located> findings(Set<Kind> kinds) {
@@ -159,11 +196,15 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
         if (known != null) {
             return known;
         }
-        Optional<FlowSummary> summary = bodySummary(call);
+        Optional<MethodDeclaration> target = targetOf(call);
+        if (target.isPresent() && inProgress.contains(target.get())) return Optional.of(FlowSummary.unknown());
+        Optional<FlowSummary> summary = target.map(this::summary);
         // Аннотация - обещание автора, она важнее того, что видно в теле, и действует для переопределяемых методов
         if (annotatedMethods.contains(call.getNameAsString())) {
-            FlowValue annotated = Types.declaration(call).map(this::annotatedReturn).orElse(null);
+            FlowValue annotated = Types.declaration(call).map(this::annotatedReturn)
+                    .orElseGet(() -> target.map(this::annotatedReturn).orElse(null));
             if (annotated != null) {
+                annotations.put(call, annotated);
                 summary = Optional.of(summary.orElseGet(FlowSummary::unknown).withReturned(annotated));
             }
         }
@@ -235,47 +276,69 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
     }
 
     @Override
-    public Optional<FlowValue> returnedAt(MethodCallExpr call, Map<Integer, FlowValue> overrides, FlowState ownState) {
-        List<MethodDeclaration> targets = callGraph.targetsOf(call);
-        if (targets.size() != 1 || specializing >= MAX_SPECIALIZATION_DEPTH) {
+    public Optional<Specialization> specialize(MethodCallExpr call, FlowSummary base, List<FlowValue> arguments,
+                                              FlowState state) {
+        MethodDeclaration target = targetOf(call).orElse(null);
+        if (target == null || active.size() >= MAX_SPECIALIZATION_DEPTH) return Optional.empty();
+        if (active.contains(target)) {
+            recursionCount++;
             return Optional.empty();
         }
-        MethodDeclaration target = targets.get(0);
-        boolean isSameArity = target.getParameters().size() == call.getArguments().size()
-                && target.getParameters().stream().noneMatch(Parameter::isVarArgs);
-        if (!isSameArity || target.getBody().isEmpty() || !isFinalBehavior(target, call) || !inProgress.add(target)) {
-            return Optional.empty();
+        CallContext input = CallContext.capture(call, target, arguments, state);
+        if (input.empty()) return Optional.empty();
+        ContextKey key = new ContextKey(input, MAX_SPECIALIZATION_DEPTH - active.size());
+        Map<ContextKey, Specialization> cache = contexts.computeIfAbsent(target, ignored -> new HashMap<>());
+        Specialization result = cache.get(key);
+        if (result == null) {
+            if (cache.size() >= MAX_CONTEXTS_PER_METHOD || contextCount >= MAX_CONTEXTS_PER_SCAN) {
+                return Optional.empty();
+            }
+            active.add(target);
+            contextCount++;
+            int cyclesBefore = recursionCount;
+            try {
+                FlowInterpreter interpreter = new FlowInterpreter(this, true);
+                FlowSummary summary = interpreter.run(target, input.parameters(), input);
+                List<Finding> errors = interpreter.findings().stream().filter(this::isCallError).toList();
+                result = new Specialization(summary, errors);
+                // Место обрыва рекурсии зависит от стека и может отличаться в другом вызове.
+                if (cyclesBefore == recursionCount) cache.put(key, result);
+            } catch (RuntimeException exception) {
+                // Частичная сводка не должна заменять результат обычного разбора.
+                return Optional.empty();
+            } finally {
+                active.remove(target);
+            }
         }
-        // Знания о полях переносятся только внутри одного класса: у вложенного и внешнего классов поля разные
-        Optional<TypeDeclaration> callerType = call.findAncestor(TypeDeclaration.class);
-        Optional<TypeDeclaration> targetType = target.findAncestor(TypeDeclaration.class);
-        boolean isSameObject = callerType.isPresent() && targetType.isPresent() && callerType.get() == targetType.get()
-                && (target.isStatic() || call.findAncestor(MethodDeclaration.class).filter(MethodDeclaration::isStatic).isEmpty());
-        specializing++;
-        try {
-            return Optional.of(new FlowInterpreter(this, false)
-                    .run(target, overrides, isSameObject ? ownState : null)
-                    .returned());
-        } catch (RuntimeException exception) {
-            return Optional.empty();
-        } finally {
-            specializing--;
-            inProgress.remove(target);
-        }
+        // Контракт задаётся объявлением в месте вызова. У двух интерфейсов он может различаться
+        // даже при общей реализации, поэтому накладываем его после чтения из кэша.
+        FlowSummary specific = result.summary();
+        FlowValue returned = annotations.getOrDefault(call, specific.returned());
+        FlowSummary adjusted = new FlowSummary(returned, specific.dereferencedParams(), specific.nonNullAfterCall(),
+                specific.neverReturns(), specific.mutatesFields(), base.resultForNullParam(), base.nonNullIfArgument(),
+                specific.boundsAfterCall());
+        return Optional.of(new Specialization(adjusted, result.errors()));
     }
 
-    private Optional<FlowSummary> bodySummary(MethodCallExpr call) {
-        List<MethodDeclaration> targets = callGraph.targetsOf(call);
-        if (targets.size() != 1) {
-            return Optional.empty();
-        }
-        MethodDeclaration target = targets.get(0);
-        boolean isSameArity = target.getParameters().size() == call.getArguments().size()
-                && target.getParameters().stream().noneMatch(Parameter::isVarArgs);
-        if (!isSameArity || target.getBody().isEmpty() || !isFinalBehavior(target, call)) {
-            return Optional.empty();
-        }
-        return Optional.of(summary(target));
+    // Константное условие внутри вызова часто означает нормальный выбор ветки по аргументу.
+    private boolean isCallError(Finding finding) {
+        return switch (finding.kind()) {
+            case DIVISION_BY_ZERO, NULL_DEREFERENCE, EMPTY_OPTIONAL -> true;
+            case NULL_ARGUMENT, INDEX_OUT_OF_BOUNDS -> finding.confidence() == Confidence.CONFIRMED;
+            default -> false;
+        };
+    }
+
+    private Optional<MethodDeclaration> targetOf(MethodCallExpr call) {
+        return targets.computeIfAbsent(call, site -> {
+            List<MethodDeclaration> candidates = callGraph.targetsOf(site);
+            if (candidates.size() != 1) return Optional.empty();
+            MethodDeclaration target = candidates.getFirst();
+            if (target.getParameters().size() != site.getArguments().size()
+                    || target.getParameters().stream().anyMatch(Parameter::isVarArgs)
+                    || target.getBody().isEmpty() || !isFinalBehavior(target, site)) return Optional.empty();
+            return Optional.of(target);
+        });
     }
 
     // Сводка верна, только если при вызове выполнится именно это тело: метод нельзя переопределить
