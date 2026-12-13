@@ -1,0 +1,95 @@
+package ru.akvine.zond.rules.support;
+
+import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.CompilationUnit;
+import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.Node;
+import ru.akvine.zond.enums.TextFileType;
+import ru.akvine.zond.models.*;
+import ru.akvine.zond.rules.Rule;
+
+import java.nio.file.Path;
+import java.util.*;
+import java.util.stream.Stream;
+
+/** Общие индексы синтаксического дерева. Индекс не удерживает сам список исходников PerSources. */
+public final class Review {
+    private static final PerSources<Index> INDEX = new PerSources<>();
+    private final ScanContext context;
+    private final Rule rule;
+    private final Set<Violation> results = new LinkedHashSet<>();
+    private Index index;
+
+    private static final class Index {
+        final Map<CompilationUnit, Path> paths = new IdentityHashMap<>();
+        final List<MethodDeclaration> methods = new ArrayList<>();
+        final Set<String> publishers = new HashSet<>();
+        final Map<String, List<MethodCallExpr>> calls = new HashMap<>();
+
+        Index(List<SourceFile> files) {
+            for (SourceFile file : files) {
+                paths.put(file.unit(), file.path());
+                for (MethodDeclaration method : file.findAll(MethodDeclaration.class)) {
+                    methods.add(method);
+                    if (ReactiveFacts.returnsPublisher(method)) publishers.add(method.getNameAsString());
+                }
+                for (MethodCallExpr call : file.findAll(MethodCallExpr.class)) {
+                    calls.computeIfAbsent(call.getNameAsString(), ignored -> new ArrayList<>()).add(call);
+                }
+            }
+        }
+    }
+
+    public Review(ScanContext context, Rule rule) {
+        this.context = context;
+        this.rule = rule;
+    }
+
+    private Index index() {
+        if (index == null) index = INDEX.get(context.sources(), Index::new);
+        return index;
+    }
+
+    public ScanContext context() { return context; }
+    public ProjectClasses classes() { return ProjectClasses.of(context.sources()); }
+    public CallGraph graph() { return CallGraph.of(context.sources()); }
+    public Stream<MethodDeclaration> methods() { return index().methods.stream(); }
+    public Stream<MethodCallExpr> calls(String... names) {
+        Index data = index();
+        return Arrays.stream(names).flatMap(name -> data.calls.getOrDefault(name, List.of()).stream());
+    }
+
+    public boolean mayReturnPublisher(MethodCallExpr call) {
+        return index().publishers.contains(call.getNameAsString());
+    }
+
+    public Stream<TextFile> files(TextFileType type) {
+        return context.textFiles().stream().filter(file -> file.type() == type);
+    }
+
+    public void report(Node node, String detail) {
+        node.findCompilationUnit().map(index().paths::get).ifPresent(path ->
+                report(path, node.getBegin().map(p -> p.line).orElse(1), detail));
+    }
+
+    public void report(Path path, int line, String detail) {
+        results.add(new Violation(rule.errorLevel(), rule.errorType(), rule.code(), rule.name(), path, line,
+                rule.description() + ". " + detail, rule.confidence()));
+    }
+
+    public List<Violation> results() { return List.copyOf(results); }
+
+    /** Не объединяем значения из разных профилей или из неоднозначных YAML-документов. */
+    public Optional<String> setting(String key) {
+        List<String> values = context.configFiles().stream()
+                .filter(file -> file.properties().stream().noneMatch(p -> p.key().equals("spring.config.activate.on-profile")))
+                .flatMap(file -> file.productionProperties().stream())
+                .filter(p -> normalized(p.key()).equals(normalized(key))).map(ConfigProperty::value)
+                .distinct().limit(2).toList();
+        return values.size() == 1 ? Optional.ofNullable(values.getFirst()) : Optional.empty();
+    }
+
+    private static String normalized(String key) {
+        return key.replace("-", "").replace("_", "").toLowerCase(Locale.ROOT);
+    }
+}
