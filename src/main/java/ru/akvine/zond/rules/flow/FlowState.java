@@ -18,6 +18,7 @@ public final class FlowState {
     final HeapState heap = new HeapState();
     final PathFacts paths = new PathFacts();
     SmtPath smt = SmtPath.EMPTY;
+    final SsaValues versions = new SsaValues();
     private final Map<String, FlowValue> values = new HashMap<>();
     private final List<Correlation> correlations = new ArrayList<>();
     private final List<Implication> implications = new ArrayList<>();
@@ -74,6 +75,7 @@ public final class FlowState {
         copy.values.putAll(values);
         copy.paths.adopt(paths);
         copy.smt = smt;
+        copy.versions.adopt(versions);
         copy.heap.adopt(heap);
         copy.correlations.addAll(correlations);
         copy.facts.putAll(facts);
@@ -92,6 +94,7 @@ public final class FlowState {
         values.putAll(other.values);
         paths.adopt(other.paths);
         smt = other.smt;
+        versions.adopt(other.versions);
         heap.adopt(other.heap);
         correlations.clear();
         correlations.addAll(other.correlations);
@@ -148,6 +151,7 @@ public final class FlowState {
         values.put(name, value);
         paths.forget(name);
         smt = smt.forget(name);
+        versions.forget(name);
         heap.detach(name);
         correlations.removeIf(correlation -> correlation.variable().equals(name) || correlation.names().contains(name));
         facts.values().removeIf(fact -> fact.names().contains(name));
@@ -258,8 +262,8 @@ public final class FlowState {
                 continue;
             }
             String type = primitiveTypes.get(name);
-            FlowValue forgotten = type == null || "double".equals(type) || "float".equals(type)
-                    ? FlowValue.unknown() : FlowValue.number(IntegralRange.type(type));
+            FlowValue forgotten = type == null ? FlowValue.unknown() : FloatingValue.supports(type)
+                    ? FlowValue.floating(FloatingValue.unknown(type)) : FlowValue.number(IntegralRange.type(type));
             assign(name, keepNull && value.isNullish() ? value.join(forgotten) : forgotten);
         }
     }
@@ -270,14 +274,15 @@ public final class FlowState {
     public boolean sameAs(FlowState other) {
         // Известное о выражениях тоже часть состояния: без него условие в теле цикла вычислится иначе
         if (!values.keySet().equals(other.values.keySet()) || !facts.equals(other.facts)
-                || !paths.sameAs(other.paths) || !heap.sameAs(other.heap) || !smt.equals(other.smt)) {
+                || !paths.sameAs(other.paths) || !heap.sameAs(other.heap) || !smt.equals(other.smt)
+                || !versions.sameAs(other.versions)) {
             return false;
         }
         for (Map.Entry<String, FlowValue> entry : values.entrySet()) {
             FlowValue mine = entry.getValue();
             FlowValue theirs = other.values.get(entry.getKey());
             boolean isSame = mine.nullness() == theirs.nullness() && Objects.equals(mine.range(), theirs.range())
-                    && mine.length() == theirs.length() && mine.param() == theirs.param();
+                    && Objects.equals(mine.fp(), theirs.fp()) && mine.length() == theirs.length() && mine.param() == theirs.param();
             if (!isSame) {
                 return false;
             }
@@ -306,6 +311,7 @@ public final class FlowState {
                 if (!widened.equals(after.range())) {
                     joined.paths.forget(entry.getKey());
                     joined.smt = joined.smt.forget(entry.getKey());
+                    joined.versions.forget(entry.getKey());
                     entry.setValue(after.withRange(widened));
                 }
             }
@@ -360,6 +366,7 @@ public final class FlowState {
         joined.heap.join(first.heap, second.heap);
         joined.paths.join(first.paths, second.paths, first.values, second.values);
         joined.smt = first.smt.join(second.smt, true);
+        joined.versions.join(first.versions, second.versions);
         return joined;
     }
 

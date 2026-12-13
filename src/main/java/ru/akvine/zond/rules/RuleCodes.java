@@ -638,4 +638,5 @@ public class RuleCodes {
     public final static String MIGRATION_ENTITY_LENGTH_MISMATCH_RULE_CODE = "jr:629";
     public final static String DATABASE_TIMEZONE_MISMATCH_RULE_CODE = "jr:630";
     public final static String PROFILE_SPECIFIC_BEAN_MISSING_RULE_CODE = "jr:631";
+    public final static String NON_FINITE_ARITHMETIC_RULE_CODE = "jr:632";
 }

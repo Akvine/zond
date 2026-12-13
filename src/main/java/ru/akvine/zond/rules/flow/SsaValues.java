@@ -1,0 +1,67 @@
+package ru.akvine.zond.rules.flow;
+
+import java.util.HashMap;
+import java.util.Map;
+
+import static ru.akvine.zond.rules.flow.SmtFormula.*;
+
+/**
+ * Версия локальной переменной хранит выражение в терминах исходных аргументов.
+ * Перезапись аргумента не меняет ранее сохранённое выражение. При несовпадающих
+ * определениях после слияния используются обычные диапазоны и условия пути.
+ */
+final class SsaValues {
+    private final Map<String, Term> definitions = new HashMap<>();
+    private final Map<String, Comparison> tests = new HashMap<>();
+
+    void parameter(String name, String type) {
+        if (INTEGRAL.contains(type)) definitions.put(name, new Input(name, type.equals("long") ? Kind.LONG : Kind.INT));
+    }
+
+    Term resolve(Term term) { return SymbolicSummary.substitute(term, definitions); }
+    Comparison resolve(Comparison test) { return SymbolicSummary.substitute(test, definitions); }
+    Term get(String name) { return definitions.get(name); }
+    Comparison condition(String name) { return tests.get(name); }
+
+    void define(String name, Term value) {
+        if (value != null && SymbolicSummary.collect(value, null, 32) <= 32) definitions.put(name, value);
+    }
+
+    void defineTest(String name, Comparison value) {
+        if (value != null) tests.put(name, value);
+    }
+
+    void forget(String name) {
+        definitions.remove(name);
+        tests.remove(name);
+    }
+
+    void adopt(SsaValues other) {
+        definitions.clear();
+        definitions.putAll(other.definitions);
+        tests.clear();
+        tests.putAll(other.tests);
+    }
+
+    void join(SsaValues first, SsaValues second) {
+        first.definitions.forEach((name, term) -> {
+            if (term.equals(second.definitions.get(name))) definitions.put(name, term);
+        });
+        first.tests.forEach((name, test) -> {
+            if (test.equals(second.tests.get(name))) tests.put(name, test);
+        });
+    }
+
+    // φ-узел хранит версии с обеих дуг в терминах исходных аргументов метода.
+    void mergeBranches(Comparison condition, SsaValues yes, SsaValues no) {
+        if (condition == null) return;
+        yes.definitions.forEach((name, first) -> {
+            Term second = no.get(name);
+            if (second != null && !first.equals(second)) define(name, new Select(condition, first, second));
+        });
+    }
+
+    boolean sameAs(SsaValues other) {
+        return definitions.equals(other.definitions) && tests.equals(other.tests);
+    }
+}

@@ -5,6 +5,7 @@ import com.github.javaparser.ast.body.CallableDeclaration;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.ConstructorDeclaration;
 import com.github.javaparser.ast.body.EnumDeclaration;
+import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.TypeDeclaration;
@@ -14,7 +15,9 @@ import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.CastExpr;
 import com.github.javaparser.ast.expr.EnclosedExpr;
+import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.rules.support.Annotations;
@@ -36,6 +39,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * Анализ потока данных по всему проекту: значения переменных прослеживаются внутри метода и через вызовы.
@@ -69,6 +73,7 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
         CONSTANT_CONDITION,
         UNREACHABLE_CODE,
         DIVISION_BY_ZERO,
+        NON_FINITE_ARITHMETIC,
         INDEX_OUT_OF_BOUNDS,
         EMPTY_OPTIONAL
     }
@@ -240,7 +245,7 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
     // Динамическая цель зависит от пути. Кэш по одному вызову здесь использовать нельзя.
     private MethodDeclaration dispatch(MethodCallExpr call, FlowState state) {
         if (call.getScope().isEmpty()) return null;
-        String receiver = FlowInterpreter.symbol(call.getScope().get(), state);
+        String receiver = FlowInterpreter.heapName(call.getScope().get(), state);
         if (receiver == null) return null;
         String type = state.heap.runtimeType(receiver);
         if (type == null) return null;
@@ -321,7 +326,7 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
 
     @Override
     public Optional<Specialization> specialize(MethodCallExpr call, FlowSummary base, List<FlowValue> arguments,
-                                              FlowState state) {
+                                              FlowState state, Function<Expression, SmtFormula.Term> expression) {
         MethodDeclaration target = dispatch(call, state);
         if (target == null) target = targetOf(call).orElse(null);
         if (target == null || active.size() >= MAX_SPECIALIZATION_DEPTH) return Optional.empty();
@@ -329,7 +334,7 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
             recursionCount++;
             return Optional.empty();
         }
-        CallContext input = CallContext.capture(call, target, arguments, state);
+        CallContext input = CallContext.capture(call, target, arguments, state, expression);
         if (input.empty()) return Optional.empty();
         ContextKey key = new ContextKey(input, MAX_SPECIALIZATION_DEPTH - active.size());
         Map<ContextKey, Specialization> cache = contexts.computeIfAbsent(target, ignored -> new HashMap<>());
@@ -369,10 +374,40 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
     // Константное условие внутри вызова часто означает нормальный выбор ветки по аргументу.
     private boolean isCallError(Finding finding) {
         return switch (finding.kind()) {
-            case DIVISION_BY_ZERO, NULL_DEREFERENCE, EMPTY_OPTIONAL -> true;
+            case DIVISION_BY_ZERO, NON_FINITE_ARITHMETIC, NULL_DEREFERENCE, EMPTY_OPTIONAL -> true;
             case NULL_ARGUMENT, INDEX_OUT_OF_BOUNDS -> finding.confidence() == Confidence.CONFIRMED;
             default -> false;
         };
+    }
+
+    @Override
+    public Optional<FieldDeclaration> field(String type, String property) {
+        return classes.find(type).flatMap(owner -> owner.getFieldByName(property));
+    }
+
+    // Только однозначные конструкторы без делегирования и побочных вызовов.
+    @Override
+    public Map<String, Integer> constructorFields(ObjectCreationExpr creation) {
+        if (creation.getArguments().isEmpty() || creation.getAnonymousClassBody().isPresent()) return Map.of();
+        var owner = classes.find(creation.getType().getNameAsString()).orElse(null);
+        if (owner == null) return Map.of();
+        var candidates = owner.getConstructors().stream()
+                .filter(c -> c.getParameters().size() == creation.getArguments().size()).toList();
+        if (candidates.size() != 1) return Map.of();
+        var constructor = candidates.getFirst();
+        Map<String, Integer> bindings = new HashMap<>();
+        for (var statement : constructor.getBody().getStatements()) {
+            if (!statement.isExpressionStmt() || !(statement.asExpressionStmt().getExpression() instanceof AssignExpr a)
+                    || a.getOperator() != AssignExpr.Operator.ASSIGN || !a.getTarget().isFieldAccessExpr()
+                    || !a.getTarget().asFieldAccessExpr().getScope().isThisExpr() || !a.getValue().isNameExpr()) return Map.of();
+            String field = a.getTarget().asFieldAccessExpr().getNameAsString();
+            var member = owner.getFieldByName(field).orElse(null);
+            var param = constructor.getParameterByName(a.getValue().asNameExpr().getNameAsString()).orElse(null);
+            if (member == null || member.isStatic() || member.isVolatile() || param == null || param.isVarArgs()
+                    || !member.getElementType().equals(param.getType())) return Map.of();
+            bindings.put(field, constructor.getParameters().indexOf(param));
+        }
+        return Map.copyOf(bindings);
     }
 
     @Override

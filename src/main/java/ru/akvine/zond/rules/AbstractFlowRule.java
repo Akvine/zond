@@ -55,6 +55,7 @@ public abstract class AbstractFlowRule extends AbstractRule implements ProjectRu
     private static final Set<FlowAnalysis.Kind> CERTAIN = Set.of(
             FlowAnalysis.Kind.NULL_DEREFERENCE, FlowAnalysis.Kind.CONSTANT_CONDITION,
             FlowAnalysis.Kind.UNREACHABLE_CODE, FlowAnalysis.Kind.DIVISION_BY_ZERO,
+            FlowAnalysis.Kind.NON_FINITE_ARITHMETIC,
             FlowAnalysis.Kind.EMPTY_OPTIONAL);
 
     @Override

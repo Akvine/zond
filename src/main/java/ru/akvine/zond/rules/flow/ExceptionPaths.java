@@ -3,9 +3,13 @@ package ru.akvine.zond.rules.flow;
 import com.github.javaparser.ast.stmt.CatchClause;
 import com.github.javaparser.ast.type.Type;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
+import java.util.function.UnaryOperator;
 
 /** Состояние в точке throw. Обработчики потребляют подходящие исключения в порядке объявления. */
 final class ExceptionPaths {
@@ -25,6 +29,23 @@ final class ExceptionPaths {
         knownSource |= !type.isEmpty();
         pending.merge(type, state.copy(), FlowState::join);
     }
+
+    List<MethodContract.ExceptionalExit> exits(List<String> parameters, Set<String> assigned,
+                                               Function<FlowState, Map<String, FlowValue>> receiver) {
+        List<MethodContract.ExceptionalExit> exits = new ArrayList<>();
+        pending.forEach((type, state) -> {
+            Map<Integer, IntegralRange> bounds = new HashMap<>();
+            for (int i = 0; i < parameters.size(); i++) {
+                String name = parameters.get(i);
+                FlowValue value = state.get(name);
+                if (value != null && value.isBounded() && !assigned.contains(name)) bounds.put(i, value.range());
+            }
+            exits.add(new MethodContract.ExceptionalExit(type, Map.copyOf(bounds), state.heap.effects(), receiver.apply(state)));
+        });
+        return List.copyOf(exits);
+    }
+
+    boolean empty() { return pending.isEmpty(); }
 
     FlowState take(CatchClause clause) {
         Type type = clause.getParameter().getType();
@@ -62,8 +83,10 @@ final class ExceptionPaths {
         return result;
     }
 
-    void forward(ExceptionPaths outer, FlowState afterFinally) {
-        if (outer != null)
-            pending.forEach((type, state) -> outer.add(type, afterFinally == null ? state : afterFinally));
+    void forward(ExceptionPaths outer, UnaryOperator<FlowState> finallyBlock) {
+        pending.forEach((type, state) -> {
+            FlowState after = finallyBlock == null ? state : finallyBlock.apply(state);
+            if (after != null) outer.add(type, after);
+        });
     }
 }

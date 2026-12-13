@@ -168,6 +168,14 @@ final class Z3Backend implements SmtBackend {
             return delta > 0 ? ctx.mkSignExt(delta, v) : ctx.mkExtract(width - 1, 0, v);
         }
 
+        // Ветвь с делением требует ненулевой делитель только при выборе этой ветви.
+        private BitVecExpr guarded(Term term, BoolExpr guard) {
+            int start = defined.size();
+            BitVecExpr value = term(term);
+            for (int i = start; i < defined.size(); i++) defined.set(i, ctx.mkImplies(guard, defined.get(i)));
+            return value;
+        }
+
         BitVecExpr term(Term term) {
             if (term instanceof Input input) return variables.get(input);
             if (term instanceof Literal n) return ctx.mkBV(n.value(), n.wide() ? 64 : 32);
@@ -181,6 +189,13 @@ final class Z3Backend implements SmtBackend {
                     case "long" -> resize(value, 64);
                     default -> throw new IllegalArgumentException(cast.type());
                 };
+            }
+            if (term instanceof Select choice) {
+                BoolExpr test = condition(choice.test());
+                BitVecExpr yes = guarded(choice.yes(), test);
+                BitVecExpr no = guarded(choice.no(), ctx.mkNot(test));
+                int width = Math.max(yes.getSortSize(), no.getSortSize());
+                return (BitVecExpr) ctx.mkITE(test, resize(yes, width), resize(no, width));
             }
             Operation expr = (Operation) term;
             BitVecExpr a = term(expr.left()), b = term(expr.right());

@@ -13,7 +13,16 @@ import com.github.javaparser.ast.Node;
  * @param reason   почему значение считается null либо не null - для текста находки
  * @param origin   место в коде, где это стало известно
  */
-public record FlowValue(Nullness nullness, IntegralRange range, int param, long length, String reason, Node origin) {
+public record FlowValue(Nullness nullness, IntegralRange range, int param, long length, String reason, Node origin,
+                        FloatingValue fp) {
+    public FlowValue(Nullness nullness, IntegralRange range, int param, long length, String reason, Node origin) {
+        this(nullness, range, param, length, reason, origin, null);
+    }
+
+    static FlowValue floating(FloatingValue value) {
+        return new FlowValue(Nullness.NOT_NULL, null, NO_PARAM, NO_LENGTH, "", null, value);
+    }
+
     public FlowValue(Nullness nullness, boolean numeric, long min, long max, int param, long length, String reason, Node origin) {
         this(nullness, numeric ? IntegralRange.of(min, max, false) : null, param, length, reason, origin);
     }
@@ -89,7 +98,7 @@ public record FlowValue(Nullness nullness, IntegralRange range, int param, long 
      * @return то же значение, о котором стало известно больше: после проверки или обращения
      */
     public FlowValue withNullness(Nullness refined, String newReason, Node newOrigin) {
-        return new FlowValue(refined, range, param, length, newReason, newOrigin);
+        return new FlowValue(refined, range, param, length, newReason, newOrigin, fp);
     }
 
     public FlowValue withRange(long newMin, long newMax) {
@@ -101,7 +110,7 @@ public record FlowValue(Nullness nullness, IntegralRange range, int param, long 
     }
 
     public FlowValue withReason(String newReason, Node newOrigin) {
-        return new FlowValue(nullness, range, param, length, newReason, newOrigin);
+        return new FlowValue(nullness, range, param, length, newReason, newOrigin, fp);
     }
 
     public boolean isNull() {
@@ -156,7 +165,8 @@ public record FlowValue(Nullness nullness, IntegralRange range, int param, long 
                 length == other.length ? length : NO_LENGTH,
                 source.reason,
                 source.origin instanceof com.github.javaparser.ast.expr.StringLiteralExpr
-                        && !java.util.Objects.equals(origin, other.origin) ? null : source.origin);
+                        && !java.util.Objects.equals(origin, other.origin) ? null : source.origin,
+                fp != null && other.fp != null ? fp.join(other.fp) : null);
     }
 
     private static Nullness join(Nullness first, Nullness second) {

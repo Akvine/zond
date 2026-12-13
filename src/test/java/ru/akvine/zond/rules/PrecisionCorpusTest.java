@@ -32,7 +32,15 @@ class PrecisionCorpusTest {
                 PrecisionCases::concrete, PrecisionCases::other,
                 PrecisionCases::index, PrecisionCases::names,
                 PrecisionCases::absent, PrecisionCases::present,
-                PrecisionCases::future, PrecisionCases::completed);
+                PrecisionCases::future, PrecisionCases::completed,
+                () -> PrecisionCases.viaSum(4, 6), () -> PrecisionCases.shifted(4, 6),
+                () -> PrecisionCases.viaPredicate(6, 4), () -> PrecisionCases.updated(6, 4),
+                () -> PrecisionCases.stored(7), () -> PrecisionCases.overwritten(7),
+                PrecisionCases::receiver, PrecisionCases::distinct,
+                PrecisionCases::linked, PrecisionCases::detached,
+                () -> PrecisionCases.exceptional(0), () -> PrecisionCases.normal(2),
+                PrecisionCases::stride, PrecisionCases::earlyBreak,
+                PrecisionCases::rounded, PrecisionCases::precise);
         Set<Issue> actual = new HashSet<>();
         for (IntSupplier example : examples) {
             try {
@@ -46,7 +54,7 @@ class PrecisionCorpusTest {
                 actual.add(new Issue(kind, line));
             }
         }
-        assertThat(actual).hasSize(7);
+        assertThat(actual).hasSize(15);
 
         Path path = Path.of("src/test/java/ru/akvine/zond/rules/PrecisionCases.java");
         var sources = RuleTests.project(Map.of(path.getFileName().toString(), Files.readString(path)));

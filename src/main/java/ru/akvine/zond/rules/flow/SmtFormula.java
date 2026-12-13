@@ -16,10 +16,15 @@ import static com.github.javaparser.ast.expr.BinaryExpr.Operator.*;
  * Входы byte, char и short уже расширены до int по правилам Java.
  */
 final class SmtFormula {
-    private SmtFormula() { }
+    // Значения уже вычисленных вызовов и чтений из кучи. Узлы с одинаковым текстом различны.
+    final Map<Expression, Term> known = new java.util.IdentityHashMap<>();
+
+    Term read(Expression expression, Map<String, String> types) {
+        return new Reader(types).term(expression);
+    }
 
     enum Kind { INT, LONG, LENGTH, NULLNESS, FLAG }
-    sealed interface Term permits Input, Literal, Operation, Cast { }
+    sealed interface Term permits Input, Literal, Operation, Cast, Select { }
     record Input(String name, Kind kind) implements Term {
         IntegralRange domain(FlowState state) {
             FlowValue value = state.get(name);
@@ -39,6 +44,7 @@ final class SmtFormula {
     record Literal(long value, boolean wide) implements Term { }
     record Operation(Term left, BinaryExpr.Operator op, Term right) implements Term { }
     record Cast(String type, Term value) implements Term { }
+    record Select(Comparison test, Term yes, Term no) implements Term { }
 
     sealed interface Condition permits Comparison, Choice, InBounds { }
     record InBounds(Term index, Term length) implements Condition { }
@@ -55,7 +61,7 @@ final class SmtFormula {
     private static final Literal ZERO = new Literal(0, false);
     private static final IntegralRange ZERO_RANGE = IntegralRange.constant(0, false);
     private static final IntegralRange ONE_RANGE = IntegralRange.constant(1, false);
-    private static final Set<String> INTEGRAL = Set.of("byte", "short", "char", "int", "long");
+    static final Set<String> INTEGRAL = Set.of("byte", "short", "char", "int", "long");
 
     static Fact nullCheck(String name, boolean isNull) {
         if (name == null || name.startsWith("this.")) return null;
@@ -67,12 +73,12 @@ final class SmtFormula {
         return new Fact(new Comparison(input, truth ? NOT_EQUALS : EQUALS, ZERO), Set.of(input), 1, false);
     }
 
-    static Fact comparison(BinaryExpr expr, BinaryExpr.Operator op, Map<String, String> types) {
+    Fact comparison(BinaryExpr expr, BinaryExpr.Operator op, Map<String, String> types) {
         Reader reader = new Reader(types);
         return reader.fact(reader.term(expr.getLeft()), op, reader.term(expr.getRight()));
     }
 
-    static Fact definition(String name, Expression expr, Map<String, String> types) {
+    Fact definition(String name, Expression expr, Map<String, String> types) {
         String type = types.get(name);
         if (name.startsWith("this.") || type == null || !INTEGRAL.contains(type)) return null;
         Reader reader = new Reader(types);
@@ -82,11 +88,15 @@ final class SmtFormula {
     }
 
     static Fact zero(Expression expr, Map<String, String> types) {
+        return new SmtFormula().divisor(expr, types);
+    }
+
+    Fact divisor(Expression expr, Map<String, String> types) {
         Reader reader = new Reader(types);
         return reader.fact(reader.term(expr), EQUALS, ZERO);
     }
 
-    static Fact inBounds(Expression index, long length, String array, Map<String, String> types) {
+    Fact inBounds(Expression index, long length, String array, Map<String, String> types) {
         Reader reader = new Reader(types);
         Term position = reader.term(index);
         Term size;
@@ -101,7 +111,7 @@ final class SmtFormula {
         return new Fact(new InBounds(position, size), Set.copyOf(reader.inputs), reader.nodes + 1, reader.complex);
     }
 
-    private static final class Reader {
+    private final class Reader {
         private final Map<String, String> types;
         private final Set<Input> inputs = new HashSet<>();
         private int nodes;
@@ -124,6 +134,12 @@ final class SmtFormula {
         Term term(Expression raw) {
             if (++nodes > 32) return null;
             Expression e = Nodes.unwrap(raw);
+            Term cached = known.get(e);
+            if (cached != null) {
+                nodes += SymbolicSummary.collect(cached, inputs, 32 - nodes);
+                complex = true;
+                return nodes <= 32 ? cached : null;
+            }
             if (e instanceof NameExpr n) {
                 String type = types.get(n.getNameAsString());
                 return type != null && INTEGRAL.contains(type) ? input(n.getNameAsString(), type) : null;
@@ -152,6 +168,18 @@ final class SmtFormula {
                 Term value = term(c.getExpression());
                 complex = true;
                 return value == null ? null : new Cast(c.getType().asString(), value);
+            }
+            if (e instanceof ConditionalExpr c && Nodes.unwrap(c.getCondition()) instanceof BinaryExpr test) {
+                switch (test.getOperator()) {
+                    case LESS, LESS_EQUALS, EQUALS, NOT_EQUALS, GREATER, GREATER_EQUALS -> {
+                        complex = true;
+                        Term l = term(test.getLeft()), r = term(test.getRight());
+                        Term yes = term(c.getThenExpr()), no = term(c.getElseExpr());
+                        if (l == null || r == null || yes == null || no == null) return null;
+                        return new Select(new Comparison(l, test.getOperator(), r), yes, no);
+                    }
+                    default -> { return null; }
+                }
             }
             if (e instanceof UnaryExpr u) {
                 Term value = term(u.getExpression());

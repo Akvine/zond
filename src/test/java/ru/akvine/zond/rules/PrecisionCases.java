@@ -81,4 +81,121 @@ final class PrecisionCases {
     static int future() { return 12 / CompletableFuture.completedFuture(2).thenApply(n -> n - 2).join(); }
 
     static int completed() { return 12 / CompletableFuture.completedFuture(2).thenApply(n -> n + 2).join(); }
+
+    private static int sum(int x, int y) {
+        int copy = x;
+        x++;
+        copy += y;
+        return copy;
+    }
+
+    private static boolean ten(int x, int y) { return x + y == 10; }
+
+    static int viaSum(int x, int y) {
+        if (x + y == 10) return 12 / (sum(x, y) - 10);
+        return 0;
+    }
+
+    static int shifted(int x, int y) {
+        if (x + y == 10) return 12 / (sum(x, y) - 9);
+        return 0;
+    }
+
+    static int viaPredicate(int x, int y) {
+        if (ten(x, y)) return 12 / (x + y - 10);
+        return 0;
+    }
+
+    static int updated(int x, int y) {
+        if (!ten(x, y)) return 0;
+        x++;
+        return 12 / (x + y - 10);
+    }
+
+    static int stored(int x) {
+        int[] values = {x, x};
+        return 12 / (values[0] - x);
+    }
+
+    static int overwritten(int x) {
+        int[] values = {x, x};
+        int[] alias = values;
+        alias[0] = x + 1;
+        return 12 / (values[0] - x);
+    }
+
+    static final class Box {
+        int n;
+        Box next;
+        Box(int n) { this.n = n; }
+        int value() { return n; }
+    }
+
+    static int receiver() {
+        Box a = new Box(0);
+        Box b = new Box(1);
+        return 12 / a.value() + 12 / b.value();
+    }
+
+    static int distinct() {
+        Box a = new Box(0);
+        Box b = new Box(1);
+        a.n = 2;
+        return 12 / b.value();
+    }
+
+    static int linked() {
+        Box a = new Box(1);
+        Box b = new Box(2);
+        a.next = b;
+        b.n = 0;
+        return 12 / a.next.n;
+    }
+
+    static int detached() {
+        Box a = new Box(1);
+        Box b = new Box(2);
+        a.next = b;
+        a.next = new Box(0);
+        a.next.n = 0;
+        return 12 / b.n;
+    }
+
+    private static void validate(int n) {
+        if (n == 0) throw new IllegalArgumentException();
+    }
+
+    static int exceptional(int n) {
+        try { validate(n); }
+        catch (IllegalArgumentException ex) { return 12 / n; }
+        return 0;
+    }
+
+    static int normal(int n) {
+        try { validate(n); }
+        catch (IllegalArgumentException ex) { return 0; }
+        return 12 / n;
+    }
+
+    static int stride() {
+        int i = 0;
+        while (i < 10) i += 3;
+        return 12 / (i - 12);
+    }
+
+    static int earlyBreak() {
+        int i = 0;
+        for (; i < 10; i += 3) if (i == 6) break;
+        return 12 / (i - 12);
+    }
+
+    static int rounded() {
+        float n = 16777216f;
+        return 12 / (int) ((n + 1f) - n);
+    }
+
+    static int precise() {
+        double n = 16777216d;
+        return 12 / (int) ((n + 1d) - n);
+    }
 }

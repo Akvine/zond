@@ -7,6 +7,7 @@ import ru.akvine.zond.rules.concurrency.MutableStateInSingletonBeanRule;
 import ru.akvine.zond.rules.concurrency.NonThreadSafeCollectionInBeanRule;
 import ru.akvine.zond.rules.concurrency.UnsynchronizedLazyInitRule;
 import ru.akvine.zond.rules.exceptions.EmptyCatchRule;
+import ru.akvine.zond.rules.logical.AlwaysNullDereferenceRule;
 import ru.akvine.zond.rules.logical.EntityWithDataRule;
 import ru.akvine.zond.rules.logical.MultipleWritesWithoutTransactionRule;
 import ru.akvine.zond.rules.logical.OptionalMisuseRule;
@@ -85,8 +86,9 @@ class InterproceduralPrecisionTest {
                 }
                 """;
 
-        // После reset() проверка поля больше не действует
-        assertThat(RuleTests.lines(new PossibleNullDereferenceRule(), code)).containsExactly(10, 17);
+        // На строке 10 содержимое поля неизвестно. На строке 17 reset() уже записал null.
+        assertThat(RuleTests.lines(new PossibleNullDereferenceRule(), code)).containsExactly(10);
+        assertThat(RuleTests.lines(new AlwaysNullDereferenceRule(), code)).containsExactly(17);
     }
 
     @Test

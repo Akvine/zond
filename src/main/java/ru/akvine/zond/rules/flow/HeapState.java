@@ -1,5 +1,7 @@
 package ru.akvine.zond.rules.flow;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -12,7 +14,7 @@ import java.util.Set;
  */
 final class HeapState {
     private static final int MAX_TARGETS = 6;
-    private static final int MAX_PROPERTIES = 32;
+    static final int MAX_PROPERTIES = 32;
 
     static final class Ref {
         final String type;
@@ -24,15 +26,29 @@ final class HeapState {
         }
     }
 
-    private record Data(Map<String, FlowValue> properties, Sequence sequence) {
+    // У ячейки массива и поля может быть скалярное значение и ссылка на другой объект.
+    private record Cell(FlowValue value, SmtFormula.Term term, Set<Ref> targets) {
+        Cell merge(Cell other) {
+            Set<Ref> union = targets;
+            if (!targets.equals(other.targets)) {
+                var all = new HashSet<>(targets);
+                all.addAll(other.targets);
+                if (targets.isEmpty() || other.targets.isEmpty()) all.add(new Ref(null, -1));
+                union = all.size() <= MAX_TARGETS ? Set.copyOf(all) : Set.of();
+            }
+            return new Cell(value.join(other.value), Objects.equals(term, other.term) ? term : null, union);
+        }
+    }
+
+    private record Data(Map<String, Cell> properties, Sequence sequence) {
         static final Data EMPTY = new Data(Map.of(), null);
 
         Data merge(Data other) {
             if (this == other) return this;
-            Map<String, FlowValue> common = new HashMap<>();
+            Map<String, Cell> common = new HashMap<>();
             properties.forEach((name, value) -> {
-                FlowValue right = other.properties.get(name);
-                if (right != null) common.put(name, value.join(right));
+                Cell right = other.properties.get(name);
+                if (right != null) common.put(name, value.merge(right));
             });
             return new Data(Map.copyOf(common), Objects.equals(sequence, other.sequence) ? sequence : null);
         }
@@ -41,9 +57,11 @@ final class HeapState {
     private final Map<String, Set<Ref>> points = new HashMap<>();
     private final Map<Ref, Data> objects = new HashMap<>();
     private final Map<Integer, Ref> parameters = new HashMap<>();
+    private boolean linked;
     private final Set<Integer> changed = new HashSet<>();
 
     void adopt(HeapState source) {
+        linked = source.linked;
         points.clear();
         points.putAll(source.points);
         objects.clear();
@@ -65,17 +83,41 @@ final class HeapState {
         points.remove(name);
     }
 
+    // Путь через поля разрешаем заново при каждом чтении. Сохранённая ранее ссылка
+    // при замене промежуточного поля продолжит указывать на прежний объект.
+    private Set<Ref> resolve(String path) {
+        Set<Ref> direct = points.get(path);
+        if (direct != null) return direct;
+        int split = path.lastIndexOf('.');
+        if (split < 0 || split == 4 && path.startsWith("this.")) return Set.of();
+        Cell cell = read(path.substring(0, split), path.substring(split + 1));
+        return cell == null ? Set.of() : cell.targets;
+    }
+
     private Set<Ref> ensure(String name) {
-        return points.computeIfAbsent(name, ignored -> Set.of(new Ref(null, -1)));
+        Set<Ref> refs = resolve(name);
+        if (!refs.isEmpty()) return refs;
+        int split = name.lastIndexOf('.');
+        if (split < 0 || split == 4 && name.startsWith("this."))
+            return points.computeIfAbsent(name, ignored -> Set.of(new Ref(null, -1)));
+        String parent = name.substring(0, split);
+        String field = name.substring(split + 1);
+        Set<Ref> owners = ensure(parent);
+        if (owners.size() != 1) return Set.of();
+        var child = Set.of(new Ref(null, -1));
+        FlowValue value = property(parent, field);
+        put(owners, field, new Cell(value == null ? FlowValue.unknown() : value, null, child), false);
+        return resolve(name);
     }
 
     void alias(String name, String source) {
-        points.put(name, ensure(source));
+        Set<Ref> refs = ensure(source);
+        if (!refs.isEmpty()) points.put(name, refs);
     }
 
     Set<String> aliases(String name, boolean definite) {
-        Set<Ref> refs = points.get(name);
-        if (refs == null || definite && refs.size() != 1) return Set.of(name);
+        Set<Ref> refs = resolve(name);
+        if (refs.isEmpty() || definite && refs.size() != 1) return Set.of(name);
         Set<String> names = new HashSet<>();
         if (refs.size() == 1) {
             Ref ref = refs.iterator().next();
@@ -91,63 +133,184 @@ final class HeapState {
     }
 
     String runtimeType(String name) {
-        Set<Ref> refs = points.get(name);
-        if (refs == null) return null;
+        Set<Ref> refs = resolve(name);
+        if (refs.isEmpty()) return null;
         String type = refs.iterator().next().type;
         if (refs.size() == 1) return type;
         return type != null && refs.stream().allMatch(ref -> type.equals(ref.type)) ? type : null;
     }
 
     Sequence sequence(String name) {
-        Set<Ref> refs = points.get(name);
-        if (refs == null) return null;
+        Set<Ref> refs = resolve(name);
+        if (refs.isEmpty()) return null;
         Sequence value = objects.getOrDefault(refs.iterator().next(), Data.EMPTY).sequence;
         if (refs.size() == 1) return value;
         return value != null && refs.stream().allMatch(ref -> value.equals(objects.getOrDefault(ref, Data.EMPTY).sequence))
                 ? value : null;
     }
 
-    FlowValue property(String name, String property) {
-        FlowValue result = null;
-        for (Ref ref : points.getOrDefault(name, Set.of())) {
-            FlowValue value = objects.getOrDefault(ref, Data.EMPTY).properties.get(property);
+    private Cell read(String name, String property) {
+        Cell result = null;
+        for (Ref ref : resolve(name)) {
+            Cell value = objects.getOrDefault(ref, Data.EMPTY).properties.get(property);
             if (value == null) return null;
-            result = result == null ? value : result.join(value);
+            result = result == null ? value : result.merge(value);
         }
         return result;
     }
 
+    FlowValue property(String name, String property) {
+        Cell cell = read(name, property);
+        return cell == null ? null : cell.value;
+    }
+
+    // Термы хранятся в версиях параметров при входе.
+    SmtFormula.Term expression(String owner, String property, SsaValues versions) {
+        Cell cell = read(owner, property);
+        if (cell == null || cell.term == null) return null;
+        var inputs = new HashSet<SmtFormula.Input>();
+        SymbolicSummary.collect(cell.term, inputs, 32);
+        for (var input : inputs) if (!input.equals(versions.get(input.name()))) return null;
+        return cell.term;
+    }
+
     void write(String name, String property, FlowValue value) {
-        Set<Ref> refs = ensure(name);
+        store(name, property, value, null, null, null);
+    }
+
+    void store(String name, String property, FlowValue value, SmtFormula.Term term, String alias, String type) {
+        Set<Ref> targets = alias != null ? ensure(alias) : type == null ? Set.of() : Set.of(new Ref(type, -1));
+        put(ensure(name), property, new Cell(value, term, targets), true);
+    }
+
+    private void put(Set<Ref> refs, String property, Cell value, boolean mutation) {
+        linked |= !value.targets.isEmpty();
         for (Ref ref : refs) {
-            if (ref.parameter >= 0) changed.add(ref.parameter);
+            if (mutation) markChanged(ref);
             Data previous = objects.getOrDefault(ref, Data.EMPTY);
-            Map<String, FlowValue> fields = new HashMap<>(previous.properties);
-            FlowValue old = fields.remove(property);
+            Map<String, Cell> fields = new HashMap<>(previous.properties);
+            Cell old = fields.remove(property);
             if (fields.size() < MAX_PROPERTIES) {
                 if (refs.size() == 1) fields.put(property, value);
-                else if (old != null) fields.put(property, old.join(value));
+                else if (old != null) fields.put(property, old.merge(value));
             }
             objects.put(ref, new Data(Map.copyOf(fields), previous.sequence));
         }
     }
 
+    // Снимок для кэша вызовов не содержит Ref и узлов AST. Каноническое имя первой
+    // ссылки восстанавливает общие объекты и циклы при входе в вызываемый метод.
+    record Slot(String owner, String property, FlowValue value, SmtFormula.Term term, String target) {}
+    record Slice(Map<String, String> aliases, List<Slot> slots) {
+        boolean empty() { return aliases.isEmpty() && slots.isEmpty(); }
+    }
+
+    Slice capture(Map<String, String> names, SsaValues versions, Map<SmtFormula.Term, SmtFormula.Term> bindings) {
+        Map<Ref, String> paths = new HashMap<>();
+        Map<String, String> aliases = new HashMap<>();
+        var slots = new ArrayList<Slot>();
+        record Visit(Ref ref, String formal, String actual, int depth) {}
+        var queue = new java.util.ArrayDeque<Visit>();
+        names.forEach((formal, actual) -> {
+            Set<Ref> refs = resolve(actual);
+            if (refs.size() != 1) return;
+            Ref ref = refs.iterator().next();
+            String old = paths.putIfAbsent(ref, formal);
+            if (old == null) queue.add(new Visit(ref, formal, actual, 0));
+            else aliases.put(formal, old);
+        });
+        while (!queue.isEmpty() && slots.size() < MAX_PROPERTIES) {
+            Visit visit = queue.removeFirst();
+            Data data = objects.get(visit.ref);
+            if (data == null) continue;
+            for (var entry : data.properties.entrySet()) {
+                Cell cell = entry.getValue();
+                String key = entry.getKey();
+                String target = null;
+                if (visit.depth < 3 && cell.targets.size() == 1) {
+                    Ref child = cell.targets.iterator().next();
+                    target = paths.get(child);
+                    if (target == null) {
+                        target = visit.formal + "." + key;
+                        paths.put(child, target);
+                        queue.add(new Visit(child, target, visit.actual + "." + key, visit.depth + 1));
+                    }
+                }
+                var term = cell.term == null ? null : SymbolicSummary.project(
+                        expression(visit.actual, key, versions), bindings);
+                slots.add(new Slot(visit.formal, key, CallContext.plain(cell.value), term, target));
+                if (slots.size() >= MAX_PROPERTIES) break;
+            }
+        }
+        return new Slice(Map.copyOf(aliases), List.copyOf(slots));
+    }
+
+    void seed(Slice slice) {
+        slice.aliases.forEach(this::alias);
+        for (Slot slot : slice.slots) {
+            Set<Ref> targets = slot.target == null ? Set.of() : ensure(slot.target);
+            put(ensure(slot.owner), slot.property, new Cell(slot.value, slot.term, targets), false);
+        }
+    }
+
+    // Запись по пути p.child.value меняет и объект, достижимый из параметра p.
+    private void markChanged(Ref ref) {
+        if (ref.parameter >= 0) changed.add(ref.parameter);
+        if (!linked) return;
+        parameters.forEach((index, parameter) -> {
+            if (!changed.contains(index) && reachable(Set.of(parameter)).contains(ref)) changed.add(index);
+        });
+    }
+
+    Map<String, FlowValue> snapshot(String name) {
+        Set<Ref> refs = resolve(name);
+        if (refs.size() != 1) return Map.of();
+        Data data = objects.get(refs.iterator().next());
+        if (data == null || data.properties.isEmpty()) return Map.of();
+        Map<String, FlowValue> facts = new HashMap<>();
+        data.properties.forEach((key, cell) -> {
+            FlowValue value = cell.value;
+            if (value.numeric() || value.isNull() || value.isNotNull())
+                facts.put(key, CallContext.plain(value));
+        });
+        return Map.copyOf(facts);
+    }
+
+    void seed(String name, String property, FlowValue value) {
+        put(ensure(name), property, new Cell(value, null, Set.of()), false);
+    }
+
     void replaceSequence(String name, Sequence sequence) {
         Set<Ref> refs = points.getOrDefault(name, Set.of());
         for (Ref ref : refs) {
-            if (ref.parameter >= 0) changed.add(ref.parameter);
+            markChanged(ref);
             objects.put(ref, new Data(Map.of(), refs.size() == 1 ? sequence : null));
         }
     }
 
     void invalidate(String name) {
-        for (Ref ref : points.getOrDefault(name, Set.of())) {
+        Set<Ref> refs = resolve(name);
+        if (refs.isEmpty()) return;
+        for (Ref ref : refs) markChanged(ref);
+        for (Ref ref : reachable(refs)) {
             if (ref.parameter >= 0) changed.add(ref.parameter);
             objects.remove(ref);
         }
     }
 
+    private Set<Ref> reachable(Set<Ref> roots) {
+        Set<Ref> seen = new HashSet<>(roots);
+        var work = new java.util.ArrayDeque<>(roots);
+        while (!work.isEmpty()) {
+            Data data = objects.get(work.removeFirst());
+            if (data != null) for (Cell cell : data.properties.values())
+                for (Ref child : cell.targets) if (seen.add(child)) work.add(child);
+        }
+        return seen;
+    }
+
     void join(HeapState a, HeapState b) {
+        linked = a.linked || b.linked;
         parameters.putAll(a.parameters);
         changed.addAll(a.changed);
         changed.addAll(b.changed);
@@ -180,6 +343,8 @@ final class HeapState {
         }
         Set<Ref> live = new HashSet<>(parameters.values());
         points.values().forEach(live::addAll);
+        live.addAll(a.reachable(live));
+        live.addAll(b.reachable(live));
         for (Ref ref : live) {
             Data left = a.objects.getOrDefault(ref, Data.EMPTY);
             Data right = b.objects.getOrDefault(ref, Data.EMPTY);
@@ -208,7 +373,7 @@ final class HeapState {
             Data data = objects.getOrDefault(parameters.get(index), Data.EMPTY);
             Map<String, FlowValue> writes = new HashMap<>();
             // Сохраняем номер формального аргумента, чтобы подставить значение из места вызова.
-            data.properties.forEach((key, value) -> writes.put(key, value.withReason("", null)));
+            data.properties.forEach((key, value) -> writes.put(key, value.value.withReason("", null)));
             if (data.sequence != null && data.sequence.collection()) {
                 int count = data.sequence.values().size();
                 writes.put(".size()", FlowValue.number(count, count));
