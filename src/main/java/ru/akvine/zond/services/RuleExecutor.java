@@ -11,9 +11,17 @@ import ru.akvine.zond.rules.Rule;
 /** Распределяет правила между потоками, сохраняя порядок каталога в результате и замерах. */
 public final class RuleExecutor {
     private final ScanProgressListener progress;
+    private final com.sun.management.ThreadMXBean allocations;
 
     public RuleExecutor(ScanProgressListener progress) {
+        this(progress, false);
+    }
+
+    public RuleExecutor(ScanProgressListener progress, boolean measureMemory) {
         this.progress = progress;
+        this.allocations = measureMemory && java.lang.management.ManagementFactory.getThreadMXBean()
+                instanceof com.sun.management.ThreadMXBean bean && bean.isThreadAllocatedMemorySupported()
+                && bean.isThreadAllocatedMemoryEnabled() ? bean : null;
     }
 
     public record Result(List<Violation> violations, List<RuleTiming> timings) {}
@@ -38,8 +46,10 @@ public final class RuleExecutor {
 
     public CompletedRule check(Rule rule, int number, int total, Function<Rule, List<Violation>> evaluate) {
         progress.onRuleStarted(number, total, rule);
+        long startBytes = allocations == null ? -1L : allocations.getCurrentThreadAllocatedBytes();
         long start = System.nanoTime();
         long elapsed;
+        long allocated;
         List<Violation> issues;
         try {
             issues = evaluate.apply(rule);
@@ -47,9 +57,10 @@ public final class RuleExecutor {
             throw new RuleFailedException(rule, failure);
         } finally {
             elapsed = System.nanoTime() - start;
+            allocated = startBytes < 0 ? -1L : Math.max(-1L, allocations.getCurrentThreadAllocatedBytes() - startBytes);
             progress.onRuleFinished(number, total, rule, elapsed);
         }
-        return new CompletedRule(issues, new RuleTiming(rule.code(), rule.name(), elapsed));
+        return new CompletedRule(issues, new RuleTiming(rule.code(), rule.name(), elapsed, allocated));
     }
 
     public record CompletedRule(List<Violation> violations, RuleTiming timing) {}

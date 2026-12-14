@@ -6,9 +6,11 @@ import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 /** Точный снимок малой коллекции. Неизвестный ключ передаёт управление обычному сбросу эффектов. */
 final class Containers {
+    private static final Set<String> BULK = Set.of("putAll", "addAll", "removeAll", "retainAll", "containsAll");
     public record Result(FlowValue value, Sequence next, boolean modified) {}
 
     private static Result read(FlowValue value) {
@@ -61,6 +63,98 @@ final class Containers {
         return new Sequence(map ? MAP : SET, values, keys);
     }
 
+    public static Sequence construct(String type, Sequence original) {
+        return switch (type) {
+            case "ArrayList", "LinkedList", "Vector" -> original.kind() == LIST ? original : null;
+            case "HashMap", "LinkedHashMap" -> original.kind() == MAP ? original : null;
+            case "HashSet", "LinkedHashSet" -> asSet(original);
+            default -> null;
+        };
+    }
+
+    public static Sequence asSet(Sequence original) {
+        if (original.kind() == SET) {
+            return original;
+        }
+        if (original.kind() != LIST) {
+            return null;
+        }
+        List<String> keys = new ArrayList<>();
+        List<FlowValue> values = new ArrayList<>();
+        for (FlowValue element : original.values()) {
+            String text = SequenceOps.text(element);
+            if (text == null && !element.isNull()) {
+                // По одному числовому диапазону нельзя отличить Integer, Byte или Character.
+                return null;
+            }
+            String key = element.isNull() ? "null" : "string:" + text;
+            if (!keys.contains(key)) {
+                keys.add(key);
+                values.add(element);
+            }
+        }
+        return new Sequence(SET, values, keys);
+    }
+
+    public static boolean isBulkOperation(String operation) {
+        return BULK.contains(operation);
+    }
+
+    // Снимки неизменяемы. Изменяем копию получателя, включая случай xs.addAll(xs).
+    public static Result applyBulk(Sequence source, String operation, Sequence other) {
+        if (source.kind() == SET && other != null) {
+            other = asSet(other);
+        }
+        if (other == null || source.kind() != other.kind()) {
+            return null;
+        }
+        int size = source.values().size();
+        if (source.kind() == LIST) {
+            if (!operation.equals("addAll") || size + other.values().size() > Sequence.LIMIT) {
+                return null;
+            }
+            List<FlowValue> combined = new ArrayList<>(source.values());
+            combined.addAll(other.values());
+            return new Result(number(combined.size() == size ? 0 : 1), new Sequence(LIST, combined), true);
+        }
+        if (source.keys().size() != size || other.keys().size() != other.values().size()) {
+            return null;
+        }
+        if (source.kind() == SET && operation.equals("containsAll")) {
+            return read(number(source.keys().containsAll(other.keys()) ? 1 : 0));
+        }
+        List<String> keys = new ArrayList<>(source.keys());
+        List<FlowValue> values = new ArrayList<>(source.values());
+        if (source.kind() == MAP && operation.equals("putAll")
+                || source.kind() == SET && operation.equals("addAll")) {
+            for (int i = 0; i < other.keys().size(); i++) {
+                String key = other.keys().get(i);
+                int present = keys.indexOf(key);
+                if (present < 0) {
+                    if (keys.size() >= Sequence.LIMIT) {
+                        return null;
+                    }
+                    keys.add(key);
+                    values.add(other.values().get(i));
+                } else if (source.kind() == MAP) {
+                    values.set(present, other.values().get(i));
+                }
+            }
+        } else if (source.kind() == SET && (operation.equals("removeAll") || operation.equals("retainAll"))) {
+            boolean removeMatches = operation.equals("removeAll");
+            for (int i = keys.size() - 1; i >= 0; i--) {
+                if (other.keys().contains(keys.get(i)) == removeMatches) {
+                    keys.remove(i);
+                    values.remove(i);
+                }
+            }
+        } else {
+            return null;
+        }
+        FlowValue answer = source.kind() == MAP ? FlowValue.unknown() : number(keys.size() == size ? 0 : 1);
+        return new Result(answer, new Sequence(source.kind(), values, keys), true);
+    }
+
     public static Result apply(Sequence source, MethodCallExpr call, List<FlowValue> args) {
         Sequence.Kind kind = source.kind();
         String op = call.getNameAsString();
@@ -79,6 +173,12 @@ final class Containers {
                 ArrayList<FlowValue> values = new ArrayList<>(source.values());
                 values.add(first);
                 return new Result(number(1), new Sequence(LIST, values), true);
+            }
+            if (op.equals("add") && args.size() == 2 && n < Sequence.LIMIT
+                    && first.isConstant() && !first.range().wide() && first.min() >= 0 && first.min() <= n) {
+                List<FlowValue> values = new ArrayList<>(source.values());
+                values.add((int) first.min(), args.getLast());
+                return new Result(FlowValue.unknown(), new Sequence(LIST, values), true);
             }
             if (!first.isConstant()
                     || first.min() < 0
@@ -117,6 +217,21 @@ final class Containers {
         }
         if (op.equals(kind == SET ? "contains" : "containsKey") && args.size() == 1) {
             return read(number(found ? 1 : 0));
+        }
+        if (kind == MAP && args.size() == 2 && op.equals("putIfAbsent")) {
+            if (found && old.isNotNull()) {
+                return read(old);
+            }
+            if (!old.isNull()) {
+                return null;
+            }
+            op = "put";
+        }
+        if (kind == MAP && args.size() == 2 && op.equals("replace")) {
+            if (!found) {
+                return read(old);
+            }
+            op = "put";
         }
         ArrayList<String> keys = new ArrayList<>(source.keys());
         ArrayList<FlowValue> values = new ArrayList<>(source.values());

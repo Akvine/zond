@@ -32,6 +32,10 @@ public final class LombokAccessors {
     }
 
     private LombokAccessors(TypeDeclaration<?> owner) {
+        ru.akvine.zond.loaders.GeneratedImplementations.getters(owner).forEach((method, name) ->
+                owner.getFieldByName(name).ifPresent(field -> field.getVariables().stream()
+                        .filter(variable -> variable.getNameAsString().equals(name))
+                        .findFirst().ifPresent(variable -> getters.put(method, variable.getType()))));
         boolean classGetter = enabled(owner, "Getter", has(owner, "Data") || has(owner, "Value"));
         boolean classSetter = enabled(owner, "Setter", has(owner, "Data"));
         Options defaults = Options.read(owner, new Options(false, Optional.empty(), List.of("")));

@@ -1,9 +1,7 @@
 package ru.akvine.zond.rules.logical;
 
-import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
-import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import org.springframework.stereotype.Component;
@@ -12,9 +10,15 @@ import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
-import ru.akvine.zond.rules.support.ErrorPath;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.Annotations;
+import ru.akvine.zond.rules.support.CodeContexts;
+import ru.akvine.zond.rules.support.ErrorPath;
 import ru.akvine.zond.rules.support.MethodCalls;
+import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.ProxyAnnotations;
+import ru.akvine.zond.rules.support.ProxyAnnotations.SelfInvocation;
+import ru.akvine.zond.rules.support.TransactionScopes;
 import ru.akvine.zond.rules.support.TransactionalAnnotations;
 
 import java.util.ArrayList;
@@ -25,7 +29,6 @@ import java.util.Set;
 
 @Component
 public class TransactionalSelfInvocationRule extends AbstractRule {
-
     @Override
     public String code() {
         return RuleCodes.TRANSACTIONAL_SELF_INVOCATION_RULE_CODE;
@@ -40,31 +43,12 @@ public class TransactionalSelfInvocationRule extends AbstractRule {
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
         for (ClassOrInterfaceDeclaration type : sourceFile.nodesOf(ClassOrInterfaceDeclaration.class)) {
-            if (type.isInterface()) {
-                continue;
-            }
-
-            // Приватные не учитываем: на них @Transactional не работает в принципе, это ловит отдельное правило
-            List<MethodDeclaration> transactionalMethods = type.getMethods().stream()
-                    .filter(method -> !method.isPrivate() && !method.isStatic())
-                    .filter(TransactionalAnnotations::isPresent)
-                    .toList();
-            if (transactionalMethods.isEmpty()) {
-                continue;
-            }
-
-            for (MethodDeclaration caller : type.getMethods()) {
-                for (MethodCallExpr call : caller.findAll(MethodCallExpr.class)) {
-                    if (!isSelfCall(call, type)) {
-                        continue;
-                    }
-                    MethodCalls.findCallee(call, transactionalMethods).ifPresent(callee ->
-                            describeProblem(type, caller, callee).ifPresent(message -> {
-                                Violation issue = violation(sourceFile, call, message);
-                                violations.add(explainPaths()
-                                        ? ErrorPath.selfInvocation(issue, sourceFile, call, callee, "Transactional") : issue);
-                            }));
-                }
+            for (SelfInvocation invocation : ProxyAnnotations.selfInvocations(type, Set.of("Transactional"))) {
+                describeProblem(type, invocation).ifPresent(message -> {
+                    Violation issue = violation(sourceFile, invocation.call(), message);
+                    violations.add(explainPaths() ? ErrorPath.selfInvocation(issue, sourceFile, invocation.call(),
+                            invocation.callee(), "Transactional") : issue);
+                });
             }
         }
         return violations;
@@ -80,54 +64,41 @@ public class TransactionalSelfInvocationRule extends AbstractRule {
         return ErrorType.LOGICAL;
     }
 
-    // save() или this.save() прямо в этом классе, а не во вложенном
-    private boolean isSelfCall(MethodCallExpr call, ClassOrInterfaceDeclaration type) {
-        boolean ownScope = ru.akvine.zond.rules.support.TransactionScopes.selfCall(call);
-        return ownScope && enclosingType(call) == type;
-    }
-
-    private Node enclosingType(Node node) {
-        Node current = node.getParentNode().orElse(null);
-        while (current != null && !(current instanceof TypeDeclaration<?>)) {
-            current = current.getParentNode().orElse(null);
+    public Optional<String> describeProblem(ClassOrInterfaceDeclaration type, SelfInvocation invocation) {
+        String prefix = "Вызов @Transactional-метода '" + invocation.callee().getNameAsString() + "' из метода '"
+                + invocation.caller().getNameAsString() + "' того же класса идет в обход Spring-прокси: ";
+        AnnotationExpr annotation = invocation.annotation();
+        boolean active = TransactionScopes.enclosingCallback(invocation.call())
+                .map(callback -> !CodeContexts.isDeferred(invocation.call(), callback))
+                .orElseGet(() -> !CodeContexts.isDeferred(invocation.call())
+                        && isTransactional(type, invocation.caller(), new HashSet<>()));
+        if (active) {
+            return TransactionalAnnotations.findOwnBehaviorPropagation(annotation)
+                    .map(mode -> prefix + mode + " не сработает, метод выполнится в транзакции вызывающего");
         }
-        return current;
-    }
-
-    private Optional<String> describeProblem(
-            ClassOrInterfaceDeclaration type, MethodDeclaration caller, MethodDeclaration callee) {
-        String prefix = "Вызов @Transactional-метода '" + callee.getNameAsString() + "' из метода '"
-                + caller.getNameAsString() + "' того же класса идет в обход Spring-прокси: ";
-
-        if (!isTransactional(type, caller, new HashSet<>())) {
-            return Optional.of(prefix + "транзакция не будет открыта");
+        if (TransactionalAnnotations.excludesTransaction(annotation) || TransactionalAnnotations.supportsOnly(annotation)) {
+            return Optional.empty();
         }
-
-        // Вызывающий метод уже в транзакции: проблема есть, только если вызываемому нужно свое поведение
-        return TransactionalAnnotations.find(callee)
-                .flatMap(TransactionalAnnotations::findOwnBehaviorPropagation)
-                .map(propagation -> prefix + propagation + " не сработает, метод выполнится в транзакции вызывающего");
+        if (TransactionalAnnotations.mandatory(annotation)) {
+            return Optional.of(prefix + "прокси не проверит наличие обязательной транзакции (MANDATORY)");
+        }
+        return Optional.of(prefix + "транзакция не будет открыта");
     }
 
-    /**
-     * Метод выполняется в транзакции: помечен сам, открыт в классе с @Transactional либо это закрытый метод,
-     * который вызывают только из таких: explodeConceptSetHelper вызывается из открытых методов
-     * @Transactional-класса, и вызов из него уже идет внутри транзакции
-     */
-    private boolean isTransactional(ClassOrInterfaceDeclaration type, MethodDeclaration method, Set<String> visited) {
+    /** Закрытый помощник может наследовать транзакцию всех своих вызывающих методов. */
+    public boolean isTransactional(ClassOrInterfaceDeclaration type, MethodDeclaration method, Set<String> visited) {
         if (!method.isPrivate()) {
-            Optional<AnnotationExpr> onMethod = TransactionalAnnotations.find(method);
-            if (onMethod.isPresent() || (method.isPublic() && TransactionalAnnotations.isPresent(type))) {
-                return true;
-            }
+            return !Annotations.has(method, "PostConstruct") && TransactionScopes.isTransactional(method);
         }
-        if (!method.isPrivate() || !visited.add(method.getNameAsString())) {
+        if (!visited.add(method.getSignature().asString())) {
             return false;
         }
         List<MethodDeclaration> callers = type.getMethods().stream()
                 .filter(candidate -> candidate != method && candidate.findAll(MethodCallExpr.class).stream()
                         .anyMatch(call -> call.getNameAsString().equals(method.getNameAsString())
-                                && isSelfCall(call, type)))
+                                && Nodes.enclosingCallable(call).orElse(null) == candidate
+                                && TransactionScopes.selfCall(call)
+                                && MethodCalls.findCallee(call, List.of(method)).isPresent()))
                 .toList();
         return !callers.isEmpty() && callers.stream().allMatch(other -> isTransactional(type, other, new HashSet<>(visited)));
     }

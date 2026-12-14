@@ -105,6 +105,11 @@ public class TransactionalAnnotations {
                 .anyMatch("SUPPORTS"::equals);
     }
 
+    public boolean mandatory(AnnotationExpr annotation) {
+        return memberValues(annotation).stream().map(TransactionalAnnotations::lastIdentifier)
+                .anyMatch("MANDATORY"::equals);
+    }
+
     public boolean excludesTransaction(AnnotationExpr annotation) {
         return findOwnBehaviorPropagation(annotation)
                 .filter(WITHOUT_TRANSACTION::contains)

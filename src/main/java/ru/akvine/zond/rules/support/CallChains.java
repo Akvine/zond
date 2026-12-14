@@ -4,6 +4,8 @@ import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import ru.akvine.zond.enums.Confidence;
 import lombok.experimental.UtilityClass;
+import ru.akvine.zond.models.AnalysisCoverage;
+import ru.akvine.zond.models.FindingEvidence;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -27,7 +29,14 @@ public class CallChains {
      * @param path      через какие методы до нее дошли, от первого вызванного к тому, где она стоит
      * @param exact     все вызовы внутри цепочки найдены по типам
      */
-    public record Found(String operation, List<String> path, boolean exact) {
+    public record Found(String operation, List<String> path, boolean exact, List<FindingEvidence.Origin> origins) {
+        public Found(String operation, List<String> path, boolean exact) {
+            this(operation, path, exact, List.of());
+        }
+
+        public FindingEvidence evidence(Node site) {
+            return FindingEvidence.at(site, FindingEvidence.Kind.CALL_CHAIN, origins);
+        }
 
         /**
          * @return уверенность находки по этой цепочке: если каждый вызов в ней найден по типам, путь установлен
@@ -88,7 +97,16 @@ public class CallChains {
                 : search(graph, first.target(), depth, skip, operation, outside);
     }
 
-    private record Step(MethodDeclaration method, Step previous, int depth, boolean exact) {
+    public record Step(MethodDeclaration method, Step previous, int depth, boolean exact, Node incoming) {
+        public List<FindingEvidence.Origin> origins(Node last) {
+            List<FindingEvidence.Origin> sites = new ArrayList<>();
+            AnalysisCoverage.origin(last).ifPresent(sites::add);
+            for (Step step = this; step.incoming() != null; step = step.previous()) {
+                AnalysisCoverage.origin(step.incoming()).ifPresent(sites::add);
+            }
+            Collections.reverse(sites);
+            return List.copyOf(sites);
+        }
         public List<String> path() {
             List<String> names = new ArrayList<>();
             for (Step step = this; step != null; step = step.previous()) {
@@ -114,14 +132,14 @@ public class CallChains {
         Set<MethodDeclaration> visited = Collections.newSetFromMap(new IdentityHashMap<>());
         ArrayDeque<Step> queue = new ArrayDeque<>();
         visited.add(method);
-        queue.add(new Step(method, null, 1, true));
+        queue.add(new Step(method, null, 1, true, null));
         while (!queue.isEmpty()) {
             Step step = queue.removeFirst();
             for (Node node : step.method().getBody().orElseThrow().findAll(Node.class)) {
                 Optional<String> found = operation.apply(node);
                 if (found.isPresent() && !outside.test(node)
                         && Nodes.enclosingCallable(node).orElse(null) == step.method()) {
-                    return Optional.of(new Found(found.get(), step.path(), step.exact()));
+                    return Optional.of(new Found(found.get(), step.path(), step.exact(), step.origins(node)));
                 }
             }
             if (step.depth() == depth) {
@@ -132,7 +150,7 @@ public class CallChains {
                         && !outside.test(call.site()) && !skip.test(call)) {
                     visited.add(call.target());
                     queue.addLast(new Step(call.target(), step, step.depth() + 1,
-                            step.exact() && graph.isExact(call.site())));
+                            step.exact() && graph.isExact(call.site()), call.site()));
                 }
             }
         }

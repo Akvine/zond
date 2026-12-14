@@ -10,8 +10,8 @@ import java.util.*;
 import java.util.Map.Entry;
 
 /**
- * Линейные ограничения над математическими целыми. Перевод из битовых векторов допускается
- * только при доказанном отсутствии переполнения каждого промежуточного выражения.
+ * Линейные ограничения над целыми. Для порядка требуется отсутствие переполнения,
+ * для равенства достаточно доказать однозначность разности по модулю разрядности.
  */
 record LinearDomain(List<Row> rows) {
     static final LinearDomain EMPTY = new LinearDomain(List.of());
@@ -42,9 +42,9 @@ record LinearDomain(List<Row> rows) {
         }
     }
 
-    private record Form(Row row, boolean wide, BigInteger min, BigInteger max) {}
+    public record Form(Row row, boolean wide, BigInteger min, BigInteger max) {}
 
-    private static Form read(Term t, FlowState state) {
+    public static Form read(Term t, FlowState state, boolean modular) {
         if (t instanceof Input x && (x.kind() == Kind.INT || x.kind() == Kind.LONG || x.kind() == Kind.LENGTH)) {
             IntegralRange r = x.domain(state);
             return r == null
@@ -58,8 +58,9 @@ record LinearDomain(List<Row> rows) {
         if (!(t instanceof Operation op)) {
             return null;
         }
-        Form l = read(op.left(), state), r = read(op.right(), state);
-        if (l == null || r == null) {
+        Form l = read(op.left(), state, modular);
+        Form r = read(op.right(), state, modular);
+        if (l == null || r == null || !compatible(l, r)) {
             return null;
         }
         BigInteger low, high;
@@ -91,15 +92,48 @@ record LinearDomain(List<Row> rows) {
             }
         }
         boolean wide = l.wide || r.wide;
-        if (Math.max(low.bitLength(), high.bitLength()) > (wide ? 63 : 31)) {
+        if (!modular && Math.max(low.bitLength(), high.bitLength()) > (wide ? 63 : 31)) {
             return null;
         }
         return new Form(row, wide, low, high);
     }
 
+    // Знаковое расширение уже переполненного int до long не сохраняет линейную форму.
+    public static boolean compatible(Form first, Form second) {
+        if (first.wide == second.wide) {
+            return true;
+        }
+        Form narrow = first.wide ? second : first;
+        return narrow.min.bitLength() <= 31 && narrow.max.bitLength() <= 31;
+    }
+
     private static Row difference(Comparison c, FlowState state) {
-        Form a = read(c.left(), state), b = read(c.right(), state);
-        return a == null || b == null ? null : a.row.plus(b.row.reverse());
+        boolean modular = c.op() == Operator.EQUALS || c.op() == Operator.NOT_EQUALS;
+        Form a = read(c.left(), state, modular);
+        Form b = read(c.right(), state, modular);
+        if (a == null || b == null || !compatible(a, b)) {
+            return null;
+        }
+        Row delta = a.row.plus(b.row.reverse());
+        int width = a.wide || b.wide ? 64 : 32;
+        if (!modular || Math.max(a.min.bitLength(), a.max.bitLength()) < width
+                && Math.max(b.min.bitLength(), b.max.bitLength()) < width) {
+            return delta;
+        }
+        // (x + y == z + y) эквивалентно x == z даже при переполнении.
+        // Чтобы заменить равенство по модулю обычным, исключаем все ненулевые
+        // кратные 2^N из диапазона разности после сокращения общих слагаемых.
+        BigInteger low = delta.b.negate();
+        BigInteger high = low;
+        for (Entry<Input, BigInteger> part : delta.a.entrySet()) {
+            IntegralRange domain = part.getKey().domain(state);
+            BigInteger first = part.getValue().multiply(valueOf(domain.min()));
+            BigInteger last = part.getValue().multiply(valueOf(domain.max()));
+            low = low.add(first.min(last));
+            high = high.add(first.max(last));
+        }
+        BigInteger modulus = ONE.shiftLeft(width);
+        return low.compareTo(modulus.negate()) > 0 && high.compareTo(modulus) < 0 ? delta : null;
     }
 
     private static List<Row> constraints(Row row, Operator op) {
@@ -238,6 +272,15 @@ record LinearDomain(List<Row> rows) {
                     .ifPresent(bound -> merged.add(new Row(row.a, row.b.max(bound))));
         }
         return new LinearDomain(List.copyOf(merged));
+    }
+
+    public boolean relates(Set<Input> inputs) {
+        for (Row row : rows) {
+            if (row.a.size() > 1 && !Collections.disjoint(row.a.keySet(), inputs)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public Verdict classify(Comparison c, Operator opposite, FlowState state) {

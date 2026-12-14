@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Zond · Качество правил</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0 auto;padding:32px clamp(14px,4vw,82px);max-width:1750px;background:#f4f6f7;color:#152f40;font:15px/1.5 system-ui,sans-serif}
+header,section,nav{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+header{border-bottom:1px solid #d5dfe3;padding-bottom:15px;color:#245b59}
+strong{font-size:21px;letter-spacing:2px}
+h1{font-size:clamp(25px,3vw,38px);letter-spacing:-.03em;margin:28px 0 15px}
+section{align-items:stretch}
+article{flex:1;background:#fff;border-radius:10px;padding:17px 22px;min-width:175px;border:1px solid #e0e6ea}
+b{display:block;color:#12695e;font-size:30px;font-weight:650;font-variant-numeric:tabular-nums}
+p{max-width:95ch;color:#49616d}
+nav{margin:24px 0 12px}
+input[type=search]{border:1px solid #bccace;background:white;padding:11px 16px;border-radius:7px;width:min(420px,100%);font:inherit}
+input{accent-color:#12695e}
+main{overflow:auto;max-height:68vh;border:1px solid #d9e2e4;border-radius:10px;background:white}
+table{width:100%;border-spacing:0;font:14px/1.4 system-ui;font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
+th,td{padding:10px 13px;border-bottom:1px solid #e4eced}
+th{background:#173747;color:#fff;position:sticky;top:0}
+button{color:inherit;background:none;border:none;cursor:pointer;font:inherit;padding:0}
+th:nth-child(-n+2),td:nth-child(-n+2){text-align:left}
+td:first-child{color:#17665a;font-weight:600}
+tbody tr:hover{background:#ebf6f4}
+th[aria-sort=descending] button::after{content:" ↓"}
+th[aria-sort=ascending] button::after{content:" ↑"}
+</style>
+<header><strong>ZOND</strong><span>{status}</span></header>
+<h1>Качество правил</h1>
+<section>
+<article>Проверено правил<b>{rules}</b></article>
+<article>Находок в отчёте<b>{total}</b></article>
+<article>Правил с разметкой<b>{measured}</b></article>
+</section>
+<p>Точность, полнота и F1 рассчитаны по переданной разметке. Прочерк означает, что данных недостаточно.
+Память отражает объём выделений в рабочем потоке за время проверки. Общие вычисления относятся к правилу, которое их запустило.</p>
+<nav><input id="query" type="search" aria-label="Поиск" placeholder="Код или название правила">
+<label><input id="hits" type="checkbox"> Только с находками</label>
+<label><input id="rated" type="checkbox"> Только с разметкой</label>
+<output id="count" aria-live="polite"></output></nav>
+<main><table>
+<thead><tr>
+<th><button>Код</button></th><th><button>Правило</button></th><th><button>Находки</button></th>
+<th><button>Время, мс</button></th><th><button>Выделено, МиБ</button></th>
+<th><button>Точность</button></th><th><button>Полнота</button></th><th><button>F1</button></th><th>TP / FP / FN / TN</th>
+</tr></thead>
+<tbody>{rows}</tbody>
+</table></main>
+<script>
+const body = document.querySelector("tbody");
+const rows = Array.from(body.rows);
+const byId = id => document.getElementById(id);
+function filterRows() {
+  const part = byId("query").value.trim().toLowerCase();
+  let total = 0;
+  for (const row of rows) {
+    const cells = row.cells;
+    row.hidden = !(cells[0].textContent + " " + cells[1].textContent).toLowerCase().includes(part)
+      || (byId("hits").checked && cells[2].textContent === "0")
+      || (byId("rated").checked && cells[8].textContent === "—");
+    if (!row.hidden) { total++; }
+  }
+  byId("count").textContent = "Показано " + total + " из " + rows.length;
+}
+document.querySelector("nav").addEventListener("input",filterRows);
+document.querySelectorAll("th button").forEach((button, index) => {
+  button.addEventListener("click", () => {
+    const cell = button.parentNode;
+    const direction = cell.getAttribute("aria-sort") === "descending" ? 1 : -1;
+    document.querySelectorAll("th").forEach(header => header.removeAttribute("aria-sort"));
+    cell.setAttribute("aria-sort",direction === 1 ? "ascending" : "descending");
+    rows.sort((a,b) => {
+      const first = a.cells[index].textContent;
+      const second = b.cells[index].textContent;
+      if (first === second) { return 0; }
+      if (first === "—" || second === "—") { return first === "—" ? 1 : -1; }
+      return direction * (index < 2 ? first.localeCompare(second,"ru",{numeric:true}) : parseFloat(first)-parseFloat(second));
+    });
+    body.append(...rows);
+  });
+});
+filterRows();
+</script>
+</html>

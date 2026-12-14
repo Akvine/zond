@@ -53,6 +53,8 @@ public class ElementTypes {
     private static final String VALUES = "values";
     private static final String KEY_SET = "keySet";
     private static final String MAP_SUFFIX = "Map";
+    private static final Set<String> MAP_CALLBACKS = Set.of(
+            "compute", "computeIfAbsent", "computeIfPresent", "merge", "replaceAll");
     private static final int KEY = 0;
     private static final int VALUE = 1;
     private static final int PAIR = 2;
@@ -77,6 +79,10 @@ public class ElementTypes {
         }
         int position = positionOf(lambda.getParameters(), parameter);
         int parameters = lambda.getParameters().size();
+        if (MAP_CALLBACKS.contains(call.getNameAsString())
+                && call.getArguments().getLast().orElse(null) == lambda) {
+            return mapParameter(call, position, parameters);
+        }
         Optional<Expression> iterated = iteratedBy(call, parameters);
         if (iterated.isEmpty()) {
             return Optional.empty();
@@ -85,6 +91,23 @@ public class ElementTypes {
         boolean pairOfMap = FOR_EACH.equals(call.getNameAsString()) && parameters == PAIR;
         return writtenType(source.expression())
                 .flatMap(type -> elementOf(type, source.view(), pairOfMap ? position : -1));
+    }
+
+    public static Optional<Type> mapParameter(MethodCallExpr call, int position, int parameters) {
+        int arguments = call.getArguments().size();
+        int slot = switch (call.getNameAsString()) {
+            case "compute", "computeIfPresent" -> arguments == 2 && parameters == PAIR ? position : -1;
+            case "replaceAll" -> arguments == 1 && parameters == PAIR ? position : -1;
+            case "computeIfAbsent" -> arguments == 2 && parameters == 1 ? KEY : -1;
+            // merge передаёт два значения, ключ в лямбду не попадает.
+            case "merge" -> arguments == 3 && parameters == PAIR ? VALUE : -1;
+            default -> -1;
+        };
+        if (slot < 0) {
+            return Optional.empty();
+        }
+        return call.getScope().flatMap(ElementTypes::writtenType)
+                .flatMap(type -> elementOf(type, View.ITSELF, slot));
     }
 
     /**

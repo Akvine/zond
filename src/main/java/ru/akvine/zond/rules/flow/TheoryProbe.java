@@ -19,7 +19,9 @@ import ru.akvine.zond.rules.support.Nodes;
 final class TheoryProbe {
     private final Context z;
     private final Solver solver;
+    private final int timeoutMillis;
     private final Map<String, BitVecExpr> ints = new HashMap<>();
+    private final Set<String> uninitialized = new HashSet<>();
     private final Map<String, FPExpr> floats = new HashMap<>();
     private final Map<String, SeqExpr<CharSort>> strings = new HashMap<>();
     private final Map<SeqExpr<CharSort>, BitVecExpr> lengths = new HashMap<>();
@@ -39,6 +41,9 @@ final class TheoryProbe {
     }
 
     private final List<BoolExpr> path = new ArrayList<>();
+    private final List<BoolExpr> branchDefinitions = new ArrayList<>();
+    private int refinements;
+    private static final int MAX_REFINEMENTS = 3;
     private final BitVecSort word;
     private int budget = 100;
 
@@ -60,6 +65,7 @@ final class TheoryProbe {
 
     public TheoryProbe(Context context, int timeout) {
         z = context;
+        timeoutMillis = timeout;
         word = z.mkBitVecSort(32);
         solver = z.mkSolver();
         Params params = z.mkParams();
@@ -173,23 +179,101 @@ final class TheoryProbe {
         return floating ? z.mkFPIsZero(fp(op.getRight())) : z.mkEq(integer(op.getRight()), bv(0));
     }
 
+    public int refinements() {
+        return refinements;
+    }
+
     private Status check(BoolExpr goal) {
+        long start = System.nanoTime();
         solver.push();
         try {
             solver.add(new BoolExpr[] {goal});
-            Status status = solver.check();
-            if (status == Status.SATISFIABLE) {
+            for (int pass = 0; pass <= MAX_REFINEMENTS; pass++) {
+                if (!branchDefinitions.isEmpty()) {
+                    long elapsed = (System.nanoTime() - start) / 1_000_000L;
+                    if (elapsed >= timeoutMillis) {
+                        return Status.UNKNOWN;
+                    }
+                    Params limits = z.mkParams();
+                    limits.add("timeout", timeoutMillis - (int) elapsed);
+                    solver.setParameters(limits);
+                }
+                Status status = solver.check();
+                if (status != Status.SATISFIABLE) {
+                    return status;
+                }
                 Model model = solver.getModel();
                 for (BoolExpr clause : solver.getAssertions()) {
                     if (!model.eval(clause, true).isTrue()) {
                         return Status.UNKNOWN;
                     }
                 }
+                if (branchDefinitions.isEmpty()) {
+                    return status;
+                }
+                // Сначала результат ветвления свободен. Контрпример должен пройти
+                // все реальные присваивания. Нарушенные равенства уточняют запрос.
+                List<BoolExpr> violated = branchDefinitions.stream()
+                        .filter(clause -> !model.eval(clause, true).isTrue())
+                        .toList();
+                if (violated.isEmpty()) {
+                    return status;
+                }
+                if (pass == MAX_REFINEMENTS) {
+                    return Status.UNKNOWN;
+                }
+                List<BoolExpr> learned = pass == MAX_REFINEMENTS - 1 ? branchDefinitions : violated;
+                solver.add(learned.toArray(BoolExpr[]::new));
+                refinements++;
             }
-            return status;
+            return Status.UNKNOWN;
         } finally {
             solver.pop();
         }
+    }
+
+    public static AssignExpr assignment(Statement statement) {
+        if (statement instanceof BlockStmt block && block.getStatements().size() == 1) {
+            statement = block.getStatement(0);
+        }
+        if (statement instanceof ExpressionStmt line
+                && line.getExpression() instanceof AssignExpr write
+                && write.getOperator() == AssignExpr.Operator.ASSIGN
+                && write.getTarget().isNameExpr()) {
+            return write;
+        }
+        throw new Unsupported();
+    }
+
+    public void defineBranchValue(IfStmt branch) {
+        AssignExpr yes = assignment(branch.getThenStmt());
+        AssignExpr no = branch.getElseStmt().map(TheoryProbe::assignment).orElse(null);
+        String name = yes.getTarget().asNameExpr().getNameAsString();
+        boolean assignedBothWays = no != null && no.getTarget().equals(yes.getTarget());
+        if (no != null && !assignedBothWays
+                || !ints.containsKey(name) && !(assignedBothWays && uninitialized.contains(name))) {
+            throw new Unsupported();
+        }
+        BoolExpr condition = condition(branch.getCondition());
+        BitVecExpr merged = (BitVecExpr) z.mkFreshConst(name, word);
+        defineArm(merged, condition, yes.getValue());
+        if (no == null) {
+            branchDefinitions.add(z.mkImplies(z.mkNot(condition), z.mkEq(merged, ints.get(name))));
+        } else {
+            defineArm(merged, z.mkNot(condition), no.getValue());
+        }
+        uninitialized.remove(name);
+        ints.put(name, merged);
+    }
+
+    public void defineArm(BitVecExpr merged, BoolExpr guard, Expression source) {
+        int start = path.size();
+        BitVecExpr value = integer(source);
+        // Например, проверка границ массива нужна лишь на ветви, где его читают.
+        for (int i = start; i < path.size(); i++) {
+            path.set(i, z.mkImplies(guard, path.get(i)));
+        }
+        branchDefinitions.add(z.mkImplies(guard, z.mkEq(merged, value)));
     }
 
     private void statement(Statement statement) {
@@ -206,13 +290,21 @@ final class TheoryProbe {
                 return;
             }
         }
+        if (statement instanceof IfStmt branch) {
+            defineBranchValue(branch);
+            return;
+        }
         if (!(statement instanceof ExpressionStmt s)) {
             throw new Unsupported();
         }
         if (s.getExpression() instanceof VariableDeclarationExpr vars) {
-            for (VariableDeclarator var : vars.getVariables()) {
-                String name = var.getNameAsString();
-                Expression expr = var.getInitializer().map(Nodes::unwrap).orElseThrow(Unsupported::new);
+            for (VariableDeclarator variable : vars.getVariables()) {
+                String name = variable.getNameAsString();
+                if (variable.getTypeAsString().equals("int") && variable.getInitializer().isEmpty()) {
+                    uninitialized.add(name);
+                    continue;
+                }
+                Expression expr = variable.getInitializer().map(Nodes::unwrap).orElseThrow(Unsupported::new);
                 if (expr.isNameExpr() && containers.containsKey(expr.toString())) {
                     containers.put(name, containers.get(expr.toString()));
                     continue;
@@ -222,7 +314,7 @@ final class TheoryProbe {
                         && object.getAnonymousClassBody().isEmpty()
                         && Set.of("ArrayList", "HashMap", "LinkedHashMap")
                                 .contains(object.getType().getNameAsString())) {
-                    String type = (var.getType().isVarType() ? object.getTypeAsString() : var.getTypeAsString())
+                    String type = (variable.getType().isVarType() ? object.getTypeAsString() : variable.getTypeAsString())
                             .replace("java.util.", "")
                             .replace("java.lang.", "")
                             .replace(" ", "");
@@ -235,7 +327,7 @@ final class TheoryProbe {
                     containers.put(name, new CollectionState(list, type.endsWith("Map<String,Integer>")));
                     continue;
                 }
-                switch (var.getTypeAsString()) {
+                switch (variable.getTypeAsString()) {
                     case "int" -> ints.put(name, integer(expr));
                     case "String" -> strings.put(name, string(expr));
                     case "int[]" -> {
@@ -253,7 +345,7 @@ final class TheoryProbe {
                     case "float", "double" -> {
                         FPExpr value = fp(expr);
                         if (!value.getSort()
-                                .equals(var.getTypeAsString().equals("float") ? z.mkFPSort32() : z.mkFPSort64())) {
+                                .equals(variable.getTypeAsString().equals("float") ? z.mkFPSort32() : z.mkFPSort64())) {
                             throw new Unsupported();
                         }
                         floats.put(name, value);
@@ -284,9 +376,11 @@ final class TheoryProbe {
                 Memory memory = array(cell.getName());
                 BitVecExpr index = index(cell, memory);
                 memory.data = z.mkStore(memory.data, index, integer(a.getValue()));
-            } else if (a.getTarget().isNameExpr()
-                    && ints.containsKey(a.getTarget().toString())) {
-                ints.put(a.getTarget().toString(), integer(a.getValue()));
+            } else if (a.getTarget() instanceof NameExpr target
+                    && (ints.containsKey(target.getNameAsString()) || uninitialized.contains(target.getNameAsString()))) {
+                String name = target.getNameAsString();
+                ints.put(name, integer(a.getValue()));
+                uninitialized.remove(name);
             } else if (a.getTarget().isNameExpr()
                     && strings.containsKey(a.getTarget().toString())) {
                 strings.put(a.getTarget().toString(), string(a.getValue()));

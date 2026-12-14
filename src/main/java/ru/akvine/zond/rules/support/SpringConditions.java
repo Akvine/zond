@@ -8,6 +8,7 @@ import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.nodeTypes.NodeWithAnnotations;
 import java.util.*;
 import org.springframework.core.env.Profiles;
+import ru.akvine.zond.loaders.ProjectDeclarations;
 import ru.akvine.zond.models.ConfigFile;
 import ru.akvine.zond.models.ConfigProperty;
 import ru.akvine.zond.models.ScanContext;
@@ -72,6 +73,10 @@ public final class SpringConditions {
         return first.equals(second) ? first : UNKNOWN;
     }
 
+    public Optional<String> setting(String key) {
+        return Optional.ofNullable(values.get(key)).filter(value -> !value.contains("$"));
+    }
+
     public static List<String> activeProfiles(Map<String, String> common) {
         List<String> active = profileList(common, "spring.profiles.active");
         if (active.isEmpty()) {
@@ -126,23 +131,31 @@ public final class SpringConditions {
     public Match match(NodeWithAnnotations<?> bean) {
         boolean unknown = false;
         for (AnnotationExpr annotation : bean.getAnnotations()) {
-            String name = annotation.getName().getIdentifier();
-            Match result =
-                    switch (name) {
-                        case "Profile" -> AnnotationOrigin.matches(annotation, "org.springframework.context.annotation")
-                                ? profile(annotation) : Match.YES;
-                        case "ConditionalOnProperty", "ConditionalOnBooleanProperty" -> AnnotationOrigin.matches(annotation,
-                                "org.springframework.boot.autoconfigure.condition") ? property(annotation) : Match.YES;
-                        default -> name.startsWith("Conditional") ? Match.UNKNOWN : Match.YES;
-                    };
+            Match result = matchAnnotation(annotation);
             if (result == Match.NO) {
                 return Match.NO;
             }
-            if (result == Match.UNKNOWN) {
-                unknown = true;
+            unknown |= result == Match.UNKNOWN;
+            for (AnnotationExpr meta : ProjectDeclarations.of(annotation).metaAnnotations(annotation)) {
+                Match condition = matchAnnotation(meta);
+                if (condition == Match.NO) {
+                    return Match.NO;
+                }
+                unknown |= condition == Match.UNKNOWN;
             }
         }
         return unknown ? Match.UNKNOWN : Match.YES;
+    }
+
+    public Match matchAnnotation(AnnotationExpr annotation) {
+        String name = annotation.getName().getIdentifier();
+        return switch (name) {
+            case "Profile" -> AnnotationOrigin.matches(annotation, "org.springframework.context.annotation")
+                    ? profile(annotation) : Match.YES;
+            case "ConditionalOnProperty", "ConditionalOnBooleanProperty" -> AnnotationOrigin.matches(annotation,
+                    "org.springframework.boot.autoconfigure.condition") ? property(annotation) : Match.YES;
+            default -> name.startsWith("Conditional") ? Match.UNKNOWN : Match.YES;
+        };
     }
 
     public static List<String> values(AnnotationExpr a, String... names) {

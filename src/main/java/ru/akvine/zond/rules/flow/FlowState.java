@@ -166,6 +166,15 @@ public final class FlowState {
         alternatives = alternatives.restrict(values);
     }
 
+    public boolean assumeAlternative(SmtFormula.Comparison test) {
+        Alternatives selected = alternatives.restrict(values, test);
+        if (selected == null) {
+            return false;
+        }
+        alternatives = selected;
+        return true;
+    }
+
     public boolean has(String name) {
         return values.containsKey(name);
     }
@@ -254,9 +263,13 @@ public final class FlowState {
      * @param receiver как объект записан в коде: errors, this.items
      */
     public void forgetFactsOf(String receiver) {
+        forgetFactsOf(receiver, Set.of());
+    }
+
+    public void forgetFactsOf(String receiver, Set<String> pendingWrites) {
         String key = !values.containsKey(receiver) && values.containsKey(THIS + receiver) ? THIS + receiver : receiver;
         forgetObservations(key, true);
-        heap.invalidate(key);
+        heap.invalidate(key, pendingWrites);
     }
 
     public void forgetObservations(String name) {
@@ -358,6 +371,7 @@ public final class FlowState {
                 || !heap.sameAs(other.heap)
                 || !smt.equals(other.smt)
                 || !linear.equals(other.linear)
+                || !alternatives.equals(other.alternatives)
                 || !residues.equals(other.residues)
                 || !versions.sameAs(other.versions)) {
             return false;

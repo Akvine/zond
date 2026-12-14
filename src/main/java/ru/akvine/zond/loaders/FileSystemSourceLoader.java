@@ -65,7 +65,8 @@ public class FileSystemSourceLoader implements SourceLoader {
         });
         LoadResult loaded = batch.parse(files, threads);
         List<SourceFile> sources = loaded.sources();
-        List<Path> copies = separateCopies(root, sources);
+        List<Path> copies = GeneratedImplementations.merge(root, sources);
+        copies.addAll(separateCopies(root, sources));
         List<CompilationUnit> parsed = sources.stream().map(SourceFile::unit).toList();
         ProjectSubtypes subtypes = ProjectSubtypes.of(parsed);
         ProjectDeclarations declarations = ProjectDeclarations.of(parsed);

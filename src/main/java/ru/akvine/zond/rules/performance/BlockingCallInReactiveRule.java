@@ -20,9 +20,11 @@ import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.CodeContexts;
 import ru.akvine.zond.rules.support.HttpCalls;
+import ru.akvine.zond.rules.support.LazyPipeline;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.ReactiveExecution;
 import ru.akvine.zond.rules.support.Repositories;
 import ru.akvine.zond.rules.support.TestClasses;
 import ru.akvine.zond.rules.support.Types;
@@ -68,9 +70,6 @@ public class BlockingCallInReactiveRule extends AbstractRule {
             "doOnNext", "doOnSuccess", "doOnError", "doOnEach", "doFinally", "doOnTerminate", "doOnSubscribe", "subscribe",
             "fromCallable", "fromSupplier", "fromRunnable", "defer", "create", "generate", "reduce", "zipWith", "zipWhen",
             "delayUntil", "onErrorResume", "onErrorMap", "onErrorReturn", "transform", "takeWhile", "skipWhile", "then");
-
-    // Работа увезена в другой пул: subscribeOn(Schedulers.boundedElastic()) - так и задумано для блокирующего кода
-    private static final Set<String> SCHEDULER_SWITCHES = Set.of("subscribeOn", "publishOn");
 
     // Операторы, лямбда которых должна вернуть Publisher: репозиторий в ней сам реактивный
     private static final Set<String> PUBLISHER_OPERATORS = Set.of(
@@ -238,7 +237,8 @@ public class BlockingCallInReactiveRule extends AbstractRule {
             // tbAiService.processStream(chatId, (client, token) -> ...): лямбду получил свой метод, когда и где он
             // ее выполнит, неизвестно
             if (operator.isEmpty() || !LAMBDA_OPERATORS.contains(operator.get().getNameAsString())
-                    || !isReactiveChain(operator.get()) || isOffloaded(operator.get())) {
+                    || !isReactiveChain(operator.get()) || LazyPipeline.insideDormantCallback(call)
+                    || ReactiveExecution.allowsBlocking(operator.get())) {
                 return Optional.empty();
             }
             if (PUBLISHER_OPERATORS.contains(operator.get().getNameAsString()) && returnsFromLambda(call, lambda.get())
@@ -251,7 +251,6 @@ public class BlockingCallInReactiveRule extends AbstractRule {
                 .filter(callable -> callable instanceof MethodDeclaration)
                 .map(callable -> (MethodDeclaration) callable)
                 .filter(method -> PUBLISHERS.contains(LocalTypes.typeName(method.getType())))
-                .filter(method -> !isOffloaded(call))
                 .map(method -> "в методе '" + method.getNameAsString() + "', который возвращает "
                         + LocalTypes.typeName(method.getType()));
     }
@@ -285,10 +284,6 @@ public class BlockingCallInReactiveRule extends AbstractRule {
                 .flatMap(LocalTypes::declaredType)
                 .filter(PUBLISHERS::contains)
                 .isPresent();
-    }
-
-    private boolean isOffloaded(MethodCallExpr call) {
-        return chain(call).stream().anyMatch(step -> SCHEDULER_SWITCHES.contains(step.getNameAsString()));
     }
 
     // Все вызовы цепочки, в которой стоит этот: вглубь по объектам вызова и наружу по вызовам над ним

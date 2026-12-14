@@ -54,11 +54,11 @@ public class UnusedMethodRule extends AbstractUnusedDeclarationRule {
                     // Имена идут по алфавиту: порядок в множестве от запуска к запуску разный, а текст находки
                     // должен оставаться тем же
                     : "вызывается только из неиспользуемого кода (" + String.join(", ", new TreeSet<>(callers)) + ")";
+            String signature = type.getMethodsByName(method.getNameAsString()).size() > 1
+                    ? " (" + method.getSignature().asString() + ")" : "";
             violations.add(violation(sourceFile, method,
-                    "Метод '" + type.getNameAsString() + "." + method.getNameAsString() + "' " + reason
-                            + ": мертвый код приходится читать и сопровождать впустую;"
-                            + " удалите его. Если его вызывают извне (другой модуль, рефлексия, шаблон),"
-                            + " скройте находку комментарием zond:ignore")
+                    "Метод '" + type.getNameAsString() + "." + method.getNameAsString() + "'" + signature + " " + reason
+                            + ". Перед удалением проверьте вызовы из других модулей, шаблонов и через рефлексию.")
                     // Открытый метод модуля без точки входа - API, его могут вызывать снаружи проекта
                     .withConfidence(usages.isModuleApi(method) ? Confidence.SUSPICION : null));
         }

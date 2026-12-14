@@ -1,5 +1,6 @@
 package ru.akvine.zond.rules.flow;
 
+import com.github.javaparser.ast.Node;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -69,6 +70,50 @@ final class HeapState {
     private boolean linked;
     private final Set<Integer> changed = new HashSet<>();
     private final Set<Ref> escaped = new HashSet<>();
+    private ResourceLifecycle resources = ResourceLifecycle.EMPTY;
+
+    public void closeResource(String name, String declaredType, Node origin) {
+        Set<Ref> targets = ensure(name);
+        ResourceLifecycle next = resources.close(targets, declaredType, origin);
+        if (next != resources) {
+            resources = next;
+            targets.forEach(this::markChanged);
+        }
+    }
+
+    public Set<Integer> closedParameters() {
+        if (!hasClosedResources() || parameters.isEmpty()) {
+            return Set.of();
+        }
+        Set<Integer> result = new HashSet<>();
+        parameters.forEach((index, ref) -> {
+            if (resources.closed().containsKey(ref)) {
+                result.add(index);
+            }
+        });
+        return Set.copyOf(result);
+    }
+
+    public boolean hasClosedResources() {
+        return !resources.closed().isEmpty();
+    }
+
+    public void assumeClosed(String name, String declaredType, Node guard) {
+        resources = resources.close(ensure(name), declaredType, guard);
+    }
+
+    public void reopenResource(String name) {
+        resources = resources.reopen(resolve(name));
+    }
+
+    public ResourceLifecycle.Closure firstUseAfterClose(String name) {
+        Set<Ref> targets = resolve(name);
+        ResourceLifecycle.Closure violation = resources.violation(targets);
+        if (violation != null && targets.size() == 1) {
+            resources = resources.reported(targets.iterator().next());
+        }
+        return violation;
+    }
 
     public void escape(String name) {
         escaped.addAll(reachable(resolve(name)));
@@ -113,6 +158,7 @@ final class HeapState {
     }
 
     public void adopt(HeapState source) {
+        resources = source.resources;
         escaped.clear();
         escaped.addAll(source.escaped);
         linked = source.linked;
@@ -149,6 +195,19 @@ final class HeapState {
         Set<HeapState.Ref> left = ensure(a);
         Set<HeapState.Ref> right = ensure(b);
         if (left.size() != 1 || right.size() != 1) {
+            if (!left.isEmpty() && !right.isEmpty()
+                    && left.stream().allMatch(ref -> ref.fresh)
+                    && right.stream().allMatch(ref -> ref.fresh)) {
+                Set<Ref> common = new HashSet<>(left);
+                common.retainAll(right);
+                if (common.isEmpty()) {
+                    return false;
+                }
+                // Только локальные имена. Для пути через поле нужно сузить ребро,
+                // иначе следующая замена родителя не разорвёт сохранённую связь.
+                points.replace(a, Set.copyOf(common));
+                points.replace(b, Set.copyOf(common));
+            }
             return true;
         }
         Ref x = left.iterator().next(), y = right.iterator().next();
@@ -163,6 +222,7 @@ final class HeapState {
         r.properties.forEach((key, value) -> cells.merge(key, value, Cell::merge));
         objects.put(x, new Data(Map.copyOf(cells), Objects.equals(l.sequence, r.sequence) ? l.sequence : null));
         objects.remove(y);
+        resources = resources.substitute(y, x);
         if (escaped.remove(y)) {
             escaped.add(x);
         }
@@ -178,6 +238,27 @@ final class HeapState {
             return new Data(Map.copyOf(properties), data.sequence);
         });
         return true;
+    }
+
+    // На ветви x != a из x ∈ {a, b} исключается a. Если остаётся одна
+    // возможная цель, следующая запись меняет только её и становится сильной.
+    public void assumeDistinct(String first, String second) {
+        Set<Ref> left = resolve(first);
+        Set<Ref> right = resolve(second);
+        if (left.size() == 1 && right.size() > 1) {
+            excludeTarget(second, right, left.iterator().next());
+        } else if (right.size() == 1 && left.size() > 1) {
+            excludeTarget(first, left, right.iterator().next());
+        }
+    }
+
+    public void excludeTarget(String name, Set<Ref> choices, Ref excluded) {
+        if (!excluded.fresh || !choices.contains(excluded) || !points.containsKey(name)) {
+            return;
+        }
+        Set<Ref> remaining = new HashSet<>(choices);
+        remaining.remove(excluded);
+        points.put(name, Set.copyOf(remaining));
     }
 
     private Set<Ref> replace(Set<Ref> refs, Ref from, Ref to) {
@@ -503,14 +584,20 @@ final class HeapState {
     }
 
     public void replaceSequence(String name, Sequence sequence) {
-        Set<Ref> refs = points.getOrDefault(name, Set.of());
+        Set<Ref> refs = resolve(name);
         for (Ref ref : refs) {
             markChanged(ref);
-            objects.put(ref, new Data(Map.of(), refs.size() == 1 ? sequence : null));
+            Sequence previous = objects.getOrDefault(ref, Data.EMPTY).sequence;
+            boolean known = refs.size() == 1 || Objects.equals(previous, sequence);
+            objects.put(ref, new Data(Map.of(), known ? sequence : null));
         }
     }
 
     public void invalidate(String name) {
+        invalidate(name, Set.of());
+    }
+
+    public void invalidate(String name, Set<String> pendingWrites) {
         Set<Ref> refs = resolve(name);
         if (refs.isEmpty()) {
             return;
@@ -522,7 +609,16 @@ final class HeapState {
             if (ref.parameter >= 0) {
                 changed.add(ref.parameter);
             }
-            objects.remove(ref);
+            Data previous = objects.remove(ref);
+            if (previous != null && refs.size() > 1 && refs.contains(ref) && !pendingWrites.isEmpty()) {
+                // Сводка меняет одну из возможных целей. Для остальных сохраняем
+                // старые значения до слабого объединения в put(). Прочие факты забываем.
+                Map<String, Cell> retained = new HashMap<>(previous.properties);
+                retained.keySet().retainAll(pendingWrites);
+                if (!retained.isEmpty()) {
+                    objects.put(ref, new Data(Map.copyOf(retained), null));
+                }
+            }
         }
     }
 
@@ -545,6 +641,7 @@ final class HeapState {
     }
 
     public void join(HeapState a, HeapState b) {
+        resources = a.resources.join(b.resources);
         escaped.addAll(a.escaped);
         escaped.addAll(b.escaped);
         linked = a.linked || b.linked;
@@ -609,7 +706,8 @@ final class HeapState {
     }
 
     public boolean sameAs(HeapState other) {
-        return points.equals(other.points) && objects.equals(other.objects) && changed.equals(other.changed);
+        return resources.equals(other.resources) && points.equals(other.points)
+                && objects.equals(other.objects) && changed.equals(other.changed);
     }
 
     public Map<Integer, Map<String, FlowValue>> effects() {
@@ -619,7 +717,7 @@ final class HeapState {
             Map<String, FlowValue> writes = new HashMap<>();
             // Сохраняем номер формального аргумента, чтобы подставить значение из места вызова.
             data.properties.forEach((key, value) -> writes.put(key, value.value.withReason("", null)));
-            if (data.sequence != null && data.sequence.collection()) {
+            if (data.sequence != null && (data.sequence.collection() || data.sequence.kind() == Sequence.Kind.MAP)) {
                 int count = data.sequence.values().size();
                 writes.put(".size()", FlowValue.number(count, count));
             }

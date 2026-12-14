@@ -31,6 +31,22 @@ public class ReactiveFacts {
             "switchIfEmpty",
             "retry",
             "retryWhen",
+            "repeat",
+            "repeatWhen",
+            "repeatWhenEmpty",
+            "cache",
+            "share",
+            "doOnSubscribe",
+            "doOnEach",
+            "doOnTerminate",
+            "concatMap",
+            "switchMap",
+            "collectList",
+            "take",
+            "delayElement",
+            "delayElements",
+            "transform",
+            "hide",
             "publishOn",
             "subscribeOn",
             "then",
@@ -40,7 +56,10 @@ public class ReactiveFacts {
             "onErrorReturn");
 
     public boolean repository(Review scan, MethodCallExpr call) {
-        String type = receiverType(call);
+        return repositoryType(scan, receiverType(call));
+    }
+
+    public boolean repositoryType(Review scan, String type) {
         return REPOSITORIES.contains(type)
                 || scan.classes()
                         .find(type)
@@ -52,6 +71,19 @@ public class ReactiveFacts {
     public boolean reactiveWrite(Review scan, MethodCallExpr call) {
         return named(call, "save", "saveAll", "delete", "deleteAll", "deleteById", "insert", "update", "remove")
                 && (repository(scan, call) || TEMPLATES.contains(receiverType(call)));
+    }
+
+    public boolean reactiveWrite(Review scan, MethodReferenceExpr reference) {
+        String operation = reference.getIdentifier();
+        if (!Set.of("save", "saveAll", "delete", "deleteAll", "deleteById", "insert", "update", "remove")
+                .contains(operation)) {
+            return false;
+        }
+        Expression scope = reference.getScope();
+        String type = scope.isTypeExpr()
+                ? LocalTypes.findDeclaration(reference, scope.toString()).flatMap(LocalTypes::declaredType).orElse("")
+                : LocalTypes.typeOf(scope).orElse("");
+        return repositoryType(scan, type) || TEMPLATES.contains(type);
     }
 
     public boolean returnsPublisher(MethodDeclaration method) {
@@ -66,6 +98,9 @@ public class ReactiveFacts {
                                 "fromRunnable",
                                 "defer",
                                 "fromCallable",
+                                "fromSupplier",
+                                "deferContextual",
+                                "create",
                                 "just",
                                 "empty",
                                 "error",

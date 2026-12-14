@@ -120,6 +120,7 @@ public class GetMappingModifiesStateRule extends AbstractRule implements Project
             if (found.isPresent()) {
                 violations.add(violation(sourceFile, call.site(),
                         message(handler, found.get().operation() + " (через вызов " + found.get().chain() + ")"))
+                        .withEvidence(found.get().evidence(call.site()))
                         .withConfidence(found.get().confidence(graph.isExact(call.site()))));
                 return;
             }

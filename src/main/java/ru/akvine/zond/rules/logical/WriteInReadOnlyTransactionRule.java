@@ -11,6 +11,7 @@ import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.RuleParameter;
 import ru.akvine.zond.models.SourceFile;
+import ru.akvine.zond.models.FindingEvidence;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.ProjectRule;
@@ -27,7 +28,8 @@ import ru.akvine.zond.rules.support.TransactionalAnnotations;
 import ru.akvine.zond.rules.support.Types;
 
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -89,17 +91,18 @@ public class WriteInReadOnlyTransactionRule extends AbstractRule implements Proj
     }
 
     private void check(SourceFile sourceFile, MethodDeclaration method, CallGraph graph, List<Violation> violations) {
-        Set<Integer> reportedLines = new HashSet<>();
+        Set<Node> reported = Collections.newSetFromMap(new IdentityHashMap<>());
         for (MethodCallExpr call : method.findAll(MethodCallExpr.class)) {
             if (Nodes.enclosingCallable(call).orElse(null) != method || CodeContexts.isDeferred(call)) {
                 continue;
             }
             findWrite(call, graph)
-                    .filter(write -> reportedLines.add(line(call)))
+                    .filter(write -> reported.add(call))
                     .ifPresent(write -> violations.add(violation(sourceFile, call,
                             "Вызов '" + write + "' в методе '" + method.getNameAsString() + "'"
                                     + " с @Transactional(readOnly = true):"
-                                    + " изменения могут не сохраниться или будут отклонены базой данных")));
+                                    + " изменения могут не сохраниться или будут отклонены базой данных")
+                            .withEvidence(FindingEvidence.at(call, FindingEvidence.Kind.INDIVIDUAL, List.of()))));
         }
 
         // Запись спрятана в вызванном методе: он выполняется в той же readOnly-транзакции
@@ -109,12 +112,13 @@ public class WriteInReadOnlyTransactionRule extends AbstractRule implements Proj
             }
             CallChains.findFrom(graph, call, value(MAX_CALL_DEPTH), this::hasOwnTransaction,
                             node -> findWrite(node, graph), CodeContexts::isDeferred)
-                    .filter(found -> reportedLines.add(line(call.site())))
+                    .filter(found -> reported.add(call.site()))
                     .ifPresent(found -> violations.add(violation(sourceFile, call.site(),
                             "Вызов '" + call.site().getNameAsString() + "(...)' в методе '"
                                     + method.getNameAsString() + "' с @Transactional(readOnly = true) приводит"
                                     + " к записи '" + found.operation() + "' (через вызов " + found.chain() + "):"
                                     + " изменения могут не сохраниться или будут отклонены базой данных")
+                            .withEvidence(found.evidence(call.site()))
                             .withConfidence(found.confidence(graph.isExact(call.site())))));
         }
     }
@@ -187,7 +191,4 @@ public class WriteInReadOnlyTransactionRule extends AbstractRule implements Proj
                 && NOT_STORAGE_TYPE_SUFFIXES.stream().noneMatch(typeName::endsWith);
     }
 
-    private int line(Node node) {
-        return node.getBegin().map(position -> position.line).orElse(0);
-    }
 }

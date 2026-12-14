@@ -13,6 +13,7 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractContextRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.files.ConfigKeys;
+import ru.akvine.zond.rules.support.SpringBinding;
 import ru.akvine.zond.rules.support.StringLiterals;
 
 import java.nio.file.Path;
@@ -31,7 +32,7 @@ public class UnusedConfigPropertyRule extends AbstractContextRule {
     /**
      * Место, где свойство задано
      */
-    private record Place(ConfigFile file, ConfigProperty property) {
+    public record Place(ConfigFile file, ConfigProperty property) {
     }
 
     @Override
@@ -41,7 +42,7 @@ public class UnusedConfigPropertyRule extends AbstractContextRule {
 
     @Override
     public String description() {
-        return "Сканирует код и настройки и ищет свои свойства, которые в коде нигде не читаются";
+        return "Ищет неиспользуемые настройки и проверяет ключи и типы значений @ConfigurationProperties";
     }
 
     // Свойство может читать библиотека или код, который собирает ключ из частей: этого по проекту не видно
@@ -54,7 +55,7 @@ public class UnusedConfigPropertyRule extends AbstractContextRule {
     public List<Violation> checkContext(ScanContext context) {
         List<Violation> violations = new ArrayList<>();
         // Кода в проверке нет - сказать, что свойство никто не читает, нельзя
-        if (context.sources().isEmpty()) {
+        if (context.sources().isEmpty() || context.configFiles().isEmpty()) {
             return violations;
         }
 
@@ -79,12 +80,26 @@ public class UnusedConfigPropertyRule extends AbstractContextRule {
 
         // Одно и то же свойство повторяется в файлах всех профилей: это одна находка, а не по одной на файл
         String haystack = text.toString();
+        SpringBinding binding = new SpringBinding(context.sources());
+        Set<String> unknownKeys = new HashSet<>();
         Map<String, List<Place>> unused = new LinkedHashMap<>();
         // Разделы настроек (первое слово ключа), из которых код читает хотя бы одно свойство
         Set<String> ownSections = new HashSet<>();
         for (ConfigFile configFile : context.configFiles()) {
             for (ConfigProperty property : configFile.properties()) {
                 String key = ConfigKeys.normalize(property.key());
+                SpringBinding.Problem problem = binding.check(property, key).orElse(null);
+                if (problem != null && !problem.unknownKey()) {
+                    violations.add(violation(configFile.path(), property.line(), problem.message())
+                            .withLevel(ErrorLevel.MAJOR));
+                    continue;
+                }
+                if (problem != null && !haystack.contains(key)) {
+                    if (unknownKeys.add(key)) {
+                        violations.add(violation(configFile.path(), property.line(), problem.message()));
+                    }
+                    continue;
+                }
                 if (ConfigKeys.isFramework(property.key())) {
                     continue;
                 }
@@ -131,12 +146,12 @@ public class UnusedConfigPropertyRule extends AbstractContextRule {
     }
 
     // app.mail.host -> app
-    private String sectionOf(String key) {
+    public String sectionOf(String key) {
         int dot = key.indexOf('.');
         return dot < 0 ? key : key.substring(0, dot);
     }
 
-    private boolean isTestFile(Path path) {
+    public boolean isTestFile(Path path) {
         for (Path part : path) {
             if (TEST_DIRECTORY.equals(part.toString())) {
                 return true;
@@ -147,7 +162,7 @@ public class UnusedConfigPropertyRule extends AbstractContextRule {
 
     // В коде записана только часть ключа: @ConfigurationProperties("app.mail") читает все свойства app.mail.*,
     // @ConditionalOnProperty(prefix = "app.feature", name = "enabled") - свойство app.feature.enabled
-    private boolean hasKnownPrefix(String key, Set<String> literals) {
+    public boolean hasKnownPrefix(String key, Set<String> literals) {
         for (int dot = key.lastIndexOf('.'); dot > 0; dot = key.lastIndexOf('.', dot - 1)) {
             if (literals.contains(key.substring(0, dot))) {
                 return true;

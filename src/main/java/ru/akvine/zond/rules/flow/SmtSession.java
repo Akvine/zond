@@ -59,7 +59,11 @@ final class SmtSession implements AutoCloseable {
             if (backend instanceof Z3Backend z3) {
                 z3.budget(floating ? 60 : 30, count, options.maxQueriesPerMethod());
                 AnalysisRun.of(method).ifPresent(r -> r.count("Запросы SMT"));
-                Verdict verdict = z3.probe().violation(method, expr, floating);
+                TheoryProbe probe = z3.probe();
+                Verdict verdict = probe.violation(method, expr, floating);
+                if (probe.refinements() > 0) {
+                    AnalysisRun.of(method).ifPresent(r -> r.count("Запросы с уточнением CEGAR"));
+                }
                 if (options.cache() && probes.size() + cache.size() < CACHE_LIMIT) {
                     probes.put(expr, verdict);
                 }

@@ -7,6 +7,7 @@ import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.nodeTypes.NodeWithAnnotations;
@@ -21,6 +22,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import lombok.experimental.UtilityClass;
+import ru.akvine.zond.loaders.ProjectDeclarations;
 
 @UtilityClass
 public class SpringBeans {
@@ -167,7 +169,7 @@ public class SpringBeans {
         }
     }
 
-    private record Candidate(
+    public record Candidate(
             MethodDeclaration target, Set<String> names, NodeWithAnnotations<?> bean, SpringConditions.Match active) {}
 
     /** Выбор единственной реализации при внедрении в поле или через конструктор, включая Lombok. */
@@ -284,12 +286,16 @@ public class SpringBeans {
         }
         Set<String> qualifiers = Set.of("Qualifier", "Named");
         Optional<String> qualifier = annotationName(injection, qualifiers, classes);
-        if (Annotations.hasAny(injection, qualifiers) && qualifier.isEmpty()) {
+        if (Annotations.find(injection, qualifiers).isPresent() && qualifier.isEmpty()) {
+            return Optional.empty();
+        }
+        if (!selectByCustomQualifiers(injection, candidates)) {
             return Optional.empty();
         }
         qualifier.ifPresent(q -> candidates.removeIf(c -> !c.names.contains(q)
                 && !annotationName(c.bean, qualifiers, classes).equals(qualifier)));
-        if (candidates.stream().anyMatch(c -> c.active == SpringConditions.Match.UNKNOWN || c.target == null)) {
+        // Фабрика с неизвестным результатом может вернуть иной тип или прокси со своей логикой.
+        if (candidates.stream().anyMatch(c -> c.target == null)) {
             return Optional.empty();
         }
         List<SpringBeans.Candidate> primary = candidates.stream()
@@ -297,6 +303,16 @@ public class SpringBeans {
                 .toList();
         if (!primary.isEmpty()) {
             candidates.retainAll(primary);
+        } else {
+            List<Candidate> regular = candidates.stream().filter(c -> !Annotations.has(c.bean, "Fallback")).toList();
+            if (regular.size() == 1 && regular.getFirst().active == SpringConditions.Match.YES) {
+                candidates.retainAll(regular);
+            }
+        }
+        // Неизвестный профиль у обычного бина безопасен при единственном безусловном @Primary.
+        // Если сам победитель зависит от окружения, конкретную реализацию выбрать нельзя.
+        if (candidates.stream().anyMatch(c -> c.active == SpringConditions.Match.UNKNOWN)) {
+            return Optional.empty();
         }
         if (candidates.size() > 1 && primary.isEmpty() && qualifier.isEmpty() && injection == field) {
             List<SpringBeans.Candidate> named = candidates.stream()
@@ -309,7 +325,48 @@ public class SpringBeans {
         return candidates.size() == 1 ? Optional.of(candidates.getFirst().target) : Optional.empty();
     }
 
-    private Optional<String> annotationName(NodeWithAnnotations<?> node, Set<String> names, ProjectClasses classes) {
+    /** Составные квалификаторы сопоставляются по объявлению и аргументам, включая фабрики @Bean. */
+    public boolean selectByCustomQualifiers(NodeWithAnnotations<?> injection, List<Candidate> candidates) {
+        for (AnnotationExpr required : injection.getAnnotations()) {
+            ProjectDeclarations declarations = ProjectDeclarations.of(required);
+            boolean qualifier = declarations.metaAnnotations(required).stream()
+                    .anyMatch(a -> a.getName().getIdentifier().equals("Qualifier"));
+            if (!qualifier) {
+                continue;
+            }
+            if (!literalAttributes(required)) {
+                return false;
+            }
+            for (Candidate candidate : List.copyOf(candidates)) {
+                Optional<AnnotationExpr> actual = Annotations.find(candidate.bean, required.getName().getIdentifier());
+                if (actual.isEmpty()) {
+                    candidates.remove(candidate);
+                    continue;
+                }
+                if (declarations.annotation(actual.get()).orElse(null) != declarations.annotation(required).orElse(null)
+                        || !literalAttributes(actual.get())) {
+                    return false;
+                }
+                if (!actual.get().equals(required)) {
+                    if (!actual.get().isSingleMemberAnnotationExpr() || !required.isSingleMemberAnnotationExpr()) {
+                        return false;
+                    }
+                    candidates.remove(candidate);
+                }
+            }
+        }
+        return true;
+    }
+
+    public boolean literalAttributes(AnnotationExpr annotation) {
+        if (annotation.isSingleMemberAnnotationExpr()) {
+            return annotation.asSingleMemberAnnotationExpr().getMemberValue().isLiteralExpr();
+        }
+        return annotation.isMarkerAnnotationExpr() || annotation.asNormalAnnotationExpr().getPairs().stream()
+                .allMatch(p -> p.getValue().isLiteralExpr());
+    }
+
+    public Optional<String> annotationName(NodeWithAnnotations<?> node, Set<String> names, ProjectClasses classes) {
         return Annotations.find(node, names).stream()
                 .flatMap(a -> AnnotationValues.expressions(a, Set.of("value")).stream())
                 .flatMap(e -> AnnotationValues.text(e, classes).stream())

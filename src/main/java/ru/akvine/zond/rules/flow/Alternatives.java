@@ -1,6 +1,8 @@
 package ru.akvine.zond.rules.flow;
 
 import java.util.*;
+import ru.akvine.zond.rules.flow.SmtFormula.Comparison;
+import ru.akvine.zond.rules.flow.SmtFormula.Term;
 
 /** Бюджет на число пар (ветвь, переменная). Слияние не выбрасывает отдельные пути. */
 record Alternatives(List<Map<String, FlowValue>> arms) {
@@ -76,12 +78,65 @@ record Alternatives(List<Map<String, FlowValue>> arms) {
     }
 
     public Alternatives restrict(Map<String, FlowValue> values) {
+        return restrict(values, null);
+    }
+
+    // Сначала считаем выражение внутри каждой ветви. Декартово произведение
+    // независимых интервалов создало бы пары, которых в программе не было.
+    public IntegralRange evaluate(Term expression) {
+        IntegralRange result = null;
+        for (Map<String, FlowValue> arm : arms) {
+            IntegralRange range = evaluate(expression, arm);
+            if (range == null) {
+                return null;
+            }
+            result = result == null ? range : result.union(range);
+        }
+        return result;
+    }
+
+    public static IntegralRange evaluate(Term expression, Map<String, FlowValue> arm) {
+        if (expression instanceof SmtFormula.Input input) {
+            FlowValue value = arm.get(input.name());
+            if (value == null || !value.numeric()
+                    || input.kind() != SmtFormula.Kind.INT && input.kind() != SmtFormula.Kind.LONG
+                    || value.range().wide() != (input.kind() == SmtFormula.Kind.LONG)) {
+                return null;
+            }
+            return value.range();
+        }
+        if (expression instanceof SmtFormula.Literal number) {
+            return IntegralRange.constant(number.value(), number.wide());
+        }
+        if (expression instanceof SmtFormula.Cast cast) {
+            IntegralRange operand = evaluate(cast.value(), arm);
+            return operand == null ? null : operand.cast(cast.type());
+        }
+        if (expression instanceof SmtFormula.Operation operation) {
+            IntegralRange left = evaluate(operation.left(), arm);
+            IntegralRange right = evaluate(operation.right(), arm);
+            return left == null || right == null ? null : left.arithmetic(operation.op(), right);
+        }
+        return null;
+    }
+
+    public static boolean allows(Comparison test, Map<String, FlowValue> arm) {
+        if (test == null) {
+            return true;
+        }
+        IntegralRange left = evaluate(test.left(), arm);
+        IntegralRange right = evaluate(test.right(), arm);
+        return left == null || right == null || left.restrict(test.op(), right) != null;
+    }
+
+    public Alternatives restrict(Map<String, FlowValue> values, Comparison test) {
         if (arms.isEmpty()) {
             return this;
         }
         List<Map<String, FlowValue>> possible = new ArrayList<>();
         for (Map<String, FlowValue> arm : arms) {
-            if (arm.entrySet().stream().allMatch(e -> overlaps(e.getValue(), values.get(e.getKey())))) {
+            if (allows(test, arm)
+                    && arm.entrySet().stream().allMatch(e -> overlaps(e.getValue(), values.get(e.getKey())))) {
                 possible.add(arm);
             }
         }
@@ -89,7 +144,7 @@ record Alternatives(List<Map<String, FlowValue>> arms) {
             return this;
         }
         if (possible.isEmpty()) {
-            return EMPTY;
+            return test == null ? EMPTY : null;
         }
         for (String key : possible.getFirst().keySet()) {
             FlowValue current = values.get(key);

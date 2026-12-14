@@ -86,7 +86,8 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
         DIVISION_BY_ZERO,
         NON_FINITE_ARITHMETIC,
         INDEX_OUT_OF_BOUNDS,
-        EMPTY_OPTIONAL
+        EMPTY_OPTIONAL,
+        USE_AFTER_CLOSE
     }
 
     /**

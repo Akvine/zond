@@ -2,8 +2,15 @@ package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.AnnotationExpr;
+import com.github.javaparser.ast.expr.MethodCallExpr;
+import ru.akvine.zond.loaders.ProjectDeclarations;
 
+import java.util.ArrayList;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -34,6 +41,75 @@ public final class ProxyAnnotations {
     private static final String ASYNC = "Async";
 
     private ProxyAnnotations() {
+    }
+
+    public record SelfInvocation(MethodDeclaration caller, MethodCallExpr call,
+                                 MethodDeclaration callee, AnnotationExpr annotation) {
+    }
+
+    /** Сначала сопоставляем контракты с реализациями, затем разрешаем вызовы с учётом всех перегрузок. */
+    public static List<SelfInvocation> selfInvocations(ClassOrInterfaceDeclaration type, Set<String> names) {
+        List<MethodDeclaration> methods = type.getMethods();
+        if (type.isInterface() || methods.isEmpty()) {
+            return List.of();
+        }
+        List<TypeDeclaration<?>> ancestors = ProjectDeclarations.of(type).ancestors(type);
+        Map<MethodDeclaration, AnnotationExpr> advised = new IdentityHashMap<>();
+        for (MethodDeclaration method : methods) {
+            if (!method.isPrivate() && !method.isStatic()) {
+                advice(method, type, names, ancestors).ifPresent(a -> advised.put(method, a));
+            }
+        }
+        if (advised.isEmpty()) {
+            return List.of();
+        }
+        List<SelfInvocation> calls = new ArrayList<>();
+        List<MethodDeclaration> candidates = methods.stream().filter(advised::containsKey).toList();
+        for (MethodDeclaration caller : methods) {
+            for (MethodCallExpr call : caller.findAll(MethodCallExpr.class)) {
+                if (Nodes.enclosingCallable(call).orElse(null) != caller || !TransactionScopes.selfCall(call)) {
+                    continue;
+                }
+                MethodCalls.findCallee(call, candidates).ifPresent(callee ->
+                        calls.add(new SelfInvocation(caller, call, callee, advised.get(callee))));
+            }
+        }
+        return calls;
+    }
+
+    public static Optional<AnnotationExpr> advice(MethodDeclaration method, ClassOrInterfaceDeclaration owner,
+                                                   Set<String> names, List<TypeDeclaration<?>> ancestors) {
+        Optional<AnnotationExpr> direct = Annotations.findEffective(method, names).filter(ProxyAnnotations::recognized);
+        if (direct.isPresent()) {
+            return direct;
+        }
+        for (TypeDeclaration<?> parent : ancestors) {
+            for (MethodDeclaration inherited : parent.getMethodsByName(method.getNameAsString())) {
+                Optional<AnnotationExpr> candidate = Annotations.findEffective(inherited, names)
+                        .filter(ProxyAnnotations::recognized);
+                if (candidate.isPresent() && MethodSignatures.overrides(method, inherited)) {
+                    return candidate;
+                }
+            }
+        }
+        if (!method.isPublic()) {
+            return Optional.empty();
+        }
+        return Annotations.findEffective(owner, names).filter(ProxyAnnotations::recognized)
+                .or(() -> ancestors.stream().flatMap(parent -> Annotations.findEffective(parent, names).stream())
+                        .filter(ProxyAnnotations::recognized).findFirst());
+    }
+
+    public static boolean recognized(AnnotationExpr annotation) {
+        return switch (annotation.getName().getIdentifier()) {
+            case "Async" -> AnnotationOrigin.matches(annotation, "org.springframework.scheduling.annotation");
+            case "Cacheable", "CachePut", "CacheEvict", "Caching" ->
+                    AnnotationOrigin.matches(annotation, "org.springframework.cache.annotation");
+            case "Transactional" -> AnnotationOrigin.matches(annotation, "org.springframework.transaction.annotation")
+                    || AnnotationOrigin.matches(annotation, "jakarta.transaction")
+                    || AnnotationOrigin.matches(annotation, "javax.transaction");
+            default -> true;
+        };
     }
 
     /**

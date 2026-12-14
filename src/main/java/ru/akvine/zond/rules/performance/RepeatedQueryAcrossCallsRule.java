@@ -1,8 +1,10 @@
 package ru.akvine.zond.rules.performance;
 
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
+import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.LambdaExpr;
@@ -14,6 +16,7 @@ import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
+import ru.akvine.zond.loaders.ProjectDeclarations;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.TestPaths;
 import ru.akvine.zond.models.Violation;
@@ -22,13 +25,20 @@ import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.CallGraph;
+import ru.akvine.zond.rules.support.Evidence;
 import ru.akvine.zond.rules.support.JdbcBatches;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Loops;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.ProjectClasses;
+import ru.akvine.zond.rules.support.ProxyAnnotations;
+import ru.akvine.zond.rules.support.Queries;
 import ru.akvine.zond.rules.support.Repositories;
+import ru.akvine.zond.rules.support.RepositoryEntities;
 import ru.akvine.zond.rules.support.TestClasses;
+import ru.akvine.zond.rules.support.TransactionFacts;
+import ru.akvine.zond.rules.support.TransactionScopes;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -62,7 +72,7 @@ public class RepeatedQueryAcrossCallsRule extends AbstractRule implements Projec
     private static final Set<String> PLAIN_WRITES = Set.of(
             "persist", "merge", "remove", "executeUpdate", "executeBatch", "flush");
     // В транзакции повторный поиск по ключу Hibernate отдаст из контекста без запроса
-    private static final Set<String> BY_KEY = Set.of("findById", "getById", "existsById");
+    private static final Set<String> BY_KEY = Set.of("findById", "getById");
     private static final String CACHEABLE = "Cacheable";
 
     // Обозначения аргумента запроса: параметр метода по номеру, переменная по имени, постоянное значение по тексту
@@ -75,18 +85,21 @@ public class RepeatedQueryAcrossCallsRule extends AbstractRule implements Projec
      * @param title как назвать запрос в сообщении
      * @param name  имя метода запроса
      */
-    private record Query(String id, String title, String name) {
+    public record Query(String id, String title, String name, boolean identityLookup) {
+        public Query separateContext() {
+            return new Query(id, title, name, false);
+        }
     }
 
     /**
      * Запрос вместе с тем, откуда берутся все его аргументы
      */
-    private record Use(Query query, List<String> arguments) {
-        private String key() {
+    public record Use(Query query, List<String> arguments) {
+        public String key() {
             return query.id() + "(" + String.join(", ", arguments) + ")";
         }
 
-        private List<String> variables() {
+        public List<String> variables() {
             return arguments.stream().filter(argument -> !argument.startsWith(FIXED)).toList();
         }
     }
@@ -97,17 +110,19 @@ public class RepeatedQueryAcrossCallsRule extends AbstractRule implements Projec
      * @param uses     запросы по ключу "запрос + аргументы"
      * @param indirect true, если запросы выполняет вызванный метод проекта, а не сам вызов
      */
-    private record Reads(MethodCallExpr site, Map<String, Use> uses, boolean indirect) {
+    public record Reads(MethodCallExpr site, Map<String, Use> uses, boolean indirect) {
     }
 
     // Что методы читают по своим параметрам и пишут ли они в базу: считается один раз на метод
-    private final class Summaries {
+    public final class Summaries {
         private final CallGraph graph;
+        private final ProjectClasses classes;
         private final Map<MethodDeclaration, List<Use>> reads = new IdentityHashMap<>();
         private final Map<MethodDeclaration, Boolean> writes = new IdentityHashMap<>();
 
-        private Summaries(CallGraph graph) {
+        public Summaries(CallGraph graph, ProjectClasses classes) {
             this.graph = graph;
+            this.classes = classes;
         }
 
         private List<MethodDeclaration> bodies(MethodCallExpr call) {
@@ -125,10 +140,6 @@ public class RepeatedQueryAcrossCallsRule extends AbstractRule implements Projec
             List<Use> result = new ArrayList<>();
             // Запись до обхода: метод, который вызывает сам себя, второй раз не разбирается
             reads.put(method, result);
-            // Ответ метода с @Cacheable приходит из кеша, а не из базы
-            if (Annotations.has(method, CACHEABLE)) {
-                return result;
-            }
             Map<String, Integer> parameters = new HashMap<>();
             for (int index = 0; index < method.getParameters().size(); index++) {
                 String name = method.getParameter(index).getNameAsString();
@@ -163,7 +174,7 @@ public class RepeatedQueryAcrossCallsRule extends AbstractRule implements Projec
         private List<Use> usesAt(MethodCallExpr call, int depth, Function<Expression, Optional<String>> naming) {
             List<MethodDeclaration> targets = bodies(call);
             if (targets.isEmpty()) {
-                return directQuery(call)
+                return directQuery(call, this)
                         .flatMap(query -> name(queryArguments(call), naming).map(names -> new Use(query, names)))
                         .map(List::of)
                         .orElse(List.of());
@@ -173,8 +184,12 @@ public class RepeatedQueryAcrossCallsRule extends AbstractRule implements Projec
                     || targets.get(0).getParameters().size() != call.getArguments().size()) {
                 return List.of();
             }
+            MethodDeclaration target = targets.getFirst();
+            if (cached(call, target)) {
+                return List.of();
+            }
             List<Use> uses = new ArrayList<>();
-            for (Use inner : readsOf(targets.get(0), depth - 1)) {
+            for (Use inner : readsOf(target, depth - 1)) {
                 List<String> names = new ArrayList<>();
                 for (String argument : inner.arguments()) {
                     Optional<String> name = argument.startsWith(PARAMETER)
@@ -187,7 +202,12 @@ public class RepeatedQueryAcrossCallsRule extends AbstractRule implements Projec
                     names.add(name.get());
                 }
                 if (names != null) {
-                    uses.add(new Use(inner.query(), names));
+                    Query query = inner.query();
+                    if (query.identityLookup() && (TransactionScopes.leavesTransaction(call, target)
+                            || !TransactionFacts.namedManager(target).isBlank() || invalidatesContext(target))) {
+                        query = query.separateContext();
+                    }
+                    uses.add(new Use(query, names));
                 }
             }
             return uses;
@@ -228,7 +248,7 @@ public class RepeatedQueryAcrossCallsRule extends AbstractRule implements Projec
 
     @Override
     public List<Violation> checkProject(List<SourceFile> sourceFiles) {
-        Summaries summaries = new Summaries(CallGraph.of(sourceFiles));
+        Summaries summaries = new Summaries(CallGraph.of(sourceFiles), ProjectClasses.of(sourceFiles));
         List<Violation> violations = new ArrayList<>();
         for (SourceFile sourceFile : sourceFiles) {
             if (TestPaths.isTest(sourceFile.path())) {
@@ -292,8 +312,14 @@ public class RepeatedQueryAcrossCallsRule extends AbstractRule implements Projec
                         || changesBetween(method, first.site(), second.site(), summaries)) {
                     continue;
                 }
-                reported.add(second.site());
                 Query query = repeat.get().query();
+                if (query.identityLookup() && first.uses().get(repeat.get().key()).query().identityLookup()
+                        && TransactionScopes.isInTransaction(first.site(), summaries.graph)
+                        && TransactionScopes.isInTransaction(second.site(), summaries.graph)
+                        && !invalidatesContext(method)) {
+                    continue;
+                }
+                reported.add(second.site());
                 List<String> variables = repeat.get().variables();
                 boolean exact = (!first.indirect() || summaries.graph.isExact(first.site()))
                         && (!second.indirect() || summaries.graph.isExact(second.site()));
@@ -414,7 +440,7 @@ public class RepeatedQueryAcrossCallsRule extends AbstractRule implements Projec
     }
 
     // userRepository.findByEmail(email) у интерфейса Spring Data либо jdbcTemplate.queryForObject(sql, ..., key)
-    private Optional<Query> directQuery(MethodCallExpr call) {
+    public Optional<Query> directQuery(MethodCallExpr call, Summaries summaries) {
         String name = call.getNameAsString();
         if (call.getScope().isEmpty()) {
             return Optional.empty();
@@ -422,13 +448,49 @@ public class RepeatedQueryAcrossCallsRule extends AbstractRule implements Projec
         Expression scope = call.getScope().get();
         if (JdbcBatches.isJdbcTemplate(scope) && name.startsWith(JDBC_QUERY_PREFIX) && !call.getArguments().isEmpty()) {
             String owner = call.findAncestor(MethodDeclaration.class).map(this::qualifiedName).orElse("");
-            return Optional.of(new Query(owner + "#" + call.getArgument(0), owner, name));
+            return Optional.of(new Query(owner + "#" + call.getArgument(0), owner, name, false));
         }
-        if (Repositories.isRepositoryCall(call) && READ.matcher(name).matches() && !CHANGING.matcher(name).find()) {
+        if (!READ.matcher(name).matches() || CHANGING.matcher(name).find()) {
+            return Optional.empty();
+        }
+        // Без classpath поле UserRepository users определяется по исходнику интерфейса, а не по имени users.
+        Optional<ClassOrInterfaceDeclaration> repository = RepositoryEntities.repositoryOf(scope, summaries.classes);
+        if (repository.filter(repo -> Queries.isSpringDataRepository(repo, summaries.classes)).isPresent()
+                || Repositories.isRepositoryCall(call)) {
+            MethodDeclaration declared = summaries.graph.declarationOf(call).orElse(null);
+            if (declared != null && cached(call, declared)) {
+                return Optional.empty();
+            }
             String receiver = LocalTypes.typeOf(scope).orElseGet(() -> MethodCalls.receiverName(scope));
-            return Optional.of(new Query(receiver + "." + name, receiver + "." + name, name));
+            boolean identityLookup = BY_KEY.contains(name)
+                    && repository
+                            .filter(repo -> repo.getExtendedTypes().stream()
+                                    .anyMatch(parent -> parent.getNameAsString().equals("JpaRepository")))
+                            .isPresent()
+                    && (declared == null || !Annotations.hasAny(declared, Set.of("Query", "Lock", "EntityGraph"))
+                            && !TransactionScopes.leavesTransaction(call, declared));
+            return Optional.of(new Query(receiver + "." + name, receiver + "." + name, name, identityLookup));
         }
         return Optional.empty();
+    }
+
+    public boolean invalidatesContext(MethodDeclaration method) {
+        return method.findFirst(MethodCallExpr.class, call ->
+                Set.of("clear", "detach", "evict", "close").contains(call.getNameAsString())
+                        && call.getScope().flatMap(LocalTypes::typeOf)
+                                .filter(Set.of("EntityManager", "Session")::contains).isPresent()).isPresent();
+    }
+
+    /** Один метод могут вызвать напрямую и через прокси. Ответ из кеша возможен только во втором случае. */
+    public boolean cached(MethodCallExpr call, MethodDeclaration target) {
+        if (!(target.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration owner)
+                || !TransactionScopes.throughProxy(call, target)) {
+            return false;
+        }
+        Optional<AnnotationExpr> advice = ProxyAnnotations.advice(target, owner, Set.of(CACHEABLE),
+                ProjectDeclarations.of(target).ancestors(owner));
+        return advice.filter(a -> !"false".equalsIgnoreCase(Evidence.member(a, "condition").trim())
+                && !"true".equalsIgnoreCase(Evidence.member(a, "unless").trim())).isPresent();
     }
 
     private boolean isWrite(MethodCallExpr call) {

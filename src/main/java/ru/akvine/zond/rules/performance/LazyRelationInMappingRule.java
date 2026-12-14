@@ -6,6 +6,7 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
+import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.LambdaExpr;
@@ -20,18 +21,24 @@ import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.ScanContext;
+import ru.akvine.zond.models.FindingEvidence;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractContextRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.AnnotationOrigin;
 import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.CallGraph;
 import ru.akvine.zond.rules.support.CodeContexts;
+import ru.akvine.zond.rules.support.ConstantValues;
+import ru.akvine.zond.rules.support.Evidence;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Loops;
 import ru.akvine.zond.rules.support.MethodReferences;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.ProjectClasses;
+import ru.akvine.zond.rules.support.RepositoryFetch;
+import ru.akvine.zond.rules.support.SpringConditions;
 import ru.akvine.zond.rules.support.TestClasses;
 
 import java.util.ArrayList;
@@ -57,12 +64,10 @@ public class LazyRelationInMappingRule extends AbstractContextRule {
     private static final Set<String> COLLECTION_RELATIONS = Set.of("OneToMany", "ManyToMany", "ElementCollection");
     // Ссылки ленивы, только если это указано явно
     private static final Set<String> REFERENCE_RELATIONS = Set.of("ManyToOne", "OneToOne");
-    // @BatchSize и @Fetch(SUBSELECT) загружают связь пачкой - отдельного запроса на элемент уже нет
-    private static final Set<String> BATCH_ANNOTATIONS = Set.of("BatchSize", "Fetch");
     private static final String JMIX_ENTITY = "JmixEntity";
     private static final String LAZY = "LAZY";
     private static final String EAGER = "EAGER";
-    private static final String BATCH_FETCH_SIZE = "default_batch_fetch_size";
+    private static final String BATCH_FETCH_SIZE = "hibernate.default_batch_fetch_size";
     private static final String NEW = "new";
     // order.getClient().getId() прокси не раскрывает: идентификатор в нем уже есть
     private static final Set<String> PROXY_SAFE = Set.of("getId", "getClass");
@@ -78,10 +83,10 @@ public class LazyRelationInMappingRule extends AbstractContextRule {
             "stream", "parallelStream", "iterator", "getContent", "toList", "values", "forEach");
 
     // Связь сущности, которая загружается при первом обращении
-    private record Relation(String entity, String field) {
+    public record Relation(String entity, String field) {
     }
 
-    private record Project(Map<String, Map<String, String>> lazy, ProjectClasses classes, CallGraph graph) {
+    public record Project(Map<String, Map<String, String>> lazy, ProjectClasses classes, CallGraph graph) {
     }
 
     @Override
@@ -98,13 +103,13 @@ public class LazyRelationInMappingRule extends AbstractContextRule {
     @Override
     public List<Violation> checkContext(ScanContext context) {
         // hibernate.default_batch_fetch_size: связи догружаются пачками, запроса на каждый элемент нет
-        boolean batchFetching = context.configFiles().stream()
-                .flatMap(config -> config.properties().stream())
-                .anyMatch(property -> property.key().contains(BATCH_FETCH_SIZE));
+        SpringConditions settings = SpringConditions.of(context);
+        boolean batchFetching = settings.setting("spring.jpa.properties." + BATCH_FETCH_SIZE)
+                .or(() -> settings.setting(BATCH_FETCH_SIZE)).filter(value -> Evidence.positive(value) > 1).isPresent();
         List<SourceFile> sources = context.sources();
         ProjectClasses classes = ProjectClasses.of(sources);
-        Map<String, Map<String, String>> lazy = lazyRelations(classes);
-        if (batchFetching || lazy.isEmpty()) {
+        Map<String, Map<String, String>> lazy = lazyRelations(classes, batchFetching);
+        if (lazy.isEmpty()) {
             return List.of();
         }
         Project project = new Project(lazy, classes, CallGraph.of(sources));
@@ -112,20 +117,18 @@ public class LazyRelationInMappingRule extends AbstractContextRule {
         Set<String> fetched = fetchedSomewhere(sources);
         List<Violation> violations = new ArrayList<>();
         for (SourceFile sourceFile : sources) {
-            Set<Integer> reportedLines = new HashSet<>();
             for (Node site : sourceFile.nodesOf(Node.class)) {
                 Optional<Relation> relation = perElementRead(site, readers, project);
-                if (relation.isEmpty() || TestClasses.isInside(site) || isFetchedWithList(site, relation.get(), classes)
-                        || !reportedLines.add(site.getBegin().map(position -> position.line).orElse(0))) {
+                if (relation.isEmpty() || TestClasses.isInside(site) || isFetchedWithList(site, relation.get(), classes)) {
                     continue;
                 }
                 // Где-то в проекте эту связь уже загружают через JOIN FETCH или @EntityGraph - возможно, и здесь
                 boolean maybeFetched = fetched.contains(relation.get().field());
                 violations.add(violation(sourceFile, site,
                         "'" + shorten(site) + "' для каждого элемента читает LAZY-связь '" + relation.get().entity()
-                                + "." + relation.get().field() + "': список загружен одним запросом, а за связью"
-                                + " каждого элемента уйдет отдельный (N+1); загрузите ее вместе со списком - JOIN FETCH"
-                                + " или @EntityGraph в запросе - либо задайте связи @BatchSize")
+                                + "." + relation.get().field() + "'. Возможны дополнительные запросы (N+1)."
+                                + " Проверьте план загрузки списка, JOIN FETCH, @EntityGraph и размер пакета.")
+                        .withEvidence(FindingEvidence.at(site, FindingEvidence.Kind.INDIVIDUAL, List.of()))
                         .withConfidence(maybeFetched ? Confidence.SUSPICION : Confidence.PROBABLE));
             }
         }
@@ -149,7 +152,7 @@ public class LazyRelationInMappingRule extends AbstractContextRule {
     }
 
     // Сущность -> геттер ленивой связи -> имя поля
-    private Map<String, Map<String, String>> lazyRelations(ProjectClasses classes) {
+    public Map<String, Map<String, String>> lazyRelations(ProjectClasses classes, boolean batchFetching) {
         Map<String, Map<String, String>> lazy = new HashMap<>();
         for (ClassOrInterfaceDeclaration type : classes.all()) {
             // Сущности Jmix загружают по планам выборки - о них говорят jr:387 и jr:388
@@ -157,7 +160,7 @@ public class LazyRelationInMappingRule extends AbstractContextRule {
                 continue;
             }
             for (FieldDeclaration field : type.getFields()) {
-                if (isLazy(field)) {
+                if (isLazy(field, batchFetching)) {
                     String name = field.getVariable(0).getNameAsString();
                     lazy.computeIfAbsent(type.getNameAsString(), key -> new HashMap<>())
                             .put("get" + StringUtils.capitalize(name), name);
@@ -167,8 +170,19 @@ public class LazyRelationInMappingRule extends AbstractContextRule {
         return lazy;
     }
 
-    private boolean isLazy(FieldDeclaration field) {
-        if (field.isStatic() || Annotations.hasAny(field, BATCH_ANNOTATIONS)) {
+    public boolean isLazy(FieldDeclaration field, boolean batchFetching) {
+        if (field.isStatic()) {
+            return false;
+        }
+        Optional<AnnotationExpr> batch = Annotations.find(field, "BatchSize")
+                .filter(annotation -> AnnotationOrigin.matches(annotation, "org.hibernate.annotations"));
+        if (batch.map(a -> Evidence.positive(Evidence.member(a, "size")) > 1).orElse(batchFetching)) {
+            return false;
+        }
+        String strategy = Annotations.find(field, "Fetch")
+                .filter(annotation -> AnnotationOrigin.matches(annotation, "org.hibernate.annotations"))
+                .map(a -> Evidence.member(a, "value")).orElse("");
+        if (Set.of("JOIN", "SUBSELECT").contains(strategy.substring(strategy.lastIndexOf('.') + 1))) {
             return false;
         }
         Optional<AnnotationExpr> collection = Annotations.find(field, COLLECTION_RELATIONS);
@@ -322,7 +336,7 @@ public class LazyRelationInMappingRule extends AbstractContextRule {
      * Список загружен запросом, который сам выбирает эту связь: {@code join fetch} либо {@code @EntityGraph} стоят
      * на том методе репозитория, результат которого перебирают. Запроса на каждый элемент тогда нет
      */
-    private boolean isFetchedWithList(Node site, Relation relation, ProjectClasses classes) {
+    public boolean isFetchedWithList(Node site, Relation relation, ProjectClasses classes) {
         Optional<Node> iteration = Loops.enclosingIteration(site);
         Optional<Expression> collection = iteration
                 .filter(loop -> loop instanceof ForEachStmt)
@@ -334,10 +348,45 @@ public class LazyRelationInMappingRule extends AbstractContextRule {
                     .filter(parent -> parent instanceof MethodCallExpr)
                     .flatMap(parent -> ((MethodCallExpr) parent).getScope());
         }
+        String path = relation.field();
+        if (iteration.orElse(null) instanceof ForEachStmt loop && site instanceof MethodCallExpr call
+                && call.getNameAsString().equals("get" + StringUtils.capitalize(relation.field()))
+                && call.getScope().isPresent()) {
+            Optional<String> parent = elementPath(call.getScope().get(), loop.getVariable().getVariable(0), 8);
+            if (parent.isEmpty()) {
+                return false;
+            }
+            path = parent.get() + relation.field();
+        }
+        String expected = path;
         return collection.flatMap(this::loadingCall)
-                .flatMap(call -> queryMethod(call, classes))
-                .filter(method -> fetches(method, relation.field()))
-                .isPresent();
+                .map(call -> RepositoryFetch.paths(call, classes)
+                        .map(paths -> paths.contains(expected)).orElse(true))
+                .orElse(false);
+    }
+
+    /** Путь от элемента выборки до локальной ссылки. Чужой объект с тем же геттером не подходит. */
+    public Optional<String> elementPath(Expression receiver, VariableDeclarator element, int budget) {
+        if (budget <= 0) {
+            return Optional.empty();
+        }
+        Expression value = Nodes.unwrap(receiver);
+        if (value.isNameExpr() && LocalTypes.findDeclaration(value).orElse(null) instanceof VariableDeclarator variable) {
+            if (ConstantValues.isReassigned(variable)) {
+                return Optional.empty();
+            }
+            if (variable == element) {
+                return Optional.of("");
+            }
+            return variable.getInitializer().flatMap(init -> elementPath(init, element, budget - 1));
+        }
+        if (value instanceof MethodCallExpr getter && getter.getArguments().isEmpty()
+                && getter.getNameAsString().startsWith("get") && getter.getNameAsString().length() > 3) {
+            String field = java.beans.Introspector.decapitalize(getter.getNameAsString().substring(3));
+            return getter.getScope().flatMap(scope -> elementPath(scope, element, budget - 1))
+                    .map(prefix -> prefix + field + ".");
+        }
+        return Optional.empty();
     }
 
     // Вызов, которым получен список: repository.findByStatus(status) у переменной, цикла или начала стрима
@@ -365,37 +414,6 @@ public class LazyRelationInMappingRule extends AbstractContextRule {
             current = Nodes.unwrap(initializer.get());
         }
         return current.isMethodCallExpr() ? Optional.of(current.asMethodCallExpr()) : Optional.empty();
-    }
-
-    // Объявление метода репозитория: по типу переменной, у которой его вызвали
-    private Optional<MethodDeclaration> queryMethod(MethodCallExpr call, ProjectClasses classes) {
-        return call.getScope()
-                .flatMap(LocalTypes::typeOf)
-                .flatMap(classes::find)
-                .stream()
-                .flatMap(type -> type.getMethodsByName(call.getNameAsString()).stream())
-                .filter(method -> method.getParameters().size() == call.getArguments().size())
-                .findFirst();
-    }
-
-    // @Query("... join fetch a.card c join fetch c.ownerClient"), @EntityGraph(attributePaths = {"card.ownerClient"})
-    private boolean fetches(MethodDeclaration method, String field) {
-        for (AnnotationExpr annotation : method.getAnnotations()) {
-            String text = annotation.toString();
-            Matcher join = JOIN_FETCH.matcher(text);
-            while (join.find()) {
-                if (join.group(1).equals(field)) {
-                    return true;
-                }
-            }
-            Matcher path = QUOTED_NAME.matcher(text);
-            while (FETCH_ANNOTATIONS.contains(annotation.getName().getIdentifier()) && path.find()) {
-                if (List.of(path.group().replace("\"", "").split("\\.")).contains(field)) {
-                    return true;
-                }
-            }
-        }
-        return false;
     }
 
     // Связи, которые хоть один запрос проекта загружает заранее: join fetch o.items, attributePaths = "items"

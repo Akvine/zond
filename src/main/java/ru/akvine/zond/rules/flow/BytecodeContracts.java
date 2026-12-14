@@ -144,8 +144,16 @@ public final class BytecodeContracts {
         }
         try (JarFile jar = new JarFile(path.get().toFile(), false)) {
             JarEntry entry = jar.getJarEntry(classFile);
-            if (jar.isMultiRelease() || entry == null || entry.getSize() < 0 || entry.getSize() > 2_000_000) {
+            if (entry == null || entry.getSize() < 0 || entry.getSize() > 2_000_000) {
                 return Map.of();
+            }
+            // Сторонний JAR может иметь версионные варианты только для части классов.
+            if (jar.isMultiRelease()) {
+                for (int release = 9; release <= Runtime.version().feature(); release++) {
+                    if (jar.getJarEntry("META-INF/versions/" + release + "/" + classFile) != null) {
+                        return Map.of();
+                    }
+                }
             }
             ClassReader reader = new ClassReader(jar.getInputStream(entry));
             Map<String, List<Instruction>> result = new HashMap<>();
@@ -253,7 +261,7 @@ public final class BytecodeContracts {
         public void visitInsn(int op) {
             if (op >= ICONST_M1 && op <= ICONST_5) {
                 emit(BIPUSH, op - ICONST_0);
-            } else if (op == IADD || op == ISUB || op == IMUL || op == ACONST_NULL || op == IRETURN || op == ARETURN) {
+            } else if (operator(op) != null || op == INEG || op == ACONST_NULL || op == IRETURN || op == ARETURN) {
                 emit(op, 0);
             } else {
                 valid = false;
@@ -344,6 +352,23 @@ public final class BytecodeContracts {
         }
     }
 
+    public static Operator operator(int opcode) {
+        return switch (opcode) {
+            case IADD -> Operator.PLUS;
+            case ISUB -> Operator.MINUS;
+            case IMUL -> Operator.MULTIPLY;
+            case IDIV -> Operator.DIVIDE;
+            case IREM -> Operator.REMAINDER;
+            case IAND -> Operator.BINARY_AND;
+            case IOR -> Operator.BINARY_OR;
+            case IXOR -> Operator.XOR;
+            case ISHL -> Operator.LEFT_SHIFT;
+            case ISHR -> Operator.SIGNED_RIGHT_SHIFT;
+            case IUSHR -> Operator.UNSIGNED_RIGHT_SHIFT;
+            default -> null;
+        };
+    }
+
     private List<Instruction> resolve(MethodCallExpr call) {
         try {
             if (!(Types.bytecodeMethod(call).orElse(null) instanceof JavassistMethodDeclaration target)
@@ -383,14 +408,18 @@ public final class BytecodeContracts {
                     case BIPUSH -> stack.push(new Item(FlowValue.number(n, n), new SmtFormula.Literal(n, false)));
                     case ACONST_NULL -> stack.push(
                             new Item(FlowValue.nullValue("метод из JAR возвращает null", call), null));
-                    case IADD, ISUB, IMUL -> {
-                        Item b = stack.pop(), a = stack.pop();
+                    case INEG, IADD, ISUB, IMUL, IDIV, IREM, IAND, IOR, IXOR, ISHL, ISHR, IUSHR -> {
+                        Item b = stack.pop();
+                        Item a = insn.opcode == INEG
+                                ? new Item(FlowValue.number(0, 0), new SmtFormula.Literal(0, false))
+                                : stack.pop();
                         if (!a.value.numeric() || !b.value.numeric()) {
                             return null;
                         }
-                        Operator op = insn.opcode == IADD
-                                ? Operator.PLUS
-                                : insn.opcode == ISUB ? Operator.MINUS : Operator.MULTIPLY;
+                        Operator op = insn.opcode == INEG ? Operator.MINUS : operator(insn.opcode);
+                        if ((op == Operator.DIVIDE || op == Operator.REMAINDER) && b.value.range().contains(0)) {
+                            return null;
+                        }
                         stack.push(new Item(
                                 FlowValue.number(a.value.range().arithmetic(op, b.value.range())),
                                 a.term == null || b.term == null

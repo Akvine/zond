@@ -16,9 +16,12 @@ import com.github.javaparser.ast.stmt.LabeledStmt;
 import com.github.javaparser.ast.stmt.ReturnStmt;
 import com.github.javaparser.ast.stmt.Statement;
 import com.github.javaparser.ast.stmt.SwitchStmt;
+import com.github.javaparser.ast.stmt.TryStmt;
 import com.github.javaparser.ast.stmt.WhileStmt;
 import lombok.experimental.UtilityClass;
 
+import java.util.ArrayDeque;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -93,8 +96,13 @@ public class Loops {
                             && !loop.getCondition().asBooleanLiteralExpr().getValue())) {
                 return Optional.of(current);
             }
-            if (current instanceof LambdaExpr lambda && isIteratingLambda(lambda)) {
-                return Optional.of(current);
+            if (current instanceof LambdaExpr lambda) {
+                if (lambda.getParentNode().orElse(null) instanceof MethodCallExpr call && LazyPipeline.dormant(call)) {
+                    return Optional.empty();
+                }
+                if (isIteratingLambda(lambda)) {
+                    return Optional.of(current);
+                }
             }
             child = current;
             current = current.getParentNode().orElse(null);
@@ -114,11 +122,8 @@ public class Loops {
         if (statement.isEmpty()) {
             return false;
         }
-        if (statement.get().isReturnStmt()) {
-            return exitsRepeatedScope(statement.get());
-        }
-        if (statement.get().isThrowStmt()) {
-            return true;
+        if (statement.get().isReturnStmt() || statement.get().isThrowStmt()) {
+            return exitsRepeatedScope(statement.get()) && !canResume(statement.get());
         }
         Optional<Node> parent = statement.get().getParentNode();
         if (parent.isEmpty() || !(parent.get() instanceof BlockStmt block)) {
@@ -129,9 +134,47 @@ public class Loops {
             if (statements.get(index) == statement.get()) {
                 Statement next = statements.get(index + 1);
                 if (next instanceof BreakStmt stop) {
-                    return exitsOuterLoop(stop);
+                    return exitsOuterLoop(stop) && !canResume(stop);
                 }
-                return next.isThrowStmt() || next.isReturnStmt() && exitsRepeatedScope(next);
+                return (next.isThrowStmt() || next.isReturnStmt()) && exitsRepeatedScope(next) && !canResume(next);
+            }
+        }
+        return false;
+    }
+
+    // Внутренний catch или finally с continue может вернуть управление к месту выхода.
+    public boolean canResume(Statement exit) {
+        BlockStmt body = null;
+        boolean hasHandler = false;
+        for (Node owner = exit; owner != null && !(owner instanceof BodyDeclaration<?>)
+                && !(owner instanceof LambdaExpr); owner = owner.getParentNode().orElse(null)) {
+            if (owner instanceof TryStmt attempt) {
+                hasHandler |= attempt.getFinallyBlock().isPresent() || exit.isThrowStmt()
+                        && !attempt.getCatchClauses().isEmpty() && Nodes.isInside(exit, attempt.getTryBlock());
+            }
+            if (owner instanceof BlockStmt block) {
+                body = block;
+            }
+        }
+        if (!hasHandler || body == null) {
+            return false;
+        }
+        ControlFlow flow = new ControlFlow(body);
+        if (!flow.complete()) {
+            return true;
+        }
+        ArrayDeque<ControlFlow.Block> queue = new ArrayDeque<>();
+        Set<ControlFlow.Block> seen = new HashSet<>();
+        for (ControlFlow.Block start : flow.blocks(exit)) {
+            queue.addAll(start.next());
+        }
+        while (!queue.isEmpty()) {
+            ControlFlow.Block next = queue.removeFirst();
+            if (next.node() == exit) {
+                return true;
+            }
+            if (seen.add(next)) {
+                queue.addAll(next.next());
             }
         }
         return false;

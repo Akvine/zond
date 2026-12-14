@@ -44,6 +44,14 @@ tasks.named('test') {
 	useJUnitPlatform()
 }
 
+tasks.register('reduceExample', JavaExec) {
+	group = 'verification'
+	description = 'Сокращает отдельный Java-пример с сохранением результата выбранного правила.'
+	classpath = sourceSets.test.runtimeClasspath
+	mainClass = 'ru.akvine.zond.rules.ReduceExample'
+	enableAssertions = true
+}
+
 tasks.register('accuracyTest', Test) {
 	group = 'verification'
 	description = 'Проверяет размеченные примеры, ложные срабатывания и границы семантического анализа.'

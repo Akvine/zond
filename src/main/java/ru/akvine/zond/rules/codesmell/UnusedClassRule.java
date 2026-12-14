@@ -53,9 +53,8 @@ public class UnusedClassRule extends AbstractUnusedDeclarationRule {
                 ? "нигде в проекте не используется"
                 : "используется только в неиспользуемых классах (" + String.join(", ", users) + ")";
         violations.add(violation(sourceFile, type,
-                "Класс '" + type.getNameAsString() + "' " + reason + ": мертвый код"
-                        + " приходится читать и сопровождать впустую; удалите его. Если им пользуются извне"
-                        + " (другой модуль, рефлексия, файл настроек), скройте находку комментарием zond:ignore")
+                "Класс '" + type.getNameAsString() + "' " + reason
+                        + ". Перед удалением проверьте другие модули, конфигурацию и загрузку через рефлексию.")
                 // Открытый класс модуля без точки входа - API, которым могут пользоваться снаружи проекта
                 .withConfidence(usages.isModuleApi(type) ? Confidence.SUSPICION : null));
     }
@@ -65,10 +64,8 @@ public class UnusedClassRule extends AbstractUnusedDeclarationRule {
             SourceFile sourceFile, TypeDeclaration<?> type, ProjectUsages usages, List<Violation> violations) {
         if (usages.isIdleBean(type)) {
             violations.add(violation(sourceFile, type,
-                    "Бин '" + type.getNameAsString() + "' создается контейнером, но никем не используется: его не"
-                            + " внедряют, не получают по имени, и у него нет методов, которые Spring вызывает сам;"
-                            + " удалите класс. Если бин берут по имени из настроек или из другого модуля, скройте"
-                            + " находку комментарием zond:ignore")
+                    "Бин '" + type.getNameAsString() + "' создается контейнером, но в проекте нет ссылок на него"
+                            + " и методов, которые Spring вызывает сам. Проверьте конфигурацию и поиск бина по имени.")
                     .withConfidence(Confidence.PROBABLE));
             return;
         }
@@ -92,7 +89,7 @@ public class UnusedClassRule extends AbstractUnusedDeclarationRule {
         violations.add(violation(sourceFile, type,
                 "Класс '" + type.getNameAsString() + "' используется только в тестах" + users + ": в самом"
                         + " приложении на него нет ссылок - код написан и проверен, но не подключен." + pulled
-                        + " Подключите его либо удалите вместе с тестами")
+                        + " Проверьте, нужно ли подключить класс или перенести его в тестовые исходники.")
                 .withConfidence(Confidence.PROBABLE));
     }
 

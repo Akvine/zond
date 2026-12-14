@@ -26,8 +26,7 @@ public final class ConcurrentProtocols {
                             && c.getScope()
                                     .filter(CollectionKinds::isConcurrentMap)
                                     .isPresent()
-                            && assigned(c).isPresent()
-                            && !locked(c))
+                            && assigned(c).isPresent())
                     .forEach(c -> map(scan, c));
             return;
         }
@@ -147,7 +146,7 @@ public final class ConcurrentProtocols {
             return;
         }
         for (IfStmt branch : body.findAll(IfStmt.class)) {
-            if (!before(read, branch) || locked(branch)) {
+            if (!before(read, branch)) {
                 continue;
             }
             Expression condition = Nodes.unwrap(branch.getCondition());
@@ -173,7 +172,8 @@ public final class ConcurrentProtocols {
                         || named(write, "remove") && write.getArguments().size() != 1
                         || named(write, "replace") && write.getArguments().size() != 2
                         || !same(write.getArgument(0), read.getArgument(0))
-                        || locked(write)) {
+                        || SharedState.protectedTogether(read, write)
+                        || read.getScope().filter(SharedState::confined).isPresent()) {
                     continue;
                 }
                 if (read.findAncestor(LambdaExpr.class).orElse(null)

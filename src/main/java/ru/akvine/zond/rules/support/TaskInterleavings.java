@@ -21,7 +21,9 @@ public final class TaskInterleavings {
 
     private record Launch(int parent, int task, MethodCallExpr site) {}
 
-    private record GuardedWait(int completion, int barrier, Map<Integer, Boolean> path) {}
+    public record GuardedWait(int completion, int barrier, Map<Integer, Boolean> path, BlockStmt region) {}
+
+    public record Snapshot(String location, Map<String, TaskLocks.Hold> locks) {}
 
     private record Access(
             int index,
@@ -56,6 +58,12 @@ public final class TaskInterleavings {
             "ThreadPoolTaskExecutor");
     private static final Set<String> ATOMICS =
             Set.of("AtomicInteger", "AtomicLong", "AtomicBoolean", "AtomicReference");
+    private static final Set<String> ATOMIC_ARRAYS =
+            Set.of("AtomicIntegerArray", "AtomicLongArray", "AtomicReferenceArray");
+    private static final Set<String> ATOMIC_UPDATES = Set.of(
+            "compareAndSet", "compareAndExchange", "incrementAndGet", "decrementAndGet", "getAndAdd", "addAndGet",
+            "getAndIncrement", "getAndDecrement", "updateAndGet", "getAndUpdate", "getAndSet", "accumulateAndGet",
+            "getAndAccumulate");
     private static final Set<String> ATOMIC_READS = Set.of("get", "getAcquire", "getPlain", "getOpaque");
     private static final Set<String> ATOMIC_WRITES = Set.of("set", "setRelease", "setPlain", "setOpaque", "lazySet");
     private static final PerSources<List<Issue>> CACHE = new PerSources<>();
@@ -67,6 +75,7 @@ public final class TaskInterleavings {
     private final Map<String, Integer> ends = new HashMap<>(), serial = new HashMap<>();
     private final Map<String, List<Integer>> releases = new HashMap<>(), waits = new HashMap<>();
     private final Map<String, Integer> latchCounts = new HashMap<>();
+    private final Map<String, List<GuardedWait>> successfulWaits = new HashMap<>();
     private final Set<MethodCallExpr> launches = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Map<Node, String> locals = new IdentityHashMap<>();
     private final Set<String> reassigned = new HashSet<>();
@@ -75,6 +84,9 @@ public final class TaskInterleavings {
     private final List<GuardedWait> guardedWaits = new ArrayList<>();
     private final Map<String, List<Integer>> scopeEnds = new HashMap<>();
     private final Map<Node, String> bindings = new IdentityHashMap<>();
+    private final Map<Integer, Set<String>> continuousLocks = new HashMap<>();
+    private final Map<MethodCallExpr, String> returnedObjects = new IdentityHashMap<>();
+    private TaskMemory memory = new TaskMemory(0);
     private final Map<MethodCallExpr, MethodDeclaration> async;
     private final ProjectClasses classes;
     private TypeDeclaration<?> owner;
@@ -135,8 +147,9 @@ public final class TaskInterleavings {
     private static final class Lane {
         final int id;
         int previous = -1;
-        final Set<String> locks = new HashSet<>();
-        final Map<String, String> snapshots = new HashMap<>();
+        TaskLocks locks = new TaskLocks();
+        final Map<Node, List<Snapshot>> snapshots = new IdentityHashMap<>();
+        List<Snapshot> checked = List.of();
         String guard;
         int conditional;
         int depth;
@@ -192,28 +205,45 @@ public final class TaskInterleavings {
         if (lane.depth >= 6 || method.getBody().isEmpty()) {
             return;
         }
-        String monitor = method.isStatic() ? owner.getNameAsString() + ".class" : receiver;
-        boolean acquired = method.isSynchronized() && lane.locks.add(monitor);
+        String monitor = "monitor:" + (method.isStatic() ? owner.getNameAsString() + ".class" : receiver);
+        String oldGuard = lane.guard;
+        if (method.isSynchronized()) {
+            lane.locks.enter(monitor);
+        }
         lane.depth++;
         visit(method.getBody().get(), lane);
         lane.depth--;
-        if (acquired) {
-            lane.locks.remove(monitor);
+        lane.guard = oldGuard;
+        if (method.isSynchronized()) {
+            lane.locks.leave(monitor);
         }
     }
 
-    private void helper(String name, List<Expression> args, Lane lane) {
+    public String helper(String name, List<Expression> args, Lane lane) {
         List<MethodDeclaration> methods = owner.getMethodsByName(name).stream()
                 .filter(m -> m.getParameters().size() == args.size())
                 .toList();
         if (methods.size() != 1 || lane.depth >= 6) {
-            return;
+            return null;
         }
         IdentityHashMap<Node, String> saved = new IdentityHashMap<>(bindings);
         bind(methods.getFirst(), args);
         visitMethod(methods.getFirst(), lane);
+        String result = returnedReference(methods.getFirst());
         bindings.clear();
         bindings.putAll(saved);
+        return result;
+    }
+
+    public String returnedReference(MethodDeclaration method) {
+        if (method.getType().isVoidType() || method.getType().isPrimitiveType() || method.getBody().isEmpty()) {
+            return null;
+        }
+        BlockStmt body = method.getBody().get();
+        if (body.getStatements().size() != 1 || !(body.getStatement(0) instanceof ReturnStmt result)) {
+            return null;
+        }
+        return result.getExpression().filter(this::referenceSource).map(this::key).orElse(null);
     }
 
     private void bind(MethodDeclaration method, List<Expression> args) {
@@ -258,12 +288,11 @@ public final class TaskInterleavings {
             return;
         }
         if (node instanceof SynchronizedStmt s) {
-            String lock = key(s.getExpression());
-            boolean acquired = lock != null && lane.locks.add(lock);
+            String monitor = key(s.getExpression());
+            String lock = monitor == null ? null : "monitor:" + monitor;
+            lane.locks.enter(lock);
             visit(s.getBody(), lane);
-            if (acquired) {
-                lane.locks.remove(lock);
-            }
+            lane.locks.leave(lock);
         } else if (node instanceof TryStmt attempt && handlesRejectionOnly(attempt)) {
             // Если единственная отправка отклонена, обработчик выполняется вместо задачи.
             int id = ++nextBranch;
@@ -276,30 +305,17 @@ public final class TaskInterleavings {
             branches.remove(id);
             attempt.getFinallyBlock().ifPresent(b -> visit(b, lane));
         } else if (node instanceof IfStmt branch) {
-            visit(branch.getCondition(), lane);
-            String prev = lane.guard;
-            lane.guard = getKey(branch.getCondition());
-            int test = predicate(branch.getCondition());
-            int id = Math.abs(test);
-            Boolean outer = branches.put(id, test > 0);
-            lane.conditional++;
-            if (outer == null || outer == (test > 0)) {
-                visit(branch.getThenStmt(), lane);
-            }
-            branches.put(id, test < 0);
-            lane.guard = prev;
-            if (outer == null || outer == (test < 0)) {
-                branch.getElseStmt().ifPresent(s -> visit(s, lane));
-            }
-            lane.conditional--;
-            if (outer == null) {
-                branches.remove(id);
-            } else {
-                branches.put(id, outer);
+            visitBranch(branch, lane);
+        } else if (node instanceof WhileStmt loop && TaskSignals.spinWait(loop)) {
+            visit(loop.getCondition(), lane);
+            Expression signal = TaskSignals.observed(loop.getCondition(), false);
+            if (signal != null) {
+                lane.guard = signalKey(signal, lane);
             }
         } else if (node instanceof AssignExpr a) {
+            visitAddress(a.getTarget(), lane);
             visit(a.getValue(), lane);
-            String name = key(a.getTarget());
+            String name = location(a.getTarget(), 0);
             if (name != null && a.getOperator() == AssignExpr.Operator.ASSIGN) {
                 Integer end = ends.get(key(a.getValue()));
                 if (end != null && lane.conditional == 0) {
@@ -317,32 +333,188 @@ public final class TaskInterleavings {
                     update,
                     a.getValue().isBooleanLiteralExpr()
                             && a.getValue().asBooleanLiteralExpr().getValue());
+            rememberAssignment(a, name, lane);
         } else if (node instanceof UnaryExpr u
                 && (u.isPostfix()
                         || u.getOperator() == UnaryExpr.Operator.PREFIX_INCREMENT
                         || u.getOperator() == UnaryExpr.Operator.PREFIX_DECREMENT)) {
             Expression target = u.getExpression();
+            visitAddress(target, lane);
             access(target, key(target), lane, true, true, false);
         } else if (node instanceof VariableDeclarator v && v.getInitializer().isPresent()) {
             Expression init = v.getInitializer().get();
             visit(init, lane);
             if (lane.id != 0 && fresh(init)) {
                 bindings.put(v, local(v) + "@" + lane.id);
+            } else if (TaskMemory.stableReference(v)) {
+                String object = key(init);
+                if (object != null && !object.equals(local(v)) && referenceSource(init)) {
+                    bindings.put(v, object);
+                }
             }
-            String source = getKey(init);
-            if (source != null && !reassigned.contains(v.getNameAsString()) && !ConstantValues.isReassigned(v)) {
-                lane.snapshots.put(v.getNameAsString(), source);
+            if (init.isArrayCreationExpr() || init.isArrayInitializerExpr() || init.isObjectCreationExpr()) {
+                memory.constructed(bindings.getOrDefault(v, local(v)), init, classes, this::key);
+            }
+            List<Snapshot> sources = dependencies(init, lane);
+            if (!sources.isEmpty() && !ConstantValues.isReassigned(v)) {
+                lane.snapshots.put(v, sources);
             }
         } else if (node instanceof MethodCallExpr call) {
             call(call, lane);
         } else if (node instanceof FieldAccessExpr || node instanceof NameExpr || node instanceof ArrayAccessExpr) {
             Expression e = (Expression) node;
-            access(e, key(e), lane, false, false, false);
+            visitAddress(e, lane);
+            access(e, location(e, 0), lane, false, false, false);
         } else {
             for (Node child : node.getChildNodes()) {
                 visit(child, lane);
             }
         }
+    }
+
+    /** Вычисление адреса может само вызывать код, например current.get().field или holder().values[i]. */
+    public void visitAddress(Expression expression, Lane lane) {
+        Expression target = Nodes.unwrap(expression);
+        Expression base;
+        if (target instanceof FieldAccessExpr field) {
+            base = field.getScope();
+        } else if (target instanceof ArrayAccessExpr array) {
+            base = array.getName();
+        } else {
+            return;
+        }
+        if (!base.isThisExpr() && (!base.isNameExpr()
+                || LocalTypes.findDeclaration(base).flatMap(Node::getParentNode).orElse(null) instanceof FieldDeclaration)) {
+            visit(base, lane);
+        }
+        if (target instanceof ArrayAccessExpr array) {
+            visit(array.getIndex(), lane);
+        }
+    }
+
+    public void visitBranch(IfStmt branch, Lane lane) {
+        Expression condition = branch.getCondition();
+        visit(condition, lane);
+        int test = predicate(condition);
+        int id = Math.abs(test);
+        Boolean outer = branches.put(id, test > 0);
+        String oldGuard = lane.guard;
+        List<Snapshot> previousChecks = lane.checked;
+        lane.checked = dependencies(condition, lane);
+        TaskLocks oldLocks = lane.locks.copy();
+        TaskMemory previousMemory = memory.copy();
+        lane.conditional++;
+        boolean thenPossible = outer == null || outer == (test > 0);
+        boolean elsePossible = outer == null || outer == (test < 0);
+        if (thenPossible) {
+            assume(condition, true, lane);
+            visit(branch.getThenStmt(), lane);
+        }
+        TaskLocks thenLocks = lane.locks;
+        TaskMemory thenMemory = memory;
+        String thenGuard = lane.guard;
+        lane.locks = oldLocks;
+        memory = previousMemory;
+        lane.guard = oldGuard;
+        branches.put(id, test < 0);
+        if (elsePossible) {
+            assume(condition, false, lane);
+            branch.getElseStmt().ifPresent(s -> visit(s, lane));
+        }
+        lane.conditional--;
+        lane.checked = previousChecks;
+        if (!elsePossible || branch.getElseStmt().filter(TaskSignals::exits).isPresent()) {
+            lane.locks = thenLocks;
+            memory = thenMemory;
+            lane.guard = thenGuard;
+        } else if (thenPossible && !TaskSignals.exits(branch.getThenStmt())) {
+            lane.locks.retainCommon(thenLocks);
+            memory.retainCommon(thenMemory);
+            lane.guard = oldGuard;
+        }
+        if (outer == null) {
+            branches.remove(id);
+        } else {
+            branches.put(id, outer);
+        }
+    }
+
+    public void assume(Expression condition, boolean branch, Lane lane) {
+        Expression signal = TaskSignals.observed(condition, branch);
+        if (signal == null) {
+            return;
+        }
+        if (signal instanceof MethodCallExpr call && call.getScope().isPresent()) {
+            String handle = key(call.getScope().get());
+            if (call.getNameAsString().equals("tryLock")) {
+                lane.locks.enter(TaskLocks.explicit(handle));
+                return;
+            }
+            if (handle != null && (call.getNameAsString().equals("await") && call.getArguments().size() == 2
+                    || call.getNameAsString().equals("tryAcquire") && call.getArguments().isEmpty())) {
+                String protocol = call.getNameAsString().equals("await") ? "latch:" : "permit:";
+                successfulWaits.computeIfAbsent(protocol + handle, ignored -> new ArrayList<>())
+                        .add(new GuardedWait(-1, step(lane), Map.copyOf(branches), TaskSignals.successfulRegion(call)));
+                return;
+            }
+        }
+        String observed = signalKey(signal, lane);
+        if (observed != null) {
+            lane.guard = observed;
+        }
+    }
+
+    public String signalKey(Expression signal, Lane lane) {
+        if (signal.isNameExpr()) {
+            Node declaration = LocalTypes.findDeclaration(signal).orElse(null);
+            List<Snapshot> snapshots = lane.snapshots.getOrDefault(declaration, List.of());
+            if (snapshots.size() == 1) {
+                return snapshots.getFirst().location();
+            }
+        }
+        return getKey(signal);
+    }
+
+    public void rememberAssignment(AssignExpr assignment, String location, Lane lane) {
+        if (location == null || assignment.getOperator() != AssignExpr.Operator.ASSIGN) {
+            return;
+        }
+        Expression value = Nodes.unwrap(assignment.getValue());
+        if (assignment.getTarget().isNameExpr()) {
+            Node declaration = LocalTypes.findDeclaration(assignment.getTarget()).orElse(null);
+            if (declaration instanceof VariableDeclarator v
+                    && !(v.getParentNode().orElse(null) instanceof FieldDeclaration)) {
+                if (lane.conditional == 0) {
+                    lane.snapshots.put(v, dependencies(value, lane));
+                } else {
+                    lane.snapshots.remove(v);
+                }
+            }
+        }
+        if (value.isObjectCreationExpr() || value.isArrayCreationExpr()) {
+            String object = local(value) + "@" + lane.id;
+            memory.assign(location, object);
+            memory.constructed(object, value, classes, this::key);
+        } else {
+            memory.assign(location, referenceSource(value) ? key(value) : null);
+        }
+    }
+
+    public boolean referenceSource(Expression expression) {
+        Expression value = Nodes.unwrap(expression);
+        if (value.isThisExpr() || value.isArrayAccessExpr()) {
+            return true;
+        }
+        if (value instanceof MethodCallExpr call) {
+            return returnedObjects.containsKey(call) || call.getNameAsString().equals("readLock")
+                    || call.getNameAsString().equals("writeLock");
+        }
+        if (!value.isNameExpr() && !value.isFieldAccessExpr()) {
+            return false;
+        }
+        Node declaration = LocalTypes.findDeclaration(value).orElse(null);
+        return !(declaration instanceof VariableDeclarator v && v.getType().isPrimitiveType())
+                && !(declaration instanceof Parameter parameter && parameter.getType().isPrimitiveType());
     }
 
     private boolean handlesRejectionOnly(TryStmt attempt) {
@@ -414,6 +586,7 @@ public final class TaskInterleavings {
             visit(scope, lane);
         }
         String handle = key(scope);
+        returnedObjects.remove(call);
         if (handle != null && async.containsKey(call) && launches.add(call)) {
             launchAsync(call, async.get(call), handle, lane);
             launches.remove(call);
@@ -468,7 +641,13 @@ public final class TaskInterleavings {
                         && ctor.getType().getNameAsString().equals("Thread")
                         && !ctor.getArguments().isEmpty()) {
                     work = ctor.getArgument(0);
+                } else if (source instanceof MethodCallExpr unstarted && unstarted.getNameAsString().equals("unstarted")
+                        && unstarted.getArguments().size() == 1
+                        && unstarted.getScope().filter(TaskSignals::threadBuilder).isPresent()) {
+                    work = unstarted.getArgument(0);
                 }
+            } else if (method.equals("start") && call.getArguments().size() == 1 && TaskSignals.threadBuilder(scope)) {
+                work = call.getArgument(0);
             } else if (!method.equals("start") && !call.getArguments().isEmpty() && scope != null) {
                 boolean executor = method.equals("submit") || method.equals("execute");
                 boolean supported = executor
@@ -489,7 +668,7 @@ public final class TaskInterleavings {
             }
             if (work != null) {
                 launches.add(call);
-                String result = method.equals("start") ? handle : resultKey(call);
+                String result = method.equals("start") && call.getArguments().isEmpty() ? handle : resultKey(call);
                 launch(call, initializer(work), result, scope, lane, StageTrigger.START);
                 if (fork) {
                     // Subtask.get() не ждёт. Полный барьер возможен для обычной области без досрочного выхода.
@@ -509,22 +688,38 @@ public final class TaskInterleavings {
         for (Expression arg : call.getArguments()) {
             visit(arg, lane);
         }
-        if (handle != null && call.getArguments().isEmpty() && (method.equals("join") || method.equals("get"))) {
+        if (handle != null && (method.equals("get") || method.equals("set") || method.equals("remove"))
+                && TaskMemory.threadLocal(scope)) {
+            if (method.equals("get") && call.getArguments().isEmpty()) {
+                String value = memory.localValue(handle, initializer(scope), this::key);
+                if (value != null) {
+                    returnedObjects.put(call, value);
+                }
+            } else if (method.equals("set") && call.getArguments().size() == 1) {
+                Expression value = call.getArgument(0);
+                memory.setLocal(handle, fresh(value) ? local(value) + "@" + lane.id : key(value));
+            } else if (method.equals("remove")) {
+                memory.setLocal(handle, null);
+            }
+            return;
+        }
+        if (handle != null && (call.getArguments().isEmpty() && (method.equals("join") || method.equals("get"))
+                || method.equals("get") && call.getArguments().size() == 2)) {
             if (ends.containsKey(handle)) {
-                await(lane, ends.get(handle));
+                await(lane, ends.get(handle), call);
             }
             if (method.equals("join")) {
                 for (int end : scopeEnds.getOrDefault(handle, List.of())) {
-                    await(lane, end);
+                    await(lane, end, call);
                 }
             }
         }
-        if (handle != null && call.getArguments().isEmpty() && lane.conditional == 0) {
+        if (handle != null && call.getArguments().isEmpty()) {
             switch (method) {
-                case "lock", "lockInterruptibly" -> lane.locks.add("lock:" + handle);
-                case "unlock" -> lane.locks.remove("lock:" + handle);
+                case "lock", "lockInterruptibly" -> lane.locks.enter(TaskLocks.explicit(handle));
+                case "unlock" -> lane.locks.leave(TaskLocks.explicit(handle));
                 case "countDown", "await" -> {
-                    if (initializer(scope) instanceof ObjectCreationExpr c
+                    if (lane.conditional == 0 && initializer(scope) instanceof ObjectCreationExpr c
                             && c.getType().getNameAsString().equals("CountDownLatch")
                             && c.getArguments().size() == 1
                             && c.getArgument(0).isIntegerLiteralExpr()) {
@@ -533,14 +728,29 @@ public final class TaskInterleavings {
                                 .asNumber()
                                 .intValue();
                         if (count > 0) {
-                            latchCounts.put(handle, count);
+                            String latch = "latch:" + handle;
+                            latchCounts.put(latch, count);
                             (method.equals("await") ? waits : releases)
-                                    .computeIfAbsent(handle, k -> new ArrayList<>())
+                                    .computeIfAbsent(latch, k -> new ArrayList<>())
                                     .add(step(lane));
                         }
                     }
                 }
+                case "release", "acquire", "acquireUninterruptibly" -> {
+                    if (lane.conditional == 0 && initializer(scope) instanceof ObjectCreationExpr semaphore
+                            && semaphore.getType().getNameAsString().equals("Semaphore")
+                            && !semaphore.getArguments().isEmpty()
+                            && ConstantValues.evaluate(semaphore.getArgument(0)).filter(Long.valueOf(0)::equals).isPresent()) {
+                        String permit = "permit:" + handle;
+                        latchCounts.put(permit, 1);
+                        (method.equals("release") ? releases : waits)
+                                .computeIfAbsent(permit, ignored -> new ArrayList<>()).add(step(lane));
+                    }
+                }
             }
+        }
+        if (handle != null && !call.getArguments().isEmpty() && atomicArrayAccess(call, handle, lane)) {
+            return;
         }
         boolean readAtomic =
                 ATOMIC_READS.contains(method) && call.getArguments().isEmpty();
@@ -552,14 +762,15 @@ public final class TaskInterleavings {
             String memory = handle + ".atomic";
             boolean ordered = !method.endsWith("Plain") && !method.endsWith("Opaque");
             boolean update = writeAtomic && depends(call.getArgument(0), memory, lane);
-            boolean signal = writeAtomic && call.getArgument(0) instanceof BooleanLiteralExpr flag && flag.getValue();
+            boolean signal = writeAtomic && call.getArgument(0) instanceof BooleanLiteralExpr flag && flag.getValue()
+                    && !TaskSignals.alreadyTrue(scope);
             if (edges.size() < limit) {
                 events.add(new Access(
                         step(lane),
                         lane.id,
                         memory,
                         call,
-                        Set.copyOf(lane.locks),
+                        lane.locks.names(),
                         writeAtomic,
                         update,
                         ordered,
@@ -572,19 +783,14 @@ public final class TaskInterleavings {
         }
         if (scope != null
                 && handle != null
+                && ATOMIC_UPDATES.contains(method)
                 && LocalTypes.typeOf(scope).filter(ATOMICS::contains).isPresent()
-                && Set.of(
-                                "compareAndSet",
-                                "compareAndExchange",
-                                "incrementAndGet",
-                                "decrementAndGet",
-                                "getAndAdd",
-                                "addAndGet",
-                                "getAndIncrement",
-                                "updateAndGet",
-                                "getAndSet")
-                        .contains(method)) {
-            access(scope, handle + ".atomic", lane, true, false, false);
+                && edges.size() < limit) {
+            String cell = handle + ".atomic";
+            boolean split = method.equals("getAndSet") && call.getArguments().size() == 1
+                    && depends(call.getArgument(0), cell, lane);
+            access(scope, cell, lane, true, split, false);
+            return;
         }
         String location = varHandle(call);
         if (location != null) {
@@ -609,7 +815,7 @@ public final class TaskInterleavings {
                         lane.id,
                         location,
                         call,
-                        Set.copyOf(lane.locks),
+                        lane.locks.names(),
                         !read,
                         false,
                         ordered,
@@ -621,7 +827,10 @@ public final class TaskInterleavings {
             return;
         }
         if (scope == null || scope.isThisExpr()) {
-            helper(method, call.getArguments(), lane);
+            String result = helper(method, call.getArguments(), lane);
+            if (result != null) {
+                returnedObjects.put(call, result);
+            }
         } else if (handle != null && lane.depth < 6 && graph.targetsOf(call).size() == 1) {
             MethodDeclaration target = graph.targetsOf(call).getFirst();
             if (target.getParentNode().orElse(null) instanceof TypeDeclaration<?> type
@@ -635,12 +844,50 @@ public final class TaskInterleavings {
                 owner = type;
                 receiver = handle;
                 visitMethod(target, lane);
+                String result = returnedReference(target);
+                if (result != null) {
+                    returnedObjects.put(call, result);
+                }
                 bindings.clear();
                 bindings.putAll(saved);
                 receiver = before;
                 owner = previous;
             }
         }
+    }
+
+    public String arrayCell(MethodCallExpr call, String handle) {
+        if (handle == null || call.getArguments().isEmpty() || call.getScope().isEmpty()
+                || LocalTypes.typeOf(call.getScope().get()).filter(ATOMIC_ARRAYS::contains).isEmpty()) {
+            return null;
+        }
+        Expression index = Nodes.unwrap(call.getArgument(0));
+        String offset = ConstantValues.evaluate(index).filter(Long.class::isInstance).map(Object::toString).orElse(null);
+        if (offset == null && index.isNameExpr() && !reassigned.contains(index.toString())) {
+            Node declaration = LocalTypes.findDeclaration(index).orElse(null);
+            if (declaration != null && declaration.findAncestor(MethodDeclaration.class).orElse(null) == root
+                    && declaration.findAncestor(LambdaExpr.class).isEmpty()) {
+                offset = local(declaration);
+            }
+        }
+        return offset == null ? null : handle + "[" + offset + "].atomic";
+    }
+
+    public boolean atomicArrayAccess(MethodCallExpr call, String handle, Lane lane) {
+        String method = call.getNameAsString();
+        boolean read = ATOMIC_READS.contains(method) && call.getArguments().size() == 1;
+        boolean write = ATOMIC_WRITES.contains(method) && call.getArguments().size() == 2;
+        if (!read && !write && !ATOMIC_UPDATES.contains(method)) {
+            return false;
+        }
+        String cell = arrayCell(call, handle);
+        if (cell == null) {
+            return false;
+        }
+        boolean update = (write || method.equals("getAndSet")) && call.getArguments().size() == 2
+                && depends(call.getArgument(1), cell, lane);
+        access(call, cell, lane, !read, update, false);
+        return true;
     }
 
     private String varHandle(MethodCallExpr c) {
@@ -689,7 +936,10 @@ public final class TaskInterleavings {
         String previousReceiver = receiver;
         owner = (TypeDeclaration<?>) method.getParentNode().orElseThrow();
         receiver = bean;
+        TaskMemory callerMemory = memory;
+        memory = memory.fork(worker.id);
         visitMethod(method, worker);
+        memory = callerMemory;
         receiver = previousReceiver;
         owner = previousOwner;
         bindings.clear();
@@ -722,14 +972,25 @@ public final class TaskInterleavings {
 
     private void launch(MethodCallExpr call, Expression work, String result, Expression scope, Lane caller,
                         StageTrigger trigger) {
-        Lane worker = new Lane(++tasks, caller, call);
-        worker.previous = step(caller);
-        int start = step(worker);
-        connectPredecessors(call, scope, trigger, start);
         int executorIndex = trigger.actionIndex() + 1;
         Expression executor = call.getNameAsString().endsWith("Async")
                 ? (call.getArguments().size() == executorIndex + 1 ? call.getArgument(executorIndex) : null)
                 : scope;
+        if (trigger == StageTrigger.START && executor != null && TaskSignals.directExecutor(initializer(executor))) {
+            if (work instanceof LambdaExpr lambda) {
+                visit(lambda.getBody(), caller);
+            } else if (work instanceof MethodReferenceExpr reference) {
+                boundReference(reference, caller);
+            }
+            if (result != null) {
+                ends.put(result, step(caller));
+            }
+            return;
+        }
+        Lane worker = new Lane(++tasks, caller, call);
+        worker.previous = step(caller);
+        int start = step(worker);
+        connectPredecessors(call, scope, trigger, start);
         String pool = key(executor);
         boolean single = pool != null
                 && initializer(executor) instanceof MethodCallExpr factory
@@ -741,21 +1002,24 @@ public final class TaskInterleavings {
         String queue = caller.id + ":" + pool;
         boolean fifo = single && trigger == StageTrigger.START && caller.conditional == 0;
         if (single) {
-            worker.locks.add("executor:" + pool);
+            worker.locks.enter("executor:" + pool);
         }
         if (fifo) {
             edge(serial.get(queue), start);
         }
         IdentityHashMap<Node, String> saved = new IdentityHashMap<>(bindings);
+        TaskMemory callerMemory = memory;
+        memory = memory.fork(worker.id);
         if (work instanceof LambdaExpr lambda) {
             visit(lambda.getBody(), worker);
         }
-        if (work instanceof MethodReferenceExpr ref && ref.getScope().isThisExpr()) {
-            helper(ref.getIdentifier(), List.of(), worker);
+        if (work instanceof MethodReferenceExpr ref) {
+            boundReference(ref, worker);
         }
         if (call.getNameAsString().startsWith("thenCompose") && work instanceof LambdaExpr lambda) {
             composedStage(lambda).map(this::key).map(ends::get).ifPresent(end -> edge(end, step(worker)));
         }
+        memory = callerMemory;
         bindings.clear();
         bindings.putAll(saved);
         if (result != null) {
@@ -764,6 +1028,37 @@ public final class TaskInterleavings {
         if (fifo) {
             serial.put(queue, worker.previous);
         }
+    }
+
+    public void boundReference(MethodReferenceExpr ref, Lane worker) {
+        Expression scope = ref.getScope();
+        if (scope.isThisExpr()) {
+            helper(ref.getIdentifier(), List.of(), worker);
+            return;
+        }
+        Node declaration = scope.isTypeExpr()
+                ? LocalTypes.findDeclaration(ref, scope.toString()).orElse(null)
+                : LocalTypes.findDeclaration(scope).orElse(null);
+        if (declaration == null) {
+            return;
+        }
+        TypeDeclaration<?> target = LocalTypes.declaredType(declaration).flatMap(classes::find).orElse(null);
+        String instance = key(scope);
+        if (instance == null) {
+            String name = declaration.getParentNode().orElse(null) instanceof FieldDeclaration
+                    ? receiver + "." + scope : local(declaration);
+            instance = memory.referencedBy(bindings.getOrDefault(declaration, name));
+        }
+        if (target == null) {
+            return;
+        }
+        String previousReceiver = receiver;
+        TypeDeclaration<?> previousOwner = owner;
+        receiver = instance;
+        owner = target;
+        helper(ref.getIdentifier(), List.of(), worker);
+        owner = previousOwner;
+        receiver = previousReceiver;
     }
 
     public static Optional<Expression> composedStage(LambdaExpr lambda) {
@@ -805,10 +1100,26 @@ public final class TaskInterleavings {
     }
 
     private String key(Expression e, int depth) {
+        return memory.referencedBy(location(e, depth));
+    }
+
+    public String location(Expression e, int depth) {
         if (e == null || depth > 4) {
             return null;
         }
         e = Nodes.unwrap(e);
+        if (e instanceof CastExpr cast) {
+            return key(cast.getExpression(), depth + 1);
+        }
+        if (e instanceof MethodCallExpr call) {
+            if (returnedObjects.containsKey(call)) {
+                return returnedObjects.get(call);
+            }
+            if (call.getArguments().isEmpty() && call.getScope().isPresent()
+                    && (call.getNameAsString().equals("readLock") || call.getNameAsString().equals("writeLock"))) {
+                return TaskLocks.view(key(call.getScope().get(), depth + 1), call.getNameAsString().equals("writeLock"));
+            }
+        }
         if (e.isThisExpr()) {
             return receiver;
         }
@@ -823,7 +1134,18 @@ public final class TaskInterleavings {
             if (bindings.containsKey(declaration)) {
                 return bindings.get(declaration);
             }
-            if (declaration.getParentNode().orElse(null) instanceof FieldDeclaration) {
+            if (declaration.getParentNode().orElse(null) instanceof FieldDeclaration field) {
+                if (field.isFinal() && declaration instanceof VariableDeclarator v
+                        && !v.getType().isPrimitiveType() && v.getInitializer().isPresent()) {
+                    Expression initial = Nodes.unwrap(v.getInitializer().get());
+                    if (initial.isNameExpr() || initial.isFieldAccessExpr()
+                            || initial.isMethodCallExpr() && referenceSource(initial)) {
+                        String alias = key(initial, depth + 1);
+                        if (alias != null) {
+                            return alias;
+                        }
+                    }
+                }
                 return receiver + "." + name;
             }
             if (declaration instanceof VariableDeclarator v && v.getType().isPrimitiveType()) {
@@ -865,6 +1187,12 @@ public final class TaskInterleavings {
             e = Nodes.unwrap(cast.getExpression());
         }
         if (e instanceof MethodCallExpr access) {
+            if (ATOMIC_READS.contains(access.getNameAsString()) && access.getArguments().size() == 1) {
+                String array = arrayCell(access, access.getScope().map(this::key).orElse(null));
+                if (array != null) {
+                    return array;
+                }
+            }
             String field = varHandle(access);
             if (field != null) {
                 return field;
@@ -882,13 +1210,56 @@ public final class TaskInterleavings {
         return key(e);
     }
 
+    public List<Snapshot> dependencies(Expression value, Lane lane) {
+        Map<String, Snapshot> result = new LinkedHashMap<>();
+        collectDependencies(value, lane, result);
+        return List.copyOf(result.values());
+    }
+
+    public void collectDependencies(Expression value, Lane lane, Map<String, Snapshot> result) {
+        if (value.isLambdaExpr() || value.isMethodReferenceExpr() || result.size() >= 32) {
+            return;
+        }
+        if (value.isNameExpr()) {
+            Node declaration = LocalTypes.findDeclaration(value).orElse(null);
+            for (Snapshot snapshot : lane.snapshots.getOrDefault(declaration, List.of())) {
+                result.putIfAbsent(snapshot.location(), snapshot);
+            }
+        }
+        if (value.isFieldAccessExpr() || value.isNameExpr() || value.isArrayAccessExpr()
+                || value instanceof MethodCallExpr call && ATOMIC_READS.contains(call.getNameAsString())) {
+            String source = getKey(value);
+            if (source != null && (source.contains(".") || source.contains("["))) {
+                result.putIfAbsent(source, new Snapshot(source, lane.locks.snapshot()));
+                if (source.endsWith(".atomic")) {
+                    return;
+                }
+            }
+        }
+        for (Node child : value.getChildNodes()) {
+            if (child instanceof Expression expression) {
+                collectDependencies(expression, lane, result);
+            }
+        }
+    }
+
     private boolean depends(Expression value, String name, Lane lane) {
-        return name != null
-                && value.findFirst(
-                                Expression.class,
-                                e -> name.equals(getKey(e))
-                                        || e.isNameExpr() && name.equals(lane.snapshots.get(e.toString())))
-                        .isPresent();
+        if (name == null || !name.contains(".") && !name.contains("[")) {
+            return false;
+        }
+        for (Snapshot snapshot : lane.checked) {
+            if (name.equals(snapshot.location())) {
+                continuousLocks.put(edges.size(), lane.locks.continuousSince(snapshot.locks()));
+                return true;
+            }
+        }
+        for (Snapshot snapshot : dependencies(value, lane)) {
+            if (name.equals(snapshot.location())) {
+                continuousLocks.put(edges.size(), lane.locks.continuousSince(snapshot.locks()));
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean volatileField(Expression e) {
@@ -915,25 +1286,26 @@ public final class TaskInterleavings {
                 lane.id,
                 name,
                 e,
-                Set.copyOf(lane.locks),
+                lane.locks.names(),
                 write,
                 update,
                 visible,
-                signal,
+                signal && !TaskSignals.alreadyTrue(e),
                 lane.guard,
                 Map.copyOf(branches),
                 lane.launches));
     }
 
-    private void await(Lane lane, int end) {
+    public void await(Lane lane, int end, MethodCallExpr wait) {
         int barrier = step(lane);
         if (end < 0 || barrier < 0) {
             return;
         }
-        if (lane.conditional == 0) {
+        BlockStmt region = TaskSignals.successfulRegion(wait);
+        if (lane.conditional == 0 && region == null) {
             edge(end, barrier);
         } else {
-            guardedWaits.add(new GuardedWait(end, barrier, Map.copyOf(branches)));
+            guardedWaits.add(new GuardedWait(end, barrier, Map.copyOf(branches), region));
         }
     }
 
@@ -944,6 +1316,7 @@ public final class TaskInterleavings {
         for (TaskInterleavings.GuardedWait wait : guardedWaits) {
             if ((a.index == wait.completion || edges.get(a.index).get(wait.completion))
                     && edges.get(wait.barrier).get(b.index)
+                    && (wait.region == null || Nodes.isInside(b.site, wait.region))
                     && wait.path.entrySet().stream()
                             .allMatch(e -> e.getValue().equals(b.branches.get(e.getKey()))
                                     || e.getValue().equals(a.branches.get(e.getKey())))) {
@@ -954,10 +1327,13 @@ public final class TaskInterleavings {
     }
 
     private boolean conflict(Access a, Access b) {
+        boolean compound = a.write && b.write && (a.update || b.update);
+        Set<String> first = compound ? continuousLocks.getOrDefault(a.index, a.locks) : a.locks;
+        Set<String> second = compound ? continuousLocks.getOrDefault(b.index, b.locks) : b.locks;
         return a.task != b.task
                 && (a.write || b.write)
                 && a.key.equals(b.key)
-                && Collections.disjoint(a.locks, b.locks)
+                && !TaskLocks.excludeEachOther(first, second)
                 && a.branches.entrySet().stream()
                         .noneMatch(entry -> Boolean.valueOf(!entry.getValue()).equals(b.branches.get(entry.getKey())))
                 && !ordered(a, b)
@@ -974,6 +1350,13 @@ public final class TaskInterleavings {
         releases.forEach((key, signals) -> {
             if (signals.size() == latchCounts.get(key)) {
                 waits.getOrDefault(key, List.of()).forEach(i -> signals.forEach(signal -> edge(signal, i)));
+                for (GuardedWait success : successfulWaits.getOrDefault(key, List.of())) {
+                    for (int signal : signals) {
+                        if (signal >= 0 && success.barrier >= 0) {
+                            guardedWaits.add(new GuardedWait(signal, success.barrier, success.path, success.region));
+                        }
+                    }
+                }
             }
         });
         if (!closure()) {

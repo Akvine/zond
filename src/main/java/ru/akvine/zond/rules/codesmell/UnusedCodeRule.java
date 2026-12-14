@@ -11,12 +11,7 @@ import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.comments.Comment;
 import com.github.javaparser.ast.expr.AnnotationExpr;
-import com.github.javaparser.ast.expr.Expression;
-import com.github.javaparser.ast.expr.FieldAccessExpr;
-import com.github.javaparser.ast.expr.MethodCallExpr;
-import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.ast.expr.Name;
-import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.SimpleName;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
@@ -25,34 +20,26 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.Annotations;
+import ru.akvine.zond.rules.support.PrivateMemberUses;
 import ru.akvine.zond.rules.support.TestClasses;
 
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 
 @Component
 public class UnusedCodeRule extends AbstractRule {
     private static final String SERIAL_VERSION_UID = "serialVersionUID";
 
-    // Эти методы вызывает механизм сериализации, а не код
-    private static final Set<String> SERIALIZATION_METHODS =
-            Set.of("readObject", "writeObject", "readResolve", "writeReplace", "readObjectNoData");
+    private static final Set<String> FIELD_BINDINGS = Set.of(
+            "Entity", "MappedSuperclass", "Embeddable", "ConfigurationProperties", "JsonAutoDetect", "Document");
 
     // Lombok генерирует код, который использует поля: геттеры, конструкторы, toString и т.п.
     private static final Set<String> LOMBOK_ANNOTATIONS = Set.of(
             "Data", "Value", "Getter", "Setter", "Builder", "SuperBuilder", "With", "ToString", "EqualsAndHashCode",
             "AllArgsConstructor", "RequiredArgsConstructor");
-
-    // lookup.findStatic(DefMath.class, "rsh", type), getDeclaredField("value"): метод и поле взяты по имени
-    private static final Set<String> REFLECTIVE_LOOKUPS = Set.of(
-            "findStatic", "findVirtual", "findSpecial", "findGetter", "findSetter", "findStaticGetter",
-            "findStaticSetter", "findVarHandle", "findStaticVarHandle", "getDeclaredMethod", "getMethod",
-            "getDeclaredField", "getField");
 
     @Override
     public String code() {
@@ -69,18 +56,7 @@ public class UnusedCodeRule extends AbstractRule {
         CompilationUnit unit = sourceFile.unit();
         List<Violation> violations = new ArrayList<>();
 
-        Set<String> usedMethods = new HashSet<>();
-        sourceFile.nodesOf(MethodCallExpr.class).forEach(call -> usedMethods.add(call.getNameAsString()));
-        sourceFile.nodesOf(MethodReferenceExpr.class)
-                .forEach(reference -> usedMethods.add(reference.getIdentifier()));
-        Set<String> reflective = reflectivelyUsedNames(sourceFile);
-        usedMethods.addAll(reflective);
-
-        Set<String> usedVariables = new HashSet<>();
-        sourceFile.nodesOf(NameExpr.class).forEach(name -> usedVariables.add(name.getNameAsString()));
-        sourceFile.nodesOf(FieldAccessExpr.class).forEach(access -> usedVariables.add(access.getNameAsString()));
-        usedVariables.addAll(methodReferenceScopes(unit));
-        usedVariables.addAll(reflective);
+        PrivateMemberUses uses = new PrivateMemberUses(sourceFile);
 
         for (ImportDeclaration importDeclaration : unit.getImports()) {
             if (!importDeclaration.isAsterisk() && !isImportUsed(sourceFile, importDeclaration)) {
@@ -91,30 +67,30 @@ public class UnusedCodeRule extends AbstractRule {
 
         // Аннотация на поле или методе означает, что им пользуется фреймворк, а не код
         for (FieldDeclaration field : sourceFile.nodesOf(FieldDeclaration.class)) {
-            if (!field.isPrivate() || !field.getAnnotations().isEmpty() || isInsideLombokClass(field)) {
+            if (!field.isPrivate() || !field.getAnnotations().isEmpty() || frameworkField(field)) {
                 continue;
             }
             for (VariableDeclarator variable : field.getVariables()) {
                 String name = variable.getNameAsString();
-                if (!SERIAL_VERSION_UID.equals(name) && !usedVariables.contains(name)) {
+                if (!SERIAL_VERSION_UID.equals(name) && !uses.used(variable)) {
                     violations.add(violation(sourceFile, variable, "Неиспользуемое приватное поле '" + name + "'"));
                 }
             }
         }
 
         for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
-            if (!method.isPrivate()
-                    || !method.getAnnotations().isEmpty()
-                    || SERIALIZATION_METHODS.contains(method.getNameAsString())) {
+            if (!PrivateMemberUses.candidate(method)) {
                 continue;
             }
 
-            if (!usedMethods.contains(method.getNameAsString())) {
+            if (uses.uncalled(method)) {
                 violations.add(violation(sourceFile, method,
                         "Неиспользуемый приватный метод '" + method.getNameAsString() + "'"));
                 continue;
             }
-            reportUnusedParameters(sourceFile, method, violations);
+            if (uses.checkParameters(method)) {
+                reportUnusedParameters(sourceFile, method, uses, violations);
+            }
         }
         return violations;
     }
@@ -130,17 +106,14 @@ public class UnusedCodeRule extends AbstractRule {
     }
 
     // Только приватные методы: у остальных сигнатуру может диктовать интерфейс или родительский класс
-    private void reportUnusedParameters(SourceFile sourceFile, MethodDeclaration method, List<Violation> violations) {
+    public void reportUnusedParameters(SourceFile sourceFile, MethodDeclaration method, PrivateMemberUses uses,
+                                       List<Violation> violations) {
         if (method.getBody().isEmpty()) {
             return;
         }
 
-        Set<String> used = method.getBody().get().findAll(NameExpr.class).stream()
-                .map(NameExpr::getNameAsString)
-                .collect(Collectors.toSet());
-        used.addAll(methodReferenceScopes(method));
         for (Parameter parameter : method.getParameters()) {
-            if (!used.contains(parameter.getNameAsString())) {
+            if (!uses.used(parameter)) {
                 violations.add(violation(sourceFile, parameter,
                         "Неиспользуемый параметр '" + parameter.getNameAsString() + "' приватного метода '"
                                 + method.getNameAsString() + "'"));
@@ -148,34 +121,12 @@ public class UnusedCodeRule extends AbstractRule {
         }
     }
 
-    private Set<String> reflectivelyUsedNames(SourceFile sourceFile) {
-        return sourceFile.nodesOf(MethodCallExpr.class).stream()
-                .filter(call -> REFLECTIVE_LOOKUPS.contains(call.getNameAsString()))
-                .flatMap(call -> call.getArguments().stream())
-                .filter(Expression::isStringLiteralExpr)
-                .map(argument -> argument.asStringLiteralExpr().getValue())
-                .collect(Collectors.toSet());
-    }
-
-    // NAMES::contains - парсер не знает, переменная это или тип, и хранит NAMES как тип, а не как NameExpr
-    private Set<String> methodReferenceScopes(Node root) {
-        return root.findAll(MethodReferenceExpr.class).stream()
-                .map(MethodReferenceExpr::getScope)
-                .filter(Expression::isTypeExpr)
-                .map(scope -> LocalTypes.typeName(scope.asTypeExpr().getType()))
-                .collect(Collectors.toSet());
-    }
-
-    private boolean isInsideLombokClass(Node node) {
-        Node current = node.getParentNode().orElse(null);
-        while (current != null) {
-            if (current instanceof TypeDeclaration<?> type
-                    && TestClasses.annotationNames(type).stream().anyMatch(LOMBOK_ANNOTATIONS::contains)) {
-                return true;
-            }
-            current = current.getParentNode().orElse(null);
+    public boolean frameworkField(FieldDeclaration field) {
+        if (field.isStatic() || !(field.getParentNode().orElse(null) instanceof TypeDeclaration<?> type)) {
+            return false;
         }
-        return false;
+        return TestClasses.annotationNames(type).stream().anyMatch(LOMBOK_ANNOTATIONS::contains)
+                || !field.isTransient() && Annotations.hasAny(type, FIELD_BINDINGS);
     }
 
     // Импорт используется, если его простое имя встречается в коде либо в комментарии ({@link Type})

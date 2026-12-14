@@ -39,6 +39,7 @@ public class MethodReferences {
                 .filter(operation -> operation.getArguments().stream().anyMatch(argument -> argument == reference))
                 .filter(operation -> PER_ELEMENT.contains(operation.getNameAsString())
                         || SHARED_WITH_OPTIONAL.contains(operation.getNameAsString()) && isOnStream(operation))
+                .filter(operation -> !LazyPipeline.dormant(operation) && !LazyPipeline.insideDormantCallback(operation))
                 .filter(operation -> !IterationBounds.singleInvocation(operation)
                         || CodeContexts.isRepeatedOverData(operation));
     }

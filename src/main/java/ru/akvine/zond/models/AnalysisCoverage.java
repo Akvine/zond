@@ -24,6 +24,11 @@ public final class AnalysisCoverage {
         file.unit().setData(PATH, file.path());
     }
 
+    public static java.util.Optional<FindingEvidence.Origin> origin(Node node) {
+        return node.findCompilationUnit().filter(unit -> unit.containsData(PATH)).flatMap(unit ->
+                node.getBegin().map(position -> new FindingEvidence.Origin(unit.getData(PATH), position.line)));
+    }
+
     public void inputs(LoadResult loaded, Collection<String> unresolved) {
         failedFiles = List.copyOf(loaded.failedFiles());
         missing.addAll(unresolved);

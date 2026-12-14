@@ -23,6 +23,9 @@ import ru.akvine.zond.models.ScanResult;
 import ru.akvine.zond.models.TextFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.Rule;
+import ru.akvine.zond.rules.AbstractUnusedDeclarationRule;
+import ru.akvine.zond.rules.codesmell.UnusedCodeRule;
+import ru.akvine.zond.rules.support.ApplicationEntrypoints;
 import ru.akvine.zond.rules.support.SpringConditions;
 
 @Service
@@ -59,6 +62,9 @@ public class Scanner {
     @Value("${zond.analysis.labels:}")
     private String labels = "";
 
+    @Value("${zond.report.quality:}")
+    private String quality = "";
+
     public ScanResult scan(Path root) {
         return scan(root, ScanOptions.defaults());
     }
@@ -87,8 +93,11 @@ public class Scanner {
             long started = System.nanoTime();
             List<ScanContext> parts = ProjectParts.split(context);
             SpringConditions.install(parts);
+            if (active.stream().anyMatch(rule -> rule instanceof AbstractUnusedDeclarationRule || rule instanceof UnusedCodeRule)) {
+                parts.forEach(part -> ApplicationEntrypoints.install(part.sources()));
+            }
             RuleEvaluator evaluator = new RuleEvaluator(parts, local, active, ruleSettings);
-            RuleExecutor.Result result = new RuleExecutor(progressListener)
+            RuleExecutor.Result result = new RuleExecutor(progressListener, !quality.isBlank())
                     .run(active, options.threadCount(), evaluator::evaluate);
             List<Violation> assessed = new FindingAssessment(analysis.coverage(), calibration)
                     .apply(filters.assess(result.violations(), parts));
@@ -112,7 +121,7 @@ public class Scanner {
             }
             int files = loaded.sources().size() + loaded.copies().size()
                     + context.configFiles().size() + context.textFiles().size();
-            return new ScanResult(
+            ScanResult scan = new ScanResult(
                     root,
                     files,
                     active.size(),
@@ -126,6 +135,10 @@ public class Scanner {
                     checkNanos,
                     options.changedOnly() ? changedCount(options, loaded, context.configFiles(), context.textFiles()) : null,
                     details);
+            if (!quality.isBlank()) {
+                RuleQualityReport.write(Path.of(quality), scan, calibration.metrics());
+            }
+            return scan;
         });
     }
 

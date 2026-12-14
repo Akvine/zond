@@ -25,10 +25,8 @@ import ru.akvine.zond.rules.support.ProjectClasses;
 import ru.akvine.zond.rules.support.Repositories;
 
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
-import java.util.Set;
 
 @Component
 public class RepositoryCallInLoopRule extends AbstractRule implements ProjectRule {
@@ -61,7 +59,6 @@ public class RepositoryCallInLoopRule extends AbstractRule implements ProjectRul
         ProjectClasses classes = ProjectClasses.of(sourceFiles);
         List<Violation> violations = new ArrayList<>();
         for (SourceFile sourceFile : sourceFiles) {
-            Set<Integer> reportedLines = new HashSet<>();
             // ids.stream().map(repository::findById): вызова в коде нет, но запрос уходит на каждый элемент
             for (MethodReferenceExpr reference : sourceFile.nodesOf(MethodReferenceExpr.class)) {
                 if (MethodReferences.perElementOperation(reference).isEmpty() || CodeContexts.isInCatch(reference)) {
@@ -69,8 +66,8 @@ public class RepositoryCallInLoopRule extends AbstractRule implements ProjectRul
                 }
                 describe(reference, graph, classes)
                         .filter(problem -> !lifecycle.isAtStartupOrShutdown(reference))
-                        .filter(problem -> reportedLines.add(reference.getBegin().map(position -> position.line).orElse(0)))
                         .ifPresent(problem -> violations.add(violation(sourceFile, reference, problem.text() + BATCH_ADVICE)
+                                .withEvidence(problem.evidence(reference))
                                 .withConfidence(problem.confidence())));
             }
             for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
@@ -85,10 +82,10 @@ public class RepositoryCallInLoopRule extends AbstractRule implements ProjectRul
                 }
                 describe(call, graph)
                         .filter(problem -> !lifecycle.isAtStartupOrShutdown(call))
-                        .filter(problem -> reportedLines.add(call.getBegin().map(position -> position.line).orElse(0)))
                         .ifPresent(problem -> violations.add(violation(sourceFile, call, problem.text() + BATCH_ADVICE)
                                 // Каждый элемент отдан пулу потоков отдельной задачей: она сама читает свое
                                 // состояние в своей транзакции, и собрать запросы в один может быть нельзя
+                                .withEvidence(problem.evidence(call))
                                 .withConfidence(CodeContexts.isInExecutorTask(call)
                                         ? Confidence.SUSPICION
                                         : problem.confidence())));
@@ -107,20 +104,11 @@ public class RepositoryCallInLoopRule extends AbstractRule implements ProjectRul
         return ErrorType.PERFORMANCE;
     }
 
-    /**
-     * Найденное обращение к репозиторию
-     *
-     * @param confidence обращение стоит прямо в цикле - это видно в коде; путь через вызовы установлен точно,
-     *                   только если каждый вызов в нем найден по типам, а не по именам
-     */
-    private record Problem(String text, Confidence confidence) {
-    }
-
-    private Optional<Problem> describe(MethodCallExpr call, CallGraph graph) {
+    public Optional<LoopOperation> describe(MethodCallExpr call, CallGraph graph) {
         if (Repositories.isRepositoryCall(call)) {
             // Репозиторий, опознанный только по имени объекта (параметр лямбды repository без типа), - не улика
             // уровня "подтверждено"
-            return Optional.of(new Problem(
+            return Optional.of(new LoopOperation(
                     "Обращение к репозиторию '" + describeCall(call) + "' в цикле",
                     Repositories.isRepositoryByType(call) ? Confidence.CONFIRMED : Confidence.PROBABLE));
         }
@@ -130,22 +118,22 @@ public class RepositoryCallInLoopRule extends AbstractRule implements ProjectRul
             Optional<CallChains.Found> found = CallChains.find(graph, target, value(MAX_CALL_DEPTH), method -> false,
                     this::describeRepositoryCall, CodeContexts::isInScheduledTask);
             if (found.isPresent()) {
-                return Optional.of(new Problem(
+                return Optional.of(new LoopOperation(
                         "Вызов '" + call.getNameAsString() + "(...)' в цикле обращается к репозиторию '"
                                 + found.get().operation() + "' (через вызов " + found.get().chain() + ")",
-                        found.get().confidence(graph.isExact(call))));
+                        found.get().confidence(graph.isExact(call)), found));
             }
         }
         return Optional.empty();
     }
 
-    private Optional<Problem> describe(MethodReferenceExpr reference, CallGraph graph, ProjectClasses classes) {
+    public Optional<LoopOperation> describe(MethodReferenceExpr reference, CallGraph graph, ProjectClasses classes) {
         String operation = reference.getParentNode()
                 .filter(parent -> parent instanceof MethodCallExpr)
                 .map(parent -> ((MethodCallExpr) parent).getNameAsString())
                 .orElse("");
         if (Repositories.isRepositoryReference(reference)) {
-            return Optional.of(new Problem(
+            return Optional.of(new LoopOperation(
                     "Обращение к репозиторию по ссылке '" + Nodes.text(reference) + "' в операции " + operation + "(...)",
                     Confidence.PROBABLE));
         }
@@ -153,10 +141,10 @@ public class RepositoryCallInLoopRule extends AbstractRule implements ProjectRul
             Optional<CallChains.Found> found = CallChains.find(graph, target, value(MAX_CALL_DEPTH), method -> false,
                     this::describeRepositoryCall, CodeContexts::isInScheduledTask);
             if (found.isPresent()) {
-                return Optional.of(new Problem(
+                return Optional.of(new LoopOperation(
                         "Ссылка на метод '" + Nodes.text(reference) + "' в операции " + operation + "(...) обращается к"
                                 + " репозиторию '" + found.get().operation() + "' (через вызов " + found.get().chain() + ")",
-                        Confidence.PROBABLE));
+                        Confidence.PROBABLE, found));
             }
         }
         return Optional.empty();

@@ -7,6 +7,7 @@ import com.github.javaparser.ast.body.InitializerDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.LambdaExpr;
+import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.stmt.DoStmt;
 import com.github.javaparser.ast.stmt.ForEachStmt;
 import com.github.javaparser.ast.stmt.ForStmt;
@@ -20,6 +21,16 @@ import java.util.Optional;
 
 @UtilityClass
 public class Nodes {
+    /** Последовательные стадии fluent API относятся к одной операции, аргументы остаются независимыми. */
+    public Node outerCall(Node site) {
+        Node current = site;
+        while (current.getParentNode().orElse(null) instanceof MethodCallExpr parent
+                && parent.getScope().orElse(null) == current) {
+            current = parent;
+        }
+        return current;
+    }
+
     // Печать без комментариев. Копию узла ради этого не делаем: копирование читает данные узлов, а их
     // в это же время пополняют другие потоки (кеш типов) - и сканирование срывалось с ошибкой
     private final static DefaultPrettyPrinter PLAIN_PRINTER = new DefaultPrettyPrinter(new DefaultPrinterConfiguration()

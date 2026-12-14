@@ -15,6 +15,7 @@ record FlowDemand(Set<FlowAnalysis.Kind> kinds) {
     private static final Set<FlowAnalysis.Kind> SUPPORTED = Set.of(
             DIVISION_BY_ZERO,
             INDEX_OUT_OF_BOUNDS,
+            USE_AFTER_CLOSE,
             EMPTY_OPTIONAL,
             NULL_ARGUMENT,
             NON_FINITE_ARITHMETIC,
@@ -50,6 +51,14 @@ record FlowDemand(Set<FlowAnalysis.Kind> kinds) {
     }
 
     private boolean relevant(MethodDeclaration method) {
+        if (kinds.contains(USE_AFTER_CLOSE)
+                && (method.findFirst(MethodCallExpr.class, call -> ResourceFlow.checksStatus(call)
+                                || call.getNameAsString().equals("close")
+                                && call.getArguments().isEmpty()).isPresent()
+                        || method.findFirst(com.github.javaparser.ast.stmt.TryStmt.class,
+                                block -> !block.getResources().isEmpty()).isPresent())) {
+            return true;
+        }
         if (kinds.contains(NON_FINITE_ARITHMETIC)
                 && (method.findFirst(BinaryExpr.class).isPresent()
                         || method.findFirst(AssignExpr.class).isPresent()

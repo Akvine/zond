@@ -60,7 +60,8 @@ public final class FindingAssessment {
             return limited(issue, "Поиск использований ограничен доступным кодом и зависимостями.");
         }
         if (issue.evidence().kind() == FindingEvidence.Kind.CALL_CHAIN
-                && coverage.limited(issue.file(), issue.line())) {
+                && (coverage.limited(issue.file(), issue.line()) || issue.evidence().origins().stream()
+                .anyMatch(origin -> coverage.limited(origin.file(), origin.line())))) {
             return limited(issue, "На этом участке не удалось завершить межпроцедурный анализ.");
         }
         return issue;

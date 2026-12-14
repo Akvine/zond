@@ -33,7 +33,7 @@ public class CacheableSelfInvocationRule extends AbstractSelfInvocationRule {
 
     @Override
     protected Set<String> annotations() {
-        return Set.of("Cacheable", "CachePut", "CacheEvict");
+        return Set.of("Cacheable", "CachePut", "CacheEvict", "Caching");
     }
 
     @Override

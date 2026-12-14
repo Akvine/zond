@@ -4,6 +4,7 @@ import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import ru.akvine.zond.models.RuleParameter;
 import ru.akvine.zond.models.SourceFile;
+import ru.akvine.zond.models.FindingEvidence;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.support.CallChains;
 import ru.akvine.zond.rules.support.CallGraph;
@@ -13,7 +14,8 @@ import ru.akvine.zond.rules.support.TransactionScopes;
 import ru.akvine.zond.rules.support.TransactionalAnnotations;
 
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -64,12 +66,13 @@ public abstract class AbstractTransactionalBlockingCallRule extends AbstractRule
 
     private void check(SourceFile sourceFile, MethodDeclaration method, CallGraph graph, List<Violation> violations) {
         // webClient.get().uri(...).retrieve() - одна операция, а не три
-        Set<Integer> reportedLines = new HashSet<>();
+        Set<Node> reported = Collections.newSetFromMap(new IdentityHashMap<>());
         for (Node node : method.getBody().get().findAll(Node.class)) {
             Optional<String> call = describeBlockingCall(node);
             if (call.isPresent() && Nodes.enclosingCallable(node).orElse(null) == method
-                    && !CodeContexts.isDeferred(node) && reportedLines.add(line(node))) {
-                violations.add(violation(sourceFile, node, message(method.getNameAsString(), call.get())));
+                    && !CodeContexts.isDeferred(node) && reported.add(Nodes.outerCall(node))) {
+                violations.add(violation(sourceFile, node, message(method.getNameAsString(), call.get()))
+                        .withEvidence(FindingEvidence.at(node, FindingEvidence.Kind.INDIVIDUAL, List.of())));
             }
         }
 
@@ -80,10 +83,11 @@ public abstract class AbstractTransactionalBlockingCallRule extends AbstractRule
             }
             CallChains.findFrom(graph, call, value(MAX_CALL_DEPTH), this::runsOutsideTransaction,
                             this::describeBlockingCall, CodeContexts::isDeferred)
-                    .filter(found -> reportedLines.add(line(call.site())))
+                    .filter(found -> reported.add(Nodes.outerCall(call.site())))
                     .ifPresent(found -> violations.add(violation(sourceFile, call.site(), message(
                             method.getNameAsString(),
                             found.operation() + " (через вызов " + found.chain() + ")"))
+                            .withEvidence(found.evidence(call.site()))
                             .withConfidence(found.confidence(graph.isExact(call.site())))));
         }
     }
@@ -98,9 +102,5 @@ public abstract class AbstractTransactionalBlockingCallRule extends AbstractRule
     private boolean runsOutsideTransaction(CallGraph.Call call) {
         return TransactionScopes.leavesTransaction(call.site(), call.target())
                 || isTransactional(call.target()) && applies(call.target());
-    }
-
-    private int line(Node node) {
-        return node.getBegin().map(position -> position.line).orElse(0);
     }
 }
