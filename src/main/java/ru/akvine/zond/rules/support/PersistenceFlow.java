@@ -57,11 +57,14 @@ public final class PersistenceFlow {
     private final Review scan;
     private final Kind kind;
     private static final int DEPTH = 6;
+    private static final int MAX_FORWARDING_DEPTH = 16;
 
     private static final class Budget {
         int next;
         int calls = 64;
+        int expandedDepth = 1;
         boolean transactionBound;
+        Map<String, String> managerAliases = Map.of();
         final Set<Integer> injected = new HashSet<>();
         final Set<MethodDeclaration> stack = Collections.newSetFromMap(new IdentityHashMap<>());
     }
@@ -73,6 +76,7 @@ public final class PersistenceFlow {
     private List<Exit> exits = new ArrayList<>();
     private String receiver = "@root.";
     private boolean transactionActive;
+    private String transactionManager = "";
     private final Map<Integer, List<Step>> history = new HashMap<>();
     private final List<Step> calls = new ArrayList<>();
     private final Map<String, Integer> names = new HashMap<>();
@@ -126,9 +130,12 @@ public final class PersistenceFlow {
         }
         CallGraph graph = scan.graph();
         int first = 0;
-        for (int d = 0; d < DEPTH && first < roots.size(); d++) {
+        for (int d = 0; d < MAX_FORWARDING_DEPTH && first < roots.size(); d++) {
             int end = roots.size();
             for (; first < end; first++) {
+                if (d >= DEPTH && !forwardsCall(roots.get(first))) {
+                    continue;
+                }
                 for (CallGraph.Call call : graph.callsTo(roots.get(first))) {
                     if (seen.add(call.caller())) {
                         roots.add(call.caller());
@@ -136,16 +143,40 @@ public final class PersistenceFlow {
                 }
             }
         }
+        Map<String, String> managerAliases = transactionBound && kind == Kind.SESSION
+                ? TransactionFacts.managerAliases(scan) : Map.of();
         for (MethodDeclaration method : roots) {
             Budget budget = new Budget();
             budget.transactionBound = transactionBound;
+            budget.managerAliases = managerAliases;
             budget.stack.add(method);
             PersistenceFlow root = new PersistenceFlow(scan, kind, budget, reported);
             BlockStmt body = method.getBody().orElseThrow();
             root.transactionActive =
                     transactionBound && kind == Kind.SESSION && TransactionScopes.isInTransaction(body, graph);
+            if (root.transactionActive && graph.callsTo(method).stream()
+                    .allMatch(edge -> TransactionScopes.throughProxy(edge.site(), method))) {
+                root.transactionManager = TransactionFacts.namedManager(method);
+            }
             root.block(body);
         }
+    }
+
+    /** Прямой делегат не создаёт веток анализа. Общий предел переходов остаётся в силе. */
+    public static boolean forwardsCall(MethodDeclaration method) {
+        BlockStmt body = method.getBody().orElse(null);
+        if (body == null || body.getStatements().size() != 1) {
+            return false;
+        }
+        Statement statement = body.getStatement(0);
+        Expression result = statement instanceof ReturnStmt returned
+                ? returned.getExpression().orElse(null)
+                : statement instanceof ExpressionStmt action ? action.getExpression() : null;
+        if (!(result instanceof MethodCallExpr call)
+                || call.getScope().filter(scope -> !scope.isNameExpr() && !scope.isThisExpr()).isPresent()) {
+            return false;
+        }
+        return call.getArguments().stream().allMatch(argument -> argument.isNameExpr() || argument.isLiteralExpr());
     }
 
     private static boolean repositoryRead(MethodCallExpr call) {
@@ -172,20 +203,28 @@ public final class PersistenceFlow {
             return 0;
         }
         String entity = type.getNameAsString();
+        MethodDeclaration declaration = null;
         for (MethodDeclaration m : repo.getMethodsByName(call.getNameAsString())) {
             if (m.getParameters().size() != call.getArguments().size()) {
                 continue;
             }
-            if (!Set.of(entity, "Optional<" + entity + ">").contains(m.getTypeAsString())
+            if (declaration != null || !Set.of(entity, "Optional<" + entity + ">").contains(m.getTypeAsString())
                     || m.getBody().isPresent()) {
                 return 0;
             }
+            declaration = m;
         }
         Optional<Set<String>> fetched = RepositoryFetch.paths(call, scan.classes());
         if (fetched.isEmpty()) {
             return 0;
         }
         boolean active = activeAt(call);
+        boolean separate = active && declaration != null && TransactionScopes.throughProxy(call, declaration)
+                && (TransactionFacts.requiresNew(declaration) || differentManager(call, declaration)
+                        || TransactionalAnnotations.findEffective(declaration)
+                                .flatMap(TransactionalAnnotations::findOwnBehaviorPropagation)
+                                .filter("NOT_SUPPORTED"::equals)
+                                .isPresent());
         // Локальную переменную вне транзакции уже проверяет jr:83.
         if (!active
                 && budget.stack.size() == 1
@@ -200,7 +239,7 @@ public final class PersistenceFlow {
                 new Entity(
                         context,
                         entity,
-                        active ? Status.MANAGED : Status.DETACHED,
+                        active && !separate ? Status.MANAGED : Status.DETACHED,
                         call.getNameAsString().startsWith("get")));
         for (String name : fetched.get()) {
             loaded.add(id + "." + name);
@@ -362,6 +401,7 @@ public final class PersistenceFlow {
     private PersistenceFlow fork() {
         PersistenceFlow copy = new PersistenceFlow(scan, kind, budget, reported);
         copy.transactionActive = transactionActive;
+        copy.transactionManager = transactionManager;
         copy.exits = exits;
         copy.receiver = receiver;
         copy.calls.addAll(calls);
@@ -567,16 +607,18 @@ public final class PersistenceFlow {
         List<MethodDeclaration> targets = scan.graph().targetsOf(call);
         if (targets.size() == 1) {
             MethodDeclaration target = targets.getFirst();
-            if (budget.stack.size() > DEPTH || budget.calls == 0) {
-                ru.akvine.zond.models.AnalysisRun.limit(target, "Лимит переходов JPA");
-            }
             if (target.getBody().isPresent()
                     && target.getParameters().size() == args.length
                     && !(TransactionScopes.isAsync(target) && TransactionScopes.throughProxy(call, target))
-                    && budget.stack.size() <= DEPTH
-                    && budget.calls > 0
                     && !budget.stack.contains(target)) {
-                return invoke(call, target, owner, args);
+                if (target.getBody().get().getStatements().isEmpty()) {
+                    return 0;
+                }
+                if (budget.stack.size() <= MAX_FORWARDING_DEPTH
+                        && budget.expandedDepth <= DEPTH && budget.calls > 0) {
+                    return invoke(call, target, owner, args);
+                }
+                ru.akvine.zond.models.AnalysisRun.limit(target, "Лимит переходов JPA");
             }
         }
         for (int id : args) {
@@ -594,11 +636,14 @@ public final class PersistenceFlow {
         if (kind == Kind.SESSION && budget.transactionBound) {
             // Один и тот же помощник может вызываться с транзакцией и без неё. Сохраняем
             // состояние конкретного вызова, после возврата восстанавливаем состояние вызывающего.
-            boolean inherited = activeAt(call) && !TransactionScopes.leavesTransaction(call, method);
+            boolean proxy = TransactionScopes.throughProxy(call, method);
+            boolean inherited = activeAt(call) && !TransactionScopes.leavesTransaction(call, method)
+                    && !(proxy && differentManager(call, method));
             boolean opens = TransactionScopes.isTransactional(method)
-                    && (TransactionScopes.throughProxy(call, method)
-                            || TransactionalAnnotations.transactionOf(method).isEmpty());
+                    && (proxy || TransactionalAnnotations.transactionOf(method).isEmpty());
             callee.transactionActive = inherited || opens;
+            callee.transactionManager = inherited && TransactionScopes.enclosingCallback(call).isEmpty() ? transactionManager
+                    : opens ? TransactionFacts.namedManager(method) : "";
         }
         callee.exits = new ArrayList<>();
         callee.names.keySet().removeIf(k -> !k.startsWith("@"));
@@ -615,7 +660,10 @@ public final class PersistenceFlow {
                 callee.names.put(param.getNameAsString(), args[i]);
             }
         }
+        int cost = forwardsCall(method) ? 0 : 1;
+        budget.expandedDepth += cost;
         boolean normal = callee.block(method.getBody().orElseThrow());
+        budget.expandedDepth -= cost;
         budget.stack.remove(method);
         if (normal) {
             callee.exits.add(new Exit(0, callee));
@@ -636,6 +684,8 @@ public final class PersistenceFlow {
                 value = 0;
             }
         }
+        int returned = first.state.relations.containsKey(value) ? first.state.relations.get(value).entity : value;
+        Entity onEntry = entities.get(returned);
         Map<String, Integer> locals = new HashMap<>(names);
         adopt(first.state);
         names.keySet().removeIf(k -> !k.startsWith("@"));
@@ -644,9 +694,12 @@ public final class PersistenceFlow {
                 names.put(key, id);
             }
         });
-        int returned = relations.containsKey(value) ? relations.get(value).entity : value;
         Entity entity = entities.get(returned);
+        // Возврат аргумента из REQUIRES_NEW не отсоединяет сущность внешней транзакции.
+        boolean alreadyManaged = onEntry != null && entity != null
+                && onEntry.status == Status.MANAGED && onEntry.context == entity.context;
         if (entity != null
+                && !alreadyManaged
                 && entity.status == Status.MANAGED
                 && budget.injected.contains(entity.context)
                 && endsTransaction(call, method)) {
@@ -657,6 +710,15 @@ public final class PersistenceFlow {
             record(returned, call, "возврат из " + method.getNameAsString() + "()");
         }
         return value;
+    }
+
+    public boolean differentManager(MethodCallExpr call, MethodDeclaration target) {
+        if (transactionManager.isEmpty() || TransactionScopes.enclosingCallback(call).isPresent()) {
+            return false;
+        }
+        String other = TransactionFacts.namedManager(target);
+        return !other.isEmpty() && !budget.managerAliases.getOrDefault(transactionManager, transactionManager)
+                .equals(budget.managerAliases.getOrDefault(other, other));
     }
 
     private boolean activeAt(MethodCallExpr call) {
@@ -678,7 +740,7 @@ public final class PersistenceFlow {
                 || tx.get().toString().contains("MANDATORY")) {
             return false;
         }
-        if (TransactionFacts.requiresNew(method)) {
+        if (TransactionFacts.requiresNew(method) || differentManager(call, method)) {
             return true;
         }
         return !activeAt(call);

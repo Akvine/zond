@@ -56,12 +56,16 @@ public class Scanner {
     @Value("${zond.report.save-baseline:}")
     private String saveBaseline = "";
 
+    @Value("${zond.analysis.labels:}")
+    private String labels = "";
+
     public ScanResult scan(Path root) {
         return scan(root, ScanOptions.defaults());
     }
 
     public ScanResult scan(Path root, ScanOptions options) {
         return ParserSession.run(() -> {
+            ConfidenceCalibration calibration = ConfidenceCalibration.load(labels);
             LoadResult loaded = sourceLoader.load(
                     root, file -> options.includes(root, file), options.classpath(), options.threadCount());
             ScanContext context = loadContext(root, loaded, options);
@@ -69,6 +73,7 @@ public class Scanner {
             Path cache = incremental && !cacheDir.isBlank() ? Path.of(cacheDir) : null;
             MethodStore store = new MethodStore(root, cache, memoryMb);
             AnalysisRun analysis = new AnalysisRun(loaded.sources(), store, memoryMb, insights);
+            analysis.coverage().inputs(loaded, options.missingDependencies());
 
             List<Rule> enabled = rules.stream().filter(Rule::enabled).toList();
             List<Rule> active = enabled.stream()
@@ -85,7 +90,8 @@ public class Scanner {
             RuleEvaluator evaluator = new RuleEvaluator(parts, local, active, ruleSettings);
             RuleExecutor.Result result = new RuleExecutor(progressListener)
                     .run(active, options.threadCount(), evaluator::evaluate);
-            List<Violation> assessed = filters.assess(result.violations(), parts);
+            List<Violation> assessed = new FindingAssessment(analysis.coverage(), calibration)
+                    .apply(filters.assess(result.violations(), parts));
             long checkNanos = System.nanoTime() - started;
 
             FindingFilters.Result report = filters.select(assessed, context);
@@ -100,7 +106,10 @@ public class Scanner {
                     active,
                     options,
                     loaded.failedFiles().isEmpty() && !analysis.partial(),
-                    ruleSettings.analysisKey() + "|" + targetJava);
+                    ruleSettings.analysisKey() + "|" + targetJava + calibration.signature());
+            if (insights && !calibration.metrics().isEmpty()) {
+                details = details.withSummary(calibration.summary());
+            }
             int files = loaded.sources().size() + loaded.copies().size()
                     + context.configFiles().size() + context.textFiles().size();
             return new ScanResult(

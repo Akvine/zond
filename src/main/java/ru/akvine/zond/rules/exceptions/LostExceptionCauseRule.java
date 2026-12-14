@@ -1,10 +1,8 @@
 package ru.akvine.zond.rules.exceptions;
 
 import com.github.javaparser.ast.Node;
-import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.NameExpr;
-import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.stmt.CatchClause;
 import com.github.javaparser.ast.stmt.IfStmt;
 import com.github.javaparser.ast.stmt.ThrowStmt;
@@ -17,18 +15,15 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.support.CodeContexts;
-import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 @Component
 public class LostExceptionCauseRule extends AbstractRule {
-    // Способы привязать исходное исключение помимо конструктора
-    private static final Set<String> CAUSE_METHODS = Set.of("initCause", "addSuppressed");
     private static final Set<String> BAD_INPUT = Set.of(
             "NumberFormatException", "DateTimeParseException", "ParseException", "InputMismatchException",
             // Невозможная ситуация: класс клонируемый, кодировка UTF-8 есть всегда
@@ -49,9 +44,6 @@ public class LostExceptionCauseRule extends AbstractRule {
     private static final String ILLEGAL_ARGUMENT = "IllegalArgumentException";
     private static final Set<String> PARSE_METHODS = Set.of("valueOf", "fromString");
     private static final String PARSE_PREFIX = "parse";
-    // e.getCause(), e.getTargetException(), ExceptionUtils.getRootCause(e)
-    private static final Set<String> UNWRAPPING_METHODS = Set.of(
-            "getCause", "getTargetException", "getUndeclaredThrowable", "getRootCause");
 
     @Override
     public String code() {
@@ -67,28 +59,25 @@ public class LostExceptionCauseRule extends AbstractRule {
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
         for (CatchClause clause : sourceFile.nodesOf(CatchClause.class)) {
-            String caught = clause.getParameter().getNameAsString();
-            // Исключение записано в лог целиком: стек и причина сохранены, хоть и не едут дальше
-            // Неверный ввод (не число, не дата): причина - сама строка, а место видно по стеку нового исключения
-            if (attachesCauseManually(clause, caught) || CodeContexts.logsException(clause) || isBadInput(clause)) {
+            if (isBadInput(clause)) {
                 continue;
             }
-
-            for (ThrowStmt throwStmt : clause.getBody().findAll(ThrowStmt.class)) {
-                // throw во вложенном catch относится к своему исключению, а в лямбде - к другой функции
-                if (!throwStmt.getExpression().isObjectCreationExpr()
-                        || nearestCatch(throwStmt) != clause
-                        || Nodes.isInNestedScope(throwStmt, clause)) {
-                    continue;
-                }
-
-                ObjectCreationExpr created = throwStmt.getExpression().asObjectCreationExpr();
-                if (!passesCause(created, caught) && !isClassified(throwStmt, clause, caught)
-                        && !WITHOUT_CAUSE_CONSTRUCTOR.contains(created.getType().getNameAsString())) {
+            List<ThrowStmt> exits = clause.getBody().findAll(ThrowStmt.class, statement ->
+                    statement.findAncestor(CatchClause.class).orElse(null) == clause
+                            && !Nodes.isInNestedScope(statement, clause));
+            if (exits.isEmpty()) {
+                continue;
+            }
+            String caught = clause.getParameter().getNameAsString();
+            Map<ThrowStmt, String> lost = new ExceptionCauses(clause).analyze();
+            for (ThrowStmt throwStmt : exits) {
+                String created = lost.get(throwStmt);
+                if (created != null && !isClassified(throwStmt, clause, caught)
+                        && !WITHOUT_CAUSE_CONSTRUCTOR.contains(created)) {
                     violations.add(violation(sourceFile, throwStmt,
-                            "Новое исключение " + created.getType().getNameAsString() + " создается без исходного '"
-                                    + caught + "': стек и причина первоначальной ошибки теряются, найти ее по логу"
-                                    + " будет нельзя; передайте '" + caught + "' в конструктор как cause"));
+                            "Исключение " + created + " не сохраняет исходное '" + caught
+                                    + "'. Проверьте, что конструктор передаёт '" + caught
+                                    + "' как причину в конструктор суперкласса или в initCause()."));
                 }
             }
         }
@@ -103,48 +92,6 @@ public class LostExceptionCauseRule extends AbstractRule {
     @Override
     public ErrorType errorType() {
         return ErrorType.EXCEPTION;
-    }
-
-    // new X("text", e): само исключение должно быть аргументом. e.getMessage() причину не сохраняет
-    private boolean passesCause(ObjectCreationExpr created, String caught) {
-        return created.getArguments().stream()
-                .map(Nodes::unwrap)
-                .anyMatch(argument -> isName(argument, caught) || isCauseOf(argument, caught)
-                        || argument.isNameExpr() && LocalTypes.findInitializer(argument)
-                        .map(Nodes::unwrap)
-                        .filter(value -> isCauseOf(value, caught))
-                        .isPresent());
-    }
-
-    private boolean isName(Expression expression, String name) {
-        return expression.isNameExpr() && expression.asNameExpr().getNameAsString().equals(name);
-    }
-
-    /**
-     * catch (ExecutionException e) { throw new IllegalStateException("...", e.getCause()); } - с ошибки сняли
-     * обертку пула потоков или рефлексии, а настоящая причина со своим стеком уходит дальше
-     */
-    private boolean isCauseOf(Expression value, String caught) {
-        if (!value.isMethodCallExpr() || !UNWRAPPING_METHODS.contains(value.asMethodCallExpr().getNameAsString())) {
-            return false;
-        }
-        MethodCallExpr unwrapping = value.asMethodCallExpr();
-        return unwrapping.getScope().map(Nodes::unwrap).filter(scope -> isName(scope, caught)).isPresent()
-                || unwrapping.getArguments().stream().map(Nodes::unwrap).anyMatch(argument -> isName(argument, caught));
-    }
-
-    private boolean attachesCauseManually(CatchClause clause, String caught) {
-        return clause.getBody().findAll(MethodCallExpr.class).stream()
-                .filter(call -> CAUSE_METHODS.contains(call.getNameAsString()))
-                .anyMatch(call -> call.getArguments().stream().anyMatch(argument -> argument.toString().equals(caught)));
-    }
-
-    private Node nearestCatch(Node node) {
-        Node current = node.getParentNode().orElse(null);
-        while (current != null && !(current instanceof CatchClause)) {
-            current = current.getParentNode().orElse(null);
-        }
-        return current;
     }
 
     // if (e.getStatus() == 400) throw new InvalidCredentialsException(...): исключение уже разобрано, это известный исход

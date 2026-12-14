@@ -7,7 +7,6 @@ import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.*;
 import com.github.javaparser.ast.expr.*;
 import com.github.javaparser.ast.stmt.*;
-import com.github.javaparser.ast.type.Type;
 import java.util.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -60,7 +59,9 @@ public final class ServiceBoundaries {
                     .forEach(flow::cache);
             case REST_CLIENT_CONTRACT_MISMATCH -> HttpContracts.inspect(scan);
             case INVALID_MAPPING_PATH -> scan.classes().all().stream()
-                    .filter(c -> Annotations.has(c, "Mapper"))
+                    .filter(c -> Annotations.findEffective(c, Set.of("Mapper"))
+                            .filter(annotation -> AnnotationOrigin.matches(annotation, "org.mapstruct"))
+                            .isPresent())
                     .flatMap(t -> t.getMethods().stream())
                     .forEach(flow::mapping);
             case INVALID_LIBRARY_ARGUMENT -> scan.calls(
@@ -371,73 +372,9 @@ public final class ServiceBoundaries {
         }
     }
 
-    private void mapping(MethodDeclaration m) {
-        if (m.getParameters().size() != 1
-                || !m.getParameter(0).getType().isClassOrInterfaceType()
-                || !m.getType().isClassOrInterfaceType()
-                || m.getBody().isPresent()) {
-            return;
-        }
-        for (AnnotationExpr a : m.getAnnotations()) {
-            if (!a.getName().getIdentifier().equals("Mapping") || "true".equals(member(a, "ignore"))) {
-                continue;
-            }
-            for (String key : List.of("source", "target")) {
-                List<Expression> expr = AnnotationValues.expressions(a, Set.of(key));
-                if (expr.size() != 1 || !(expr.getFirst() instanceof StringLiteralExpr s)) {
-                    continue;
-                }
-                Type type =
-                        key.equals("target") ? m.getType() : m.getParameter(0).getType();
-                ClassOrInterfaceDeclaration current =
-                        scan.classes().resolve(type.asClassOrInterfaceType()).orElse(null);
-                String path = s.asString();
-                String prefix = m.getParameter(0).getNameAsString() + ".";
-                if (key.equals("source") && path.startsWith(prefix)) {
-                    path = path.substring(prefix.length());
-                }
-                if (key.equals("source") && path.equals(m.getParameter(0).getNameAsString())) {
-                    continue;
-                }
-                for (String name : path.split("\\.")) {
-                    if (current == null
-                            || name.isEmpty()
-                            || current.isInterface()
-                            || !current.getExtendedTypes().isEmpty()
-                            || !current.getImplementedTypes().isEmpty()) {
-                        break;
-                    }
-                    FieldDeclaration field = current.getFieldByName(name).orElse(null);
-                    if (field == null) {
-                        String suffix = Character.toUpperCase(name.charAt(0)) + name.substring(1);
-                        if (current.getMethodsByName("get" + suffix).isEmpty()
-                                && current.getMethodsByName("is" + suffix).isEmpty()
-                                && current.getMethodsByName("set" + suffix).isEmpty()
-                                && current.getMethodsByName(name).isEmpty()
-                                && !Annotations.hasAny(
-                                        current, Set.of("Builder", "SuperBuilder", "Accessors", "Delegate"))) {
-                            issue(
-                                    m,
-                                    a,
-                                    "В "
-                                            + current.getNameAsString()
-                                            + " нет свойства "
-                                            + name
-                                            + " для "
-                                            + key
-                                            + "="
-                                            + path);
-                        }
-                        break;
-                    }
-                    Type ft = field.getElementType();
-                    current = ft.isClassOrInterfaceType()
-                            ? scan.classes()
-                                    .resolve(ft.asClassOrInterfaceType())
-                                    .orElse(null)
-                            : null;
-                }
-            }
+    public void mapping(MethodDeclaration method) {
+        for (MapStructPaths.Problem problem : MapStructPaths.check(method, scan.classes())) {
+            issue(method, problem.annotation(), problem.detail());
         }
     }
 

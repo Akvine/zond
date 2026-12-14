@@ -55,6 +55,12 @@ public class TestWithoutAssertionRule extends AbstractRule implements ProjectRul
     private static final int GENERATED_SUITE_SIZE = 200;
     private static final String OVERRIDE = "Override";
 
+    // У пустого теста отсутствие действий видно непосредственно. Непустые тесты оцениваются отдельно.
+    @Override
+    public Confidence confidence() {
+        return Confidence.CONFIRMED;
+    }
+
     @Override
     public String code() {
         return RuleCodes.TEST_WITHOUT_ASSERTION_RULE_CODE;

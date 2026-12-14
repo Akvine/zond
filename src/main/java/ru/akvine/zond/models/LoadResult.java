@@ -7,9 +7,14 @@ import java.util.List;
  * @param sources     успешно разобранные файлы для анализа
  * @param failedFiles файлы, которые не удалось разобрать
  * @param copies      прочитанные копии исходников в каталогах сборки
+ * @param failedLibraries отсутствующие или повреждённые записи classpath
  */
-public record LoadResult(List<SourceFile> sources, List<Path> failedFiles, List<Path> copies) {
+public record LoadResult(List<SourceFile> sources, List<Path> failedFiles, List<Path> copies, List<Path> failedLibraries) {
+    public LoadResult(List<SourceFile> sources, List<Path> failedFiles, List<Path> copies) {
+        this(sources, failedFiles, copies, List.of());
+    }
+
     public LoadResult(List<SourceFile> sources, List<Path> failedFiles) {
-        this(sources,failedFiles,List.of());
+        this(sources, failedFiles, List.of());
     }
 }

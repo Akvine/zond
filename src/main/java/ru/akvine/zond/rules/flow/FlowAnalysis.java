@@ -260,6 +260,12 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
     }
 
     @Override
+    public MethodDeclaration accessorTarget(MethodCallExpr call) {
+        // Не запускаем решатель типов повторно для каждого вызова без аргументов.
+        return callGraph.targetsOf(call).size() == 1 ? targetOf(call).orElse(null) : null;
+    }
+
+    @Override
     public Optional<FlowSummary> summaryOf(MethodCallExpr call) {
         Optional<FlowSummary> known = resolved.get(call);
         if (known != null) {

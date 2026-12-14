@@ -40,6 +40,11 @@ public record FlowSummary(
                 FlowValue.unknown(), Set.of(), Set.of(), false, true, Map.of(), Set.of(), Map.of(), null);
     }
 
+    /** Известные записи делают повторный вызов непригодным для переноса проверки значения. */
+    public boolean changesObjects() {
+        return contract != null && (mutatesFields || !contract.writes().isEmpty());
+    }
+
     // До ожидания Future нельзя переносить в вызывающий поток ни постусловия,
     // ни исключения задачи. Возможные изменения параметров сбрасывают старые факты.
     public FlowSummary scheduled() {

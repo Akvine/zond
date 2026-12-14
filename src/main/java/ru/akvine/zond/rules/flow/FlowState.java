@@ -2,6 +2,7 @@ package ru.akvine.zond.rules.flow;
 
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.expr.MethodCallExpr;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -9,12 +10,27 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * Состояние в одной точке метода: что известно о каждой локальной переменной, параметре и поле своего
  * объекта. Поле хранится под именем this.имя.
  */
 public final class FlowState {
+    private final Function<MethodCallExpr, MethodDeclaration> accessorLookup;
+
+    public FlowState() {
+        this(call -> null);
+    }
+
+    public FlowState(Function<MethodCallExpr, MethodDeclaration> accessorLookup) {
+        this.accessorLookup = accessorLookup;
+    }
+
+    public MethodDeclaration accessorTarget(MethodCallExpr call) {
+        return accessorLookup.apply(call);
+    }
+
     final HeapState heap = new HeapState();
     final PathFacts paths = new PathFacts();
     SmtPath smt = SmtPath.EMPTY;
@@ -73,7 +89,7 @@ public final class FlowState {
     private static final String THIS = "this.";
 
     public FlowState copy() {
-        FlowState copy = new FlowState();
+        FlowState copy = new FlowState(accessorLookup);
         copy.values.putAll(values);
         copy.paths.adopt(paths);
         copy.linear = linear;
@@ -239,12 +255,19 @@ public final class FlowState {
      */
     public void forgetFactsOf(String receiver) {
         String key = !values.containsKey(receiver) && values.containsKey(THIS + receiver) ? THIS + receiver : receiver;
-        forgetObservations(key);
+        forgetObservations(key, true);
         heap.invalidate(key);
     }
 
     public void forgetObservations(String name) {
-        for (String alias : heap.aliases(name, false)) {
+        forgetObservations(name, false);
+    }
+
+    public void forgetObservations(String name, boolean includeDescendants) {
+        if (facts.isEmpty() && implications.isEmpty()) {
+            return;
+        }
+        for (String alias : heap.observers(name, includeDescendants)) {
             removeObservations(alias);
             if (alias.startsWith(THIS)) {
                 removeObservations(alias.substring(THIS.length()));
@@ -424,7 +447,7 @@ public final class FlowState {
         if (second == null || first == second) {
             return first;
         }
-        FlowState joined = new FlowState();
+        FlowState joined = new FlowState(first.accessorLookup);
         first.values.forEach((name, value) -> {
             FlowValue other = second.values.get(name);
             joined.values.put(name, other == null ? value : value.join(other));

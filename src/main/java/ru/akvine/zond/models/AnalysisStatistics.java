@@ -65,6 +65,8 @@ public final class AnalysisStatistics {
     }
 
     public static String key(Violation issue) {
-        return issue.file() + "#" + issue.line() + "#" + issue.ruleCode();
+        FindingEvidence evidence = issue.evidence();
+        return issue.file() + "#" + issue.line() + "#" + evidence.column() + "#"
+                + evidence.endLine() + "#" + evidence.endColumn() + "#" + issue.ruleCode();
     }
 }

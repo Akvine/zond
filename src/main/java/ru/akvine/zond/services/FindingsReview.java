@@ -91,10 +91,11 @@ final class FindingsReview {
             ScanOptions options,
             boolean parsed,
             String settings) {
+        List<String> coverage = run.coverage().summary();
         if (!enabled && baseline.isBlank() && save.isBlank()) {
-            return ScanInsights.EMPTY;
+            return coverage.isEmpty() ? ScanInsights.EMPTY : new ScanInsights(coverage, Map.of(), List.of(), true);
         }
-        ArrayList<String> summary = new ArrayList<String>();
+        ArrayList<String> summary = new ArrayList<>(coverage);
         if (enabled) {
             summary.addAll(run.summary());
             if (run.store.enabled()) {
@@ -213,10 +214,14 @@ final class FindingsReview {
         return new ScanInsights(
                 List.copyOf(summary),
                 Collections.unmodifiableMap(details),
-                old != null && full ? List.copyOf(old) : List.of());
+                old != null && full ? List.copyOf(old) : List.of(),
+                !parsed);
     }
 
     private static String reason(Violation issue) {
+        if (!issue.evidence().explanation().isEmpty()) {
+            return issue.evidence().explanation();
+        }
         return switch (issue.confidenceOrDefault()) {
             case CONFIRMED -> issue.message().contains("SMT")
                     ? "Условие проверено решателем на выбранном пути."

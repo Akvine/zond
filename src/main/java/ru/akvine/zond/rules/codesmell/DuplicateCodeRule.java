@@ -65,7 +65,8 @@ public class DuplicateCodeRule extends AbstractRule implements ProjectRule {
                 if (first != null) {
                     violations.add(violation(sourceFile, method,
                             "Тело метода '" + name + "' дословно повторяет '" + first + "': исправление придется"
-                                    + " вносить в обе копии, и одну из них забудут; вынесите общий код в один метод"));
+                                    + " вносить в обе копии. Вынесите общий код в один метод")
+                            .confirmedBySyntax("Тела методов совпадают после нормализации кода."));
                 }
             }
         }

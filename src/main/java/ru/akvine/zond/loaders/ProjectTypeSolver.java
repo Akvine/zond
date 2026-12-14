@@ -41,6 +41,7 @@ class ProjectTypeSolver {
             GuavaCache.create(CacheBuilder.newBuilder().build()));
     private final List<Path> jars;
     private final List<Library> libraries = new ArrayList<>();
+    private final List<Path> failures = new ArrayList<>();
     private final Set<Path> sourceRoots = new LinkedHashSet<>();
 
     public record Library(Path path, Set<String> classes) {
@@ -60,12 +61,17 @@ class ProjectTypeSolver {
                 // Используем представление ключей решателя без повторного обхода ZIP и копии имён.
                 libraries.add(new Library(jar, library.getKnownClasses()));
             } catch (IOException | RuntimeException exception) {
+                failures.add(jar);
                 System.err.println("Не удалось прочитать библиотеку " + jar + ": " + exception.getMessage());
             }
         }
     }
 
     public List<Path> jars() { return List.copyOf(jars); }
+
+    public List<Path> failedLibraries() {
+        return List.copyOf(failures);
+    }
 
     /** Порядок библиотек совпадает с порядком поиска в CombinedTypeSolver. */
     public Optional<Path> jarForClass(String qualifiedName) {
@@ -126,12 +132,14 @@ class ProjectTypeSolver {
                 try (Stream<Path> paths = Files.walk(entry)) {
                     paths.filter(Files::isRegularFile).filter(this::isJar).sorted().forEach(jars::add);
                 } catch (IOException | RuntimeException exception) {
+                    failures.add(entry);
                     System.err.println("Не удалось прочитать папку с библиотеками " + entry
                             + ": " + exception.getMessage());
                 }
             } else if (Files.isRegularFile(entry) && isJar(entry)) {
                 jars.add(entry);
             } else {
+                failures.add(entry);
                 System.err.println("Библиотека не найдена: " + entry);
             }
         }

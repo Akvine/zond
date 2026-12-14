@@ -43,3 +43,15 @@ dependencies {
 tasks.named('test') {
 	useJUnitPlatform()
 }
+
+tasks.register('accuracyTest', Test) {
+	group = 'verification'
+	description = 'Проверяет размеченные примеры, ложные срабатывания и границы семантического анализа.'
+	testClassesDirs = sourceSets.test.output.classesDirs
+	classpath = sourceSets.test.runtimeClasspath
+	useJUnitPlatform()
+	include '**/*Precision*Test.class', '**/*FalsePositive*Test.class', '**/*Accuracy*Test.class',
+			'**/FindingAssessmentTest.class', '**/ReceiverEffectsTest.class', '**/WitnessAndSliceTest.class',
+			'**/CompletionStageOrderingTest.class', '**/IterationBoundsTest.class', '**/InsightsTest.class'
+	shouldRunAfter test
+}

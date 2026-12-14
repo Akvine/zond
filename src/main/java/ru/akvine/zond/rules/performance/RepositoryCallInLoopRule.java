@@ -32,6 +32,9 @@ import java.util.Set;
 
 @Component
 public class RepositoryCallInLoopRule extends AbstractRule implements ProjectRule {
+    private static final String BATCH_ADVICE = ". При обработке нескольких элементов возможны отдельные "
+            + "запросы к БД (N+1). Проверьте число запросов и возможность пакетной обработки "
+            + "через findAllById, saveAll или запрос с IN.";
     private static final RuleParameter MAX_CALL_DEPTH = new RuleParameter(
             "max-call-depth", 3, "На сколько вызовов вглубь от цикла искать обращение к репозиторию; 0 - не искать");
 
@@ -67,10 +70,8 @@ public class RepositoryCallInLoopRule extends AbstractRule implements ProjectRul
                 describe(reference, graph, classes)
                         .filter(problem -> !lifecycle.isAtStartupOrShutdown(reference))
                         .filter(problem -> reportedLines.add(reference.getBegin().map(position -> position.line).orElse(0)))
-                        .ifPresent(problem -> violations.add(violation(sourceFile, reference, problem.text()
-                                + ": на каждый элемент уходит отдельный запрос к БД (проблема N+1);"
-                                + " загрузите или сохраните данные одним запросом: findAllById, saveAll,"
-                                + " запрос с IN").withConfidence(problem.confidence())));
+                        .ifPresent(problem -> violations.add(violation(sourceFile, reference, problem.text() + BATCH_ADVICE)
+                                .withConfidence(problem.confidence())));
             }
             for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
                 // В цикле повторных попыток запрос повторяется по числу попыток, а не по числу элементов
@@ -85,10 +86,7 @@ public class RepositoryCallInLoopRule extends AbstractRule implements ProjectRul
                 describe(call, graph)
                         .filter(problem -> !lifecycle.isAtStartupOrShutdown(call))
                         .filter(problem -> reportedLines.add(call.getBegin().map(position -> position.line).orElse(0)))
-                        .ifPresent(problem -> violations.add(violation(sourceFile, call, problem.text()
-                                + ": на каждый элемент уходит отдельный запрос к БД (проблема N+1);"
-                                + " загрузите или сохраните данные одним запросом: findAllById, saveAll,"
-                                + " запрос с IN")
+                        .ifPresent(problem -> violations.add(violation(sourceFile, call, problem.text() + BATCH_ADVICE)
                                 // Каждый элемент отдан пулу потоков отдельной задачей: она сама читает свое
                                 // состояние в своей транзакции, и собрать запросы в один может быть нельзя
                                 .withConfidence(CodeContexts.isInExecutorTask(call)

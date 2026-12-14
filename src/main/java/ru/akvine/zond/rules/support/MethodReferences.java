@@ -20,7 +20,8 @@ public class MethodReferences {
     // Операции, которых у Optional нет: переданная функция вызывается для каждого элемента
     private final static Set<String> PER_ELEMENT = Set.of(
             "forEach", "forEachOrdered", "peek", "anyMatch", "allMatch", "noneMatch", "mapToInt", "mapToLong",
-            "mapToDouble", "mapToObj", "removeIf", "replaceAll");
+            "mapToDouble", "mapToObj", "flatMapToInt", "flatMapToLong", "flatMapToDouble",
+            "mapMulti", "mapMultiToInt", "mapMultiToLong", "mapMultiToDouble", "removeIf", "replaceAll");
     // Есть и у стрима, и у Optional: поэлементными их делает только стрим перед ними
     private final static Set<String> SHARED_WITH_OPTIONAL = Set.of("map", "flatMap", "filter");
     private final static Set<String> STREAM_STEPS = Set.of(
@@ -37,7 +38,9 @@ public class MethodReferences {
                 .map(parent -> (MethodCallExpr) parent)
                 .filter(operation -> operation.getArguments().stream().anyMatch(argument -> argument == reference))
                 .filter(operation -> PER_ELEMENT.contains(operation.getNameAsString())
-                        || SHARED_WITH_OPTIONAL.contains(operation.getNameAsString()) && isOnStream(operation));
+                        || SHARED_WITH_OPTIONAL.contains(operation.getNameAsString()) && isOnStream(operation))
+                .filter(operation -> !IterationBounds.singleInvocation(operation)
+                        || CodeContexts.isRepeatedOverData(operation));
     }
 
     /**

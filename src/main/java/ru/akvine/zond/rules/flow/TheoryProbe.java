@@ -69,31 +69,7 @@ final class TheoryProbe {
 
     public Verdict violation(CallableDeclaration<?> method, Expression place, boolean floating) {
         try {
-            int parameters = 0;
-            for (Parameter p : method.getParameters()) {
-                String name = p.getNameAsString(), type = p.getTypeAsString();
-                if (p.isVarArgs()) {
-                    continue;
-                }
-                switch (type) {
-                    case "int" -> ints.put(name, z.mkBVConst(name, 32));
-                    case "float", "double" -> floats.put(
-                            name, (FPExpr) z.mkConst(name, type.equals("float") ? z.mkFPSort32() : z.mkFPSort64()));
-                    case "String", "java.lang.String" -> {
-                        SeqExpr<CharSort> text = (SeqExpr<CharSort>) z.mkConst(name, z.mkStringSort());
-                        strings.put(name, text);
-                        path.add(z.mkLe(z.mkLength(text), z.mkInt(Integer.MAX_VALUE)));
-                    }
-                    case "int[]" -> {
-                        if (++parameters > 1) {
-                            throw new Unsupported();
-                        }
-                        BitVecExpr length = z.mkBVConst(name + ".length", 32);
-                        path.add(z.mkBVSGE(length, bv(0)));
-                        arrays.put(name, new Memory(z.mkArrayConst(name, word, word), length));
-                    }
-                }
-            }
+            ProbeSlice slice = new ProbeSlice(place);
             List<Runnable> steps = new ArrayList<>();
             Node child = place;
             for (Node parent = child.getParentNode().orElse(null);
@@ -103,15 +79,10 @@ final class TheoryProbe {
                     throw new Unsupported();
                 }
                 if (parent instanceof BlockStmt block) {
-                    ArrayList<Statement> previous = new ArrayList<Statement>();
-                    for (Statement s : block.getStatements()) {
-                        if (s == child) {
-                            break;
-                        }
-                        previous.add(s);
-                    }
+                    List<Statement> previous = slice.preceding(block, child);
                     steps.add(() -> previous.forEach(this::statement));
                 } else if (parent instanceof IfStmt branch) {
+                    slice.include(branch.getCondition());
                     boolean positive = branch.getThenStmt() == child;
                     if (!positive && branch.getElseStmt().orElse(null) != child) {
                         throw new Unsupported();
@@ -125,6 +96,7 @@ final class TheoryProbe {
                 }
                 child = parent;
             }
+            declareInputs(method, slice);
             Collections.reverse(steps);
             steps.forEach(Runnable::run);
             BoolExpr goal = violation(place, floating);
@@ -133,6 +105,35 @@ final class TheoryProbe {
             return yes == Status.UNKNOWN ? Verdict.UNKNOWN : Z3Backend.verdict(yes, check(z.mkNot(goal)));
         } catch (Unsupported | NumberFormatException ignored) {
             return Verdict.UNKNOWN;
+        }
+    }
+
+    public void declareInputs(CallableDeclaration<?> method, ProbeSlice slice) {
+        for (Parameter parameter : method.getParameters()) {
+            String name = parameter.getNameAsString();
+            if (parameter.isVarArgs() || !slice.needs(name)) {
+                continue;
+            }
+            String type = parameter.getTypeAsString();
+            switch (type) {
+                case "int" -> ints.put(name, z.mkBVConst(name, 32));
+                case "float", "double" -> floats.put(
+                        name, (FPExpr) z.mkConst(name, type.equals("float") ? z.mkFPSort32() : z.mkFPSort64()));
+                case "String", "java.lang.String" -> {
+                    SeqExpr<CharSort> text = (SeqExpr<CharSort>) z.mkConst(name, z.mkStringSort());
+                    strings.put(name, text);
+                    path.add(z.mkLe(z.mkLength(text), z.mkInt(Integer.MAX_VALUE)));
+                }
+                case "int[]" -> {
+                    // Два массива в срезе могут быть одним объектом. Не предполагаем их независимость.
+                    if (!arrays.isEmpty()) {
+                        throw new Unsupported();
+                    }
+                    BitVecExpr length = z.mkBVConst(name + ".length", 32);
+                    path.add(z.mkBVSGE(length, bv(0)));
+                    arrays.put(name, new Memory(z.mkArrayConst(name, word, word), length));
+                }
+            }
         }
     }
 

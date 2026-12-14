@@ -1,0 +1,367 @@
+package ru.akvine.zond.rules.exceptions;
+
+import com.github.javaparser.Position;
+import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.ConstructorDeclaration;
+import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.body.Parameter;
+import com.github.javaparser.ast.body.TypeDeclaration;
+import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.expr.AssignExpr;
+import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.ObjectCreationExpr;
+import com.github.javaparser.ast.expr.VariableDeclarationExpr;
+import com.github.javaparser.ast.stmt.BlockStmt;
+import com.github.javaparser.ast.stmt.BreakStmt;
+import com.github.javaparser.ast.stmt.CatchClause;
+import com.github.javaparser.ast.stmt.ContinueStmt;
+import com.github.javaparser.ast.stmt.DoStmt;
+import com.github.javaparser.ast.stmt.ExpressionStmt;
+import com.github.javaparser.ast.stmt.ForEachStmt;
+import com.github.javaparser.ast.stmt.ForStmt;
+import com.github.javaparser.ast.stmt.ReturnStmt;
+import com.github.javaparser.ast.stmt.SwitchStmt;
+import com.github.javaparser.ast.stmt.ThrowStmt;
+import com.github.javaparser.ast.stmt.TryStmt;
+import com.github.javaparser.ast.stmt.WhileStmt;
+import java.util.ArrayDeque;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import ru.akvine.zond.models.AnalysisRun;
+import ru.akvine.zond.rules.support.ControlFlow;
+import ru.akvine.zond.rules.support.Loggers;
+import ru.akvine.zond.rules.support.Nodes;
+
+/** Отдельное состояние ссылок для каждого пути от входа в catch до throw. */
+public final class ExceptionCauses {
+    private static final Set<String> UNWRAP = Set.of(
+            "getCause", "getTargetException", "getUndeclaredThrowable", "getRootCause");
+    private static final int MAX_STATES = 4096;
+    private static final int MAX_DEPTH = 16;
+    private static final Value ORIGINAL = new Value("", null, true);
+    private static final Value UNKNOWN = new Value("", null, false);
+
+    public record Value(String type, Position allocation, boolean saved) {}
+    public record Escape(ControlFlow.Block origin, Value thrown) {
+        public boolean losesCause() {
+            return !thrown.saved() && thrown.allocation() != null;
+        }
+
+        public Escape afterAliasUpdates(Map<String, Value> bindings) {
+            if (losesCause()) {
+                for (Value value : bindings.values()) {
+                    if (value.saved() && thrown.allocation().equals(value.allocation())) {
+                        return new Escape(origin, value);
+                    }
+                }
+            }
+            return this;
+        }
+    }
+
+    public record Path(ControlFlow.Block block, Map<String, Value> bindings, Escape escape) {}
+
+    private final Map<ThrowStmt, String> lost = new IdentityHashMap<>();
+    private final Set<MethodDeclaration> activeFactories = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final CatchClause clause;
+    private int factoryCalls;
+
+    public ExceptionCauses(CatchClause clause) {
+        this.clause = clause;
+    }
+
+    public Map<ThrowStmt, String> analyze() {
+        ControlFlow flow = new ControlFlow(clause.getBody());
+        if (!flow.complete()) {
+            AnalysisRun.limit(clause, "Неполный граф обработчика исключений");
+            // При усечении графа может исчезнуть присваивание причины перед throw.
+            return Map.of();
+        }
+        ArrayDeque<Path> pending = new ArrayDeque<>();
+        Path entry = new Path(flow.entry(), Map.of(clause.getParameter().getNameAsString(), ORIGINAL), null);
+        pending.add(entry);
+        Set<Path> seen = new HashSet<>();
+        seen.add(entry);
+        while (!pending.isEmpty()) {
+            Path path = pending.removeFirst();
+            Escape escape = path.escape();
+            if (path.block() == flow.exit()) {
+                // Только при выходе из catch известно, не заменил ли finally исключение и сохранилась ли причина.
+                if (escape != null && escape.losesCause()) {
+                    lost.putIfAbsent((ThrowStmt) escape.origin().node(), escape.thrown().type());
+                }
+                continue;
+            }
+            Node node = path.block().node();
+            Map<String, Value> values = new HashMap<>(path.bindings());
+            if (node instanceof ThrowStmt exit) {
+                escape = exit.findAncestor(CatchClause.class).orElse(null) == clause
+                        ? new Escape(path.block(), value(exit.getExpression(), values)) : null;
+            } else if (node instanceof Parameter parameter && parameter.getParentNode().orElse(null) instanceof CatchClause handler) {
+                // Вложенный catch перехватил исключение, которое ещё не покинуло внешний обработчик.
+                if (escape != null && handler.getParentNode().orElse(null) instanceof TryStmt attempt
+                        && Nodes.isInside(escape.origin().node(), attempt.getTryBlock())) {
+                    values.put(parameter.getNameAsString(), escape.thrown());
+                    escape = null;
+                } else {
+                    values.remove(parameter.getNameAsString());
+                }
+            } else if (node instanceof ReturnStmt || escape != null && leavesFinally(node, escape)) {
+                escape = null;
+            } else if (node instanceof Expression step) {
+                if (record(step, values, MAX_DEPTH)) {
+                    // На этом пути исходное исключение записано в журнал целиком.
+                    continue;
+                }
+                if (escape != null) {
+                    escape = escape.afterAliasUpdates(values);
+                }
+            }
+            Map<String, Value> snapshot = Map.copyOf(values);
+            for (ControlFlow.Block successor : path.block().next()) {
+                Path next = new Path(successor, snapshot, escape);
+                if (seen.add(next)) {
+                    if (seen.size() > MAX_STATES) {
+                        AnalysisRun.limit(clause, "Лимит путей обработчика исключений");
+                        return lost;
+                    }
+                    pending.addLast(next);
+                }
+            }
+        }
+        return lost;
+    }
+
+    public boolean leavesFinally(Node node, Escape escape) {
+        if (!(node instanceof BreakStmt || node instanceof ContinueStmt)) {
+            return false;
+        }
+        for (Node cursor = node; cursor != null && cursor != clause; cursor = cursor.getParentNode().orElse(null)) {
+            if (cursor instanceof BlockStmt block && block.getParentNode().orElse(null) instanceof TryStmt attempt
+                    && attempt.getFinallyBlock().orElse(null) == block && Nodes.isInside(escape.origin().node(), attempt)) {
+                return true;
+            }
+            if (cursor instanceof ForStmt || cursor instanceof ForEachStmt || cursor instanceof WhileStmt
+                    || cursor instanceof DoStmt || node instanceof BreakStmt && cursor instanceof SwitchStmt) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    public boolean record(Expression expression, Map<String, Value> values, int depth) {
+        Expression step = Nodes.unwrap(expression);
+        if (step instanceof VariableDeclarationExpr declaration) {
+            for (VariableDeclarator variable : declaration.getVariables()) {
+                Value assigned = variable.getInitializer().map(init -> value(init, values, depth)).orElse(UNKNOWN);
+                bind(values, variable.getNameAsString(), assigned);
+            }
+        } else if (step instanceof AssignExpr assignment && assignment.getTarget().isNameExpr()) {
+            bind(values, assignment.getTarget().asNameExpr().getNameAsString(), value(assignment.getValue(), values, depth));
+        } else if (step instanceof MethodCallExpr call) {
+            if (Loggers.isLogCall(call) && call.getArguments().stream().anyMatch(arg -> value(arg, values, depth).saved())) {
+                return true;
+            }
+            attach(call, values, depth);
+        }
+        return false;
+    }
+
+    public static void bind(Map<String, Value> values, String name, Value value) {
+        if (value == UNKNOWN) {
+            values.remove(name);
+        } else {
+            values.put(name, value);
+        }
+    }
+
+    public Value attach(MethodCallExpr call, Map<String, Value> values, int depth) {
+        String name = call.getNameAsString();
+        if ((!name.equals("initCause") && !name.equals("addSuppressed"))
+                || call.getArguments().size() != 1 || call.getScope().isEmpty()) {
+            return UNKNOWN;
+        }
+        Value receiver = value(call.getScope().get(), values, depth - 1);
+        if (receiver.allocation() == null || !value(call.getArgument(0), values, depth - 1).saved()) {
+            return receiver;
+        }
+        Value saved = new Value(receiver.type(), receiver.allocation(), true);
+        values.replaceAll((key, prior) -> receiver.allocation().equals(prior.allocation()) ? saved : prior);
+        return saved;
+    }
+
+    public Value value(Expression expression, Map<String, Value> values) {
+        return value(expression, values, MAX_DEPTH);
+    }
+
+    public Value value(Expression expression, Map<String, Value> values, int depth) {
+        if (depth <= 0) {
+            return UNKNOWN;
+        }
+        Expression actual = Nodes.unwrap(expression);
+        if (actual.isNameExpr()) {
+            return values.getOrDefault(actual.asNameExpr().getNameAsString(), UNKNOWN);
+        }
+        if (actual.isCastExpr()) {
+            return value(actual.asCastExpr().getExpression(), values, depth - 1);
+        }
+        if (actual instanceof AssignExpr assignment && assignment.getTarget().isNameExpr()) {
+            Value assigned = value(assignment.getValue(), values, depth - 1);
+            bind(values, assignment.getTarget().asNameExpr().getNameAsString(), assigned);
+            return assigned;
+        }
+        if (actual instanceof ObjectCreationExpr created) {
+            List<Value> arguments = created.getArguments().stream()
+                    .map(arg -> value(arg, values, depth - 1)).toList();
+            boolean saved = arguments.stream().anyMatch(Value::saved);
+            return new Value(created.getType().getNameAsString(), created.getBegin().orElse(null),
+                    saved && !discardsCause(created, arguments));
+        }
+        if (actual instanceof MethodCallExpr call) {
+            String name = call.getNameAsString();
+            if (UNWRAP.contains(name)) {
+                boolean fromCause = call.getScope().map(scope -> value(scope, values, depth - 1).saved()).orElse(false)
+                        || call.getArguments().stream().anyMatch(arg -> value(arg, values, depth - 1).saved());
+                return fromCause ? ORIGINAL : UNKNOWN;
+            }
+            if (name.equals("initCause")) {
+                return attach(call, values, depth);
+            }
+            return factory(call, values, depth);
+        }
+        return UNKNOWN;
+    }
+
+    /** Локальный метод с прямолинейным телом и одним return. */
+    public Value factory(MethodCallExpr call, Map<String, Value> values, int depth) {
+        TypeDeclaration<?> owner = call.findAncestor(TypeDeclaration.class).orElse(null);
+        if (call.getScope().isPresent() && !call.getScope().get().isThisExpr()) {
+            Expression scope = call.getScope().get();
+            if (!scope.isNameExpr()) {
+                return UNKNOWN;
+            }
+            owner = localType(call, scope.asNameExpr().getNameAsString());
+        }
+        if (owner == null) {
+            return UNKNOWN;
+        }
+        List<MethodDeclaration> methods = owner.getMethodsByName(call.getNameAsString()).stream()
+                .filter(method -> method.getParameters().size() == call.getArguments().size()).toList();
+        if (methods.size() != 1) {
+            return UNKNOWN;
+        }
+        MethodDeclaration method = methods.getFirst();
+        BlockStmt body = method.getBody().orElse(null);
+        if (body == null || body.getStatements().isEmpty() || !(body.getStatements().getLast().orElse(null) instanceof ReturnStmt result)
+                || result.getExpression().isEmpty() || method.getParameters().stream().anyMatch(Parameter::isVarArgs)
+                || !activeFactories.add(method)) {
+            return UNKNOWN;
+        }
+        try {
+            if (++factoryCalls > MAX_STATES) {
+                if (factoryCalls == MAX_STATES + 1) {
+                    AnalysisRun.limit(clause, "Лимит вызовов фабрик исключений");
+                }
+                return UNKNOWN;
+            }
+            Map<String, Value> locals = new HashMap<>();
+            for (int i = 0; i < method.getParameters().size(); i++) {
+                locals.put(method.getParameter(i).getNameAsString(), value(call.getArgument(i), values, depth - 1));
+            }
+            for (int i = 0; i < body.getStatements().size() - 1; i++) {
+                if (!(body.getStatement(i) instanceof ExpressionStmt step)
+                        || !isFactoryStep(step.getExpression()) || record(step.getExpression(), locals, depth - 1)) {
+                    return UNKNOWN;
+                }
+            }
+            Value wrapped = value(result.getExpression().get(), locals, depth - 1);
+            // Повторные вызовы фабрики дают разные объекты. Возврат переданного аргумента сохраняет его имя.
+            if (wrapped.allocation() == null || values.containsValue(wrapped)) {
+                return wrapped;
+            }
+            return new Value(wrapped.type(), call.getBegin().orElse(null), wrapped.saved());
+        } finally {
+            activeFactories.remove(method);
+        }
+    }
+
+    public static boolean isFactoryStep(Expression step) {
+        if (step instanceof MethodCallExpr call) {
+            return call.getNameAsString().equals("initCause") || call.getNameAsString().equals("addSuppressed");
+        }
+        return step instanceof VariableDeclarationExpr
+                || step instanceof AssignExpr assignment && assignment.getTarget().isNameExpr();
+    }
+
+    /** Если у локального конструктора есть только super(message), переданная ему причина теряется. */
+    public boolean discardsCause(ObjectCreationExpr created, List<Value> arguments) {
+        if (created.getType().getScope().isPresent()) {
+            return false;
+        }
+        TypeDeclaration<?> owner = localType(created, created.getType().getNameAsString());
+        if (owner == null) {
+            return false;
+        }
+        List<ConstructorDeclaration> candidates = owner.getConstructors().stream()
+                .filter(constructor -> constructor.getParameters().size() == created.getArguments().size())
+                .toList();
+        if (candidates.size() != 1) {
+            return false;
+        }
+        ConstructorDeclaration constructor = candidates.getFirst();
+        if (constructor.getBody().getStatements().isEmpty()) {
+            return true;
+        }
+        if (constructor.getBody().getStatements().size() != 1
+                || !constructor.getBody().getStatement(0).isExplicitConstructorInvocationStmt()) {
+            return false;
+        }
+        return constructor.getBody().getStatement(0).asExplicitConstructorInvocationStmt().getArguments().stream()
+                .allMatch(argument -> excludesCause(argument, constructor, arguments));
+    }
+
+    public boolean excludesCause(Expression argument, ConstructorDeclaration constructor, List<Value> arguments) {
+        Expression actual = Nodes.unwrap(argument);
+        if (actual.isLiteralExpr()) {
+            return true;
+        }
+        if (actual instanceof MethodCallExpr call) {
+            return call.getArguments().isEmpty() && switch (call.getNameAsString()) {
+                case "getMessage", "getLocalizedMessage", "toString" -> true;
+                default -> false;
+            };
+        }
+        if (actual.isNameExpr()) {
+            String name = actual.asNameExpr().getNameAsString();
+            for (int i = 0; i < constructor.getParameters().size(); i++) {
+                if (constructor.getParameter(i).getNameAsString().equals(name)) {
+                    return !arguments.get(i).saved();
+                }
+            }
+        }
+        return false;
+    }
+
+    public TypeDeclaration<?> localType(Node site, String name) {
+        for (Node node = site; node != null; node = node.getParentNode().orElse(null)) {
+            if (node instanceof TypeDeclaration<?> owner) {
+                if (owner.getNameAsString().equals(name)) {
+                    return owner;
+                }
+                for (Node member : owner.getMembers()) {
+                    if (member instanceof TypeDeclaration<?> type && type.getNameAsString().equals(name)) {
+                        return type;
+                    }
+                }
+            }
+        }
+        return site.findCompilationUnit().flatMap(unit -> unit.getTypes().stream()
+                .filter(type -> type.getNameAsString().equals(name)).findFirst()).orElse(null);
+    }
+}

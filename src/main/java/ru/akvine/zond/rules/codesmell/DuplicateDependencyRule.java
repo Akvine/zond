@@ -47,7 +47,8 @@ public class DuplicateDependencyRule extends AbstractContextRule {
                             "Зависимость " + dependency.coordinates() + " уже объявлена на строке " + first.line()
                                     + (sameVersion ? "" : " с другой версией ('" + first.version() + "' и '"
                                     + dependency.version() + "'): какая из них попадет в сборку, зависит от порядка")
-                                    + "; оставьте одно объявление"));
+                                    + ". Оставьте одно объявление")
+                            .confirmedBySyntax("В одном файле сборки найдены два объявления зависимости."));
                 }
             }
         }

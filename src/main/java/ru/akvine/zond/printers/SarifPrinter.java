@@ -82,12 +82,13 @@ public class SarifPrinter implements Printer {
                     pair("level", string(levelOf(violation.errorLevel()))),
                     pair("message", "{ " + pair("text", string(violation.message())) + " }")));
             if (showConfidence) {
-                fields.add(pair(
-                        "properties",
-                        "{ "
-                                + pair(
-                                        "confidence",
-                                        string(violation.confidenceOrDefault().name())) + " }"));
+                List<String> properties = new ArrayList<>();
+                properties.add(pair("confidence", string(violation.confidenceOrDefault().name())));
+                properties.add(pair("evidence", string(violation.evidence().kind().name())));
+                if (!violation.evidence().explanation().isEmpty()) {
+                    properties.add(pair("confidenceReason", string(violation.evidence().explanation())));
+                }
+                fields.add(pair("properties", "{ " + String.join(", ", properties) + " }"));
             }
             fields.add(pair("locations", "[ " + location(result.root(), violation) + " ]"));
             Detail detail = result.insights().details().get(violation);
@@ -115,11 +116,12 @@ public class SarifPrinter implements Printer {
         List<String> runFields = new ArrayList<>(List.of(
                 pair("tool", "{\n" + INDENT.repeat(4) + pair("driver", driver) + "\n" + INDENT.repeat(3) + "}"),
                 pair("results", array(3, resultItems))));
-        if (!result.insights().summary().isEmpty()) {
+        if (result.insights().partial() || !result.insights().summary().isEmpty()) {
             runFields.add(pair(
                     "properties",
                     object(
                             3,
+                            pair("partialAnalysis", Boolean.toString(result.insights().partial())),
                             pair(
                                     "analysis",
                                     array(
@@ -160,14 +162,20 @@ public class SarifPrinter implements Printer {
     }
 
     private String location(Path root, Violation violation) {
-        return "{ " + physical(root, violation.file(), violation.line()) + " }";
+        return "{ " + physical(root, violation.file(), violation.line(), violation.evidence().column()) + " }";
     }
 
     private String physical(Path root, Path file, int line) {
+        return physical(root, file, line, 0);
+    }
+
+    private String physical(Path root, Path file, int line, int column) {
         String artifact = "{ " + pair("uri", string(ReportFiles.relativize(root, file))) + ", "
                 + pair("uriBaseId", string(SOURCE_ROOT)) + " }";
         // Строки в SARIF считаются с единицы; у находки на весь файл строки нет
-        String region = line > 0 ? ", " + pair("region", "{ " + pair("startLine", String.valueOf(line)) + " }") : "";
+        String offset = column > 0 ? ", " + pair("startColumn", String.valueOf(column)) : "";
+        String region = line > 0
+                ? ", " + pair("region", "{ " + pair("startLine", String.valueOf(line)) + offset + " }") : "";
         return pair("physicalLocation", "{ " + pair("artifactLocation", artifact) + region + " }");
     }
 

@@ -39,11 +39,6 @@ public interface Rule {
     public ErrorType errorType();
 
     /**
-     * @return насколько правило уверено в своих находках, если сама находка этого не уточняет.
-     * Замечание о качестве кода (длинный метод, лишний импорт) - факт, видный в тексте; остальное
-     * без отдельного подтверждения считается вероятным
-     */
-    /**
      * @return true, если правило проверяет и тестовый код. По умолчанию правила проверяют только код приложения:
      * требования к нему - производительность, безопасность, устойчивость к null - к тестам не относятся,
      * а упавший тест и есть нужный исход ошибки в тесте
@@ -52,7 +47,11 @@ public interface Rule {
         return false;
     }
 
+    /** Для выводов о проекте или окружении требуется отдельное подтверждение конкретной находки. */
     public default Confidence confidence() {
+        if (this instanceof ProjectRule || this instanceof ContextRule) {
+            return Confidence.PROBABLE;
+        }
         return errorType() == ErrorType.CODE_SMELL ? Confidence.CONFIRMED : Confidence.PROBABLE;
     }
 }

@@ -44,15 +44,7 @@ public final class TaskInterleavings {
             "submit",
             "fork",
             "runAsync",
-            "supplyAsync",
-            "thenRunAsync",
-            "thenApplyAsync",
-            "thenAcceptAsync",
-            "thenRun",
-            "thenApply",
-            "thenAccept",
-            "thenCompose",
-            "thenComposeAsync");
+            "supplyAsync");
     private static final Set<String> EXECUTORS = Set.of(
             "Executor",
             "ExecutorService",
@@ -111,7 +103,7 @@ public final class TaskInterleavings {
                             && m.getParentNode().orElse(null) instanceof TypeDeclaration<?>
                             && m.findFirst(
                                             MethodCallExpr.class,
-                                            c -> async.containsKey(c) || START.contains(c.getNameAsString()))
+                                            c -> async.containsKey(c) || startsTask(c.getNameAsString()))
                                     .isPresent())
                     .forEach(m -> new TaskInterleavings(m, async, scan.classes(), scan.graph()).check(result));
             return List.copyOf(result);
@@ -427,19 +419,40 @@ public final class TaskInterleavings {
             launches.remove(call);
             return;
         }
-        if (method.equals("allOf")
+        if ((method.equals("allOf") || method.equals("anyOf"))
                 && scope != null
                 && Set.of("CompletableFuture", "java.util.concurrent.CompletableFuture")
                         .contains(scope.toString())) {
             for (Expression arg : call.getArguments()) {
                 visit(arg, lane);
             }
-            // Составной future завершается после всех входных, но сам allOf вызывающий поток не блокирует.
+            // Составной future не блокирует поток. У anyOf порядок доказан лишь тогда,
+            // когда при любом выборе завершится одна и та же задача.
             int barrier = step(new Lane());
-            for (Expression arg : call.getArguments()) {
-                edge(ends.get(key(arg)), barrier);
+            if (method.equals("allOf")) {
+                for (Expression arg : call.getArguments()) {
+                    edge(ends.get(key(arg)), barrier);
+                }
+            } else if (!call.getArguments().isEmpty()) {
+                Integer first = ends.get(key(call.getArgument(0)));
+                if (first != null && call.getArguments().stream().allMatch(arg -> first.equals(ends.get(key(arg))))) {
+                    edge(first, barrier);
+                }
             }
             ends.put(resultKey(call), barrier);
+            return;
+        }
+        StageTrigger trigger = StageTrigger.of(method);
+        if (trigger != StageTrigger.START && scope != null && !launches.contains(call)
+                && call.getArguments().size() > trigger.actionIndex()
+                && (ends.containsKey(handle) || LocalTypes.typeOf(scope)
+                        .filter(type -> type.equals("CompletableFuture") || type.equals("CompletionStage")).isPresent())) {
+            if (trigger.actionIndex() == 1) {
+                visit(call.getArgument(0), lane);
+            }
+            launches.add(call);
+            launch(call, initializer(call.getArgument(trigger.actionIndex())), resultKey(call), scope, lane, trigger);
+            launches.remove(call);
             return;
         }
         if (START.contains(method) && !launches.contains(call)) {
@@ -466,12 +479,10 @@ public final class TaskInterleavings {
                                                 .isPresent()
                         : method.equals("fork")
                                 ? fork
-                                : method.startsWith("then")
-                                        ? ends.containsKey(handle)
-                                        : method.equals("startVirtualThread")
-                                                ? scope.toString().equals("Thread")
-                                                : Set.of("CompletableFuture", "java.util.concurrent.CompletableFuture")
-                                                        .contains(scope.toString());
+                                : method.equals("startVirtualThread")
+                                        ? scope.toString().equals("Thread")
+                                        : Set.of("CompletableFuture", "java.util.concurrent.CompletableFuture")
+                                                .contains(scope.toString());
                 if (supported) {
                     work = call.getArgument(0);
                 }
@@ -479,7 +490,7 @@ public final class TaskInterleavings {
             if (work != null) {
                 launches.add(call);
                 String result = method.equals("start") ? handle : resultKey(call);
-                launch(call, initializer(work), result, scope, lane);
+                launch(call, initializer(work), result, scope, lane, StageTrigger.START);
                 if (fork) {
                     // Subtask.get() не ждёт. Полный барьер возможен для обычной области без досрочного выхода.
                     Integer end = ends.remove(result);
@@ -686,15 +697,38 @@ public final class TaskInterleavings {
         ends.put(resultKey(call), worker.previous);
     }
 
-    private void launch(MethodCallExpr call, Expression work, String result, Expression scope, Lane caller) {
+    public static boolean startsTask(String method) {
+        return START.contains(method) || StageTrigger.of(method) != StageTrigger.START;
+    }
+
+    public void connectPredecessors(MethodCallExpr call, Expression scope, StageTrigger trigger, int start) {
+        if (trigger == StageTrigger.START) {
+            return;
+        }
+        Integer first = ends.get(key(scope));
+        if (trigger == StageTrigger.PREVIOUS) {
+            edge(first, start);
+            return;
+        }
+        Integer second = ends.get(key(call.getArgument(0)));
+        if (trigger == StageTrigger.BOTH) {
+            edge(first, start);
+            edge(second, start);
+        } else if (first != null && first.equals(second)) {
+            // applyToEither(a, ...) и его аналоги не ждут проигравший этап.
+            edge(first, start);
+        }
+    }
+
+    private void launch(MethodCallExpr call, Expression work, String result, Expression scope, Lane caller,
+                        StageTrigger trigger) {
         Lane worker = new Lane(++tasks, caller, call);
         worker.previous = step(caller);
         int start = step(worker);
-        if (call.getNameAsString().startsWith("then")) {
-            edge(ends.get(key(scope)), start);
-        }
+        connectPredecessors(call, scope, trigger, start);
+        int executorIndex = trigger.actionIndex() + 1;
         Expression executor = call.getNameAsString().endsWith("Async")
-                ? (call.getArguments().size() == 2 ? call.getArgument(1) : null)
+                ? (call.getArguments().size() == executorIndex + 1 ? call.getArgument(executorIndex) : null)
                 : scope;
         String pool = key(executor);
         boolean single = pool != null
@@ -705,7 +739,7 @@ public final class TaskInterleavings {
                                 && factory.getArgument(0).toString().equals("1"));
         // Разные отправители могут подать задачи в любом порядке. Взаимное исключение всё равно сохраняется.
         String queue = caller.id + ":" + pool;
-        boolean fifo = single && !call.getNameAsString().startsWith("then") && caller.conditional == 0;
+        boolean fifo = single && trigger == StageTrigger.START && caller.conditional == 0;
         if (single) {
             worker.locks.add("executor:" + pool);
         }
@@ -720,7 +754,7 @@ public final class TaskInterleavings {
             helper(ref.getIdentifier(), List.of(), worker);
         }
         if (call.getNameAsString().startsWith("thenCompose") && work instanceof LambdaExpr lambda) {
-            lambda.getExpressionBody().map(this::key).map(ends::get).ifPresent(end -> edge(end, step(worker)));
+            composedStage(lambda).map(this::key).map(ends::get).ifPresent(end -> edge(end, step(worker)));
         }
         bindings.clear();
         bindings.putAll(saved);
@@ -730,6 +764,21 @@ public final class TaskInterleavings {
         if (fifo) {
             serial.put(queue, worker.previous);
         }
+    }
+
+    public static Optional<Expression> composedStage(LambdaExpr lambda) {
+        if (!(lambda.getBody() instanceof BlockStmt block)) {
+            return lambda.getExpressionBody();
+        }
+        if (!(block.getStatements().getLast().orElse(null) instanceof ReturnStmt result)) {
+            return Optional.empty();
+        }
+        // Ранний возврат другой задачи не позволяет установить общий барьер.
+        if (block.findFirst(ReturnStmt.class, statement -> statement != result
+                && statement.findAncestor(LambdaExpr.class).orElse(null) == lambda).isPresent()) {
+            return Optional.empty();
+        }
+        return result.getExpression();
     }
 
     private String resultKey(MethodCallExpr call) {
@@ -802,8 +851,9 @@ public final class TaskInterleavings {
         }
         if (e instanceof MethodCallExpr c
                 && (async.containsKey(c)
-                        || START.contains(c.getNameAsString())
-                        || c.getNameAsString().equals("allOf"))) {
+                        || startsTask(c.getNameAsString())
+                        || c.getNameAsString().equals("allOf")
+                        || c.getNameAsString().equals("anyOf"))) {
             return resultKey(c);
         }
         return null;

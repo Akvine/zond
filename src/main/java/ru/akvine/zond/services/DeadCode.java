@@ -91,7 +91,8 @@ class DeadCode {
                         violation.message() + " [класс '" + range.type() + "' в проекте не используется, поэтому"
                                 + " ошибка пока проявиться не может: см. находку jr:206 на самом классе]",
                         Confidence.SUSPICION,
-                        violation.steps());
+                        violation.steps(),
+                        violation.evidence());
             }
         }
         return violation;

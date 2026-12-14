@@ -269,6 +269,25 @@ public final class IntegralRange {
                         width);
                 case DIVIDE -> quotient(a, b, width);
                 case REMAINDER -> remainder(a, b, width);
+                case LEFT_SHIFT, SIGNED_RIGHT_SHIFT, UNSIGNED_RIGHT_SHIFT -> shifts(a, op, b, width);
+                case BINARY_OR -> {
+                    if (a.high < 0 || b.high < 0) {
+                        yield of(full(width).min(), -1, width);
+                    }
+                    if (a.low >= 0 && b.low >= 0) {
+                        yield of(Math.max(a.low, b.low), full(width).max(), width);
+                    }
+                    yield a.low > 0 || b.low > 0 ? full(width).excluding(0) : full(width);
+                }
+                case XOR -> {
+                    if (a.low == -1 && a.high == -1) {
+                        yield of(~b.high, ~b.low, width);
+                    }
+                    if (b.low == -1 && b.high == -1) {
+                        yield of(~a.high, ~a.low, width);
+                    }
+                    yield full(width);
+                }
                 case BINARY_AND -> {
                     if (a.low >= 0 || b.low >= 0) {
                         long bound =
@@ -282,6 +301,42 @@ public final class IntegralRange {
         } catch (ArithmeticException overflow) {
             return full(width);
         }
+    }
+
+    /** JVM учитывает только пять или шесть младших битов расстояния в зависимости от левого операнда. */
+    public static IntegralRange shifts(Span input, Operator op, Span distances, boolean wide) {
+        int mask = wide ? 63 : 31;
+        long difference = distances.high - distances.low;
+        int last = difference < 0 ? mask : (int) Math.min(mask, difference);
+        IntegralRange result = null;
+        for (int i = 0; i <= last; i++) {
+            int distance = ((int) distances.low + i) & mask;
+            IntegralRange part = shift(input, op, distance, wide);
+            result = result == null ? part : result.union(part);
+            if (result.equals(full(wide))) {
+                return result;
+            }
+        }
+        return result;
+    }
+
+    public static IntegralRange shift(Span input, Operator op, int distance, boolean wide) {
+        if (distance == 0) {
+            return of(input.low, input.high, wide);
+        }
+        if (op == Operator.LEFT_SHIFT) {
+            // Левый сдвиг монотонен, пока не меняется отбрасываемый префикс вместе с будущим знаком.
+            int prefix = (wide ? 63 : 31) - distance;
+            if (input.low >> prefix != input.high >> prefix) {
+                return full(wide);
+            }
+        }
+        long low = evaluate(input.low, op, distance, wide);
+        long high = evaluate(input.high, op, distance, wide);
+        if (op == Operator.UNSIGNED_RIGHT_SHIFT && input.low < 0 && input.high >= 0) {
+            return of(0, high, wide).union(of(low, evaluate(-1, op, distance, wide), wide));
+        }
+        return of(low, high, wide);
     }
 
     private static IntegralRange extrema(long a, long b, long c, long d, boolean width) {
@@ -312,6 +367,15 @@ public final class IntegralRange {
         if ((op == Operator.DIVIDE || op == Operator.REMAINDER) && b == 0) {
             return full(width);
         }
+        return switch (op) {
+            case PLUS, MINUS, MULTIPLY, DIVIDE, REMAINDER, BINARY_AND, BINARY_OR, XOR,
+                    LEFT_SHIFT, SIGNED_RIGHT_SHIFT, UNSIGNED_RIGHT_SHIFT -> constant(evaluate(a, op, b, width), width);
+            default -> full(width);
+        };
+    }
+
+    /** Вычисляет одно целочисленное выражение по правилам JVM, в том числе переполнение и сдвиги. */
+    public static long evaluate(long a, Operator op, long b, boolean width) {
         long value;
         switch (op) {
             case PLUS -> value = a + b;
@@ -325,11 +389,9 @@ public final class IntegralRange {
             case LEFT_SHIFT -> value = width ? a << b : (int) a << b;
             case SIGNED_RIGHT_SHIFT -> value = width ? a >> b : (int) a >> b;
             case UNSIGNED_RIGHT_SHIFT -> value = width ? a >>> b : (int) a >>> b;
-            default -> {
-                return full(width);
-            }
+            default -> throw new IllegalArgumentException("Неизвестная целочисленная операция " + op);
         }
-        return constant(value, width);
+        return width ? value : (int) value;
     }
 
     @Override

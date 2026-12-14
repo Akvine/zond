@@ -7,17 +7,20 @@ import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.ConfigFile;
 import ru.akvine.zond.models.ScanContext;
 import ru.akvine.zond.models.SourceFile;
+import ru.akvine.zond.models.TestPaths;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractContextRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.files.ConfigKeys;
 import ru.akvine.zond.rules.files.GitIgnore;
+import ru.akvine.zond.rules.support.SpringPropertyCoverage;
 import ru.akvine.zond.rules.support.TestClasses;
 import ru.akvine.zond.rules.support.ValuePlaceholders;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 @Component
@@ -29,7 +32,7 @@ public class ValueWithoutDefaultRule extends AbstractContextRule {
      *
      * @param untracked свойство задано только в файле, закрытом .gitignore: в хранилище его значения нет
      */
-    private record Problem(String text, boolean untracked) {
+    public record Problem(String text, boolean untracked) {
     }
 
     @Override
@@ -55,14 +58,14 @@ public class ValueWithoutDefaultRule extends AbstractContextRule {
                 boolean inTest = TestClasses.isInside(annotation);
                 ValuePlaceholders.of(annotation).stream()
                         .filter(placeholder -> !placeholder.hasDefault())
-                        .map(placeholder -> describe(placeholder.key(), context.configFiles(), inTest, ignore))
+                        .map(placeholder -> describe(annotation, placeholder.key(), context.configFiles(), inTest, ignore))
                         .flatMap(Optional::stream)
                         .findFirst()
                         .ifPresent(problem -> {
                             Violation violation = violation(sourceFile, annotation,
                                     "@Value(\"" + ValuePlaceholders.textOf(annotation) + "\") без значения по"
                                             + " умолчанию" + problem.text());
-                            // Значения нет в хранилище: на чистой копии проекта приложение не запустится
+                            // На чистой копии проекта значение может потребоваться из внешнего источника.
                             violations.add(problem.untracked() ? violation.withLevel(ErrorLevel.MINOR) : violation);
                         });
             }
@@ -84,11 +87,16 @@ public class ValueWithoutDefaultRule extends AbstractContextRule {
      * @return чем грозит отсутствие значения по умолчанию; пусто, если свойство задано в основном файле настроек
      * и потому есть в любом окружении
      */
-    private Optional<Problem> describe(String key, List<ConfigFile> configFiles, boolean inTest, GitIgnore ignore) {
+    public Optional<Problem> describe(AnnotationExpr annotation, String key, List<ConfigFile> configFiles,
+                                      boolean inTest, GitIgnore ignore) {
         // Настройки в проверку не попали: задано свойство или нет, неизвестно
         if (configFiles.isEmpty()) {
-            return Optional.of(new Problem(": если свойства нет в окружении, приложение не стартует; если свойство"
-                    + " необязательное, задайте значение по умолчанию: ${ключ:значение}", false));
+            if (SpringPropertyCoverage.guaranteed(annotation, key, Set.of())) {
+                return Optional.empty();
+            }
+            return Optional.of(new Problem(". Файлы настроек не проверялись. При создании бина возможна ошибка,"
+                    + " если свойства нет в окружении и других внешних источниках. Для необязательного свойства"
+                    + " задайте значение по умолчанию ${ключ:значение}.", false));
         }
         List<ConfigFile> defining = configFiles.stream()
                 .filter(file -> ValuePlaceholders.isDefinedIn(key, file))
@@ -99,13 +107,23 @@ public class ValueWithoutDefaultRule extends AbstractContextRule {
         if (inMainFile) {
             return Optional.empty();
         }
+        Set<String> activeProfiles = defining.stream()
+                .filter(file -> inTest || !TestPaths.isTest(file.path()))
+                .filter(file -> !ignore.isIgnored(file.path()))
+                .filter(file -> file.profileLines().isEmpty() && file.find("spring.config.activate.on-profile").isEmpty())
+                .map(file -> ConfigKeys.profile(file.path()))
+                .filter(profile -> !profile.isEmpty())
+                .collect(Collectors.toSet());
+        if (SpringPropertyCoverage.guaranteed(annotation, key, activeProfiles)) {
+            return Optional.empty();
+        }
         if (defining.isEmpty()) {
             // О свойстве, которого нет ни в одном файле, сообщает MissingConfigPropertyRule. Переменную окружения
             // в файлах и не задают - о ней говорим здесь
             return ValuePlaceholders.isEnvironmentVariable(key)
-                    ? Optional.of(new Problem(", а '" + key + "' - переменная окружения: там, где ее не задали,"
-                    + " приложение не запустится; если она необязательна, задайте значение по умолчанию: ${"
-                    + key + ":...}", false))
+                    ? Optional.of(new Problem(". '" + key + "' - переменная окружения. Если при создании бина"
+                    + " ни окружение, ни другие источники не предоставят значение, Spring может отклонить"
+                    + " подстановку. Проверьте конфигурацию развертывания.", false))
                     : Optional.empty();
         }
         // Файлы профилей, которые есть в хранилище: application-prod.yml. Файл, закрытый .gitignore, есть только
@@ -120,18 +138,18 @@ public class ValueWithoutDefaultRule extends AbstractContextRule {
                     .distinct()
                     .sorted()
                     .collect(Collectors.joining(", "));
-            return Optional.of(new Problem(", а свойство '" + key + "' задано только в " + hidden + ", который"
-                    + " закрыт .gitignore: в хранилище значения нет, и на чистой копии проекта приложение не"
-                    + " запустится; несекретное свойство задайте в основном файле настроек, а для секретного"
-                    + " оставьте в хранилище образец файла либо значение по умолчанию: ${" + key + ":...}", true));
+            return Optional.of(new Problem(". В проверенных файлах свойство '" + key + "' задано только в "
+                    + hidden + ". Эти настройки подпадают под .gitignore. На чистой копии проекта создание бина"
+                    + " может завершиться ошибкой, если значение отсутствует и во внешних источниках."
+                    + " Проверьте способ передачи свойства при развертывании.", true));
         }
         String places = defining.stream()
                 .map(file -> file.path().getFileName() + (ConfigKeys.profile(file.path()).isEmpty() ? FROM_TESTS : ""))
                 .distinct()
                 .sorted()
                 .collect(Collectors.joining(", "));
-        return Optional.of(new Problem(", а свойство '" + key + "' задано только в " + places + ": в окружении с"
-                + " другим профилем приложение не запустится; задайте свойство в основном файле настроек либо"
-                + " значение по умолчанию: ${" + key + ":...}", false));
+        return Optional.of(new Problem(". В проверенных файлах свойство '" + key + "' задано только в " + places
+                + ". Если бин создаётся без этих настроек и внешние источники не предоставляют значение,"
+                + " возможна ошибка подстановки. Проверьте активные профили и источники конфигурации.", false));
     }
 }

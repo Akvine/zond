@@ -19,6 +19,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.env.Environment;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.models.AnalysisRun;
+import ru.akvine.zond.models.FindingEvidence;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.flow.FlowAnalysis;
@@ -87,7 +88,13 @@ public abstract class AbstractFlowRule extends AbstractRule implements ProjectRu
                 .filter(located -> !isUsedUnderAssignmentCondition(located.finding()))
                 .map(located -> {
                     FlowAnalysis.Finding finding = located.finding();
-                    Violation violation = violation(located.file(), finding.node(), finding.message());
+                    FindingEvidence.Kind basis = finding.cause() == null
+                            ? FindingEvidence.Kind.FLOW : FindingEvidence.Kind.CALL_CHAIN;
+                    FindingEvidence evidence = finding.node().getRange()
+                            .map(range -> new FindingEvidence(basis, range.begin.column, range.end.line, range.end.column, ""))
+                            .orElseGet(() -> new FindingEvidence(basis, 0, ""));
+                    Violation violation = violation(located.file(), finding.node(), finding.message())
+                            .withEvidence(evidence);
                     Finding root = finding;
                     while (root.cause() != null) {
                         root = root.cause();

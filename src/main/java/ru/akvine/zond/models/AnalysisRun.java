@@ -19,7 +19,7 @@ public final class AnalysisRun {
     private final Optional<AnalysisStatistics> statistics;
     private final int eventLimit;
     private final int contextLimit;
-    private volatile boolean partial;
+    private final AnalysisCoverage coverage = new AnalysisCoverage();
     public final MethodStore store;
 
     public AnalysisRun(List<SourceFile> files, MethodStore store, int memoryMb) {
@@ -34,6 +34,7 @@ public final class AnalysisRun {
         contextLimit = (int) Math.clamp(budget * 96, 256L, 12_000L);
         statistics = insights ? Optional.of(new AnalysisStatistics(files)) : Optional.empty();
         for (SourceFile file : files) {
+            coverage.register(file);
             file.unit().setData(KEY, this);
         }
     }
@@ -63,11 +64,14 @@ public final class AnalysisRun {
     }
 
     public boolean partial() {
-        return partial;
+        return coverage.partial();
+    }
+
+    public AnalysisCoverage coverage() {
+        return coverage;
     }
 
     public static void failed(Node method) {
-        of(method).ifPresent(run -> run.partial = true);
         limit(method, "Ошибка интерпретации метода");
     }
 
@@ -86,7 +90,10 @@ public final class AnalysisRun {
     }
 
     public static void limit(Node method, String reason) {
-        of(method).flatMap(run -> run.statistics).ifPresent(stats -> stats.limit(method, reason));
+        of(method).ifPresent(run -> {
+            run.coverage.limit(method, reason);
+            run.statistics.ifPresent(stats -> stats.limit(method, reason));
+        });
     }
 
     public void count(String key) {

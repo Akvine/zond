@@ -3,6 +3,7 @@ package ru.akvine.zond.rules.support;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.BodyDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
+import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AnnotationExpr;
@@ -24,16 +25,10 @@ import java.util.Set;
  */
 @UtilityClass
 public class Lombok {
-    private static final String GETTER = "Getter";
-    private static final String SETTER = "Setter";
     private static final String WITH = "With";
-    private static final String ACCESSORS = "Accessors";
     private static final String CLEANUP = "Cleanup";
     private static final String VAL = "val";
 
-    // На классе создают геттеры для всех полей; @Getter - еще и на отдельном поле
-    private static final Set<String> GETTER_ANNOTATIONS = Set.of(GETTER, "Data", "Value");
-    private static final Set<String> SETTER_ANNOTATIONS = Set.of(SETTER, "Data");
     private static final Set<String> BUILDER_ANNOTATIONS = Set.of("Builder", "SuperBuilder");
 
     // Аннотация -> простое имя типа поля log, которое она создает
@@ -49,17 +44,11 @@ public class Lombok {
             "CustomLog", "Logger");
     private static final String LOGGER_FIELD = "log";
 
-    private static final String GET_PREFIX = "get";
-    private static final String IS_PREFIX = "is";
-    private static final String SET_PREFIX = "set";
     private static final String WITH_PREFIX = "with";
     private static final String BUILDER = "builder";
     private static final String TO_BUILDER = "toBuilder";
     private static final String BUILD = "build";
 
-    private static final String FLUENT = "fluent";
-    private static final String CHAIN = "chain";
-    private static final String TRUE = "true";
 
     /**
      * @return тип вызова метода, который создаст Lombok: user.getName(), user.setName("x") с chain,
@@ -70,8 +59,11 @@ public class Lombok {
             return Optional.empty();
         }
         MethodCallExpr call = expression.asMethodCallExpr();
-        if (BUILD.equals(call.getNameAsString()) && call.getArguments().isEmpty()) {
-            return builtType(call);
+        if (call.getArguments().isEmpty() && call.getScope().filter(Expression::isMethodCallExpr).isPresent()) {
+            Optional<ResolvedType> built = builtType(call);
+            if (built.isPresent()) {
+                return built;
+            }
         }
 
         Optional<TypeDeclaration<?>> owner = ownerOf(call);
@@ -79,8 +71,8 @@ public class Lombok {
             return Optional.empty();
         }
         return switch (call.getArguments().size()) {
-            case 0 -> getterType(call, owner.get());
-            case 1 -> isChainedSetter(call, owner.get()) || isWith(call, owner.get())
+            case 0 -> LombokAccessors.of(owner.get()).getter(call.getNameAsString()).flatMap(Types::resolve);
+            case 1 -> LombokAccessors.of(owner.get()).chainedSetter(call.getNameAsString()) || isWith(call, owner.get())
                     ? call.getScope().flatMap(Types::resolve)
                     : Optional.empty();
             default -> Optional.empty();
@@ -128,9 +120,7 @@ public class Lombok {
      * @return true, если Lombok создаст для поля сеттер: @Setter либо @Data на классе или @Setter на поле
      */
     public boolean hasSetter(TypeDeclaration<?> owner, FieldDeclaration field) {
-        return !field.isStatic()
-                && !field.isFinal()
-                && (hasAny(owner, SETTER_ANNOTATIONS) || has(field, SETTER));
+        return LombokAccessors.of(owner).hasSetter(field);
     }
 
     /**
@@ -169,43 +159,7 @@ public class Lombok {
         if (!call.getArguments().isEmpty()) {
             return Optional.empty();
         }
-        return ownerOf(call)
-                .flatMap(owner -> getterField(call, owner))
-                .map(field -> field.getVariable(0).getType());
-    }
-
-    private Optional<ResolvedType> getterType(MethodCallExpr call, TypeDeclaration<?> owner) {
-        return getterField(call, owner).flatMap(field -> Types.resolve(field.getVariable(0).getType()));
-    }
-
-    // getName() и isActive() - по полю name / active; при @Accessors(fluent = true) геттер назван как поле: name()
-    private Optional<FieldDeclaration> getterField(MethodCallExpr call, TypeDeclaration<?> owner) {
-        String method = call.getNameAsString();
-        Optional<FieldDeclaration> field = Optional.empty();
-        if (method.startsWith(GET_PREFIX)) {
-            field = findField(owner, propertyName(method, GET_PREFIX));
-        } else if (method.startsWith(IS_PREFIX)) {
-            // boolean active -> isActive(); boolean isActive -> тоже isActive()
-            field = findField(owner, propertyName(method, IS_PREFIX)).or(() -> findField(owner, method));
-        }
-        if (field.isEmpty()) {
-            field = findField(owner, method).filter(candidate -> isFluent(owner, candidate));
-        }
-
-        return field
-                .filter(candidate -> !candidate.isStatic())
-                .filter(candidate -> hasAny(owner, GETTER_ANNOTATIONS) || has(candidate, GETTER));
-    }
-
-    // Сеттер возвращает сам объект при @Accessors(chain = true) и при fluent, где он назван как поле: name("x")
-    private boolean isChainedSetter(MethodCallExpr call, TypeDeclaration<?> owner) {
-        String method = call.getNameAsString();
-        Optional<FieldDeclaration> named = method.startsWith(SET_PREFIX)
-                ? findField(owner, propertyName(method, SET_PREFIX))
-                        .filter(field -> isChain(owner, field) || isFluent(owner, field))
-                : Optional.empty();
-        Optional<FieldDeclaration> fluent = findField(owner, method).filter(field -> isFluent(owner, field));
-        return named.or(() -> fluent).filter(field -> hasSetter(owner, field)).isPresent();
+        return ownerOf(call).flatMap(owner -> LombokAccessors.of(owner).getter(call.getNameAsString()));
     }
 
     // user.withName("x") возвращает копию того же типа
@@ -218,17 +172,20 @@ public class Lombok {
     }
 
     // User.builder().name("x").build() и user.toBuilder().name("x").build(): идем по цепочке к ее началу
-    private Optional<ResolvedType> builtType(MethodCallExpr build) {
-        Optional<Expression> current = build.getScope().map(Nodes::unwrap);
-        while (current.isPresent() && current.get().isMethodCallExpr()) {
-            MethodCallExpr call = current.get().asMethodCallExpr();
-            Optional<Expression> scope = call.getScope().map(Nodes::unwrap);
-            if (call.getArguments().isEmpty() && scope.isPresent()) {
-                if (BUILDER.equals(call.getNameAsString()) && scope.get().isNameExpr()) {
-                    return Types.resolveTypeName(scope.get().asNameExpr()).filter(Lombok::hasBuilder);
+    public Optional<ResolvedType> builtType(MethodCallExpr build) {
+        Expression current = build.getScope().map(Nodes::unwrap).orElse(null);
+        while (current instanceof MethodCallExpr call) {
+            Expression scope = call.getScope().map(Nodes::unwrap).orElse(null);
+            if (call.getArguments().isEmpty() && scope != null) {
+                boolean copy = TO_BUILDER.equals(call.getNameAsString());
+                Optional<ResolvedType> owner = Optional.empty();
+                if (copy) {
+                    owner = Types.resolve(scope);
+                } else if (scope.isNameExpr() && LocalTypes.findDeclaration(scope).isEmpty()) {
+                    owner = Types.resolveTypeName(scope.asNameExpr());
                 }
-                if (TO_BUILDER.equals(call.getNameAsString())) {
-                    return Types.resolve(scope.get()).filter(Lombok::hasBuilder);
+                if (owner.isPresent()) {
+                    return builderResult(owner.get(), call.getNameAsString(), build.getNameAsString(), copy);
                 }
             }
             current = scope;
@@ -236,16 +193,46 @@ public class Lombok {
         return Optional.empty();
     }
 
-    // @Builder стоит на классе либо на его конструкторе или фабричном методе
-    private boolean hasBuilder(ResolvedType type) {
-        return Types.projectType(type)
-                .filter(source -> hasAny(source, BUILDER_ANNOTATIONS) || source.getMembers().stream()
-                        .anyMatch(member -> hasBuilderAnnotation(member)))
-                .isPresent();
+    /** На фабрике тип результата задаётся возвращаемым типом метода, а не классом фабрики. */
+    public Optional<ResolvedType> builderResult(ResolvedType owner, String factory, String terminal, boolean copy) {
+        TypeDeclaration<?> declaration = Types.projectType(owner).orElse(null);
+        if (declaration == null || declaration.getMethodsByName(factory).stream()
+                .anyMatch(method -> method.getParameters().isEmpty())) {
+            return Optional.empty();
+        }
+        if (matchesBuilder(declaration, factory, terminal, copy)) {
+            return Optional.of(owner);
+        }
+        for (BodyDeclaration<?> member : declaration.getMembers()) {
+            if (!(member.isConstructorDeclaration() || member.isMethodDeclaration())
+                    || !matchesBuilder(member, factory, terminal, copy)) {
+                continue;
+            }
+            return member instanceof MethodDeclaration method ? Types.resolve(method.getType()) : Optional.of(owner);
+        }
+        return Optional.empty();
     }
 
-    private boolean hasBuilderAnnotation(BodyDeclaration<?> member) {
-        return member.getAnnotations().stream().map(Lombok::nameOf).anyMatch(BUILDER_ANNOTATIONS::contains);
+    public boolean matchesBuilder(BodyDeclaration<?> declaration, String factory, String terminal, boolean copy) {
+        for (AnnotationExpr annotation : declaration.getAnnotations()) {
+            if (!BUILDER_ANNOTATIONS.contains(nameOf(annotation))) {
+                continue;
+            }
+            String annotationPackage = nameOf(annotation).equals("Builder") ? "lombok" : "lombok.experimental";
+            if (!AnnotationOrigin.matches(annotation, annotationPackage)) {
+                continue;
+            }
+            String build = Queries.member(annotation, "buildMethodName").map(Evidence::literal).orElse(BUILD);
+            if (!terminal.equals(build)) {
+                continue;
+            }
+            if (copy) {
+                return LombokAccessors.Options.flag(annotation, "toBuilder").orElse(false);
+            }
+            String entry = Queries.member(annotation, "builderMethodName").map(Evidence::literal).orElse(BUILDER);
+            return factory.equals(entry);
+        }
+        return false;
     }
 
     private Optional<FieldDeclaration> findField(TypeDeclaration<?> owner, String name) {
@@ -264,28 +251,8 @@ public class Lombok {
         return Character.toLowerCase(name.charAt(0)) + name.substring(1);
     }
 
-    private boolean isFluent(TypeDeclaration<?> owner, FieldDeclaration field) {
-        return hasAccessorsFlag(owner, FLUENT) || hasAccessorsFlag(field, FLUENT);
-    }
-
-    private boolean isChain(TypeDeclaration<?> owner, FieldDeclaration field) {
-        return hasAccessorsFlag(owner, CHAIN) || hasAccessorsFlag(field, CHAIN);
-    }
-
-    // @Accessors(chain = true)
-    private boolean hasAccessorsFlag(NodeWithAnnotations<?> node, String flag) {
-        return node.getAnnotations().stream()
-                .filter(annotation -> ACCESSORS.equals(nameOf(annotation)) && annotation.isNormalAnnotationExpr())
-                .flatMap(annotation -> annotation.asNormalAnnotationExpr().getPairs().stream())
-                .anyMatch(pair -> flag.equals(pair.getNameAsString()) && TRUE.equals(pair.getValue().toString()));
-    }
-
     private boolean has(NodeWithAnnotations<?> node, String annotation) {
         return node.getAnnotations().stream().map(Lombok::nameOf).anyMatch(annotation::equals);
-    }
-
-    private boolean hasAny(NodeWithAnnotations<?> node, Set<String> annotations) {
-        return node.getAnnotations().stream().map(Lombok::nameOf).anyMatch(annotations::contains);
     }
 
     // lombok.Getter -> Getter

@@ -65,7 +65,8 @@ public class PackageCycleRule extends AbstractRule implements ProjectRule {
             if (mutual && from.compareTo(to) < 0) {
                 violations.add(violation(dependency.sourceFile(), dependency.importDeclaration(),
                         "Пакеты '" + from + "' и '" + to + "' зависят друг от друга: их нельзя ни понять, ни изменить,"
-                                + " ни вынести по отдельности; уберите зависимость в одну из сторон"));
+                                + " ни вынести по отдельности. Уберите зависимость в одну из сторон")
+                        .confirmedBySyntax("Найдены импорты в обоих направлениях."));
             }
         }));
         return violations;

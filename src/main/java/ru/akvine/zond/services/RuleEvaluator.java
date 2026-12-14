@@ -9,6 +9,7 @@ import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.loaders.IncrementalJava;
 import ru.akvine.zond.models.ConfigFile;
+import ru.akvine.zond.models.FindingEvidence;
 import ru.akvine.zond.models.ScanContext;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
@@ -45,6 +46,13 @@ public final class RuleEvaluator {
             Violation result = issue;
             if (level.isPresent() && issue.errorLevel() != level.get()) {
                 result = result.withLevel(level.get());
+            }
+            if (result.evidence().kind() == FindingEvidence.Kind.RULE) {
+                if (result.confidence() != null) {
+                    result = result.withEvidence(new FindingEvidence(FindingEvidence.Kind.INDIVIDUAL, 0, ""));
+                } else if (rule instanceof SyntaxRule) {
+                    result = result.withEvidence(new FindingEvidence(FindingEvidence.Kind.SYNTAX, 0, ""));
+                }
             }
             return result.confidence() == null ? result.withConfidence(confidence) : result;
         });

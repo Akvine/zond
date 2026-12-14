@@ -117,6 +117,7 @@ public final class SideEffects {
     }
 
     private boolean hasNoEffects(Node callable) {
+        ExceptionalExits exceptions = new ExceptionalExits(callable);
         Set<String> locals = new HashSet<>();
         Set<String> fresh = new HashSet<>();
         if (callable instanceof MethodDeclaration method) {
@@ -134,6 +135,9 @@ public final class SideEffects {
                     .ifPresent(value -> fresh.add(variable.getNameAsString()));
         }
         for (Node node : callable.findAll(Node.class)) {
+            if (exceptions.fails(node)) {
+                return false;
+            }
             // items.forEach(this::save): что вызовет ссылка на метод, по ней не видно
             if (node instanceof ThrowStmt || node instanceof SynchronizedStmt || node instanceof MethodReferenceExpr) {
                 return false;

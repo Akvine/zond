@@ -3,6 +3,7 @@ package ru.akvine.zond.rules.support;
 import static ru.akvine.zond.rules.support.Evidence.*;
 
 import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.*;
 import com.github.javaparser.ast.stmt.*;
 import java.util.*;
@@ -34,6 +35,48 @@ public class TransactionFacts {
                 .flatMap(TransactionalAnnotations::findOwnBehaviorPropagation)
                 .filter("REQUIRES_NEW"::equals)
                 .isPresent();
+    }
+
+    /** У Jakarta Transactional член value задаёт TxType, именем менеджера может быть только строка. */
+    public String namedManager(MethodDeclaration method) {
+        return TransactionalAnnotations.transactionOf(method)
+                .stream()
+                .flatMap(annotation -> AnnotationValues.expressions(annotation, Set.of("transactionManager", "value"))
+                        .stream())
+                .filter(Expression::isStringLiteralExpr)
+                .map(expression -> expression.asStringLiteralExpr().asString())
+                .filter(name -> !name.isBlank() && !name.contains("$"))
+                .findFirst()
+                .orElse("");
+    }
+
+    /** Имена одного @Bean обозначают один менеджер, даже если вызывающие методы выбрали разные имена. */
+    public Map<String, String> managerAliases(Review scan) {
+        Map<String, String> aliases = new HashMap<>();
+        SpringConditions conditions = SpringConditions.of(scan.context());
+        scan.methods().filter(method -> method.getType().isClassOrInterfaceType()
+                && method.getType().asClassOrInterfaceType().getNameAsString().endsWith("TransactionManager"))
+                .forEach(method -> {
+                    if (!(method.getParentNode().orElse(null) instanceof TypeDeclaration<?> owner)
+                            || conditions.match(owner) != SpringConditions.Match.YES
+                            || conditions.match(method) != SpringConditions.Match.YES) {
+                        return;
+                    }
+                    AnnotationExpr bean = Annotations.find(method, "Bean")
+                            .filter(a -> AnnotationOrigin.matches(a, "org.springframework.context.annotation"))
+                            .orElse(null);
+                    if (bean == null) {
+                        return;
+                    }
+                    List<String> names = SpringConditions.values(bean, "name", "value");
+                    if (names.size() < 2) {
+                        return;
+                    }
+                    for (String name : names) {
+                        aliases.merge(name, names.getFirst(), (left, right) -> left.equals(right) ? left : name);
+                    }
+                });
+        return aliases;
     }
 
     public Optional<String> writePath(Review scan, MethodDeclaration start, int depth) {

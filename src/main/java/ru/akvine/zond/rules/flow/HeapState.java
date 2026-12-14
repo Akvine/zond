@@ -260,6 +260,46 @@ final class HeapState {
         return names;
     }
 
+    /**
+     * Наблюдение holder.session().value() зависит и от holder, и от ссылки на его session.
+     * При записи через любой псевдоним отыскиваем владельцев изменённых объектов. Обратные
+     * рёбра живут только на время запроса, циклы в куче не порождают повторные обходы.
+     */
+    public Set<String> observers(String name, boolean includeDescendants) {
+        if (!linked) {
+            return aliases(name, false);
+        }
+        Set<Ref> targets = resolve(name);
+        if (targets.isEmpty()) {
+            return Set.of(name);
+        }
+        Map<Ref, List<Ref>> parents = new HashMap<>();
+        objects.forEach((owner, data) -> {
+            for (Cell cell : data.properties.values()) {
+                for (Ref child : cell.targets) {
+                    parents.computeIfAbsent(child, ignored -> new ArrayList<>()).add(owner);
+                }
+            }
+        });
+        Set<Ref> affected = includeDescendants ? reachable(targets) : new HashSet<>(targets);
+        ArrayDeque<Ref> pending = new ArrayDeque<>(affected);
+        while (!pending.isEmpty()) {
+            for (Ref parent : parents.getOrDefault(pending.removeFirst(), List.of())) {
+                if (affected.add(parent)) {
+                    pending.addLast(parent);
+                }
+            }
+        }
+        Set<String> observers = new HashSet<>();
+        observers.add(name);
+        points.forEach((alias, refs) -> {
+            if (!java.util.Collections.disjoint(affected, refs)) {
+                observers.add(alias);
+            }
+        });
+        return observers;
+    }
+
     public String runtimeType(String name) {
         Set<Ref> refs = resolve(name);
         if (refs.isEmpty()) {

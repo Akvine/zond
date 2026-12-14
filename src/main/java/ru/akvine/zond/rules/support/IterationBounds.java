@@ -1,0 +1,226 @@
+package ru.akvine.zond.rules.support;
+
+import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.FieldDeclaration;
+import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.expr.ArrayCreationExpr;
+import com.github.javaparser.ast.expr.ArrayInitializerExpr;
+import com.github.javaparser.ast.expr.AssignExpr;
+import com.github.javaparser.ast.expr.BinaryExpr;
+import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.FieldAccessExpr;
+import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.NameExpr;
+import com.github.javaparser.ast.expr.UnaryExpr;
+import com.github.javaparser.ast.expr.VariableDeclarationExpr;
+import com.github.javaparser.ast.stmt.ForStmt;
+import java.util.Set;
+
+/** Верхняя граница числа элементов на входе конкретной операции, до выполнения её лямбды. */
+public final class IterationBounds {
+    private static final long UNKNOWN = -1;
+    private static final int MAX_STEPS = 24;
+    private static final Set<String> STREAMS = Set.of("Stream", "IntStream", "LongStream", "DoubleStream");
+    private static final Set<String> PRESERVING = Set.of(
+            "filter", "map", "mapToObj", "mapToInt", "mapToLong", "mapToDouble",
+            "peek", "boxed", "asLongStream", "asDoubleStream", "distinct", "sorted",
+            "sequential", "parallel", "unordered", "onClose", "takeWhile", "dropWhile", "toList");
+    private static final Set<String> COLLECTORS = Set.of(
+            "toMap", "toConcurrentMap", "toUnmodifiableMap", "groupingBy", "groupingByConcurrent",
+            "partitioningBy", "mapping", "filtering", "flatMapping");
+
+    private IterationBounds() {}
+
+    public static boolean atMostOne(Expression source) {
+        long bound = upperBound(source, MAX_STEPS);
+        return bound == 0 || bound == 1;
+    }
+
+    /** Для простого счётчика проверяем возможность второго прохода, включая переполнение. */
+    public static boolean atMostOne(ForStmt loop) {
+        if (loop.getInitialization().size() != 1 || loop.getUpdate().size() != 1
+                || !(loop.getInitialization().get(0) instanceof VariableDeclarationExpr declaration)
+                || declaration.getVariables().size() != 1
+                || !(loop.getCompare().orElse(null) instanceof BinaryExpr test)
+                || !(test.getLeft() instanceof NameExpr name)
+                || !(loop.getUpdate().get(0) instanceof UnaryExpr update)
+                || !name.equals(update.getExpression())) {
+            return false;
+        }
+        VariableDeclarator counter = declaration.getVariable(0);
+        if (!counter.getNameAsString().equals(name.getNameAsString())
+                || !Set.of("int", "long").contains(counter.getTypeAsString())) {
+            return false;
+        }
+        long start = counter.getInitializer().map(IterationBounds::nonNegative).orElse(UNKNOWN);
+        boolean ascending = update.getOperator() == UnaryExpr.Operator.POSTFIX_INCREMENT
+                || update.getOperator() == UnaryExpr.Operator.PREFIX_INCREMENT;
+        boolean descending = update.getOperator() == UnaryExpr.Operator.POSTFIX_DECREMENT
+                || update.getOperator() == UnaryExpr.Operator.PREFIX_DECREMENT;
+        long end = ascending && test.getRight() instanceof FieldAccessExpr field
+                        && field.getNameAsString().equals("length")
+                ? upperBound(field.getScope(), MAX_STEPS)
+                : nonNegative(test.getRight());
+        if (start == UNKNOWN || end == UNKNOWN) {
+            return false;
+        }
+        long maximum = counter.getTypeAsString().equals("int") ? Integer.MAX_VALUE : Long.MAX_VALUE;
+        boolean bounded = switch (test.getOperator()) {
+            case LESS -> ascending && start < maximum && start + 1 >= end;
+            case LESS_EQUALS -> ascending && start < maximum && start >= end;
+            case GREATER -> descending && start - 1 <= end;
+            case GREATER_EQUALS -> descending && start <= end;
+            default -> false;
+        };
+        return bounded && loop.getBody().findFirst(AssignExpr.class, a -> name.equals(a.getTarget())).isEmpty()
+                && loop.getBody().findFirst(UnaryExpr.class, u -> name.equals(u.getExpression())).isEmpty();
+    }
+
+    public static boolean singleInvocation(MethodCallExpr operation) {
+        // Функцию фабрики коллектора вызывает collect на внешнем потоке.
+        if (COLLECTORS.contains(operation.getNameAsString())) {
+            if (!(operation.getParentNode().orElse(null) instanceof MethodCallExpr terminal)
+                    || !terminal.getNameAsString().equals("collect")
+                    || terminal.getArguments().size() != 1 || terminal.getArgument(0) != operation) {
+                return false;
+            }
+            operation = terminal;
+        }
+        return operation.getScope().filter(IterationBounds::atMostOne).isPresent();
+    }
+
+    public static long upperBound(Expression expression, int remaining) {
+        if (remaining <= 0) {
+            return UNKNOWN;
+        }
+        Expression source = Nodes.unwrap(expression);
+        if (source instanceof ArrayInitializerExpr array) {
+            return array.getValues().size();
+        }
+        if (source instanceof ArrayCreationExpr array) {
+            if (array.getInitializer().isPresent()) {
+                return array.getInitializer().get().getValues().size();
+            }
+            return array.getLevels().getFirst().flatMap(level -> level.getDimension())
+                    .map(IterationBounds::nonNegative).orElse(UNKNOWN);
+        }
+        if (source.isNameExpr() || source.isFieldAccessExpr()) {
+            Node declaration = LocalTypes.findDeclaration(source).orElse(null);
+            if (!(declaration instanceof VariableDeclarator variable) || variable.getInitializer().isEmpty()) {
+                return UNKNOWN;
+            }
+            if (variable.getParentNode().orElse(null) instanceof FieldDeclaration field) {
+                if (!field.isFinal()) {
+                    return UNKNOWN;
+                }
+            } else if (ConstantValues.isReassigned(variable)) {
+                return UNKNOWN;
+            }
+            return upperBound(variable.getInitializer().get(), remaining - 1);
+        }
+        if (!(source instanceof MethodCallExpr call) || call.getScope().isEmpty()) {
+            return UNKNOWN;
+        }
+        Expression receiver = Nodes.unwrap(call.getScope().get());
+        String method = call.getNameAsString();
+        int arguments = call.getArguments().size();
+        if (method.equals("limit") && arguments == 1 && isStream(receiver)) {
+            long limit = nonNegative(call.getArgument(0));
+            if (limit == 0 || limit == 1) {
+                return limit;
+            }
+            long input = upperBound(receiver, remaining - 1);
+            return limit == UNKNOWN ? input : input == UNKNOWN ? limit : Math.min(limit, input);
+        }
+        if (method.equals("skip") && arguments == 1 && isStream(receiver)) {
+            long input = upperBound(receiver, remaining - 1);
+            long skipped = nonNegative(call.getArgument(0));
+            return input == UNKNOWN || skipped == UNKNOWN ? input : Math.max(0, input - skipped);
+        }
+        if (PRESERVING.contains(method)
+                || arguments == 0 && (method.equals("stream") || method.equals("parallelStream"))) {
+            return upperBound(receiver, remaining - 1);
+        }
+        // flatMap, mapMulti и неизвестные операции могут породить сколько угодно элементов.
+        if (receiver instanceof MethodCallExpr) {
+            return UNKNOWN;
+        }
+        String owner = receiver.toString();
+        if (owner.startsWith("java.util.stream.")) {
+            owner = owner.substring("java.util.stream.".length());
+        } else if (owner.startsWith("java.util.")) {
+            owner = owner.substring("java.util.".length());
+        }
+        if (owner.equals("Arrays") && method.equals("stream") && arguments == 1) {
+            return upperBound(call.getArgument(0), remaining - 1);
+        }
+        if (owner.equals("Collections")) {
+            return switch (method) {
+                case "emptyList", "emptySet" -> 0;
+                case "singletonList", "singleton" -> 1;
+                default -> UNKNOWN;
+            };
+        }
+        if (STREAMS.contains(owner)) {
+            if (method.equals("empty")) {
+                return 0;
+            }
+            if (method.equals("ofNullable")) {
+                return 1;
+            }
+            if (arguments == 2 && (method.equals("range") || method.equals("rangeClosed"))) {
+                long first = nonNegative(call.getArgument(0));
+                long last = nonNegative(call.getArgument(1));
+                if (first == UNKNOWN || last == UNKNOWN || last == Long.MAX_VALUE) {
+                    return UNKNOWN;
+                }
+                return Math.max(0, last - first + (method.equals("rangeClosed") ? 1 : 0));
+            }
+        }
+        if (method.equals("of") && (STREAMS.contains(owner) || owner.equals("List") || owner.equals("Set"))
+                || method.equals("asList") && owner.equals("Arrays")) {
+            // Один аргумент может быть массивом, переданным как varargs.
+            if (arguments == 1) {
+                Expression argument = Nodes.unwrap(call.getArgument(0));
+                if (argument.isArrayCreationExpr() || LocalTypes.typeOf(argument)
+                        .map(type -> type.endsWith("[]") || type.equals("var")).orElse(true)) {
+                    return upperBound(argument, remaining - 1);
+                }
+            }
+            return arguments;
+        }
+        return UNKNOWN;
+    }
+
+    // У одноимённой операции прикладного объекта нет контракта Stream.limit.
+    public static boolean isStream(Expression expression) {
+        Expression current = expression;
+        for (int step = 0; step < MAX_STEPS && current instanceof MethodCallExpr call; step++) {
+            String name = call.getNameAsString();
+            if (name.equals("stream") || name.equals("parallelStream") || name.equals("lines")
+                    || name.equals("chars") || name.equals("codePoints")) {
+                return true;
+            }
+            if (call.getScope().isEmpty()) {
+                break;
+            }
+            current = Nodes.unwrap(call.getScope().get());
+            if (current instanceof NameExpr owner && STREAMS.contains(owner.getNameAsString())) {
+                return true;
+            }
+            if (current instanceof FieldAccessExpr owner && STREAMS.contains(owner.getNameAsString())
+                    && owner.getScope().toString().equals("java.util.stream")) {
+                return true;
+            }
+        }
+        return LocalTypes.typeOf(expression).filter(STREAMS::contains).isPresent();
+    }
+
+    public static long nonNegative(Expression expression) {
+        return ConstantValues.evaluate(expression)
+                .filter(Long.class::isInstance)
+                .map(Long.class::cast)
+                .filter(value -> value >= 0)
+                .orElse(UNKNOWN);
+    }
+}

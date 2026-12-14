@@ -193,6 +193,11 @@ public final class FlowInterpreter {
     public interface Host {
         public Optional<FlowSummary> summaryOf(MethodCallExpr call);
 
+        /** Одна реализация для всех путей. Подстановка зависит только от графа проекта. */
+        public default MethodDeclaration accessorTarget(MethodCallExpr call) {
+            return null;
+        }
+
         public default Optional<ClassOrInterfaceDeclaration> builderOwner(String name) {
             return Optional.empty();
         }
@@ -364,7 +369,7 @@ public final class FlowInterpreter {
             return FlowSummary.unknown();
         }
 
-        FlowState state = new FlowState();
+        FlowState state = new FlowState(host::accessorTarget);
         if (callable instanceof MethodDeclaration method) {
             returnType = method.getType().asString();
             validated = ValidationBounds.applies(method, host);
@@ -595,10 +600,9 @@ public final class FlowInterpreter {
                 current = Nodes.unwrap(access.getScope());
             } else if (current instanceof MethodCallExpr call
                     && call.getArguments().isEmpty()
-                    && call.getScope().isPresent()
-                    && call.getNameAsString().startsWith("get")
-                    && call.getNameAsString().length() > 3) {
-                MethodDeclaration getter = ru.akvine.zond.rules.support.Types.declaration(call)
+                    && call.getScope().isPresent()) {
+                boolean beanGetter = call.getNameAsString().startsWith("get") && call.getNameAsString().length() > 3;
+                MethodDeclaration getter = beanGetter ? Types.declaration(call)
                         .orElseGet(() -> {
                             Optional<TypeDeclaration<?>> type = LocalTypes.typeOf(
                                             call.getScope().orElseThrow())
@@ -612,7 +616,7 @@ public final class FlowInterpreter {
                                             .filter(m -> m.getParameters().isEmpty())
                                             .toList();
                             return methods.size() == 1 ? methods.getFirst() : null;
-                        });
+                        }) : state.accessorTarget(call);
                 if (getter == null || getter.isStatic() || getter.getBody().isEmpty()) {
                     return null;
                 }
@@ -626,7 +630,8 @@ public final class FlowInterpreter {
                         : value instanceof FieldAccessExpr f && f.getScope().isThisExpr() ? f.getNameAsString() : null;
                 if (field == null
                         || !(getter.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration c)
-                        || c.getFieldByName(field).filter(f -> !f.isStatic()).isEmpty()) {
+                        || !beanGetter && !getter.isFinal() && !getter.isPrivate() && !c.isFinal()
+                        || c.getFieldByName(field).filter(f -> !f.isStatic() && !f.isVolatile()).isEmpty()) {
                     return null;
                 }
                 suffix = "." + field + suffix;
@@ -3475,6 +3480,11 @@ public final class FlowInterpreter {
                 callPredicates.put(call, applied.predicate());
             }
         }
+        // Результат вызова с записью в получатель или аргумент нельзя брать из прошлой проверки.
+        if (summary.filter(FlowSummary::changesObjects).isPresent()
+                || checkedEarlier != null && !isRepeatableRead(call)) {
+            return result;
+        }
         if (checkedEarlier != null && state.fact(chain) == null) {
             state.learn(chain, checkedEarlier, FlowAccesses.namesIn(call));
         }
@@ -3548,20 +3558,21 @@ public final class FlowInterpreter {
                 state.heap.write(name, write.getKey(), written);
             }
         }
-        Optional<String> receiver = call.getScope()
-                .map(this::unwrap)
-                .filter(s -> s.isNameExpr() || s.isFieldAccessExpr())
-                .map(Expression::toString);
         String method = call.getNameAsString();
-        if (receiver.isEmpty() || contract == null && FlowLibrary.isQuery(method)) {
+        if (call.getScope().isEmpty() || contract == null && FlowLibrary.isQuery(method)
+                || summary != null && !summary.mutatesFields()) {
             return;
         }
-        String object = heapName(call.getScope().get(), state);
+        Expression scope = unwrap(call.getScope().get());
+        if (!(scope.isNameExpr() || scope.isFieldAccessExpr() || scope.isMethodCallExpr() && contract != null)) {
+            return;
+        }
+        String object = heapName(scope, state);
         if (object == null) {
-            object = receiver.get();
-        }
-        if (summary != null && !summary.mutatesFields()) {
-            return;
+            if (scope.isMethodCallExpr()) {
+                return;
+            }
+            object = scope.toString();
         }
         Sequence previous = state.heap.sequence(object);
         state.forgetFactsOf(object);
@@ -3601,10 +3612,7 @@ public final class FlowInterpreter {
             FlowValue written = arguments.get(0);
             String property = method.substring(SETTER_PREFIX.length());
             if (written.isNull() || written.isNotNull() || written.isNullish()) {
-                state.learn(
-                        receiver.get() + ".get" + property + "()",
-                        written,
-                        FlowAccesses.namesIn(call.getScope().get()));
+                state.learn(scope + ".get" + property + "()", written, FlowAccesses.namesIn(scope));
                 state.heap.write(object, Character.toLowerCase(property.charAt(0)) + property.substring(1), written);
             }
         }
@@ -4188,7 +4196,8 @@ public final class FlowInterpreter {
                 state.refine(
                         variable, value.withNullness(FlowValue.Nullness.NOT_NULL, "к значению уже обращались", place));
             }
-        } else if (value.isNullish() && (unwrapped instanceof MethodCallExpr || unwrapped instanceof FieldAccessExpr)) {
+        } else if (value.isNullish() && (unwrapped instanceof MethodCallExpr || unwrapped instanceof FieldAccessExpr)
+                && isRepeatableRead(unwrapped)) {
             state.learn(
                     unwrapped.toString(),
                     value.withNullness(FlowValue.Nullness.NOT_NULL, "к значению уже обращались", place),
@@ -4811,8 +4820,9 @@ public final class FlowInterpreter {
         return expression
                 .findFirst(MethodCallExpr.class, call -> {
                     String name = call.getNameAsString();
-                    return !name.startsWith(PEEK)
-                            && ADVANCING_CALL.matcher(name).matches();
+                    FlowSummary summary = lastSummaries.get(call);
+                    return summary != null && summary.changesObjects()
+                            || !name.startsWith(PEEK) && ADVANCING_CALL.matcher(name).matches();
                 })
                 .isEmpty();
     }

@@ -82,7 +82,7 @@ public class FileSystemSourceLoader implements SourceLoader {
 
         // Файлы, которые решатель разбирает сам, тоже должны уметь разрешать свои типы
         typeSolver.addSources(sources, configuration().setSymbolResolver(new JavaSymbolSolver(typeSolver.solver())));
-        return new LoadResult(sources, loaded.failedFiles(), copies);
+        return new LoadResult(sources, loaded.failedFiles(), copies, typeSolver.failedLibraries());
     }
 
     // У Spotless внутри build ещё раз встречается src/main/java. В индексе не должно

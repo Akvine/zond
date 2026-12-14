@@ -27,6 +27,7 @@ import java.util.stream.Collectors;
  * @param testRulesOnly в тестовом коде работают только правила для тестов
  * @param changedFiles  файлы, находки в которых нужно показать; null - весь проект
  * @param onlyRules     правила, кроме которых ничего запускать не нужно; пустой набор - все правила
+ * @param missingDependencies зависимости, которые не удалось найти в локальных репозиториях
  */
 public record ScanOptions(
         Set<String> disabledRules,
@@ -40,7 +41,25 @@ public record ScanOptions(
         DurationUnit timeUnit,
         boolean testRulesOnly,
         Set<Path> changedFiles,
-        Set<String> onlyRules) {
+        Set<String> onlyRules,
+        List<String> missingDependencies) {
+
+    public ScanOptions {
+        missingDependencies = List.copyOf(missingDependencies);
+    }
+
+    public ScanOptions(Set<String> disabledRules, ErrorLevel minLevel, boolean skipTests, List<Path> classpath,
+                       PathExclusions exclusions, int threads, Set<FileKind> skippedKinds, Confidence minConfidence,
+                       DurationUnit timeUnit, boolean testRulesOnly, Set<Path> changedFiles, Set<String> onlyRules) {
+        this(disabledRules, minLevel, skipTests, classpath, exclusions, threads, skippedKinds, minConfidence, timeUnit,
+                testRulesOnly, changedFiles, onlyRules, List.of());
+    }
+
+    public ScanOptions withMissingDependencies(List<String> missing) {
+        return new ScanOptions(disabledRules, minLevel, skipTests, classpath, exclusions, threads, skippedKinds,
+                minConfidence, timeUnit, testRulesOnly, changedFiles, onlyRules, missing);
+    }
+
     private static final int SINGLE_THREAD = 1;
     private static final String SEPARATOR = "[,;\\s]+";
     // src/test, tests, javatests (Bazel и Google), integrationTest и testFixtures (Gradle). "it" сюда не входит:
@@ -64,34 +83,34 @@ public record ScanOptions(
     }
 
     public ScanOptions withSkipTests(boolean skip) {
-        return new ScanOptions(disabledRules, minLevel, skip, classpath, exclusions, threads, skippedKinds, minConfidence, timeUnit, testRulesOnly, changedFiles, onlyRules);
+        return new ScanOptions(disabledRules, minLevel, skip, classpath, exclusions, threads, skippedKinds, minConfidence, timeUnit, testRulesOnly, changedFiles, onlyRules, missingDependencies);
     }
 
     public ScanOptions withClasspath(List<Path> libraries) {
         return new ScanOptions(
-                disabledRules, minLevel, skipTests, List.copyOf(libraries), exclusions, threads, skippedKinds, minConfidence, timeUnit, testRulesOnly, changedFiles, onlyRules);
+                disabledRules, minLevel, skipTests, List.copyOf(libraries), exclusions, threads, skippedKinds, minConfidence, timeUnit, testRulesOnly, changedFiles, onlyRules, missingDependencies);
     }
 
     public ScanOptions withExclusions(PathExclusions excluded) {
-        return new ScanOptions(disabledRules, minLevel, skipTests, classpath, excluded, threads, skippedKinds, minConfidence, timeUnit, testRulesOnly, changedFiles, onlyRules);
+        return new ScanOptions(disabledRules, minLevel, skipTests, classpath, excluded, threads, skippedKinds, minConfidence, timeUnit, testRulesOnly, changedFiles, onlyRules, missingDependencies);
     }
 
     public ScanOptions withThreads(int count) {
-        return new ScanOptions(disabledRules, minLevel, skipTests, classpath, exclusions, count, skippedKinds, minConfidence, timeUnit, testRulesOnly, changedFiles, onlyRules);
+        return new ScanOptions(disabledRules, minLevel, skipTests, classpath, exclusions, count, skippedKinds, minConfidence, timeUnit, testRulesOnly, changedFiles, onlyRules, missingDependencies);
     }
 
     public ScanOptions withMinConfidence(Confidence confidence) {
         return new ScanOptions(
-                disabledRules, minLevel, skipTests, classpath, exclusions, threads, skippedKinds, confidence, timeUnit, testRulesOnly, changedFiles, onlyRules);
+                disabledRules, minLevel, skipTests, classpath, exclusions, threads, skippedKinds, confidence, timeUnit, testRulesOnly, changedFiles, onlyRules, missingDependencies);
     }
 
     public ScanOptions withTimeUnit(DurationUnit unit) {
-        return new ScanOptions(disabledRules, minLevel, skipTests, classpath, exclusions, threads, skippedKinds, minConfidence, unit, testRulesOnly, changedFiles, onlyRules);
+        return new ScanOptions(disabledRules, minLevel, skipTests, classpath, exclusions, threads, skippedKinds, minConfidence, unit, testRulesOnly, changedFiles, onlyRules, missingDependencies);
     }
 
     public ScanOptions withTestRulesOnly(boolean only) {
         return new ScanOptions(
-                disabledRules, minLevel, skipTests, classpath, exclusions, threads, skippedKinds, minConfidence, timeUnit, only, changedFiles, onlyRules);
+                disabledRules, minLevel, skipTests, classpath, exclusions, threads, skippedKinds, minConfidence, timeUnit, only, changedFiles, onlyRules, missingDependencies);
     }
 
     /**
@@ -104,7 +123,7 @@ public record ScanOptions(
                 .collect(Collectors.toUnmodifiableSet());
         return new ScanOptions(
                 disabledRules, minLevel, skipTests, classpath, exclusions, threads, skippedKinds, minConfidence, timeUnit,
-                testRulesOnly, changedFiles, only);
+                testRulesOnly, changedFiles, only, missingDependencies);
     }
 
     /**
@@ -113,7 +132,7 @@ public record ScanOptions(
     public ScanOptions withChangedFiles(Set<Path> files) {
         return new ScanOptions(
                 disabledRules, minLevel, skipTests, classpath, exclusions, threads, skippedKinds, minConfidence, timeUnit,
-                testRulesOnly, files == null ? null : Set.copyOf(files), onlyRules);
+                testRulesOnly, files == null ? null : Set.copyOf(files), onlyRules, missingDependencies);
     }
 
     /**
@@ -131,7 +150,7 @@ public record ScanOptions(
     }
 
     public ScanOptions withSkippedKinds(Set<FileKind> kinds) {
-        return new ScanOptions(disabledRules, minLevel, skipTests, classpath, exclusions, threads, Set.copyOf(kinds), minConfidence, timeUnit, testRulesOnly, changedFiles, onlyRules);
+        return new ScanOptions(disabledRules, minLevel, skipTests, classpath, exclusions, threads, Set.copyOf(kinds), minConfidence, timeUnit, testRulesOnly, changedFiles, onlyRules, missingDependencies);
     }
 
     /**

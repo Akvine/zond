@@ -66,6 +66,7 @@ final class SmtSession implements AutoCloseable {
                 return verdict;
             }
         } catch (RuntimeException | LinkageError failure) {
+            AnalysisRun.limit(method, "Не удалось выполнить проверку теории SMT");
             if (backend == null || failure instanceof LinkageError) {
                 disabled = true;
                 LOG.log(System.Logger.Level.WARNING, "SMT недоступен. Анализ продолжен без Z3", failure);
@@ -80,12 +81,16 @@ final class SmtSession implements AutoCloseable {
         if (disabled || goal == null) {
             return Proof.UNKNOWN;
         }
-        List<Fact> path = state.smt.relevant(goal);
+        List<Fact> relevant = state.smt.relevant(goal);
         // Простые границы уже проверены интерпретатором. Нужна символьная связь.
         if (!goal.complex()
-                && path.stream().noneMatch(f -> f.complex() || f.inputs().size() > 1)) {
+                && relevant.stream().noneMatch(f -> f.complex() || f.inputs().size() > 1)) {
             return Proof.UNKNOWN;
         }
+        // Иначе противоречивое условие на постороннем аргументе делает путь недостижимым,
+        // но проекция только на делитель всё равно даёт ложное доказательство ошибки.
+        // Z3Backend отложит независимые ограничения до проверки модели.
+        List<Fact> path = state.smt.facts();
         Map<Input, IntegralRange> domains = new HashMap<>();
         for (Input input : goal.inputs()) {
             domains.put(input, input.domain(state));
@@ -119,7 +124,7 @@ final class SmtSession implements AutoCloseable {
                 : null;
         if (disk != null) {
             Proof prior = disk.read();
-            if (prior != null) {
+            if (prior != null && (!options.counterexamples() || SmtWitness.verifies(query, prior))) {
                 if (cache.size() + probes.size() < CACHE_LIMIT) {
                     cache.put(query, prior);
                 }
@@ -143,6 +148,10 @@ final class SmtSession implements AutoCloseable {
             int learned = backend instanceof Z3Backend z3 ? z3.interpolants() : 0;
             int reused = backend instanceof Z3Backend z3 ? z3.reused() : 0;
             Proof result = backend.classify(query);
+            if (options.counterexamples() && result.verdict() != Verdict.UNKNOWN && !SmtWitness.verifies(query, result)) {
+                AnalysisRun.limit(method, "Модель SMT не воспроизвелась в арифметике JVM");
+                return Proof.UNKNOWN;
+            }
             AnalysisRun.of(method).ifPresent(r -> {
                 r.count("Запросы SMT");
                 if (backend instanceof Z3Backend z3 && z3.refinements() > before) {
@@ -169,6 +178,7 @@ final class SmtSession implements AutoCloseable {
             return result;
         } catch (RuntimeException | LinkageError failure) {
             disabled = true;
+            AnalysisRun.limit(method, "Не удалось выполнить запрос SMT");
             LOG.log(
                     System.Logger.Level.WARNING,
                     "SMT отключён до конца сканирования. Анализ продолжен без Z3. " + failure);

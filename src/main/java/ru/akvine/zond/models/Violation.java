@@ -16,7 +16,20 @@ import java.util.stream.Collectors;
  */
 public record Violation(
         ErrorLevel errorLevel, ErrorType errorType, String ruleCode, String ruleName, Path file, int line,
-        String message, Confidence confidence, List<Step> steps) {
+        String message, Confidence confidence, List<Step> steps, FindingEvidence evidence) {
+
+    public Violation(ErrorLevel errorLevel, ErrorType errorType, String ruleCode, String ruleName, Path file,
+                     int line, String message, Confidence confidence, List<Step> steps) {
+        this(errorLevel, errorType, ruleCode, ruleName, file, line, message, confidence, steps, FindingEvidence.DEFAULT);
+    }
+
+    public Violation withEvidence(FindingEvidence proof) {
+        return new Violation(errorLevel, errorType, ruleCode, ruleName, file, line, message, confidence, steps, proof);
+    }
+
+    public Violation confirmedBySyntax(String fact) {
+        return withConfidence(Confidence.CONFIRMED).withEvidence(evidence.withReason(FindingEvidence.Kind.SYNTAX, fact));
+    }
 
     public record Step(Path file, int line, String action, int task) {
         public String describe() {
@@ -34,7 +47,7 @@ public record Violation(
     }
 
     public Violation withSteps(List<Step> path) {
-        return new Violation(errorLevel, errorType, ruleCode, ruleName, file, line, message, confidence, path);
+        return new Violation(errorLevel, errorType, ruleCode, ruleName, file, line, message, confidence, path, evidence);
     }
 
     public String reportMessage() {
@@ -49,11 +62,11 @@ public record Violation(
     }
 
     public Violation withConfidence(Confidence value) {
-        return new Violation(errorLevel, errorType, ruleCode, ruleName, file, line, message, value, steps);
+        return new Violation(errorLevel, errorType, ruleCode, ruleName, file, line, message, value, steps, evidence);
     }
 
     public Violation withLevel(ErrorLevel level) {
-        return new Violation(level, errorType, ruleCode, ruleName, file, line, message, confidence, steps);
+        return new Violation(level, errorType, ruleCode, ruleName, file, line, message, confidence, steps, evidence);
     }
 
     /**

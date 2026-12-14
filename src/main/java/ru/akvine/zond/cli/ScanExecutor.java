@@ -164,6 +164,6 @@ public class ScanExecutor {
                 + (resolved.missing().size() > SHOWN_MISSING ? " и другие" : "")));
         List<Path> classpath = new ArrayList<>(options.classpath());
         classpath.addAll(resolved.jars());
-        return options.withClasspath(classpath);
+        return options.withClasspath(classpath).withMissingDependencies(resolved.missing());
     }
 }

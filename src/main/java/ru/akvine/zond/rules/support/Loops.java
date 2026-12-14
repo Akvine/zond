@@ -8,11 +8,14 @@ import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.stmt.BlockStmt;
+import com.github.javaparser.ast.stmt.BreakStmt;
 import com.github.javaparser.ast.stmt.DoStmt;
 import com.github.javaparser.ast.stmt.ForEachStmt;
 import com.github.javaparser.ast.stmt.ForStmt;
+import com.github.javaparser.ast.stmt.LabeledStmt;
 import com.github.javaparser.ast.stmt.ReturnStmt;
 import com.github.javaparser.ast.stmt.Statement;
+import com.github.javaparser.ast.stmt.SwitchStmt;
 import com.github.javaparser.ast.stmt.WhileStmt;
 import lombok.experimental.UtilityClass;
 
@@ -29,7 +32,8 @@ public class Loops {
     // Операции, которые выполняют лямбду для каждого элемента
     private final static Set<String> ITERATING_METHODS = Set.of(
             "forEach", "forEachOrdered", "map", "flatMap", "filter", "peek", "anyMatch", "allMatch", "noneMatch",
-            "mapToInt", "mapToLong", "mapToDouble", "mapToObj", "removeIf", "replaceAll", "computeIfAbsent",
+            "mapToInt", "mapToLong", "mapToDouble", "mapToObj", "flatMapToInt", "flatMapToLong", "flatMapToDouble",
+            "mapMulti", "mapMultiToInt", "mapMultiToLong", "mapMultiToDouble", "removeIf", "replaceAll", "computeIfAbsent",
             // Функции коллекторов: Collectors.toMap(s -> UUID.randomUUID(), identity()) - ключ на каждый элемент
             "toMap", "toConcurrentMap", "toUnmodifiableMap", "groupingBy", "groupingByConcurrent", "partitioningBy",
             "mapping", "filtering", "flatMapping", "reduce",
@@ -72,15 +76,21 @@ public class Loops {
         Node current = node.getParentNode().orElse(null);
         while (current != null && !(current instanceof BodyDeclaration<?>)) {
             // for (User user : repository.findAll()) - источник цикла вычисляется один раз
-            if (current instanceof ForEachStmt loop && loop.getBody() == child) {
+            if (current instanceof ForEachStmt loop && loop.getBody() == child
+                    && !IterationBounds.atMostOne(loop.getIterable())) {
                 return Optional.of(current);
             }
             // Инициализация for выполняется один раз, условие, шаг и тело - на каждой итерации
             Node part = child;
             if (current instanceof ForStmt loop && loop.getInitialization().stream().noneMatch(init -> init == part)) {
-                return Optional.of(current);
+                // Сравнение счётчика с границей выполняется и на выходе из цикла.
+                if (loop.getCompare().orElse(null) == child || !IterationBounds.atMostOne(loop)) {
+                    return Optional.of(current);
+                }
             }
-            if (current instanceof WhileStmt || current instanceof DoStmt) {
+            if (current instanceof WhileStmt || current instanceof DoStmt loop
+                    && !(loop.getCondition().isBooleanLiteralExpr()
+                            && !loop.getCondition().asBooleanLiteralExpr().getValue())) {
                 return Optional.of(current);
             }
             if (current instanceof LambdaExpr lambda && isIteratingLambda(lambda)) {
@@ -104,7 +114,10 @@ public class Loops {
         if (statement.isEmpty()) {
             return false;
         }
-        if (statement.get().isReturnStmt() || statement.get().isThrowStmt()) {
+        if (statement.get().isReturnStmt()) {
+            return exitsRepeatedScope(statement.get());
+        }
+        if (statement.get().isThrowStmt()) {
             return true;
         }
         Optional<Node> parent = statement.get().getParentNode();
@@ -115,8 +128,37 @@ public class Loops {
         for (int index = 0; index < statements.size() - 1; index++) {
             if (statements.get(index) == statement.get()) {
                 Statement next = statements.get(index + 1);
-                return next.isReturnStmt() || next.isBreakStmt() || next.isThrowStmt();
+                if (next instanceof BreakStmt stop) {
+                    return exitsOuterLoop(stop);
+                }
+                return next.isThrowStmt() || next.isReturnStmt() && exitsRepeatedScope(next);
             }
+        }
+        return false;
+    }
+
+    // return внутри map завершает обработку текущего элемента, сам поток продолжает работу.
+    public boolean exitsRepeatedScope(Statement exit) {
+        return exit.findAncestor(LambdaExpr.class)
+                .map(lambda -> !isIteratingLambda(lambda) && !isRepeated(lambda))
+                .orElse(true);
+    }
+
+    // Выход из switch или внутреннего for не мешает вызову на следующей внешней итерации.
+    public boolean exitsOuterLoop(BreakStmt stop) {
+        Node enclosing = stop.getParentNode().orElse(null);
+        while (enclosing != null && !(enclosing instanceof BodyDeclaration<?>)
+                && !(enclosing instanceof LambdaExpr)) {
+            if (stop.getLabel().isPresent()) {
+                if (enclosing instanceof LabeledStmt label
+                        && label.getLabel().asString().equals(stop.getLabel().get().asString())) {
+                    return !isRepeated(label);
+                }
+            } else if (enclosing instanceof ForStmt || enclosing instanceof ForEachStmt
+                    || enclosing instanceof WhileStmt || enclosing instanceof DoStmt || enclosing instanceof SwitchStmt) {
+                return !isRepeated(enclosing);
+            }
+            enclosing = enclosing.getParentNode().orElse(null);
         }
         return false;
     }
@@ -232,7 +274,7 @@ public class Loops {
                 .filter(parent -> parent instanceof MethodCallExpr)
                 .map(parent -> (MethodCallExpr) parent)
                 .filter(call -> ITERATING_METHODS.contains(call.getNameAsString()) && !isOnOptional(call)
-                        && !isOnSingleValue(call))
+                        && !isOnSingleValue(call) && !IterationBounds.singleInvocation(call))
                 .isPresent();
     }
 }
