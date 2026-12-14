@@ -43,7 +43,7 @@ class NoiseAndSpeedFixesTest {
     Path directory;
 
     @Test
-    void splitWithRegexCompilesPatternOnEveryIteration() {
+    public void splitWithRegexCompilesPatternOnEveryIteration() {
         String code = """
                 class Parser {
                     List<String[]> parse(List<String> rows) {
@@ -64,7 +64,7 @@ class NoiseAndSpeedFixesTest {
     }
 
     @Test
-    void splitWithRegexInMethodCalledForEveryElement() {
+    public void splitWithRegexInMethodCalledForEveryElement() {
         Map<String, String> files = Map.of("Rows.java", """
                 class Rows {
                     List<List<String>> all(List<String> rows) {
@@ -86,7 +86,7 @@ class NoiseAndSpeedFixesTest {
     }
 
     @Test
-    void filterRightAfterSortSortsDiscardedElements() {
+    public void filterRightAfterSortSortsDiscardedElements() {
         String code = """
                 class Fields {
                     List<Field> mapped(List<Field> fields) {
@@ -111,7 +111,7 @@ class NoiseAndSpeedFixesTest {
     }
 
     @Test
-    void sameSetterCalledTwiceInRow() {
+    public void sameSetterCalledTwiceInRow() {
         String code = """
                 class ResultBuilder {
                     Result build(Task task) {
@@ -138,7 +138,7 @@ class NoiseAndSpeedFixesTest {
     }
 
     @Test
-    void generatedEqualsMattersOnlyWhereObjectsAreCompared() {
+    public void generatedEqualsMattersOnlyWhereObjectsAreCompared() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("BaseResponse.java", """
                 @Data
@@ -172,7 +172,7 @@ class NoiseAndSpeedFixesTest {
     }
 
     @Test
-    void caseWithoutLocaleIsDefectOnlyWhereResultIsCompared() {
+    public void caseWithoutLocaleIsDefectOnlyWhereResultIsCompared() {
         String code = """
                 class Roles {
                     boolean isAdmin(String role) {
@@ -202,7 +202,7 @@ class NoiseAndSpeedFixesTest {
     }
 
     @Test
-    void modifyingQueryIsRiskyWhereEntityIsAlreadyLoaded() {
+    public void modifyingQueryIsRiskyWhereEntityIsAlreadyLoaded() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("UserRepository.java", """
                 interface UserRepository extends JpaRepository<User, Long> {
@@ -237,7 +237,7 @@ class NoiseAndSpeedFixesTest {
     }
 
     @Test
-    void nullCheckHiddenInAnotherVariableGuardsDereference() {
+    public void nullCheckHiddenInAnotherVariableGuardsDereference() {
         Map<String, String> files = Map.of("Plugins.java", """
                 class Plugins {
                     InputStream open(JarFile jarFile, String name) throws IOException {
@@ -268,7 +268,7 @@ class NoiseAndSpeedFixesTest {
     }
 
     @Test
-    void defensiveCheckOfNonNullParameterIsOnlySuspicion() {
+    public void defensiveCheckOfNonNullParameterIsOnlySuspicion() {
         Map<String, String> files = Map.of("Actions.java", """
                 class Actions {
                     void add(@NonNull Action action) {
@@ -287,7 +287,7 @@ class NoiseAndSpeedFixesTest {
     }
 
     @Test
-    void virtualClockInTestIsNotRealSleep() {
+    public void virtualClockInTestIsNotRealSleep() {
         String code = """
                 class ExpirationTest {
                     private final MockTime time = new MockTime();
@@ -306,7 +306,7 @@ class NoiseAndSpeedFixesTest {
     }
 
     @Test
-    void concatenatedLogMessageUnderLevelCheckCostsNothing() {
+    public void concatenatedLogMessageUnderLevelCheckCostsNothing() {
         String code = """
                 class Pointcut {
                     void parse(String expression) {
@@ -322,7 +322,7 @@ class NoiseAndSpeedFixesTest {
     }
 
     @Test
-    void namesakeOfStatefulJdkClassInStaticField() {
+    public void namesakeOfStatefulJdkClassInStaticField() {
         String foreign = """
                 import org.springframework.cglib.core.Signature;
                 class BeanCopier {
@@ -341,7 +341,7 @@ class NoiseAndSpeedFixesTest {
     }
 
     @Test
-    void numbersOfBinaryFormatAndScreenLayoutNeedNoNames() {
+    public void numbersOfBinaryFormatAndScreenLayoutNeedNoNames() {
         String code = """
                 class StatusDecoder {
                     Position decode(Channel channel, Object msg) {
@@ -373,7 +373,7 @@ class NoiseAndSpeedFixesTest {
     }
 
     @Test
-    void staticFieldAcknowledgedForSpotBugsStaysMutableOnPurpose() {
+    public void staticFieldAcknowledgedForSpotBugsStaysMutableOnPurpose() {
         String code = """
                 class Launcher {
                     @SuppressFBWarnings(value = "MS_SHOULD_BE_FINAL", justification = "for script console")
@@ -386,7 +386,7 @@ class NoiseAndSpeedFixesTest {
     }
 
     @Test
-    void sameOperandsOfReferenceComparisonDoNotBreakScan() {
+    public void sameOperandsOfReferenceComparisonDoNotBreakScan() {
         String code = """
                 class Suppliers {
                     boolean same(Supplier<Processor> supplier) {
@@ -400,7 +400,7 @@ class NoiseAndSpeedFixesTest {
     }
 
     @Test
-    void onlySelectedRulesRun() {
+    public void onlySelectedRulesRun() {
         ScanOptions all = ScanOptions.defaults();
         ScanOptions selected = all.withOnlyRules("jr:510, RegexInLoopRule");
 
@@ -411,7 +411,7 @@ class NoiseAndSpeedFixesTest {
     }
 
     @Test
-    void settledMigrationBecomesNoteWhileNewOneStaysDefect() throws Exception {
+    public void settledMigrationBecomesNoteWhileNewOneStaysDefect() throws Exception {
         // Без git истории нет - этот случай проверяет следующий тест
         if (!git(null, "init", "-q", ".")) {
             return;
@@ -430,7 +430,7 @@ class NoiseAndSpeedFixesTest {
     }
 
     @Test
-    void migrationFindingsStayAsTheyAreOutsideGitRepository() {
+    public void migrationFindingsStayAsTheyAreOutsideGitRepository() {
         // Корень файловой системы в репозитории git не лежит: истории нет, и понижать находки не по чему
         Path root = Path.of("/").toAbsolutePath().getRoot();
         Violation violation = finding(root.resolve("V1__drop.sql"));

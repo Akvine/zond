@@ -23,7 +23,7 @@ import static ru.akvine.zond.rules.EnterpriseSamples.verify;
 
 class EnterprisePersistenceRulesTest {
     @Test
-    void writeAfterTransactionCommit() {
+    public void writeAfterTransactionCommit() {
         verify(new WriteAfterTransactionCommitRule(), """
                 class Events { OrderRepository repo; @TransactionalEventListener public void paid(Event e){ repo.save(e); } }
                 """, """
@@ -32,7 +32,7 @@ class EnterprisePersistenceRulesTest {
     }
 
     @Test
-    void requiresNewConnectionPoolExhaustion() {
+    public void requiresNewConnectionPoolExhaustion() {
         verify(new RequiresNewConnectionPoolExhaustionRule(), """
                 class Outer { Inner worker; @Transactional public void run(){ worker.work(); } }
                 class Inner { @Transactional(propagation=Propagation.REQUIRES_NEW) public void work(){} }
@@ -47,7 +47,7 @@ class EnterprisePersistenceRulesTest {
     }
 
     @Test
-    void wrongTransactionManager() {
+    public void wrongTransactionManager() {
         verify(new WrongTransactionManagerRule(), """
                 package orders; @EnableJpaRepositories(basePackages="orders", transactionManagerRef="ordersTx") class Config {}
                 interface OrderRepository extends JpaRepository<Order, Long> {}
@@ -60,7 +60,7 @@ class EnterprisePersistenceRulesTest {
     }
 
     @Test
-    void retryInsideFailedTransaction() {
+    public void retryInsideFailedTransaction() {
         verify(new RetryInsideFailedTransactionRule(), """
                 class S { RetryTemplate retry; @Transactional public void run(){ retry.execute(x -> { try { return save(); } catch(RuntimeException ex){ status.setRollbackOnly(); throw ex; } }); } }
                 """, """
@@ -69,7 +69,7 @@ class EnterprisePersistenceRulesTest {
     }
 
     @Test
-    void unexpectedRollbackOnly() {
+    public void unexpectedRollbackOnly() {
         verify(new UnexpectedRollbackOnlyRule(), """
                 class Outer { Inner worker; @Transactional public void run(){ try { worker.work(); } catch(RuntimeException e) { log(e); } } }
                 class Inner { @Transactional public void work(){ throw new RuntimeException(); } }
@@ -80,7 +80,7 @@ class EnterprisePersistenceRulesTest {
     }
 
     @Test
-    void transactionTimeoutExceeded() {
+    public void transactionTimeoutExceeded() {
         verify(new TransactionTimeoutExceededRule(), """
                 class S { @Transactional(timeout=2) public void run(){ Thread.sleep(3000); } }
                 """, """
@@ -89,7 +89,7 @@ class EnterprisePersistenceRulesTest {
     }
 
     @Test
-    void transactionalEventFallbackMismatch() {
+    public void transactionalEventFallbackMismatch() {
         verify(new TransactionalEventFallbackMismatchRule(), """
                 class Events { KafkaTemplate kafka; @TransactionalEventListener(fallbackExecution=true) public void paid(Event e){ kafka.send("paid",e); } }
                 """, """
@@ -98,7 +98,7 @@ class EnterprisePersistenceRulesTest {
     }
 
     @Test
-    void detachedEntityAfterMerge() {
+    public void detachedEntityAfterMerge() {
         verify(new DetachedEntityAfterMergeRule(), """
                 class S { EntityManager em; void run(Order order){ var managed=em.merge(order); order.setStatus(PAID); } }
                 """, """
@@ -107,7 +107,7 @@ class EnterprisePersistenceRulesTest {
     }
 
     @Test
-    void inverseSideModification() {
+    public void inverseSideModification() {
         verify(new InverseSideModificationRule(), """
                 @Entity class Parent { @OneToMany(mappedBy="parent") List<Child> children; }
                 class S { void run(Parent p){ Child c=new Child(); p.getChildren().add(c); } }
@@ -118,7 +118,7 @@ class EnterprisePersistenceRulesTest {
     }
 
     @Test
-    void conditionalUpdateResultIgnored() {
+    public void conditionalUpdateResultIgnored() {
         verify(new ConditionalUpdateResultIgnoredRule(), """
                 class S { JdbcTemplate jdbc; void run(){ jdbc.update("update jobs set status=? where id=? and status=?"); } }
                 """, """
@@ -127,7 +127,7 @@ class EnterprisePersistenceRulesTest {
     }
 
     @Test
-    void paginationOverChangingDataset() {
+    public void paginationOverChangingDataset() {
         verify(new PaginationOverChangingDatasetRule(), """
                 class Job { OrderRepository repo; void work(){ int page=0; while(true){ var orders=repo.findByStatus(NEW,PageRequest.of(page++,100)); orders.forEach(o -> o.setStatus(DONE)); repo.saveAll(orders); } } }
                 """, """
@@ -136,7 +136,7 @@ class EnterprisePersistenceRulesTest {
     }
 
     @Test
-    void bulkUpdateWithoutVersion() {
+    public void bulkUpdateWithoutVersion() {
         verify(new BulkUpdateWithoutVersionRule(), """
                 @Entity class Book { @Version long version; } interface BookRepository extends JpaRepository<Book, Long> { @Modifying @Query("update Book b set b.count=0") int reset(); }
                 """, """
@@ -145,7 +145,7 @@ class EnterprisePersistenceRulesTest {
     }
 
     @Test
-    void entityRefreshLosesChanges() {
+    public void entityRefreshLosesChanges() {
         verify(new EntityRefreshLosesChangesRule(), """
                 class S { EntityManager em; void run(){ Order order=em.find(Order.class,1); order.setName("test"); em.refresh(order); } }
                 """, """
@@ -154,7 +154,7 @@ class EnterprisePersistenceRulesTest {
     }
 
     @Test
-    void entityManagerClearBeforeFlush() {
+    public void entityManagerClearBeforeFlush() {
         verify(new EntityManagerClearBeforeFlushRule(), """
                 class S { EntityManager em; void run(){ em.persist(order); em.clear(); } }
                 """, """
@@ -163,7 +163,7 @@ class EnterprisePersistenceRulesTest {
     }
 
     @Test
-    void multipleBagFetch() {
+    public void multipleBagFetch() {
         verify(new MultipleBagFetchRule(), """
                 @Entity class Book { @OneToMany List<Item> items; @ManyToMany List<Tag> tags; }
                 interface BookRepository extends JpaRepository<Book, Long> { @Query("select b from Book b join fetch b.items join fetch b.tags") List<Book> all(); }
@@ -174,7 +174,7 @@ class EnterprisePersistenceRulesTest {
     }
 
     @Test
-    void entityGraphCartesianProduct() {
+    public void entityGraphCartesianProduct() {
         verify(new EntityGraphCartesianProductRule(), """
                 @Entity class Book { @OneToMany List<Item> items; @ManyToMany List<Tag> tags; }
                 interface BookRepository extends JpaRepository<Book, Long> { @EntityGraph(attributePaths={"items","tags"}) List<Book> all(); }
@@ -185,7 +185,7 @@ class EnterprisePersistenceRulesTest {
     }
 
     @Test
-    void nonUniqueSingleResult() {
+    public void nonUniqueSingleResult() {
         verify(new NonUniqueSingleResultRule(), """
                 @Entity class Book { @Id Long id; String title; } interface BookRepository extends JpaRepository<Book,Long> { Optional<Book> findByTitle(String title); }
                 @@V1.sql

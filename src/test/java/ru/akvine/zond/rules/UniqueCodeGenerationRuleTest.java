@@ -16,7 +16,7 @@ class UniqueCodeGenerationRuleTest {
     private final UniqueCodeGenerationRule rule = new UniqueCodeGenerationRule();
 
     @Test
-    void boundedAttemptsWithExceptionAreCorrect() {
+    public void boundedAttemptsWithExceptionAreCorrect() {
         // Как TeamUtils.generateUuid() в tips-proxy: предел попыток из настроек и исключение после цикла
         String code = """
                 class TeamUtils {
@@ -52,7 +52,7 @@ class UniqueCodeGenerationRuleTest {
     }
 
     @Test
-    void endlessLoopUntilFreeCode() {
+    public void endlessLoopUntilFreeCode() {
         String code = """
                 class InviteService {
                     String inviteCode() {
@@ -88,7 +88,7 @@ class UniqueCodeGenerationRuleTest {
     }
 
     @Test
-    void newCommonsLangApi() {
+    public void newCommonsLangApi() {
         String code = """
                 class Pins {
                     String pin() {
@@ -108,7 +108,7 @@ class UniqueCodeGenerationRuleTest {
     }
 
     @Test
-    void exhaustedAttemptsWithoutException() {
+    public void exhaustedAttemptsWithoutException() {
         String code = """
                 class Codes {
                     String generate() {
@@ -153,7 +153,7 @@ class UniqueCodeGenerationRuleTest {
     }
 
     @Test
-    void codeBuiltCharByCharAndLongSuffix() {
+    public void codeBuiltCharByCharAndLongSuffix() {
         String code = """
                 class Names {
                     String code() {
@@ -186,7 +186,7 @@ class UniqueCodeGenerationRuleTest {
     }
 
     @Test
-    void notUniquenessSearch() {
+    public void notUniquenessSearch() {
         String code = """
                 class Other {
                     List<String> batch(int count) {

@@ -35,7 +35,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class PrecisionRulesTest {
 
     @Test
-    void singleValueChainIsNotLoop() {
+    public void singleValueChainIsNotLoop() {
         // У Mono лямбда выполняется не больше одного раза; у Flux и стрима - на каждый элемент
         assertThat(RuleTests.lines(new RepositoryCallInLoopRule(), """
                 class PostFinder {
@@ -62,7 +62,7 @@ class PrecisionRulesTest {
     }
 
     @Test
-    void pathIsBuiltFromRequestOnlyWhereClientControlsIt() {
+    public void pathIsBuiltFromRequestOnlyWhereClientControlsIt() {
         assertThat(RuleTests.lines(new PathTraversalRule(), """
                 @RestController
                 class Files {
@@ -96,7 +96,7 @@ class PrecisionRulesTest {
     }
 
     @Test
-    void addressIsTakenFromRequestOnlyWhenClientSetsHost() {
+    public void addressIsTakenFromRequestOnlyWhenClientSetsHost() {
         List<Violation> violations = RuleTests.check(new SsrfRule(), """
                 @RestController
                 class Proxy {
@@ -132,7 +132,7 @@ class PrecisionRulesTest {
     }
 
     @Test
-    void namesAndPlaceholdersAreNotSecrets() {
+    public void namesAndPlaceholdersAreNotSecrets() {
         List<Violation> violations = RuleTests.check(new HardcodedCredentialsRule(), """
                 class Constants {
                     static final String ACTION_SET_CREDENTIALS = "formBasedAuthenticationCredentials";
@@ -160,7 +160,7 @@ class PrecisionRulesTest {
     }
 
     @Test
-    void secretsInConfigRespectProfilesAndDefaults() {
+    public void secretsInConfigRespectProfilesAndDefaults() {
         SecretInConfigRule rule = new SecretInConfigRule();
         ConfigFile main = new ConfigFile(Path.of("application.yml"), List.of(
                 new ConfigProperty("spring.rabbitmq.username", "guest", 1),
@@ -188,7 +188,7 @@ class PrecisionRulesTest {
     }
 
     @Test
-    void profileExpressions() {
+    public void profileExpressions() {
         assertThat(ConfigFile.isNonProductionProfile("dev")).isTrue();
         assertThat(ConfigFile.isNonProductionProfile("dev | local")).isTrue();
         assertThat(ConfigFile.isNonProductionProfile("!prod")).isTrue();
@@ -199,7 +199,7 @@ class PrecisionRulesTest {
     }
 
     @Test
-    void queryParametersOfOtherStores() {
+    public void queryParametersOfOtherStores() {
         // MongoDB нумерует параметры с ?0, а двоеточие в JSON и в Cypher - не имя параметра
         assertThat(RuleTests.lines(new QueryParameterMismatchRule(), """
                 interface PersonRepository extends ReactiveMongoRepository<Person, String> {
@@ -216,7 +216,7 @@ class PrecisionRulesTest {
     }
 
     @Test
-    void endpointsThatDoNotClash() {
+    public void endpointsThatDoNotClash() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("OttLoginController.java", """
                 @Controller
@@ -270,7 +270,7 @@ class PrecisionRulesTest {
     }
 
     @Test
-    void rollbackNeedsCheckedException() {
+    public void rollbackNeedsCheckedException() {
         List<Violation> violations = RuleTests.check(new TransactionalRollbackForCheckedExceptionRule(), """
                 class Users {
                     @Transactional
@@ -303,7 +303,7 @@ class PrecisionRulesTest {
     }
 
     @Test
-    void resourceClosedByItsOwner() {
+    public void resourceClosedByItsOwner() {
         assertThat(RuleTests.lines(new UnclosedResourceRule(), """
                 class Server {
                     void handle(ServerSocket server) throws IOException {
@@ -332,7 +332,7 @@ class PrecisionRulesTest {
     }
 
     @Test
-    void valueUsedUnderConditionOfItsAssignment() {
+    public void valueUsedUnderConditionOfItsAssignment() {
         assertThat(RuleTests.lines(new PossibleNullDereferenceRule(), """
                 class Commands {
                     void send(Position position, Command command) {
@@ -352,7 +352,7 @@ class PrecisionRulesTest {
     }
 
     @Test
-    void assertionPassedAsMethodReference() {
+    public void assertionPassedAsMethodReference() {
         List<Violation> violations = RuleTests.check(new TestWithoutAssertionRule(), """
                 class HandlerTest {
                     @Test
@@ -377,7 +377,7 @@ class PrecisionRulesTest {
     }
 
     @Test
-    void securityObjectInLogIsNotSecret() {
+    public void securityObjectInLogIsNotSecret() {
         List<Violation> violations = RuleTests.check(new SensitiveDataLoggingRule(), """
                 class Login {
                     private static final Logger log = LoggerFactory.getLogger(Login.class);
@@ -396,7 +396,7 @@ class PrecisionRulesTest {
     }
 
     @Test
-    void configRulesKnowInMemoryDatabaseAndManagementPort() {
+    public void configRulesKnowInMemoryDatabaseAndManagementPort() {
         ConfigFile inMemory = new ConfigFile(Path.of("application.properties"), List.of(
                 new ConfigProperty("spring.datasource.url", "jdbc:h2:mem:shop;DB_CLOSE_DELAY=-1", 1),
                 new ConfigProperty("spring.jpa.hibernate.ddl-auto", "create-drop", 2)));

@@ -1,8 +1,12 @@
 package ru.akvine.zond.rules;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+
 import ru.akvine.zond.loaders.FileSystemSourceLoader;
+import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.logical.NullableDereferenceRule;
 import ru.akvine.zond.rules.logical.OptionalMisuseRule;
@@ -11,11 +15,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 class GuardDirectionTest {
     @Test
-    void optionalReturnedByGetterSupportsDerivedAndStreamGuards(@TempDir Path dir) throws IOException {
+    public void optionalReturnedByGetterSupportsDerivedAndStreamGuards(@TempDir Path dir) throws IOException {
         Files.writeString(dir.resolve("Person.java"), """
                 import java.util.List;
                 import java.util.Optional;
@@ -34,12 +36,12 @@ class GuardDirectionTest {
                     void use(String value) {}
                 }
                 """);
-        var source = new FileSystemSourceLoader().load(dir).sources().getFirst();
+        SourceFile source = new FileSystemSourceLoader().load(dir).sources().getFirst();
         assertThat(new OptionalMisuseRule().check(source)).extracting(Violation::line).containsExactly(8, 11, 12, 13);
     }
 
     @Test
-    void loopConditionAlsoGuardsTheUpdateAndOnlyTheRightFilterCounts() {
+    public void loopConditionAlsoGuardsTheUpdateAndOnlyTheRightFilterCounts() {
         assertThat(RuleTests.lines(new OptionalMisuseRule(), """
                 class Chain {
                     void visit(Optional<Item> root, List<Optional<Item>> items, Optional<Item> other) {
@@ -56,7 +58,7 @@ class GuardDirectionTest {
     }
 
     @Test
-    void absenceOfEmptyElementsProtectsOnlyTheCheckedCollection() {
+    public void absenceOfEmptyElementsProtectsOnlyTheCheckedCollection() {
         assertThat(RuleTests.lines(new OptionalMisuseRule(), """
                 class Results {
                     void read(List<Optional<String>> items, List<Optional<String>> others) {
@@ -78,7 +80,7 @@ class GuardDirectionTest {
     }
 
     @Test
-    void optionalCheckMustGuaranteePresenceOnThePathToGet() {
+    public void optionalCheckMustGuaranteePresenceOnThePathToGet() {
         assertThat(RuleTests.lines(new OptionalMisuseRule(), """
                 class Lookup {
                     void run(Optional<String> item, boolean enabled) {
@@ -102,7 +104,7 @@ class GuardDirectionTest {
     }
 
     @Test
-    void onlyPresenceOfADerivedValueProvesPresenceOfTheOriginal() {
+    public void onlyPresenceOfADerivedValueProvesPresenceOfTheOriginal() {
         assertThat(RuleTests.lines(new OptionalMisuseRule(), """
                 class Lookup {
                     void run(Optional<User> user) {
@@ -117,7 +119,7 @@ class GuardDirectionTest {
     }
 
     @Test
-    void mapChecksMustCoverTheSameKeyOnTheRightBranch() {
+    public void mapChecksMustCoverTheSameKeyOnTheRightBranch() {
         assertThat(RuleTests.lines(new NullableDereferenceRule(), """
                 class Cache {
                     void run(Map<String, String> values, String key) {
@@ -139,7 +141,7 @@ class GuardDirectionTest {
     }
 
     @Test
-    void laterAssignmentOrAnUnrelatedNullCheckDoesNotProtectTheUse() {
+    public void laterAssignmentOrAnUnrelatedNullCheckDoesNotProtectTheUse() {
         assertThat(RuleTests.lines(new NullableDereferenceRule(), """
                 class Endpoint {
                     void run(Request req, boolean debug) {
@@ -169,7 +171,7 @@ class GuardDirectionTest {
     }
 
     @Test
-    void instanceOfProtectsOnlyTheMatchingBranchAndSurvivingAlternatives() {
+    public void instanceOfProtectsOnlyTheMatchingBranchAndSurvivingAlternatives() {
         assertThat(RuleTests.lines(new NullableDereferenceRule(), """
                 class Handler {
                     void run(Optional<Object> node) {
@@ -189,7 +191,7 @@ class GuardDirectionTest {
     }
 
     @Test
-    void assertionAndShortCircuitChecksProtectOnlyTheProvenValue() {
+    public void assertionAndShortCircuitChecksProtectOnlyTheProvenValue() {
         assertThat(RuleTests.lines(new NullableDereferenceRule(), """
                 class Cache {
                     void run(Map<String, String> m) {

@@ -8,7 +8,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class GeneratedSourcesTest {
 
     @Test
-    void annotationAndHeaderCommentMarkGeneratedCode() {
+    public void annotationAndHeaderCommentMarkGeneratedCode() {
         assertThat(generated("""
                 @Generated("protoc")
                 public class Order {
@@ -29,7 +29,7 @@ class GeneratedSourcesTest {
     }
 
     @Test
-    void myBatisGeneratorClassesWithoutCommentsAreGenerated() {
+    public void myBatisGeneratorClassesWithoutCommentsAreGenerated() {
         assertThat(generated("""
                 public class OrderExample {
                     protected abstract static class GeneratedCriteria {
@@ -65,7 +65,7 @@ class GeneratedSourcesTest {
     }
 
     @Test
-    void ownMapperWithFewGeneratorNamesIsNotGenerated() {
+    public void ownMapperWithFewGeneratorNamesIsNotGenerated() {
         // Свой интерфейс, где совпали имена insert и selectByPrimaryKey, и свой метод рядом с ними
         assertThat(generated("""
                 public interface OrderDao {

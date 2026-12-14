@@ -21,7 +21,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class StreamContractRulesTest {
 
     @Test
-    void peekBeforeShortCircuitSeesOnlyPartOfElements() {
+    public void peekBeforeShortCircuitSeesOnlyPartOfElements() {
         List<Violation> violations = RuleTests.check(new PeekWithShortCircuitRule(), """
                 class Sample {
                     Optional<Integer> first(List<Integer> values) {
@@ -65,7 +65,7 @@ class StreamContractRulesTest {
     }
 
     @Test
-    void reduceMustSurviveParallelExecution() {
+    public void reduceMustSurviveParallelExecution() {
         List<Violation> violations = RuleTests.check(new NonAssociativeReduceRule(), """
                 class Sample {
                     int difference() {
@@ -111,7 +111,7 @@ class StreamContractRulesTest {
     }
 
     @Test
-    void methodReferenceInStreamCallsExternalSystemPerElement() {
+    public void methodReferenceInStreamCallsExternalSystemPerElement() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("PriceClient.java", """
                 @Component

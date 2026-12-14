@@ -65,7 +65,7 @@ public class ConsoleScanProgressListener implements ScanProgressListener {
         }
     }
 
-    String format(int number, int total, Rule rule) {
+    public String format(int number, int total, Rule rule) {
         int width = String.valueOf(total).length();
         String counter = "[" + String.format("%" + width + "d", number) + " / " + total + "]";
         String percent = showPercent && total > 0
@@ -74,12 +74,12 @@ public class ConsoleScanProgressListener implements ScanProgressListener {
         return counter + percent + GAP + title(rule);
     }
 
-    String format(int number, int total, Rule rule, long nanos) {
+    public String format(int number, int total, Rule rule, long nanos) {
         return format(number, total, rule) + formatTime(rule, nanos);
     }
 
     // Продолжение строки правила: отступ до общей колонки и время, выровненное по правому краю
-    String formatTime(Rule rule, long nanos) {
+    public String formatTime(Rule rule, long nanos) {
         int padding = Math.max(0, titleWidth - title(rule).length());
         return " ".repeat(padding) + GAP + String.format("%" + TIME_WIDTH + "s", unit.format(nanos));
     }

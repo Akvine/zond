@@ -16,7 +16,7 @@ class AutowiredOnStaticFieldRuleTest {
     private final AutowiredOnStaticFieldRule rule = new AutowiredOnStaticFieldRule();
 
     @Test
-    void findsAutowiredOnStaticFields() {
+    public void findsAutowiredOnStaticFields() {
         List<Violation> violations = rule.check(parse("""
                 class Service {
                     @Autowired
@@ -39,7 +39,7 @@ class AutowiredOnStaticFieldRuleTest {
     }
 
     @Test
-    void ignoresValidCode() {
+    public void ignoresValidCode() {
         List<Violation> violations = rule.check(parse("""
                 class Service {
                     @Autowired

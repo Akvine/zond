@@ -21,7 +21,7 @@ class RuleParametersTest {
             """;
 
     @Test
-    void thresholdComesFromSettings() {
+    public void thresholdComesFromSettings() {
         TooManyParametersRule rule = new TooManyParametersRule();
         assertThat(RuleTests.lines(rule, THREE_PARAMETERS)).isEmpty();
 
@@ -32,7 +32,7 @@ class RuleParametersTest {
     }
 
     @Test
-    void ruleIsFoundByCodeInAnyFormAndByName() {
+    public void ruleIsFoundByCodeInAnyFormAndByName() {
         for (String key : List.of("jr-104", "JR_104", "jr104", "jr:104", "TooManyParametersRule")) {
             TooManyParametersRule rule = new TooManyParametersRule();
             rule.setSettings(RuleSettings.of(Map.of(key + ".max-parameters", "2")));
@@ -42,7 +42,7 @@ class RuleParametersTest {
     }
 
     @Test
-    void settingsOfOtherRuleAreIgnored() {
+    public void settingsOfOtherRuleAreIgnored() {
         TooManyParametersRule rule = new TooManyParametersRule();
         rule.setSettings(RuleSettings.of(Map.of("jr-1.max-parameters", "2")));
 
@@ -50,7 +50,7 @@ class RuleParametersTest {
     }
 
     @Test
-    void catalogShowsEffectiveLevelAndParameters() {
+    public void catalogShowsEffectiveLevelAndParameters() {
         RuleSettings settings = RuleSettings.of(Map.of(
                 "jr-104.max-parameters", "6",
                 "jr-104.level", "major"));
@@ -67,7 +67,7 @@ class RuleParametersTest {
     }
 
     @Test
-    void catalogShowsDefaultsWithoutSettings() {
+    public void catalogShowsDefaultsWithoutSettings() {
         RuleInfo info = catalog(Map.of()).describe(ScanOptions.defaults()).get(0);
 
         assertThat(info.settings())
@@ -76,13 +76,13 @@ class RuleParametersTest {
     }
 
     @Test
-    void correctSettingsHaveNoProblems() {
+    public void correctSettingsHaveNoProblems() {
         assertThat(catalog(Map.of("jr-104.max-parameters", "6", "TooManyParametersRule.level", "INFO"))
                 .findSettingsProblems()).isEmpty();
     }
 
     @Test
-    void mistakesInSettingsAreReported() {
+    public void mistakesInSettingsAreReported() {
         assertThat(catalog(Map.of("jr-999.level", "INFO")).findSettingsProblems())
                 .singleElement().asString().contains("Правило 'jr-999'").contains("не найдено");
         assertThat(catalog(Map.of("jr-104.max-params", "6")).findSettingsProblems())

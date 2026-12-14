@@ -40,27 +40,44 @@ class ProjectTypeSolver {
             List.of(),
             GuavaCache.create(CacheBuilder.newBuilder().build()));
     private final List<Path> jars;
+    private final List<Library> libraries = new ArrayList<>();
     private final Set<Path> sourceRoots = new LinkedHashSet<>();
+
+    public record Library(Path path, Set<String> classes) {
+    }
 
     /**
      * @param classpath jar-файлы и папки, в которых jar-файлы ищутся рекурсивно
      */
-    ProjectTypeSolver(List<Path> classpath) {
+    public ProjectTypeSolver(List<Path> classpath) {
         // Только классы JDK: классы самого zond и его зависимостей к проверяемому проекту отношения не имеют
         solver.add(new ReflectionTypeSolver());
         jars = findJars(classpath);
         for (Path jar : jars) {
             try {
-                solver.add(new JarTypeSolver(jar));
+                JarTypeSolver library = new JarTypeSolver(jar);
+                solver.add(library);
+                // Используем представление ключей решателя без повторного обхода ZIP и копии имён.
+                libraries.add(new Library(jar, library.getKnownClasses()));
             } catch (IOException | RuntimeException exception) {
                 System.err.println("Не удалось прочитать библиотеку " + jar + ": " + exception.getMessage());
             }
         }
     }
 
-    List<Path> jars() { return List.copyOf(jars); }
+    public List<Path> jars() { return List.copyOf(jars); }
 
-    TypeSolver solver() {
+    /** Порядок библиотек совпадает с порядком поиска в CombinedTypeSolver. */
+    public Optional<Path> jarForClass(String qualifiedName) {
+        for (Library library : libraries) {
+            if (library.classes().contains(qualifiedName)) {
+                return Optional.of(library.path());
+            }
+        }
+        return Optional.empty();
+    }
+
+    public TypeSolver solver() {
         return solver;
     }
 
@@ -68,7 +85,7 @@ class ProjectTypeSolver {
      * Подключает исходники проекта. Корни (src/main/java и подобные) заранее неизвестны, поэтому
      * вычисляются по разобранным файлам: путь к файлу минус каталоги его пакета.
      */
-    void addSources(List<SourceFile> sources, ParserConfiguration configuration) {
+    public void addSources(List<SourceFile> sources, ParserConfiguration configuration) {
         SourceTree tree = new SourceTree(sources, configuration);
         for (SourceFile source : sources) {
             sourceRoot(source)

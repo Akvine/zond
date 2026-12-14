@@ -49,7 +49,7 @@ class DeadCodeTest {
                     """)), List.of(), List.of());
 
     @Test
-    void behaviourFindingInUnusedClassBecomesSuspicion() {
+    public void behaviourFindingInUnusedClassBecomesSuspicion() {
         Violation inIdleBean = finding(ErrorType.LOGICAL, HELPER, 5);
         Violation secretInIdleBean = finding(ErrorType.SECURITY, HELPER, 5);
         Violation styleInIdleBean = finding(ErrorType.CODE_SMELL, HELPER, 2);
@@ -66,7 +66,7 @@ class DeadCodeTest {
     }
 
     @Test
-    void findingKeepsItsConfidenceWhenNothingIsUnused() {
+    public void findingKeepsItsConfidenceWhenNothingIsUnused() {
         ScanContext single = new ScanContext(Path.of("."), List.of(project.sources().get(2)), List.of(), List.of());
         Violation finding = finding(ErrorType.LOGICAL, SERVICE, 4);
         assertThat(DeadCode.demote(List.of(finding), List.of(single))).containsExactly(finding);

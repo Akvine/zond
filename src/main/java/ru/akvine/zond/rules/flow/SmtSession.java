@@ -1,16 +1,16 @@
 package ru.akvine.zond.rules.flow;
 
-import com.github.javaparser.ast.body.CallableDeclaration;
-import com.github.javaparser.ast.expr.Expression;
-import ru.akvine.zond.models.AnalysisRun;
-
-import java.util.HashMap;
-import java.util.IdentityHashMap;
-import java.util.Map;
-import java.util.function.Supplier;
-
 import static ru.akvine.zond.rules.flow.SmtBackend.*;
 import static ru.akvine.zond.rules.flow.SmtFormula.*;
+
+import com.github.javaparser.ast.body.CallableDeclaration;
+import com.github.javaparser.ast.expr.Expression;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Supplier;
+import ru.akvine.zond.models.AnalysisRun;
 
 /** Один ленивый нативный контекст на анализ группы файлов. Сводки и уточнения делят бюджет метода. */
 final class SmtSession implements AutoCloseable {
@@ -19,121 +19,172 @@ final class SmtSession implements AutoCloseable {
     private final SmtOptions options;
     private final Supplier<SmtBackend> factory;
     private final Map<Query, Proof> cache = new HashMap<>();
-    private final Map<Expression,Verdict> probes = new IdentityHashMap<>();
+    private final Map<Expression, Verdict> probes = new IdentityHashMap<>();
     private final Map<CallableDeclaration<?>, Integer> used = new IdentityHashMap<>();
     private SmtBackend backend;
     private boolean disabled;
 
-    SmtSession(SmtOptions options) {
+    public SmtSession(SmtOptions options) {
         this(options, () -> new Z3Backend(options));
     }
 
-    SmtSession(SmtOptions options, Supplier<SmtBackend> factory) {
+    public SmtSession(SmtOptions options, Supplier<SmtBackend> factory) {
         this.options = options;
         this.factory = factory;
         disabled = !options.enabled() || options.maxQueriesPerMethod() == 0;
     }
 
-    boolean enabled() { return !disabled; }
+    public boolean enabled() {
+        return !disabled;
+    }
 
-    Verdict violation(CallableDeclaration<?> method, Expression expr, boolean floating) {
+    public Verdict violation(CallableDeclaration<?> method, Expression expr, boolean floating) {
         // Проба заново строит путь от параметров метода без подстановок из места вызова.
-        if (probes.containsKey(expr)) return probes.get(expr);
+        if (probes.containsKey(expr)) {
+            return probes.get(expr);
+        }
         int count = used.getOrDefault(method, 0);
-        if (disabled) return Verdict.UNKNOWN;
+        if (disabled) {
+            return Verdict.UNKNOWN;
+        }
         if (count >= options.maxQueriesPerMethod()) {
-            AnalysisRun.limit(method,"Лимит запросов SMT");
+            AnalysisRun.limit(method, "Лимит запросов SMT");
             return Verdict.UNKNOWN;
         }
         used.put(method, count + 1);
         try {
-            if (backend == null) backend = factory.get();
+            if (backend == null) {
+                backend = factory.get();
+            }
             if (backend instanceof Z3Backend z3) {
-                z3.budget(floating ? 60 : 30,count,options.maxQueriesPerMethod());
+                z3.budget(floating ? 60 : 30, count, options.maxQueriesPerMethod());
                 AnalysisRun.of(method).ifPresent(r -> r.count("Запросы SMT"));
-                var verdict = z3.probe().violation(method, expr, floating);
-                if (options.cache() && probes.size() + cache.size() < CACHE_LIMIT) probes.put(expr,verdict);
+                Verdict verdict = z3.probe().violation(method, expr, floating);
+                if (options.cache() && probes.size() + cache.size() < CACHE_LIMIT) {
+                    probes.put(expr, verdict);
+                }
                 return verdict;
             }
         } catch (RuntimeException | LinkageError failure) {
             if (backend == null || failure instanceof LinkageError) {
                 disabled = true;
                 LOG.log(System.Logger.Level.WARNING, "SMT недоступен. Анализ продолжен без Z3", failure);
-            } else LOG.log(System.Logger.Level.DEBUG, "Теория SMT недоступна", failure);
+            } else {
+                LOG.log(System.Logger.Level.DEBUG, "Теория SMT недоступна", failure);
+            }
         }
         return Verdict.UNKNOWN;
     }
 
-    Proof prove(CallableDeclaration<?> method, FlowState state, Fact goal) {
-        if (disabled || goal == null) return Proof.UNKNOWN;
-        var path = state.smt.relevant(goal);
+    public Proof prove(CallableDeclaration<?> method, FlowState state, Fact goal) {
+        if (disabled || goal == null) {
+            return Proof.UNKNOWN;
+        }
+        List<Fact> path = state.smt.relevant(goal);
         // Простые границы уже проверены интерпретатором. Нужна символьная связь.
-        if (!goal.complex() && path.stream().noneMatch(f -> f.complex() || f.inputs().size() > 1)) return Proof.UNKNOWN;
+        if (!goal.complex()
+                && path.stream().noneMatch(f -> f.complex() || f.inputs().size() > 1)) {
+            return Proof.UNKNOWN;
+        }
         Map<Input, IntegralRange> domains = new HashMap<>();
-        for (Input input : goal.inputs()) domains.put(input, input.domain(state));
+        for (Input input : goal.inputs()) {
+            domains.put(input, input.domain(state));
+        }
         int cost = goal.cost();
         for (Fact fact : path) {
             if ((cost += fact.cost()) > 256) {
-                AnalysisRun.limit(method,"Размер формулы SMT");
+                AnalysisRun.limit(method, "Размер формулы SMT");
                 return Proof.UNKNOWN;
             }
             for (Input input : fact.inputs()) {
-                if (!domains.containsKey(input)) domains.put(input, input.domain(state));
+                if (!domains.containsKey(input)) {
+                    domains.put(input, input.domain(state));
+                }
             }
         }
         if (domains.size() > 16 || domains.containsValue(null)) {
-            AnalysisRun.limit(method,"Область значений SMT");
+            AnalysisRun.limit(method, "Область значений SMT");
             return Proof.UNKNOWN;
         }
         Query query = new Query(path, Map.copyOf(domains), goal.condition());
         Proof cached = cache.get(query);
-        if (cached != null) return cached;
-        var disk = options.cache() ? AnalysisRun.of(method).filter(r -> r.store.enabled())
-                .map(r -> new ProofCache(r,query,options.counterexamples())).orElse(null) : null;
-        if (disk!=null) {
+        if (cached != null) {
+            return cached;
+        }
+        ProofCache disk = options.cache()
+                ? AnalysisRun.of(method)
+                        .filter(r -> r.store.enabled())
+                        .map(r -> new ProofCache(r, query, options.counterexamples()))
+                        .orElse(null)
+                : null;
+        if (disk != null) {
             Proof prior = disk.read();
-            if (prior!=null) {
-                if (cache.size()+probes.size()<CACHE_LIMIT) cache.put(query,prior);
+            if (prior != null) {
+                if (cache.size() + probes.size() < CACHE_LIMIT) {
+                    cache.put(query, prior);
+                }
                 return prior;
             }
         }
         int count = used.getOrDefault(method, 0);
         if (count >= options.maxQueriesPerMethod()) {
-            AnalysisRun.limit(method,"Лимит запросов SMT");
+            AnalysisRun.limit(method, "Лимит запросов SMT");
             return Proof.UNKNOWN;
         }
         used.put(method, count + 1);
         try {
-            if (backend == null) backend = factory.get();
-            if (backend instanceof Z3Backend z3) z3.budget(cost, count, options.maxQueriesPerMethod());
+            if (backend == null) {
+                backend = factory.get();
+            }
+            if (backend instanceof Z3Backend z3) {
+                z3.budget(cost, count, options.maxQueriesPerMethod());
+            }
             int before = backend instanceof Z3Backend z3 ? z3.refinements() : 0;
             int learned = backend instanceof Z3Backend z3 ? z3.interpolants() : 0;
             int reused = backend instanceof Z3Backend z3 ? z3.reused() : 0;
             Proof result = backend.classify(query);
             AnalysisRun.of(method).ifPresent(r -> {
                 r.count("Запросы SMT");
-                if (backend instanceof Z3Backend z3 && z3.refinements() > before) r.count("Запросы с уточнением CEGAR");
-                if (backend instanceof Z3Backend z3 && z3.coreSize()>0) r.count("Запросы с выделенным ядром UNSAT");
-                if (backend instanceof Z3Backend z3 && z3.interpolants()>learned) r.count("Построено интерполянтов SMT");
-                if (backend instanceof Z3Backend z3 && z3.reused()>reused) r.count("Запросы с интерполянтами SMT");
+                if (backend instanceof Z3Backend z3 && z3.refinements() > before) {
+                    r.count("Запросы с уточнением CEGAR");
+                }
+                if (backend instanceof Z3Backend z3 && z3.coreSize() > 0) {
+                    r.count("Запросы с выделенным ядром UNSAT");
+                }
+                if (backend instanceof Z3Backend z3 && z3.interpolants() > learned) {
+                    r.count("Построено интерполянтов SMT");
+                }
+                if (backend instanceof Z3Backend z3 && z3.reused() > reused) {
+                    r.count("Запросы с интерполянтами SMT");
+                }
             });
-            if (disk!=null && backend instanceof Z3Backend && result.verdict()!=Verdict.UNKNOWN) disk.write(result);
-            if (backend instanceof Z3Backend z3 && z3.incomplete()) AnalysisRun.limit(method,"SMT не завершил проверку");
-            else if (options.cache() && cache.size() + probes.size() < CACHE_LIMIT) cache.put(query, result);
+            if (disk != null && backend instanceof Z3Backend && result.verdict() != Verdict.UNKNOWN) {
+                disk.write(result);
+            }
+            if (backend instanceof Z3Backend z3 && z3.incomplete()) {
+                AnalysisRun.limit(method, "SMT не завершил проверку");
+            } else if (options.cache() && cache.size() + probes.size() < CACHE_LIMIT) {
+                cache.put(query, result);
+            }
             return result;
         } catch (RuntimeException | LinkageError failure) {
             disabled = true;
-            LOG.log(System.Logger.Level.WARNING, "SMT отключён до конца сканирования. Анализ продолжен без Z3. " + failure);
+            LOG.log(
+                    System.Logger.Level.WARNING,
+                    "SMT отключён до конца сканирования. Анализ продолжен без Z3. " + failure);
             return Proof.UNKNOWN;
         }
     }
 
-    @Override public void close() {
+    @Override
+    public void close() {
         disabled = true;
         cache.clear();
         probes.clear();
         used.clear();
-        if (backend == null) return;
+        if (backend == null) {
+            return;
+        }
         try {
             backend.close();
         } catch (RuntimeException | LinkageError failure) {

@@ -121,7 +121,7 @@ public class SensitiveDataLoggingRule extends AbstractRule implements ProjectRul
     private List<Violation> check(
             SourceFile sourceFile, ProtectedProperties properties, Map<String, String> secretReads) {
         List<Violation> violations = new ArrayList<>();
-        for (MethodCallExpr call : sourceFile.findAll(MethodCallExpr.class)) {
+        for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
             if (!Loggers.isLogCall(call)) {
                 continue;
             }
@@ -340,14 +340,14 @@ public class SensitiveDataLoggingRule extends AbstractRule implements ProjectRul
     private Map<String, String> secretReads(List<SourceFile> sourceFiles) {
         Map<String, String> reads = new HashMap<>();
         for (SourceFile sourceFile : sourceFiles) {
-            for (VariableDeclarator variable : sourceFile.findAll(VariableDeclarator.class)) {
+            for (VariableDeclarator variable : sourceFile.nodesOf(VariableDeclarator.class)) {
                 String name = variable.getNameAsString();
                 variable.getInitializer()
                         .filter(value -> isSecretVariable(name) && !TestClasses.isInside(variable))
                         .flatMap(this::readSignature)
                         .ifPresent(read -> reads.putIfAbsent(read, place(sourceFile, variable, name)));
             }
-            for (AssignExpr assignment : sourceFile.findAll(AssignExpr.class)) {
+            for (AssignExpr assignment : sourceFile.nodesOf(AssignExpr.class)) {
                 Expression target = Nodes.unwrap(assignment.getTarget());
                 if ((target.isNameExpr() || target.isFieldAccessExpr()) && isSecretVariable(nameOf(target))
                         && !TestClasses.isInside(assignment)) {

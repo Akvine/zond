@@ -37,7 +37,7 @@ final class RegexShape {
         this.regex = regex;
     }
 
-    static boolean isCatastrophic(String regex) {
+    public static boolean isCatastrophic(String regex) {
         return parse(regex).filter(shape -> shape.catastrophic).isPresent();
     }
 
@@ -45,7 +45,7 @@ final class RegexShape {
      * Для поиска подстроки (replaceAll, replaceFirst, split): вложенный повтор в самом конце шаблона, без $,
      * жадно съедает что может, и совпадение сразу удается - перебора не бывает
      */
-    static boolean isCatastrophicOnSearch(String regex) {
+    public static boolean isCatastrophicOnSearch(String regex) {
         return parse(regex).filter(shape -> shape.catastrophic && shape.requiredAfter).isPresent();
     }
 

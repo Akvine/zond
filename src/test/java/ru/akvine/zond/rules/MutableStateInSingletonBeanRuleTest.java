@@ -17,7 +17,7 @@ class MutableStateInSingletonBeanRuleTest {
     private final MutableStateInSingletonBeanRule rule = new MutableStateInSingletonBeanRule();
 
     @Test
-    void findsFieldsModifiedInMethods() {
+    public void findsFieldsModifiedInMethods() {
         List<Violation> violations = rule.check(parse("""
                 @Service
                 class OrderService {
@@ -56,7 +56,7 @@ class MutableStateInSingletonBeanRuleTest {
     }
 
     @Test
-    void ignoresFieldsThatAreNotSharedMutableState() {
+    public void ignoresFieldsThatAreNotSharedMutableState() {
         List<Violation> violations = rule.check(parse("""
                 @Service
                 class OrderService {
@@ -110,7 +110,7 @@ class MutableStateInSingletonBeanRuleTest {
     }
 
     @Test
-    void ignoresClassesThatAreNotSingletonBeans() {
+    public void ignoresClassesThatAreNotSingletonBeans() {
         List<Violation> violations = rule.check(parse("""
                 class Plain {
                     private int counter;

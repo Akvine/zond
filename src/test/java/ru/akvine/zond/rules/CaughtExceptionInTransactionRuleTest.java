@@ -35,7 +35,7 @@ class CaughtExceptionInTransactionRuleTest {
     Path dir;
 
     @Test
-    void participantIsFoundBehindOwnMethod() {
+    public void participantIsFoundBehindOwnMethod() {
         ProjectFixture project = new ProjectFixture(dir)
                 .source("OrderService.java", """
                         class OrderService {
@@ -93,7 +93,7 @@ class CaughtExceptionInTransactionRuleTest {
     }
 
     @Test
-    void catchInPrivateMethodBelongsToCallerTransaction() {
+    public void catchInPrivateMethodBelongsToCallerTransaction() {
         ProjectFixture project = new ProjectFixture(dir)
                 .source("OrderService.java", """
                         class OrderService {

@@ -12,7 +12,7 @@ class EqualsHashCodeRuleTest {
     private final EqualsHashCodeRule rule = new EqualsHashCodeRule();
 
     @Test
-    void findsClassesWithOnlyOneOfTheMethods() {
+    public void findsClassesWithOnlyOneOfTheMethods() {
         List<Violation> violations = RuleTests.check(rule, """
                 class OnlyEquals {
                     @Override

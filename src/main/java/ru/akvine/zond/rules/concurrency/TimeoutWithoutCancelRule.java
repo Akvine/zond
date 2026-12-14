@@ -74,7 +74,7 @@ public class TimeoutWithoutCancelRule extends AbstractRule implements ProjectRul
             if (TestPaths.isTest(sourceFile.path())) {
                 continue;
             }
-            for (TryStmt attempt : sourceFile.findAll(TryStmt.class)) {
+            for (TryStmt attempt : sourceFile.nodesOf(TryStmt.class)) {
                 check(sourceFile, attempt, sourceFiles).ifPresent(violations::add);
             }
         }

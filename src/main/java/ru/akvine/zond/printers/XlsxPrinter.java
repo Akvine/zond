@@ -117,7 +117,9 @@ public class XlsxPrinter implements Printer {
         row = writePair(sheet, row, "Найдено проблем", result.violations().size());
         row = writePair(sheet, row, "Скрыто комментариями zond:ignore", result.suppressedCount());
         row = writePair(sheet, row, "Файлов не удалось разобрать", result.failedFiles().size());
-        for (String line : result.insights().summary()) row = writePair(sheet, row, "Анализ", line);
+        for (String line : result.insights().summary()) {
+            row = writePair(sheet, row, "Анализ", line);
+        }
 
         // Все уровни, включая те, по которым ничего не найдено: так сразу видно, чего нет
         row = writeHeader(sheet, row + 1, styles, "По уровням");

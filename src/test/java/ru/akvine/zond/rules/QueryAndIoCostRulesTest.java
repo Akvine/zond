@@ -30,7 +30,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class QueryAndIoCostRulesTest {
 
     @Test
-    void fileStreamUnderSmallPortionWrapperNeedsBuffer() {
+    public void fileStreamUnderSmallPortionWrapperNeedsBuffer() {
         String code = """
                 class Storage {
                     Object load(File file) throws Exception {
@@ -55,7 +55,7 @@ class QueryAndIoCostRulesTest {
     }
 
     @Test
-    void singleByteLoopOverUnbufferedStream() {
+    public void singleByteLoopOverUnbufferedStream() {
         String code = """
                 class Counter {
                     int count(File file) throws IOException {
@@ -99,7 +99,7 @@ class QueryAndIoCostRulesTest {
     }
 
     @Test
-    void singleByteLoopIsLessCertainForForeignStreamsAndCheaperForReaders() {
+    public void singleByteLoopIsLessCertainForForeignStreamsAndCheaperForReaders() {
         String code = """
                 class Response {
                     String text(HttpEntity entity) throws IOException {
@@ -133,7 +133,7 @@ class QueryAndIoCostRulesTest {
     }
 
     @Test
-    void sameQueryTwiceWithoutChangesBetween() {
+    public void sameQueryTwiceWithoutChangesBetween() {
         String code = """
                 class StatsService {
                     Report build(Long clientId, long day) {
@@ -172,7 +172,7 @@ class QueryAndIoCostRulesTest {
     }
 
     @Test
-    void pageCountInheritsJoinThatDoesNotChangeRowCount() {
+    public void pageCountInheritsJoinThatDoesNotChangeRowCount() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("Order.java", """
                 @Entity
@@ -219,7 +219,7 @@ class QueryAndIoCostRulesTest {
     }
 
     @Test
-    void entitiesLoadedOnlyForIdentifiers() {
+    public void entitiesLoadedOnlyForIdentifiers() {
         String code = """
                 class QrCodeService {
                     List<Long> ids(Long teamId) {
@@ -247,7 +247,7 @@ class QueryAndIoCostRulesTest {
     }
 
     @Test
-    void taskStartedInAnotherThreadAndAwaitedAtOnce() {
+    public void taskStartedInAnotherThreadAndAwaitedAtOnce() {
         String code = """
                 class Loader {
                     Report direct(Long id) {
@@ -275,7 +275,7 @@ class QueryAndIoCostRulesTest {
     }
 
     @Test
-    void selectionIsCutInMemoryAfterQuery() {
+    public void selectionIsCutInMemoryAfterQuery() {
         String code = """
                 class OrderService {
                     List<Order> latest(String status) {
@@ -306,7 +306,7 @@ class QueryAndIoCostRulesTest {
     }
 
     @Test
-    void waitingInsideTransaction() {
+    public void waitingInsideTransaction() {
         Map<String, String> files = Map.of("OrderService.java", """
                 class OrderService {
                     @Transactional
@@ -330,7 +330,7 @@ class QueryAndIoCostRulesTest {
     }
 
     @Test
-    void regexIsCompiledInMethodCalledForEveryElement() {
+    public void regexIsCompiledInMethodCalledForEveryElement() {
         Map<String, String> files = Map.of("Cleaner.java", """
                 class Cleaner {
                     List<String> cleanAll(List<String> names) {
@@ -367,7 +367,7 @@ class QueryAndIoCostRulesTest {
     }
 
     @Test
-    void calendarCreatedOnlyForCurrentMoment() {
+    public void calendarCreatedOnlyForCurrentMoment() {
         String code = """
                 class Clock {
                     Date now() {
@@ -388,7 +388,7 @@ class QueryAndIoCostRulesTest {
     }
 
     @Test
-    void copyOnWriteCollectionFilledInLoop() {
+    public void copyOnWriteCollectionFilledInLoop() {
         String code = """
                 class Registry {
                     private final List<Listener> listeners = new CopyOnWriteArrayList<>();
@@ -409,7 +409,7 @@ class QueryAndIoCostRulesTest {
     }
 
     @Test
-    void exceptionIsOrdinaryBranchOfLoop() {
+    public void exceptionIsOrdinaryBranchOfLoop() {
         String code = """
                 class Importer {
                     List<Integer> numbers(List<String> cells) {
@@ -460,7 +460,7 @@ class QueryAndIoCostRulesTest {
     }
 
     @Test
-    void legacyDateFormatCreatedOnEveryCall() {
+    public void legacyDateFormatCreatedOnEveryCall() {
         String code = """
                 class Report {
                     String title(Date date) {

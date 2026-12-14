@@ -4,6 +4,7 @@ import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.ConstructorDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.Expression;
@@ -12,6 +13,15 @@ import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.stmt.BlockStmt;
 import com.github.javaparser.ast.stmt.ReturnStmt;
 import com.github.javaparser.ast.stmt.TryStmt;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
@@ -29,16 +39,6 @@ import ru.akvine.zond.rules.support.Loggers;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.Resources;
-
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.IdentityHashMap;
-import java.util.LinkedHashSet;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Optional;
-import java.util.Set;
 
 /**
  * Ресурс считается незакрытым, если его путь по программе нигде не заканчивается закрытием и не уходит туда,
@@ -67,12 +67,25 @@ public class UnclosedResourceRule extends AbstractRule implements ProjectRule {
 
     // Завершающие операции стрима: после них закрыть стрим уже некому
     private static final Set<String> TERMINAL_OPERATIONS = Set.of(
-            "collect", "forEach", "forEachOrdered", "count", "toList", "toArray", "reduce", "anyMatch", "allMatch",
-            "noneMatch", "findFirst", "findAny", "min", "max", "sum");
+            "collect",
+            "forEach",
+            "forEachOrdered",
+            "count",
+            "toList",
+            "toArray",
+            "reduce",
+            "anyMatch",
+            "allMatch",
+            "noneMatch",
+            "findFirst",
+            "findAny",
+            "min",
+            "max",
+            "sum");
 
     // Методы, которые только смотрят на объект и владеть им не начинают
-    private static final Set<String> OBSERVING_METHODS =
-            Set.of("requireNonNull", "nonNull", "isNull", "valueOf", "println", "print", "hashCode", "identityHashCode");
+    private static final Set<String> OBSERVING_METHODS = Set.of(
+            "requireNonNull", "nonNull", "isNull", "valueOf", "println", "print", "hashCode", "identityHashCode");
 
     /**
      * Что стало с ресурсом в методе
@@ -127,8 +140,9 @@ public class UnclosedResourceRule extends AbstractRule implements ProjectRule {
     }
 
     private void check(SourceFile sourceFile, CallGraph graph, List<Violation> violations) {
-        for (VariableDeclarator variable : sourceFile.findAll(VariableDeclarator.class)) {
-            if (!Resources.isLocalVariable(variable) || variable.getInitializer().isEmpty()) {
+        for (VariableDeclarator variable : sourceFile.nodesOf(VariableDeclarator.class)) {
+            if (!Resources.isLocalVariable(variable)
+                    || variable.getInitializer().isEmpty()) {
                 continue;
             }
             Optional<String> origin = describeOpening(variable.getInitializer().get(), graph);
@@ -139,15 +153,19 @@ public class UnclosedResourceRule extends AbstractRule implements ProjectRule {
 
             Fate fate = fateOf(variable, variable.getNameAsString(), callable.get(), graph, value(MAX_CALL_DEPTH));
             if (fate.isLeaked()) {
-                violations.add(violation(sourceFile, variable,
+                violations.add(violation(
+                        sourceFile,
+                        variable,
                         "Ресурс '" + variable.getNameAsString() + "'" + origin.get() + " открыт и не закрыт"
                                 + describePassing(fate) + ": используйте try-with-resources"));
             }
         }
 
-        for (MethodCallExpr call : sourceFile.findAll(MethodCallExpr.class)) {
+        for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
             if (isFilesStream(call) && isConsumedWithoutClosing(call)) {
-                violations.add(violation(sourceFile, call,
+                violations.add(violation(
+                        sourceFile,
+                        call,
                         "Стрим Files." + call.getNameAsString() + "(...) держит открытый файл и не закрыт:"
                                 + " используйте try-with-resources"));
             }
@@ -160,14 +178,18 @@ public class UnclosedResourceRule extends AbstractRule implements ProjectRule {
      */
     private Optional<String> describeOpening(Expression initializer, CallGraph graph) {
         Expression value = Nodes.unwrap(initializer);
-        if (value instanceof MethodCallExpr call && (graph.declarationOf(call)
-                .filter(target -> Annotations.has(target, "MustBeClosed")).isPresent()
-                || graph.targetsOf(call).stream().anyMatch(target -> Annotations.has(target, "MustBeClosed")))) {
+        if (value instanceof MethodCallExpr call
+                && (graph.declarationOf(call)
+                                .filter(target -> Annotations.has(target, "MustBeClosed"))
+                                .isPresent()
+                        || graph.targetsOf(call).stream()
+                                .anyMatch(target -> Annotations.has(target, "MustBeClosed")))) {
             return Optional.of(", полученный из '" + call.getNameAsString() + "(...)' с @MustBeClosed,");
         }
         // ConnectionManager.getInstance().getConnection(...) - свой метод проекта: открывает ли он ресурс,
         // видно по его телу. Соединение, которое он хранит в поле и отдает каждый раз, - общее, закрывать его нельзя
-        if (value.isMethodCallExpr() && !graph.targetsOf(value.asMethodCallExpr()).isEmpty()
+        if (value.isMethodCallExpr()
+                && !graph.targetsOf(value.asMethodCallExpr()).isEmpty()
                 && graph.targetsOf(value.asMethodCallExpr()).stream().allMatch(this::returnsOwnField)) {
             return Optional.empty();
         }
@@ -181,26 +203,31 @@ public class UnclosedResourceRule extends AbstractRule implements ProjectRule {
         MethodCallExpr call = value.asMethodCallExpr();
         boolean opensInside = graph.targetsOf(call).stream()
                 .anyMatch(target -> returnsOpenedResource(target, graph, value(MAX_CALL_DEPTH)));
-        return opensInside
-                ? Optional.of(", полученный из '" + call.getNameAsString() + "(...)',")
-                : Optional.empty();
+        return opensInside ? Optional.of(", полученный из '" + call.getNameAsString() + "(...)',") : Optional.empty();
     }
 
     // return connection; где connection - поле класса: метод отдает один и тот же закешированный объект
     private boolean returnsOwnField(MethodDeclaration method) {
-        List<ReturnStmt> returns = method.getBody().map(body -> body.findAll(ReturnStmt.class)).orElse(List.of()).stream()
-                .filter(returned -> !Nodes.isInNestedScope(returned, method))
-                .filter(returned -> returned.getExpression().filter(expression -> !expression.isNullLiteralExpr()).isPresent())
-                .toList();
-        return !returns.isEmpty() && returns.stream().allMatch(returned -> {
-            Expression value = Nodes.unwrap(returned.getExpression().get());
-            if (value.isFieldAccessExpr() && value.asFieldAccessExpr().getScope().isThisExpr()) {
-                return true;
-            }
-            return value.isNameExpr() && LocalTypes.findDeclaration(value)
-                    .filter(declaration -> declaration.getParentNode().orElse(null) instanceof FieldDeclaration)
-                    .isPresent();
-        });
+        List<ReturnStmt> returns =
+                method.getBody().map(body -> body.findAll(ReturnStmt.class)).orElse(List.of()).stream()
+                        .filter(returned -> !Nodes.isInNestedScope(returned, method))
+                        .filter(returned -> returned.getExpression()
+                                .filter(expression -> !expression.isNullLiteralExpr())
+                                .isPresent())
+                        .toList();
+        return !returns.isEmpty()
+                && returns.stream().allMatch(returned -> {
+                    Expression value = Nodes.unwrap(returned.getExpression().get());
+                    if (value.isFieldAccessExpr()
+                            && value.asFieldAccessExpr().getScope().isThisExpr()) {
+                        return true;
+                    }
+                    return value.isNameExpr()
+                            && LocalTypes.findDeclaration(value)
+                                    .filter(declaration ->
+                                            declaration.getParentNode().orElse(null) instanceof FieldDeclaration)
+                                    .isPresent();
+                });
     }
 
     // return new FileReader(...); либо return reader; где reader открыт в этом же методе; либо return open(...);
@@ -227,12 +254,14 @@ public class UnclosedResourceRule extends AbstractRule implements ProjectRule {
                 continue;
             }
             Expression value = Nodes.unwrap(returned.getExpression().get());
-            Expression source = LocalTypes.findInitializer(value).map(Nodes::unwrap).orElse(value);
+            Expression source =
+                    LocalTypes.findInitializer(value).map(Nodes::unwrap).orElse(value);
             if (Resources.opens(source)) {
                 return true;
             }
-            boolean delegates = source.isMethodCallExpr() && graph.targetsOf(source.asMethodCallExpr()).stream()
-                    .anyMatch(target -> target != method && returnsOpenedResource(target, graph, depth - 1));
+            boolean delegates = source.isMethodCallExpr()
+                    && graph.targetsOf(source.asMethodCallExpr()).stream()
+                            .anyMatch(target -> target != method && returnsOpenedResource(target, graph, depth - 1));
             if (delegates) {
                 return true;
             }
@@ -245,20 +274,27 @@ public class UnclosedResourceRule extends AbstractRule implements ProjectRule {
      * @param callable метод, в котором она объявлена
      */
     private Fate fateOf(VariableDeclarator opened, String name, Node callable, CallGraph graph, int depth) {
-        BlockStmt body = callable instanceof MethodDeclaration m ? m.getBody().orElse(null)
+        BlockStmt body = callable instanceof MethodDeclaration m
+                ? m.getBody().orElse(null)
                 : callable instanceof ConstructorDeclaration c ? c.getBody() : null;
         if (body != null && (opened == null || !Nodes.isInNestedScope(opened, body))) {
-            var flow = graphs.computeIfAbsent(body, ControlFlow::new);
+            ControlFlow flow = graphs.computeIfAbsent(body, ControlFlow::new);
             Set<String> passed = new LinkedHashSet<>();
             Optional<Boolean> leak = ResourcePaths.leaks(flow, opened, name, (call, use) -> {
                 Optional<Fate> effect = fateInCallee(call, use, graph, depth);
-                if (effect.isEmpty()) return !isObserved(call);
-                if (!effect.get().isLeaked()) return true;
+                if (effect.isEmpty()) {
+                    return !isObserved(call);
+                }
+                if (!effect.get().isLeaked()) {
+                    return true;
+                }
                 passed.add(call.getNameAsString());
                 passed.addAll(effect.get().passed());
                 return false;
             });
-            if (leak.isPresent()) return new Fate(false, !leak.get(), passed);
+            if (leak.isPresent()) {
+                return new Fate(false, !leak.get(), passed);
+            }
         }
         return fallback(name, callable, graph, depth);
     }
@@ -274,7 +310,8 @@ public class UnclosedResourceRule extends AbstractRule implements ProjectRule {
             }
 
             Node parent = usage.getParentNode().orElse(null);
-            if (parent instanceof MethodCallExpr call && call.getScope().filter(scope -> scope == usage).isPresent()) {
+            if (parent instanceof MethodCallExpr call
+                    && call.getScope().filter(scope -> scope == usage).isPresent()) {
                 // reader.read() ничего не меняет, reader.close() закрывает
                 closed |= CLOSE.equals(call.getNameAsString());
             } else if (parent instanceof MethodCallExpr call) {
@@ -303,12 +340,19 @@ public class UnclosedResourceRule extends AbstractRule implements ProjectRule {
     private Optional<Fate> fateInCallee(MethodCallExpr call, NameExpr argument, CallGraph graph, int depth) {
         List<MethodDeclaration> targets = graph.targetsOf(call);
         int index = call.getArguments().indexOf(argument);
-        if (index < 0) return Optional.empty();
-        var parameter = graph.declarationOf(call).filter(m -> index < m.getParameters().size())
+        if (index < 0) {
+            return Optional.empty();
+        }
+        Optional<Parameter> parameter = graph.declarationOf(call)
+                .filter(m -> index < m.getParameters().size())
                 .map(m -> m.getParameter(index));
         if (parameter.isPresent()) {
-            if (Annotations.has(parameter.get(), "WillClose")) return Optional.of(new Fate(true, false, Set.of()));
-            if (Annotations.has(parameter.get(), "WillNotClose")) return Optional.of(new Fate(false, false, Set.of()));
+            if (Annotations.has(parameter.get(), "WillClose")) {
+                return Optional.of(new Fate(true, false, Set.of()));
+            }
+            if (Annotations.has(parameter.get(), "WillNotClose")) {
+                return Optional.of(new Fate(false, false, Set.of()));
+            }
         }
         if (depth <= 0 || targets.isEmpty()) {
             return Optional.empty();
@@ -319,12 +363,16 @@ public class UnclosedResourceRule extends AbstractRule implements ProjectRule {
         Set<String> passed = new LinkedHashSet<>();
         for (MethodDeclaration target : targets) {
             // Аргументов больше, чем параметров (varargs), либо у метода нет тела: судить не можем
-            if (index >= target.getParameters().size()) return Optional.empty();
+            if (index >= target.getParameters().size()) {
+                return Optional.empty();
+            }
             if (Annotations.has(target.getParameter(index), "WillClose")) {
                 closed = true;
                 continue;
             }
-            if (Annotations.has(target.getParameter(index), "WillNotClose")) continue;
+            if (Annotations.has(target.getParameter(index), "WillNotClose")) {
+                continue;
+            }
             if (target.getBody().isEmpty()) {
                 return Optional.empty();
             }
@@ -378,7 +426,8 @@ public class UnclosedResourceRule extends AbstractRule implements ProjectRule {
             Optional<MethodCallExpr> next = top.getParentNode()
                     .filter(parent -> parent instanceof MethodCallExpr)
                     .map(parent -> (MethodCallExpr) parent)
-                    .filter(parent -> parent.getScope().filter(scope -> scope == current).isPresent());
+                    .filter(parent ->
+                            parent.getScope().filter(scope -> scope == current).isPresent());
             if (next.isEmpty()) {
                 break;
             }
@@ -388,7 +437,8 @@ public class UnclosedResourceRule extends AbstractRule implements ProjectRule {
     }
 
     private boolean isTryResource(Expression expression) {
-        return expression.getParentNode()
+        return expression
+                .getParentNode()
                 .filter(parent -> parent instanceof TryStmt)
                 .map(parent -> (TryStmt) parent)
                 .filter(tryStmt -> tryStmt.getResources().stream().anyMatch(resource -> resource == expression))

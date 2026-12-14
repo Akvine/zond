@@ -16,7 +16,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class RequestDataRulesTest {
 
     @Test
-    void ssrf() {
+    public void ssrf() {
         assertThat(RuleTests.lines(new SsrfRule(), """
                 class Proxy {
                     @GetMapping("/fetch")
@@ -32,7 +32,7 @@ class RequestDataRulesTest {
     }
 
     @Test
-    void logInjection() {
+    public void logInjection() {
         assertThat(RuleTests.lines(new LogInjectionRule(), """
                 class Users {
                     @GetMapping("/users")
@@ -47,7 +47,7 @@ class RequestDataRulesTest {
     }
 
     @Test
-    void regexFromRequest() {
+    public void regexFromRequest() {
         assertThat(RuleTests.lines(new RegexFromRequestRule(), """
                 class Search {
                     @GetMapping("/search")
@@ -64,7 +64,7 @@ class RequestDataRulesTest {
     }
 
     @Test
-    void reflectionFromRequest() {
+    public void reflectionFromRequest() {
         assertThat(RuleTests.lines(new ReflectionFromRequestRule(), """
                 class Plugins {
                     @PostMapping("/run")
@@ -77,7 +77,7 @@ class RequestDataRulesTest {
     }
 
     @Test
-    void expressionInjection() {
+    public void expressionInjection() {
         assertThat(RuleTests.lines(new ExpressionInjectionRule(), """
                 class Rules {
                     @PostMapping("/eval")
@@ -91,7 +91,7 @@ class RequestDataRulesTest {
     }
 
     @Test
-    void responseWriteWithoutEscaping() {
+    public void responseWriteWithoutEscaping() {
         assertThat(RuleTests.lines(new ResponseWriteWithoutEscapingRule(), """
                 class Hello {
                     @GetMapping("/hello")

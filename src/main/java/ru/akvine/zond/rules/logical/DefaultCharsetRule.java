@@ -65,7 +65,7 @@ public class DefaultCharsetRule extends AbstractRule implements ContextRule {
         List<Violation> violations = new ArrayList<>();
 
         // text.getBytes() именно на строке: у MultipartFile.getBytes() кодировки нет
-        for (MethodCallExpr call : sourceFile.findAll(MethodCallExpr.class)) {
+        for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
             boolean onString = call.getScope().flatMap(LocalTypes::typeOf).filter(STRING::equals).isPresent();
             if (GET_BYTES.equals(call.getNameAsString()) && call.getArguments().isEmpty() && onString
                     && !isAsciiLiteral(call.getScope().get())) {
@@ -73,7 +73,7 @@ public class DefaultCharsetRule extends AbstractRule implements ContextRule {
             }
         }
 
-        for (ObjectCreationExpr creation : sourceFile.findAll(ObjectCreationExpr.class)) {
+        for (ObjectCreationExpr creation : sourceFile.nodesOf(ObjectCreationExpr.class)) {
             if (dependsOnDefault(creation)) {
                 violations.add(report(sourceFile, creation));
             }

@@ -16,29 +16,33 @@ public final class DependencyCycles {
         List<Cycle<K,E>> result = new ArrayList<>();
         Set<K> reported = new HashSet<>();
         for (K start : edges.keySet()) {
-            if (reported.contains(start)) continue;
-            var queue = new ArrayDeque<List<K>>();
+            if (reported.contains(start)) {
+                continue;
+            }
+            ArrayDeque<List<K>> queue = new ArrayDeque<List<K>>();
             queue.add(List.of(start));
             Set<K> visited = new HashSet<>();
             visited.add(start);
             search: while (!queue.isEmpty()) {
-                var path = queue.removeFirst();
+                List<K> path = queue.removeFirst();
                 for (E edge : edges.getOrDefault(path.getLast(), List.of())) {
                     K next = target.apply(edge);
                     if (next.equals(start) && path.size() >= minimum) {
-                        var ring = new ArrayList<>(path);
+                        ArrayList<K> ring = new ArrayList<>(path);
                         ring.add(start);
                         result.add(new Cycle<>(List.copyOf(ring),edge));
                         reported.addAll(path);
                         break search;
                     }
-                    if (!edges.containsKey(next) || visited.contains(next)) continue;
+                    if (!edges.containsKey(next) || visited.contains(next)) {
+                        continue;
+                    }
                     if (visited.size() >= 256 || path.size() >= 24) {
                         AnalysisRun.limit(site.apply(edge),"глубина графа зависимостей");
                         continue;
                     }
                     visited.add(next);
-                    var route = new ArrayList<>(path);
+                    ArrayList<K> route = new ArrayList<>(path);
                     route.add(next);
                     queue.add(route);
                 }

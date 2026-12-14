@@ -78,7 +78,7 @@ public class TransactionalWithAsyncRule extends AbstractRule implements ProjectR
     }
 
     private void check(SourceFile sourceFile, CallGraph graph, ProjectClasses classes, List<Violation> violations) {
-        for (MethodDeclaration method : sourceFile.findAll(MethodDeclaration.class)) {
+        for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
             // На приватных методах @Transactional не работает в принципе, это ловит отдельное правило
             if (TransactionalAnnotations.transactionOf(method).isEmpty()) {
                 continue;

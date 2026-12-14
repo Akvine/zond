@@ -1,18 +1,21 @@
 package ru.akvine.zond.rules;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
+import static ru.akvine.zond.rules.flow.FlowAnalysis.Kind.*;
+
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.env.MockEnvironment;
+
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.rules.flow.FlowAnalysis;
+import ru.akvine.zond.rules.flow.FlowAnalysis.Located;
 import ru.akvine.zond.rules.flow.SmtOptions;
 import ru.akvine.zond.rules.logical.DivisionByZeroRule;
 
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-
-import static org.assertj.core.api.Assertions.assertThat;
-import static ru.akvine.zond.rules.flow.FlowAnalysis.Kind.*;
 
 class SmtAnalysisTest {
     private static final String SYSTEM = """
@@ -34,32 +37,32 @@ class SmtAnalysisTest {
     }
 
     @Test
-    void linearSystemRequiresBothSatisfiabilityAndImpossibilityOfASafeExecution() {
-        var sources = project(SYSTEM + """
+    public void linearSystemRequiresBothSatisfiabilityAndImpossibilityOfASafeExecution() {
+        List<SourceFile> sources = project(SYSTEM + """
                 int wrapped(int x, int y) {
                     if (x + y == 10 && x - y == 2) return 100 / (x - 6);
                     return 0;
                 }
                 """);
         // Также подходит x = Integer.MIN_VALUE + 6 и y = Integer.MIN_VALUE + 4.
-        var errors = FlowAnalysis.of(sources, ON).findings(Set.of(DIVISION_BY_ZERO));
+        List<Located> errors = FlowAnalysis.of(sources, ON).findings(Set.of(DIVISION_BY_ZERO));
         assertThat(errors).hasSize(1);
         assertThat(errors.getFirst().finding().message()).contains("SMT", "x = 6", "y = 4");
         assertThat(errors.getFirst().finding().node().getBegin().orElseThrow().line).isEqualTo(4);
     }
 
     @Test
-    void optionsSeparateCachedScansAndCanHideCounterexamples() {
-        var sources = project(SYSTEM);
-        var off = new MockEnvironment().withProperty("zond.smt.enabled", "false");
+    public void optionsSeparateCachedScansAndCanHideCounterexamples() {
+        List<SourceFile> sources = project(SYSTEM);
+        MockEnvironment off = new MockEnvironment().withProperty("zond.smt.enabled", "false");
         AbstractFlowRule rule = new DivisionByZeroRule();
         rule.configureSmt(off);
         // Линейная система теперь решается также без Z3. Побитовая формула требует SMT.
         assertThat(rule.checkProject(sources)).singleElement().satisfies(v ->
                 assertThat(v.message()).doesNotContain("SMT"));
-        var bits = project("int bits(int x, int y) { return 1/((x^y)^(y^x)); }");
+        List<SourceFile> bits = project("int bits(int x, int y) { return 1/((x^y)^(y^x)); }");
         assertThat(rule.checkProject(bits)).isEmpty();
-        var env = new MockEnvironment().withProperty("zond.smt.timeout-ms", "2000")
+        MockEnvironment env = new MockEnvironment().withProperty("zond.smt.timeout-ms", "2000")
                 .withProperty("zond.smt.max-queries-per-method", "25")
                 .withProperty("zond.smt.incremental", "false")
                 .withProperty("zond.smt.cache.enabled", "false")
@@ -74,7 +77,7 @@ class SmtAnalysisTest {
     }
 
     @Test
-    void infeasibleBranchDoesNotGenerateADivisionFinding() {
+    public void infeasibleBranchDoesNotGenerateADivisionFinding() {
         String code = """
                 int f(int n, int m) {
                     if (n + m == 7 && (n ^ m) == 0) return 1 / 0;
@@ -86,7 +89,7 @@ class SmtAnalysisTest {
     }
 
     @Test
-    void definitionsAndGuardsAreInvalidatedOnAssignmentAndAtJoins() {
+    public void definitionsAndGuardsAreInvalidatedOnAssignmentAndAtJoins() {
         assertThat(lines("""
                 int f(int a,int b) { int sum = a+b; if (sum == 5) return 1/(a+b-5); return 0; }
                 int g(int a,int b) { int sum = a+b; a++; if (sum == 5) return 1/(a+b-5); return 0; }
@@ -97,7 +100,7 @@ class SmtAnalysisTest {
     }
 
     @Test
-    void shiftsCastsRemainderAndLongArithmeticFollowJava() {
+    public void shiftsCastsRemainderAndLongArithmeticFollowJava() {
         assertThat(lines("""
                 int f(int n) { if ((n & 3) == 0) return 1/(n%4); return 0; }
                 int g(int n) { if (n < 0) return 1/((n >>> 63)-1); return 0; }
@@ -110,7 +113,7 @@ class SmtAnalysisTest {
     }
 
     @Test
-    void indexProofHandlesConstantAndSymbolicSizes() {
+    public void indexProofHandlesConstantAndSymbolicSizes() {
         assertThat(lines("""
                 int f(int x,int y) { int[] a = new int[10]; if (x+y == 20) return a[x+y]; return 0; }
                 int g(int x,int y) { if (x+y == 2) return List.of(1,2).get(x+y); return 0; }
@@ -121,7 +124,7 @@ class SmtAnalysisTest {
     }
 
     @Test
-    void disjunctionsPreserveNullnessAndArithmeticRelations() {
+    public void disjunctionsPreserveNullnessAndArithmeticRelations() {
         String code = """
                 int f(int x, int y, String s) {
                     if ((x+y == 4 && s == null) || (x+y == 6 && s != null)) {
@@ -136,7 +139,7 @@ class SmtAnalysisTest {
     }
 
     @Test
-    void savedBooleanIsLinkedToTheValuesAtItsDefinition() {
+    public void savedBooleanIsLinkedToTheValuesAtItsDefinition() {
         assertThat(lines("""
                 int bad(int a, int b) { boolean ok=a+b==0; if (ok) return 1/(a+b); return 0; }
                 int safe(int a, int b) { boolean ok=a+b==0; a++; if (ok) return 1/(a+b); return 0; }
@@ -146,7 +149,7 @@ class SmtAnalysisTest {
     }
 
     @Test
-    void unsupportedOrMutableValuesCannotBecomeProofs() {
+    public void unsupportedOrMutableValuesCannotBecomeProofs() {
         assertThat(lines("""
                 int field;
                 int f(int x,int y) { if (x+field==y) { refresh(); return 1/(x+field-y); } return 0; }

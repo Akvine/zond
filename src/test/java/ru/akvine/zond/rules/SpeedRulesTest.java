@@ -30,7 +30,7 @@ class SpeedRulesTest {
     Path dir;
 
     @Test
-    void httpCallInLoop() {
+    public void httpCallInLoop() {
         String code = """
                 @Service
                 class Orders {
@@ -62,7 +62,7 @@ class SpeedRulesTest {
     }
 
     @Test
-    void networkCallsInWaitingAndPagingLoops() {
+    public void networkCallsInWaitingAndPagingLoops() {
         String code = """
                 class Storage {
                     private final RestTemplate restTemplate;
@@ -93,7 +93,7 @@ class SpeedRulesTest {
     }
 
     @Test
-    void configurationAndCustomerClientAreNotNetwork() {
+    public void configurationAndCustomerClientAreNotNetwork() {
         String code = """
                 @Configuration
                 class AuthorizationServerConfig {
@@ -120,7 +120,7 @@ class SpeedRulesTest {
     }
 
     @Test
-    void blockingCallInReactiveCode() {
+    public void blockingCallInReactiveCode() {
         String code = """
                 import reactor.core.publisher.Flux;
                 import reactor.core.publisher.Mono;
@@ -166,7 +166,7 @@ class SpeedRulesTest {
     }
 
     @Test
-    void missingReadOnlyTransaction() {
+    public void missingReadOnlyTransaction() {
         String code = """
                 import org.mapstruct.Mapper;
 
@@ -229,7 +229,7 @@ class SpeedRulesTest {
     }
 
     @Test
-    void reactiveCodeWithOwnStreamsAndChatClients() {
+    public void reactiveCodeWithOwnStreamsAndChatClients() {
         String code = """
                 import reactor.core.publisher.Flux;
 
@@ -249,7 +249,7 @@ class SpeedRulesTest {
     }
 
     @Test
-    void deleteWithReturningIsWrite() {
+    public void deleteWithReturningIsWrite() {
         String code = """
                 @Repository
                 class AttributeDao {
@@ -270,7 +270,7 @@ class SpeedRulesTest {
     }
 
     @Test
-    void readOnlyNotSuggestedForLocksAndEntityChanges() {
+    public void readOnlyNotSuggestedForLocksAndEntityChanges() {
         String code = """
                 @Service
                 class StockService {
@@ -312,7 +312,7 @@ class SpeedRulesTest {
     }
 
     @Test
-    void inMemoryRepositoryIsNotStorage() {
+    public void inMemoryRepositoryIsNotStorage() {
         String code = """
                 class LoadProtection {
                     private final IWorkflowRepository workflowRepository;
@@ -335,7 +335,7 @@ class SpeedRulesTest {
     }
 
     @Test
-    void expensiveLogArgument() {
+    public void expensiveLogArgument() {
         String code = """
                 class Orders {
                     void save(Order order, List<Item> items) throws Exception {
@@ -356,7 +356,7 @@ class SpeedRulesTest {
     }
 
     @Test
-    void deepOffsetPagination() {
+    public void deepOffsetPagination() {
         String code = """
                 class Exporter {
                     void exportAll() {
@@ -399,7 +399,7 @@ class SpeedRulesTest {
     }
 
     @Test
-    void xmlFactoriesPerCall() {
+    public void xmlFactoriesPerCall() {
         String code = """
                 class Invoices {
                     private static final JAXBContext CONTEXT = createContext();
@@ -420,7 +420,7 @@ class SpeedRulesTest {
     }
 
     @Test
-    void listLoadedForCount() {
+    public void listLoadedForCount() {
         String code = """
                 class Orders {
                     void check(Long ownerId, Status status) {
@@ -448,7 +448,7 @@ class SpeedRulesTest {
     }
 
     @Test
-    void streamQueryWithoutFetchSize() {
+    public void streamQueryWithoutFetchSize() {
         String code = """
                 interface OrderRepository extends JpaRepository<Order, Long> {
                     Stream<Order> streamAllByStatus(Status status);
@@ -481,7 +481,7 @@ class SpeedRulesTest {
     }
 
     @Test
-    void hibernateStatisticsInProduction() {
+    public void hibernateStatisticsInProduction() {
         DebugSettingsInConfigRule rule = new DebugSettingsInConfigRule();
         List<String> lines = new ProjectFixture(dir)
                 .write("src/main/resources/application.yml", """
@@ -507,7 +507,7 @@ class SpeedRulesTest {
     }
 
     @Test
-    void kafkaSendAwaitedInLoop() {
+    public void kafkaSendAwaitedInLoop() {
         String code = """
                 class Publisher {
                     void publish(List<Event> events) throws Exception {
@@ -537,7 +537,7 @@ class SpeedRulesTest {
     }
 
     @Test
-    void mapValueSearchInLoop() {
+    public void mapValueSearchInLoop() {
         String code = """
                 class Matcher {
                     private final Map<Long, String> names = new HashMap<>();
@@ -563,7 +563,7 @@ class SpeedRulesTest {
     }
 
     @Test
-    void explicitGc() {
+    public void explicitGc() {
         String code = """
                 class Cleaner {
                     void free() {
@@ -583,7 +583,7 @@ class SpeedRulesTest {
     }
 
     @Test
-    void orderByRandom() {
+    public void orderByRandom() {
         List<String> lines = new ProjectFixture(dir)
                 .source("Repo.java", """
                         interface UserRepository {
@@ -610,7 +610,7 @@ class SpeedRulesTest {
     }
 
     @Test
-    void functionOnColumnInWhere() {
+    public void functionOnColumnInWhere() {
         List<String> lines = new ProjectFixture(dir)
                 .source("Repo.java", """
                         interface UserRepository {

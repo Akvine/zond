@@ -16,10 +16,10 @@ public interface ConfigRule extends Rule {
      *
      * @return найденные нарушения или пустой список
      */
-    List<Violation> checkConfig(ConfigFile configFile);
+    public List<Violation> checkConfig(ConfigFile configFile);
 
     @Override
-    default List<Violation> check(SourceFile sourceFile) {
+    public default List<Violation> check(SourceFile sourceFile) {
         return List.of();
     }
 }

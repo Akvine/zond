@@ -1,7 +1,6 @@
 package ru.akvine.zond.rules.flow;
 
 import com.github.javaparser.ast.expr.BinaryExpr.Operator;
-
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -16,9 +15,11 @@ public final class IntegralRange {
     private static final IntegralRange INT = of(Integer.MIN_VALUE, Integer.MAX_VALUE, false);
     private static final IntegralRange LONG = of(Long.MIN_VALUE, Long.MAX_VALUE, true);
 
-    record Span(long low, long high) {}
+    public record Span(long low, long high) {}
 
-    List<Span> spans() { return parts; }
+    public List<Span> spans() {
+        return parts;
+    }
 
     private final List<Span> parts;
     private final boolean wide;
@@ -43,17 +44,22 @@ public final class IntegralRange {
         };
     }
 
-    static IntegralRange limit(String owner, String field) {
-        if (!"MIN_VALUE".equals(field) && !"MAX_VALUE".equals(field)) return null;
-        String type = switch (owner) {
-            case "Long", "java.lang.Long" -> "long";
-            case "Integer", "java.lang.Integer" -> "int";
-            case "Short", "java.lang.Short" -> "short";
-            case "Byte", "java.lang.Byte" -> "byte";
-            case "Character", "java.lang.Character" -> "char";
-            default -> null;
-        };
-        if (type == null) return null;
+    public static IntegralRange limit(String owner, String field) {
+        if (!"MIN_VALUE".equals(field) && !"MAX_VALUE".equals(field)) {
+            return null;
+        }
+        String type =
+                switch (owner) {
+                    case "Long", "java.lang.Long" -> "long";
+                    case "Integer", "java.lang.Integer" -> "int";
+                    case "Short", "java.lang.Short" -> "short";
+                    case "Byte", "java.lang.Byte" -> "byte";
+                    case "Character", "java.lang.Character" -> "char";
+                    default -> null;
+                };
+        if (type == null) {
+            return null;
+        }
         IntegralRange bounds = type(type);
         return constant("MIN_VALUE".equals(field) ? bounds.min() : bounds.max(), bounds.wide());
     }
@@ -70,14 +76,27 @@ public final class IntegralRange {
         return new IntegralRange(List.of(new Span(low, high)), wide);
     }
 
-    public long min() { return parts.getFirst().low(); }
-    public long max() { return parts.getLast().high(); }
-    public boolean wide() { return wide; }
-    public boolean single() { return min() == max(); }
+    public long min() {
+        return parts.getFirst().low();
+    }
+
+    public long max() {
+        return parts.getLast().high();
+    }
+
+    public boolean wide() {
+        return wide;
+    }
+
+    public boolean single() {
+        return min() == max();
+    }
 
     public boolean contains(long value) {
         for (Span part : parts) {
-            if (value >= part.low && value <= part.high) return true;
+            if (value >= part.low && value <= part.high) {
+                return true;
+            }
         }
         return false;
     }
@@ -85,7 +104,9 @@ public final class IntegralRange {
     public boolean overlaps(IntegralRange other) {
         for (Span a : parts) {
             for (Span b : other.parts) {
-                if (a.low <= b.high && b.low <= a.high) return true;
+                if (a.low <= b.high && b.low <= a.high) {
+                    return true;
+                }
             }
         }
         return false;
@@ -96,10 +117,16 @@ public final class IntegralRange {
     }
 
     public IntegralRange union(IntegralRange other) {
-        if (equals(other)) return this;
+        if (equals(other)) {
+            return this;
+        }
         boolean width = wide || other.wide;
-        if (parts.size() == 1 && min() <= other.min() && max() >= other.max()) return asWidth(width);
-        if (other.parts.size() == 1 && other.min() <= min() && other.max() >= max()) return other.asWidth(width);
+        if (parts.size() == 1 && min() <= other.min() && max() >= other.max()) {
+            return asWidth(width);
+        }
+        if (other.parts.size() == 1 && other.min() <= min() && other.max() >= max()) {
+            return other.asWidth(width);
+        }
         List<Span> all = new ArrayList<>(parts);
         all.addAll(other.parts);
         all.sort(Comparator.comparingLong(Span::low));
@@ -120,34 +147,50 @@ public final class IntegralRange {
 
     // Пустой результат пересечения означает недостижимую ветку.
     private static IntegralRange normalized(List<Span> sorted, boolean width) {
-        if (sorted.isEmpty()) return null;
-        if (sorted.size() > MAX_PARTS) return of(sorted.getFirst().low, sorted.getLast().high, width);
+        if (sorted.isEmpty()) {
+            return null;
+        }
+        if (sorted.size() > MAX_PARTS) {
+            return of(sorted.getFirst().low, sorted.getLast().high, width);
+        }
         return new IntegralRange(List.copyOf(sorted), width);
     }
 
     public IntegralRange intersect(IntegralRange other) {
-        if (other.parts.size() == 1 && other.min() <= min() && other.max() >= max()) return this;
-        if (parts.size() == 1 && min() <= other.min() && max() >= other.max()) return other.asWidth(wide);
+        if (other.parts.size() == 1 && other.min() <= min() && other.max() >= max()) {
+            return this;
+        }
+        if (parts.size() == 1 && min() <= other.min() && max() >= other.max()) {
+            return other.asWidth(wide);
+        }
         List<Span> result = new ArrayList<>();
         for (Span a : parts) {
             for (Span b : other.parts) {
                 long lo = Math.max(a.low, b.low);
                 long hi = Math.min(a.high, b.high);
-                if (lo <= hi) result.add(new Span(lo, hi));
+                if (lo <= hi) {
+                    result.add(new Span(lo, hi));
+                }
             }
         }
         return normalized(result, wide);
     }
 
     public IntegralRange excluding(long value) {
-        if (!contains(value)) return this;
+        if (!contains(value)) {
+            return this;
+        }
         List<Span> result = new ArrayList<>();
         for (Span span : parts) {
             if (value < span.low || value > span.high) {
                 result.add(span);
             } else {
-                if (value > span.low) result.add(new Span(span.low, value - 1));
-                if (value < span.high) result.add(new Span(value + 1, span.high));
+                if (value > span.low) {
+                    result.add(new Span(span.low, value - 1));
+                }
+                if (value < span.high) {
+                    result.add(new Span(value + 1, span.high));
+                }
             }
         }
         return normalized(result, wide);
@@ -168,52 +211,68 @@ public final class IntegralRange {
 
     public IntegralRange cast(String type) {
         IntegralRange limit = type(type);
-        if (min() >= limit.min() && max() <= limit.max()) return asWidth(limit.wide);
-        if (!single()) return limit;
-        long value = switch (type) {
-            case "byte" -> (byte) min();
-            case "char" -> (char) min();
-            case "short" -> (short) min();
-            default -> (int) min();
-        };
+        if (min() >= limit.min() && max() <= limit.max()) {
+            return asWidth(limit.wide);
+        }
+        if (!single()) {
+            return limit;
+        }
+        long value =
+                switch (type) {
+                    case "byte" -> (byte) min();
+                    case "char" -> (char) min();
+                    case "short" -> (short) min();
+                    default -> (int) min();
+                };
         return constant(value, false);
     }
 
     public IntegralRange widen(IntegralRange next) {
         IntegralRange bounds = full(wide || next.wide);
         if (next.min() < min() || next.max() > max()) {
-            return of(next.min() < min() ? bounds.min() : min(), next.max() > max() ? bounds.max() : max(), bounds.wide);
+            return of(
+                    next.min() < min() ? bounds.min() : min(), next.max() > max() ? bounds.max() : max(), bounds.wide);
         }
         return next;
     }
 
     public IntegralRange arithmetic(Operator op, IntegralRange other) {
-        boolean shift = op == Operator.LEFT_SHIFT || op == Operator.SIGNED_RIGHT_SHIFT || op == Operator.UNSIGNED_RIGHT_SHIFT;
+        boolean shift =
+                op == Operator.LEFT_SHIFT || op == Operator.SIGNED_RIGHT_SHIFT || op == Operator.UNSIGNED_RIGHT_SHIFT;
         boolean width = wide || !shift && other.wide;
         IntegralRange result = null;
         for (Span a : parts) {
             for (Span b : other.parts) {
                 IntegralRange part = calculate(a, op, b, width);
                 result = result == null ? part : result.union(part);
-                if (result.equals(full(width))) return result;
+                if (result.equals(full(width))) {
+                    return result;
+                }
             }
         }
         return result;
     }
 
     private static IntegralRange calculate(Span a, Operator op, Span b, boolean width) {
-        if (a.low == a.high && b.low == b.high) return exact(a.low, op, b.low, width);
+        if (a.low == a.high && b.low == b.high) {
+            return exact(a.low, op, b.low, width);
+        }
         try {
             return switch (op) {
                 case PLUS -> of(Math.addExact(a.low, b.low), Math.addExact(a.high, b.high), width);
                 case MINUS -> of(Math.subtractExact(a.low, b.high), Math.subtractExact(a.high, b.low), width);
-                case MULTIPLY -> extrema(Math.multiplyExact(a.low, b.low), Math.multiplyExact(a.low, b.high),
-                        Math.multiplyExact(a.high, b.low), Math.multiplyExact(a.high, b.high), width);
+                case MULTIPLY -> extrema(
+                        Math.multiplyExact(a.low, b.low),
+                        Math.multiplyExact(a.low, b.high),
+                        Math.multiplyExact(a.high, b.low),
+                        Math.multiplyExact(a.high, b.high),
+                        width);
                 case DIVIDE -> quotient(a, b, width);
                 case REMAINDER -> remainder(a, b, width);
                 case BINARY_AND -> {
                     if (a.low >= 0 || b.low >= 0) {
-                        long bound = Math.min(a.low >= 0 ? a.high : Long.MAX_VALUE, b.low >= 0 ? b.high : Long.MAX_VALUE);
+                        long bound =
+                                Math.min(a.low >= 0 ? a.high : Long.MAX_VALUE, b.low >= 0 ? b.high : Long.MAX_VALUE);
                         yield of(0, bound, width);
                     }
                     yield full(width);
@@ -230,21 +289,29 @@ public final class IntegralRange {
     }
 
     private static IntegralRange quotient(Span a, Span b, boolean width) {
-        if (b.low <= 0 && b.high >= 0) return full(width);
+        if (b.low <= 0 && b.high >= 0) {
+            return full(width);
+        }
         // MIN_VALUE / -1 переполняется даже при делении. Экстремумы на углах тогда недостаточны.
-        if (a.low == full(width).min() && b.high == -1) return full(width);
+        if (a.low == full(width).min() && b.high == -1) {
+            return full(width);
+        }
         return extrema(a.low / b.low, a.low / b.high, a.high / b.low, a.high / b.high, width);
     }
 
     private static IntegralRange remainder(Span a, Span b, boolean width) {
-        if (b.low == 0 && b.high == 0) return full(width);
+        if (b.low == 0 && b.high == 0) {
+            return full(width);
+        }
         long bound = b.low == Long.MIN_VALUE ? Long.MAX_VALUE : Math.max(Math.abs(b.low), Math.abs(b.high)) - 1;
         return of(Math.max(Math.min(a.low, 0), -bound), Math.min(Math.max(a.high, 0), bound), width);
     }
 
     // Для констант намеренно сохраняем переполнение Java и маскирование величины сдвига.
     private static IntegralRange exact(long a, Operator op, long b, boolean width) {
-        if ((op == Operator.DIVIDE || op == Operator.REMAINDER) && b == 0) return full(width);
+        if ((op == Operator.DIVIDE || op == Operator.REMAINDER) && b == 0) {
+            return full(width);
+        }
         long value;
         switch (op) {
             case PLUS -> value = a + b;
@@ -258,21 +325,27 @@ public final class IntegralRange {
             case LEFT_SHIFT -> value = width ? a << b : (int) a << b;
             case SIGNED_RIGHT_SHIFT -> value = width ? a >> b : (int) a >> b;
             case UNSIGNED_RIGHT_SHIFT -> value = width ? a >>> b : (int) a >>> b;
-            default -> { return full(width); }
+            default -> {
+                return full(width);
+            }
         }
         return constant(value, width);
     }
 
-    @Override public boolean equals(Object other) {
+    @Override
+    public boolean equals(Object other) {
         return other instanceof IntegralRange r && wide == r.wide && parts.equals(r.parts);
     }
 
-    @Override public int hashCode() {
+    @Override
+    public int hashCode() {
         return 31 * parts.hashCode() + Boolean.hashCode(wide);
     }
 
-    @Override public String toString() {
-        return parts.stream().map(part -> part.low == part.high ? Long.toString(part.low)
-                : "[" + part.low + ", " + part.high + "]").collect(java.util.stream.Collectors.joining(" или "));
+    @Override
+    public String toString() {
+        return parts.stream()
+                .map(part -> part.low == part.high ? Long.toString(part.low) : "[" + part.low + ", " + part.high + "]")
+                .collect(java.util.stream.Collectors.joining(" или "));
     }
 }

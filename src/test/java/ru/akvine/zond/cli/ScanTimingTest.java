@@ -34,7 +34,7 @@ class ScanTimingTest {
     private final Rule longName = new TransactionOnPrivateMethodRule();
 
     @Test
-    void unitIsParsedFromCodeOrName() {
+    public void unitIsParsedFromCodeOrName() {
         assertThat(DurationUnit.parse("")).isEqualTo(DurationUnit.MILLISECONDS);
         assertThat(DurationUnit.parse(null)).isEqualTo(DurationUnit.MILLISECONDS);
         assertThat(DurationUnit.parse(" MS ")).isEqualTo(DurationUnit.MILLISECONDS);
@@ -47,7 +47,7 @@ class ScanTimingTest {
     }
 
     @Test
-    void timeIsShownInChosenUnit() {
+    public void timeIsShownInChosenUnit() {
         assertThat(DurationUnit.MILLISECONDS.format(NANOS_1234_MS)).isEqualTo("1234 мс");
         assertThat(DurationUnit.SECONDS.format(NANOS_1234_MS)).isEqualTo("1.235 с");
         // Быстрое правило в секундах не превращается в ноль без долей
@@ -56,7 +56,7 @@ class ScanTimingTest {
     }
 
     @Test
-    void timeStandsInItsOwnColumn() {
+    public void timeStandsInItsOwnColumn() {
         ConsoleScanProgressListener listener = new ConsoleScanProgressListener(true);
         listener.onScanStarted(List.of(shortName, longName), ScanOptions.defaults());
 
@@ -69,7 +69,7 @@ class ScanTimingTest {
     }
 
     @Test
-    void secondsAreUsedWhenOptionsSaySo() {
+    public void secondsAreUsedWhenOptionsSaySo() {
         ConsoleScanProgressListener listener = new ConsoleScanProgressListener(false);
         listener.onScanStarted(List.of(longName), ScanOptions.defaults().withTimeUnit(DurationUnit.SECONDS));
 
@@ -78,7 +78,7 @@ class ScanTimingTest {
     }
 
     @Test
-    void everyRuleReportsItsTime(@TempDir Path dir) throws IOException {
+    public void everyRuleReportsItsTime(@TempDir Path dir) throws IOException {
         Files.writeString(dir.resolve("Sample.java"), "class Sample {}");
         List<String> events = new CopyOnWriteArrayList<>();
         ScanProgressListener listener = new ScanProgressListener() {

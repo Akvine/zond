@@ -83,7 +83,7 @@ public class MissingEnableAnnotationRule extends AbstractRule implements Project
     public List<Violation> checkProject(List<SourceFile> sourceFiles) {
         Set<String> typeAnnotations = new HashSet<>();
         for (SourceFile sourceFile : sourceFiles) {
-            for (Node node : sourceFile.findAll(Node.class)) {
+            for (Node node : sourceFile.nodesOf(Node.class)) {
                 if (node instanceof TypeDeclaration<?> type) {
                     type.getAnnotations().forEach(annotation -> typeAnnotations.add(nameOf(annotation)));
                 }
@@ -98,7 +98,7 @@ public class MissingEnableAnnotationRule extends AbstractRule implements Project
         // Об одной недостающей @Enable... сообщаем один раз, на первом методе
         Set<String> reported = new HashSet<>();
         for (SourceFile sourceFile : sourceFiles) {
-            for (MethodDeclaration method : sourceFile.findAll(MethodDeclaration.class)) {
+            for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
                 for (AnnotationExpr annotation : method.getAnnotations()) {
                     String enable = REQUIRED.get(nameOf(annotation));
                     if (enable != null && !typeAnnotations.contains(enable) && reported.add(enable)) {
@@ -146,11 +146,11 @@ public class MissingEnableAnnotationRule extends AbstractRule implements Project
             return List.of();
         }
         long annotated = context.sources().stream()
-                .flatMap(source -> source.findAll(MethodDeclaration.class).stream())
+                .flatMap(source -> source.nodesOf(MethodDeclaration.class).stream())
                 .filter(this::isResilient)
                 .count();
         for (SourceFile sourceFile : context.sources()) {
-            for (MethodDeclaration method : sourceFile.findAll(MethodDeclaration.class)) {
+            for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
                 if (!isResilient(method)) {
                     continue;
                 }

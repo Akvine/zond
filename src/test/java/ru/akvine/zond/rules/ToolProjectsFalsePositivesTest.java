@@ -42,7 +42,7 @@ class ToolProjectsFalsePositivesTest {
     Path dir;
 
     @Test
-    void dataTablesAreNotMagicNumbers() {
+    public void dataTablesAreNotMagicNumbers() {
         String code = """
                 class EncodingDetector {
                     int[][] gbkFreq = new int[126][191];
@@ -64,7 +64,7 @@ class ToolProjectsFalsePositivesTest {
     }
 
     @Test
-    void mutableStaticFinalAndConstantWithoutFinal() {
+    public void mutableStaticFinalAndConstantWithoutFinal() {
         String code = """
                 class DatabaseService {
                     private static final Map<String, DatabaseService> databaseServiceMap = new HashMap<>();
@@ -81,7 +81,7 @@ class ToolProjectsFalsePositivesTest {
     }
 
     @Test
-    void assertionsInStaticHelperOfAnotherClass() {
+    public void assertionsInStaticHelperOfAnotherClass() {
         String code = """
                 class SerializationAssertions {
                     static void canonicalSerialization(Class<?> type, Object value, String json) {
@@ -105,7 +105,7 @@ class ToolProjectsFalsePositivesTest {
     }
 
     @Test
-    void testHelpersFixturesAndDisabledTests() {
+    public void testHelpersFixturesAndDisabledTests() {
         String code = """
                 class RewindingHelper {
                     void runNoLossSmokeTest() {
@@ -149,7 +149,7 @@ class ToolProjectsFalsePositivesTest {
     }
 
     @Test
-    void serviceMethodNamedTestIsNotAssertion() {
+    public void serviceMethodNamedTestIsNotAssertion() {
         String code = """
                 class SampleTest {
                     @Test
@@ -181,7 +181,7 @@ class ToolProjectsFalsePositivesTest {
     }
 
     @Test
-    void ownMethodsNamedEqual() {
+    public void ownMethodsNamedEqual() {
         String code = """
                 class StarlarkFloat {
                     private static boolean equal(double x, double y) {
@@ -204,7 +204,7 @@ class ToolProjectsFalsePositivesTest {
     }
 
     @Test
-    void autoValueAndAbstractHashCode() {
+    public void autoValueAndAbstractHashCode() {
         String code = """
                 @AutoValue
                 abstract class PlatformProperties {
@@ -229,7 +229,7 @@ class ToolProjectsFalsePositivesTest {
     }
 
     @Test
-    void rememberedInterruptIsRestoredLater() {
+    public void rememberedInterruptIsRestoredLater() {
         String code = """
                 class Waiter {
                     void sleepUninterruptibly(long end) {
@@ -265,7 +265,7 @@ class ToolProjectsFalsePositivesTest {
     }
 
     @Test
-    void thisInPreconditionMessageDoesNotEscape() {
+    public void thisInPreconditionMessageDoesNotEscape() {
         String code = """
                 class ActionExecutedEvent {
                     ActionExecutedEvent(Exception exception, Registry registry) {
@@ -282,7 +282,7 @@ class ToolProjectsFalsePositivesTest {
     }
 
     @Test
-    void cachedConnectionOfManagerIsShared() {
+    public void cachedConnectionOfManagerIsShared() {
         String code = """
                 class ConnectionManager {
                     private Connection connection;
@@ -311,7 +311,7 @@ class ToolProjectsFalsePositivesTest {
     }
 
     @Test
-    void streamOfNonEmptyCollection() {
+    public void streamOfNonEmptyCollection() {
         String code = """
                 class Results {
                     void add(List<Integer> rowIds, Set<String> names, String name, List<Integer> others) {
@@ -330,7 +330,7 @@ class ToolProjectsFalsePositivesTest {
     }
 
     @Test
-    void analyticalTablesAndStandScripts() {
+    public void analyticalTablesAndStandScripts() {
         List<String> lines = new ProjectFixture(dir)
                 .write("fe/src/main/resources/db/migration/V1__init.sql", """
                         CREATE TABLE orders (
@@ -361,7 +361,7 @@ class ToolProjectsFalsePositivesTest {
     }
 
     @Test
-    void demoComposeAndBuildImages() {
+    public void demoComposeAndBuildImages() {
         String dockerfile = """
                 FROM eclipse-temurin:21
                 COPY app.jar /app.jar
@@ -388,7 +388,7 @@ class ToolProjectsFalsePositivesTest {
     }
 
     @Test
-    void codeRepositoryIsNotDatabase() {
+    public void codeRepositoryIsNotDatabase() {
         String code = """
                 package com.google.devtools.build.docgen;
 
@@ -411,7 +411,7 @@ class ToolProjectsFalsePositivesTest {
     }
 
     @Test
-    void integerDivisionInHugeTableMethod() {
+    public void integerDivisionInHugeTableMethod() {
         StringBuilder table = new StringBuilder();
         for (int index = 0; index < 2000; index++) {
             table.append("        freq[").append(index % 90).append("][").append(index % 190).append("] = ")
@@ -427,7 +427,7 @@ class ToolProjectsFalsePositivesTest {
     }
 
     @Test
-    void negationByComparisonIsProjectConvention() {
+    public void negationByComparisonIsProjectConvention() {
         StringBuilder convention = new StringBuilder("class Checks {\n");
         for (int index = 0; index < 10; index++) {
             convention.append("    boolean empty").append(index).append("(List<String> list) { return list.isEmpty() == false; }\n");
@@ -446,7 +446,7 @@ class ToolProjectsFalsePositivesTest {
     }
 
     @Test
-    void privateMethodLookedUpByName() {
+    public void privateMethodLookedUpByName() {
         String code = """
                 class DefMath {
                     private static int rsh(int a, int b) { return a >> b; }
@@ -462,7 +462,7 @@ class ToolProjectsFalsePositivesTest {
     }
 
     @Test
-    void castAfterAssertedRange() {
+    public void castAfterAssertedRange() {
         String code = """
                 class ReleasableByteArray {
                     Cursor get(long index, int len) {
@@ -479,7 +479,7 @@ class ToolProjectsFalsePositivesTest {
     }
 
     @Test
-    void assertedNotNullAndIndexWithinSize() {
+    public void assertedNotNullAndIndexWithinSize() {
         String code = """
                 class Health {
                     Executor executor(IndexShard shard) {
@@ -529,7 +529,7 @@ class ToolProjectsFalsePositivesTest {
     }
 
     @Test
-    void enumConstantOverridesMethod() {
+    public void enumConstantOverridesMethod() {
         String code = """
                 enum IndexMode {
                     STANDARD,
@@ -557,7 +557,7 @@ class ToolProjectsFalsePositivesTest {
     }
 
     @Test
-    void checkRepeatedForDisabledAssertions() {
+    public void checkRepeatedForDisabledAssertions() {
         String code = """
                 class Metrics {
                     void record(Supplier<List<Double>> observer, long total) {
@@ -583,7 +583,7 @@ class ToolProjectsFalsePositivesTest {
     }
 
     @Test
-    void intendedReferenceComparisons() {
+    public void intendedReferenceComparisons() {
         String code = """
                 class Settings {
                     void normalize(Map<String, Object> map, String prefix, Integer total, Integer failed, Integer ok,
@@ -609,7 +609,7 @@ class ToolProjectsFalsePositivesTest {
     }
 
     @Test
-    void hashTailCascadeAndFallthruComment() {
+    public void hashTailCascadeAndFallthruComment() {
         String code = """
                 class Murmur {
                     long tail(byte[] data, int length, int mode) {
@@ -649,7 +649,7 @@ class ToolProjectsFalsePositivesTest {
     }
 
     @Test
-    void floatingFieldsOutsideMoney() {
+    public void floatingFieldsOutsideMoney() {
         String statistics = """
                 class InternalStats {
                     private double sum;
@@ -675,7 +675,7 @@ class ToolProjectsFalsePositivesTest {
     }
 
     @Test
-    void transportRequestReadsItself() {
+    public void transportRequestReadsItself() {
         String code = """
                 class GetAliasesRequest extends LocalClusterStateRequest {
                     private List<String> indices;
@@ -696,7 +696,7 @@ class ToolProjectsFalsePositivesTest {
     }
 
     @Test
-    void asyncCallWithListenerInLoop() {
+    public void asyncCallWithListenerInLoop() {
         String code = """
                 class Downloader {
                     void deleteAll(List<String> ids, List<Order> orders) {
@@ -716,7 +716,7 @@ class ToolProjectsFalsePositivesTest {
     }
 
     @Test
-    void standardSystemPropertyIsAlwaysSet() {
+    public void standardSystemPropertyIsAlwaysSet() {
         String code = """
                 class Platform {
                     static Platform current() {

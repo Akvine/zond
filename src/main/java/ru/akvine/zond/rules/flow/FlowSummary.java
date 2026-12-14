@@ -1,5 +1,6 @@
 package ru.akvine.zond.rules.flow;
 
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 
@@ -35,34 +36,76 @@ public record FlowSummary(
      * Сводка метода, о котором ничего не известно: рекурсивного либо без тела
      */
     public static FlowSummary unknown() {
-        return new FlowSummary(FlowValue.unknown(), Set.of(), Set.of(), false, true, Map.of(), Set.of(), Map.of(), null);
+        return new FlowSummary(
+                FlowValue.unknown(), Set.of(), Set.of(), false, true, Map.of(), Set.of(), Map.of(), null);
     }
 
     // До ожидания Future нельзя переносить в вызывающий поток ни постусловия,
     // ни исключения задачи. Возможные изменения параметров сбрасывают старые факты.
-    FlowSummary scheduled() {
-        if (contract == null || contract.sequence() == null || contract.sequence().kind()!=Sequence.Kind.FUTURE)
+    public FlowSummary scheduled() {
+        if (contract == null
+                || contract.sequence() == null
+                || contract.sequence().kind() != Sequence.Kind.FUTURE) {
             return unknown();
-        var pending = new java.util.HashMap<Integer, Map<String,FlowValue>>();
-        contract.writes().keySet().forEach(index -> pending.put(index,Map.of()));
-        var deferred = new MethodContract(Map.of(),Map.of(),Map.copyOf(pending),SymbolicSummary.UNKNOWN,
-                Map.of(), java.util.List.of(),contract.sequence());
-        return new FlowSummary(FlowValue.notNull("асинхронный результат",null),Set.of(),Set.of(),false,true,
-                Map.of(),Set.of(),Map.of(),deferred);
+        }
+        HashMap<Integer, Map<String, FlowValue>> pending = new java.util.HashMap<Integer, Map<String, FlowValue>>();
+        contract.writes().keySet().forEach(index -> pending.put(index, Map.of()));
+        MethodContract deferred = new MethodContract(
+                Map.of(),
+                Map.of(),
+                Map.copyOf(pending),
+                SymbolicSummary.UNKNOWN,
+                Map.of(),
+                java.util.List.of(),
+                contract.sequence());
+        return new FlowSummary(
+                FlowValue.notNull("асинхронный результат", null),
+                Set.of(),
+                Set.of(),
+                false,
+                true,
+                Map.of(),
+                Set.of(),
+                Map.of(),
+                deferred);
     }
 
     public FlowSummary withReturned(FlowValue value) {
-        return new FlowSummary(value, dereferencedParams, nonNullAfterCall, neverReturns, mutatesFields,
-                resultForNullParam, nonNullIfArgument, boundsAfterCall, contract);
+        return new FlowSummary(
+                value,
+                dereferencedParams,
+                nonNullAfterCall,
+                neverReturns,
+                mutatesFields,
+                resultForNullParam,
+                nonNullIfArgument,
+                boundsAfterCall,
+                contract);
     }
 
     public FlowSummary withResultForNullParam(Map<Integer, Boolean> results) {
-        return new FlowSummary(returned, dereferencedParams, nonNullAfterCall, neverReturns, mutatesFields, results,
-                nonNullIfArgument, boundsAfterCall, contract);
+        return new FlowSummary(
+                returned,
+                dereferencedParams,
+                nonNullAfterCall,
+                neverReturns,
+                mutatesFields,
+                results,
+                nonNullIfArgument,
+                boundsAfterCall,
+                contract);
     }
 
     public FlowSummary withNonNullIfArgument(Set<Integer> parameters) {
-        return new FlowSummary(returned, dereferencedParams, nonNullAfterCall, neverReturns, mutatesFields,
-                resultForNullParam, parameters, boundsAfterCall, contract);
+        return new FlowSummary(
+                returned,
+                dereferencedParams,
+                nonNullAfterCall,
+                neverReturns,
+                mutatesFields,
+                resultForNullParam,
+                parameters,
+                boundsAfterCall,
+                contract);
     }
 }

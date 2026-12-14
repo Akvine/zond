@@ -91,7 +91,7 @@ public class QualifierWithoutBeanRule extends AbstractRule implements ProjectRul
         Map<String, List<Candidate>> candidates = candidates(classes);
         List<Violation> violations = new ArrayList<>();
         for (SourceFile sourceFile : sourceFiles) {
-            for (AnnotationExpr qualifier : sourceFile.findAll(AnnotationExpr.class)) {
+            for (AnnotationExpr qualifier : sourceFile.nodesOf(AnnotationExpr.class)) {
                 if (!QUALIFIER.equals(qualifier.getName().getIdentifier()) || TestClasses.isInside(qualifier)) {
                     continue;
                 }

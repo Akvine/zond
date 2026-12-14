@@ -29,10 +29,10 @@ public class ProjectWords {
     private Set<String> collect(List<SourceFile> sources) {
         Set<String> words = new HashSet<>();
         for (SourceFile source : sources) {
-            source.findAll(SimpleName.class).forEach(name -> words.add(name.getIdentifier()));
+            source.nodesOf(SimpleName.class).forEach(name -> words.add(name.getIdentifier()));
             // Имена аннотаций и импортов в дереве - отдельный вид узла
-            source.findAll(Name.class).forEach(name -> words.add(name.getIdentifier()));
-            source.findAll(StringLiteralExpr.class).forEach(literal -> words.add(literal.getValue()));
+            source.nodesOf(Name.class).forEach(name -> words.add(name.getIdentifier()));
+            source.nodesOf(StringLiteralExpr.class).forEach(literal -> words.add(literal.getValue()));
         }
         return Set.copyOf(words);
     }

@@ -38,7 +38,7 @@ public class JwtWithoutSignatureCheckRule extends AbstractRule {
 
     @Override
     public List<Violation> check(SourceFile sourceFile) {
-        return sourceFile.findAll(MethodCallExpr.class).stream()
+        return sourceFile.nodesOf(MethodCallExpr.class).stream()
                 .filter(this::skipsSignature)
                 .filter(call -> !TestClasses.isInside(call))
                 .map(call -> violation(sourceFile, call,

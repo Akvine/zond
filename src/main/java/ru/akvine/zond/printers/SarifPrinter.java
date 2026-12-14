@@ -1,17 +1,17 @@
 package ru.akvine.zond.printers;
 
-import ru.akvine.zond.config.ZondVersion;
-import lombok.RequiredArgsConstructor;
-import ru.akvine.zond.enums.ErrorLevel;
-import ru.akvine.zond.models.ScanResult;
-import ru.akvine.zond.models.Violation;
-
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import lombok.RequiredArgsConstructor;
+import ru.akvine.zond.config.ZondVersion;
+import ru.akvine.zond.enums.ErrorLevel;
+import ru.akvine.zond.models.ScanInsights.Detail;
+import ru.akvine.zond.models.ScanResult;
+import ru.akvine.zond.models.Violation;
 
 /**
  * Отчет в формате SARIF 2.1.0: его понимают GitHub Code Scanning, GitLab, Azure DevOps и IDE -
@@ -58,12 +58,15 @@ public class SarifPrinter implements Printer {
 
         List<String> ruleItems = new ArrayList<>();
         for (Violation rule : rules.values()) {
-            ruleItems.add(object(6,
+            ruleItems.add(object(
+                    6,
                     pair("id", string(rule.ruleCode())),
                     pair("name", string(rule.ruleName())),
                     pair("defaultConfiguration", "{ " + pair("level", string(levelOf(rule.errorLevel()))) + " }"),
-                    pair("properties", "{ " + pair("level", string(rule.errorLevel().name())) + ", "
-                            + pair("type", string(rule.errorType().name())) + " }")));
+                    pair(
+                            "properties",
+                            "{ " + pair("level", string(rule.errorLevel().name())) + ", "
+                                    + pair("type", string(rule.errorType().name())) + " }")));
         }
 
         // Находка ссылается на правило по его позиции в списке; позиции собираются один раз
@@ -79,49 +82,80 @@ public class SarifPrinter implements Printer {
                     pair("level", string(levelOf(violation.errorLevel()))),
                     pair("message", "{ " + pair("text", string(violation.message())) + " }")));
             if (showConfidence) {
-                fields.add(pair("properties",
-                        "{ " + pair("confidence", string(violation.confidenceOrDefault().name())) + " }"));
+                fields.add(pair(
+                        "properties",
+                        "{ "
+                                + pair(
+                                        "confidence",
+                                        string(violation.confidenceOrDefault().name())) + " }"));
             }
             fields.add(pair("locations", "[ " + location(result.root(), violation) + " ]"));
-            var detail = result.insights().details().get(violation);
+            Detail detail = result.insights().details().get(violation);
             if (detail != null) {
                 fields.add(pair("partialFingerprints", object(5, pair("zond/v1", string(detail.fingerprint())))));
-                if (!detail.state().isEmpty()) fields.add(pair("baselineState",string(detail.state())));
+                if (!detail.state().isEmpty()) {
+                    fields.add(pair("baselineState", string(detail.state())));
+                }
                 String extra = detail.describe(showConfidence);
-                if (!extra.isEmpty()) fields.set(3, pair("message", object(5, pair("text",string(violation.message()+extra)))));
+                if (!extra.isEmpty()) {
+                    fields.set(3, pair("message", object(5, pair("text", string(violation.message() + extra)))));
+                }
             }
-            if (!violation.steps().isEmpty()) fields.add(pair("codeFlows", codeFlows(result.root(), violation)));
+            if (!violation.steps().isEmpty()) {
+                fields.add(pair("codeFlows", codeFlows(result.root(), violation)));
+            }
             resultItems.add(object(4, fields.toArray(String[]::new)));
         }
 
-        String driver = object(4,
+        String driver = object(
+                4,
                 pair("name", string(TOOL_NAME)),
                 pair("version", string(ZondVersion.current())),
                 pair("rules", array(5, ruleItems)));
         List<String> runFields = new ArrayList<>(List.of(
                 pair("tool", "{\n" + INDENT.repeat(4) + pair("driver", driver) + "\n" + INDENT.repeat(3) + "}"),
                 pair("results", array(3, resultItems))));
-        if (!result.insights().summary().isEmpty()) runFields.add(pair("properties", object(3,
-                pair("analysis",array(4,result.insights().summary().stream().map(this::string).toList())),
-                pair("absent",array(4,result.insights().absent().stream().map(this::string).toList())))));
-        String run = object(2,runFields.toArray(String[]::new));
-        return object(0,
-                pair("$schema", string(SCHEMA)),
-                pair("version", string(VERSION)),
-                pair("runs", "[\n" + INDENT.repeat(2) + run + "\n" + INDENT + "]")) + "\n";
+        if (!result.insights().summary().isEmpty()) {
+            runFields.add(pair(
+                    "properties",
+                    object(
+                            3,
+                            pair(
+                                    "analysis",
+                                    array(
+                                            4,
+                                            result.insights().summary().stream()
+                                                    .map(this::string)
+                                                    .toList())),
+                            pair(
+                                    "absent",
+                                    array(
+                                            4,
+                                            result.insights().absent().stream()
+                                                    .map(this::string)
+                                                    .toList())))));
+        }
+        String run = object(2, runFields.toArray(String[]::new));
+        return object(
+                        0,
+                        pair("$schema", string(SCHEMA)),
+                        pair("version", string(VERSION)),
+                        pair("runs", "[\n" + INDENT.repeat(2) + run + "\n" + INDENT + "]"))
+                + "\n";
     }
 
     private String codeFlows(Path root, Violation violation) {
         Map<Integer, List<String>> threads = new LinkedHashMap<>();
         for (Violation.Step step : violation.steps()) {
-            String item = object(9, physical(root, step.file(), step.line()),
+            String item = object(
+                    9,
+                    physical(root, step.file(), step.line()),
                     pair("message", "{ " + pair("text", string(step.action())) + " }"));
-            threads.computeIfAbsent(step.task(), ignored -> new ArrayList<>())
-                    .add(object(8, pair("location", item)));
+            threads.computeIfAbsent(step.task(), ignored -> new ArrayList<>()).add(object(8, pair("location", item)));
         }
         List<String> flows = new ArrayList<>();
-        threads.forEach((id, locations) -> flows.add(object(7, pair("id", string(id.toString())),
-                pair("locations", array(8, locations)))));
+        threads.forEach((id, locations) ->
+                flows.add(object(7, pair("id", string(id.toString())), pair("locations", array(8, locations)))));
         return "[ " + object(5, pair("threadFlows", array(6, flows))) + " ]";
     }
 
@@ -133,9 +167,7 @@ public class SarifPrinter implements Printer {
         String artifact = "{ " + pair("uri", string(ReportFiles.relativize(root, file))) + ", "
                 + pair("uriBaseId", string(SOURCE_ROOT)) + " }";
         // Строки в SARIF считаются с единицы; у находки на весь файл строки нет
-        String region = line > 0
-                ? ", " + pair("region", "{ " + pair("startLine", String.valueOf(line)) + " }")
-                : "";
+        String region = line > 0 ? ", " + pair("region", "{ " + pair("startLine", String.valueOf(line)) + " }") : "";
         return pair("physicalLocation", "{ " + pair("artifactLocation", artifact) + region + " }");
     }
 

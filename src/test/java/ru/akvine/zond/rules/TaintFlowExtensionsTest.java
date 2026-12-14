@@ -14,7 +14,7 @@ class TaintFlowExtensionsTest {
     private final SqlConcatenationRule rule = new SqlConcatenationRule();
 
     @Test
-    void servletRequestSources() {
+    public void servletRequestSources() {
         assertThat(RuleTests.lines(rule, """
                 class Search extends HttpServlet {
                     public void doPost(HttpServletRequest request, HttpServletResponse response) throws IOException {
@@ -36,7 +36,7 @@ class TaintFlowExtensionsTest {
     }
 
     @Test
-    void jaxRsParametersAreRequestData() {
+    public void jaxRsParametersAreRequestData() {
         assertThat(RuleTests.lines(rule, """
                 @Path("/users")
                 class UsersResource {
@@ -53,7 +53,7 @@ class TaintFlowExtensionsTest {
     }
 
     @Test
-    void valueReturnedByOwnMethodIsTracedWithArgumentsOfThatCall() {
+    public void valueReturnedByOwnMethodIsTracedWithArgumentsOfThatCall() {
         assertThat(RuleTests.lines(rule, """
                 class Report extends HttpServlet {
                     public void doPost(HttpServletRequest request, HttpServletResponse response) {
@@ -76,7 +76,7 @@ class TaintFlowExtensionsTest {
     }
 
     @Test
-    void valueReturnedByMethodOfNewObjectAndStaticHelper() {
+    public void valueReturnedByMethodOfNewObjectAndStaticHelper() {
         assertThat(RuleTests.lines(rule, """
                 class Report extends HttpServlet {
                     public void doPost(HttpServletRequest request, HttpServletResponse response) {
@@ -103,7 +103,7 @@ class TaintFlowExtensionsTest {
     }
 
     @Test
-    void branchesThatNeverRunAreIgnored() {
+    public void branchesThatNeverRunAreIgnored() {
         assertThat(RuleTests.lines(rule, """
                 class Branches extends HttpServlet {
                     public void doPost(HttpServletRequest request, HttpServletResponse response) {
@@ -145,7 +145,7 @@ class TaintFlowExtensionsTest {
     }
 
     @Test
-    void lookupByClientKeyReturnsServerObject() {
+    public void lookupByClientKeyReturnsServerObject() {
         assertThat(RuleTests.lines(rule, """
                 class Login extends HttpServlet {
                     private final Map<String, String> tenants = new ConcurrentHashMap<>();
@@ -165,7 +165,7 @@ class TaintFlowExtensionsTest {
     }
 
     @Test
-    void escapingProtectsOnlyItsOwnSink() {
+    public void escapingProtectsOnlyItsOwnSink() {
         String code = """
                 class Escaping extends HttpServlet {
                     public void doPost(HttpServletRequest request, HttpServletResponse response) throws IOException {
@@ -188,7 +188,7 @@ class TaintFlowExtensionsTest {
     }
 
     @Test
-    void valueOverwrittenBeforeUseIsIgnored() {
+    public void valueOverwrittenBeforeUseIsIgnored() {
         assertThat(RuleTests.lines(rule, """
                 class Overwrite extends HttpServlet {
                     public void doPost(HttpServletRequest request, HttpServletResponse response) {
@@ -213,7 +213,7 @@ class TaintFlowExtensionsTest {
     }
 
     @Test
-    void collectionsCarryWhatWasPutIntoThem() {
+    public void collectionsCarryWhatWasPutIntoThem() {
         assertThat(RuleTests.lines(rule, """
                 class Collections extends HttpServlet {
                     public void doPost(HttpServletRequest request, HttpServletResponse response) {

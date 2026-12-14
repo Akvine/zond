@@ -26,7 +26,9 @@ public class RequiresNewConnectionPoolExhaustionRule extends EnterpriseRule {
     @Override
     protected void inspect(Review scan) {
         long size = scan.setting("spring.datasource.hikari.maximum-pool-size").map(Evidence::positive).orElse(-1L);
-        if (size < 1) return;
+        if (size < 1) {
+            return;
+        }
         long parallel = scan.setting("spring.task.execution.pool.core-size").map(Evidence::positive).orElse(1L);
         scan.methods().filter(m -> TransactionalAnnotations.transactionOf(m).isPresent())
                 .filter(m -> size == 1 || TransactionScopes.isAsync(m) && parallel >= size)

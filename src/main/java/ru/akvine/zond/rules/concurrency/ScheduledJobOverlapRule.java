@@ -23,15 +23,32 @@ public class ScheduledJobOverlapRule extends EnterpriseRule {
 
     @Override
     protected void inspect(Review scan) {
-        scan.methods().filter(m -> Annotations.has(m, "Scheduled") && !Annotations.has(m, "SchedulerLock"))
-                .filter(TransactionScopes::isAsync).forEach(m -> {
-                    String unit = annotation(m, "Scheduled", "timeUnit");
-                    if (!unit.isBlank() && !unit.endsWith("MILLISECONDS")) return;
-                    long period = millis(annotation(m, "Scheduled", "fixedRate"));
-                    if (period <= 0) period = millis(annotation(m, "Scheduled", "fixedRateString"));
-                    long sleep = TransactionFacts.sleepTime(m);
-                    if (period > 0 && sleep > period)
-                        scan.report(m, "Запуск каждые " + period + " мс, ожидание " + sleep + " мс. Проверьте параллельность исполнителя");
-                });
+        scan.methods()
+                .filter(
+                        m ->
+                                Annotations.has(m, "Scheduled")
+                                        && !Annotations.has(m, "SchedulerLock"))
+                .filter(TransactionScopes::isAsync)
+                .forEach(
+                        m -> {
+                            String unit = annotation(m, "Scheduled", "timeUnit");
+                            if (!unit.isBlank() && !unit.endsWith("MILLISECONDS")) {
+                                return;
+                            }
+                            long period = millis(annotation(m, "Scheduled", "fixedRate"));
+                            if (period <= 0) {
+                                period = millis(annotation(m, "Scheduled", "fixedRateString"));
+                            }
+                            long sleep = TransactionFacts.sleepTime(m);
+                            if (period > 0 && sleep > period) {
+                                scan.report(
+                                        m,
+                                        "Запуск каждые "
+                                                + period
+                                                + " мс, ожидание "
+                                                + sleep
+                                                + " мс. Проверьте параллельность исполнителя");
+                            }
+                        });
     }
 }

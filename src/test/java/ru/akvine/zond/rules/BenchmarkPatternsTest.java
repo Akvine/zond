@@ -31,7 +31,7 @@ class BenchmarkPatternsTest {
     Path dir;
 
     @Test
-    void sameNamedInnerClassesAreResolvedWithinTheirFile() {
+    public void sameNamedInnerClassesAreResolvedWithinTheirFile() {
         String passing = """
                 class PassingController {
                     @GetMapping("/a")
@@ -65,7 +65,7 @@ class BenchmarkPatternsTest {
     }
 
     @Test
-    void checkOfCookieNameDoesNotCheckItsValue() {
+    public void checkOfCookieNameDoesNotCheckItsValue() {
         assertThat(RuleTests.lines(new SqlConcatenationRule(), """
                 class CookieController {
                     void handle(HttpServletRequest request) {
@@ -82,7 +82,7 @@ class BenchmarkPatternsTest {
     }
 
     @Test
-    void storedProcedureCallIsSql() {
+    public void storedProcedureCallIsSql() {
         assertThat(RuleTests.lines(new SqlConcatenationRule(), """
                 class Procedures {
                     void call(HttpServletRequest request) throws SQLException {
@@ -95,7 +95,7 @@ class BenchmarkPatternsTest {
     }
 
     @Test
-    void formattedOutputGoesToResponse() {
+    public void formattedOutputGoesToResponse() {
         assertThat(RuleTests.lines(new ResponseWriteWithoutEscapingRule(), """
                 class Greeting {
                     void greet(HttpServletRequest request, HttpServletResponse response) throws IOException {
@@ -109,7 +109,7 @@ class BenchmarkPatternsTest {
     }
 
     @Test
-    void htmlEscapingDoesNotMakeSessionValueTrusted() {
+    public void htmlEscapingDoesNotMakeSessionValueTrusted() {
         assertThat(RuleTests.lines(new TrustBoundaryViolationRule(), """
                 class Login {
                     void remember(HttpServletRequest request) {
@@ -121,7 +121,7 @@ class BenchmarkPatternsTest {
     }
 
     @Test
-    void algorithmFromOwnPropertiesFile() throws IOException {
+    public void algorithmFromOwnPropertiesFile() throws IOException {
         Path resources = Files.createDirectories(dir.resolve("src/main/resources"));
         Files.writeString(resources.resolve("crypto.properties"), "hashAlg=MD5\nsafeHash=SHA-256\ncipher=DES/ECB/PKCS5Padding\n");
         Path sources = Files.createDirectories(dir.resolve("src/main/java/demo"));
@@ -149,7 +149,7 @@ class BenchmarkPatternsTest {
     }
 
     @Test
-    void randomBytesBecomeSecret() {
+    public void randomBytesBecomeSecret() {
         assertThat(RuleTests.lines(new InsecureRandomRule(), """
                 class Keys {
                     String issue() {
@@ -170,7 +170,7 @@ class BenchmarkPatternsTest {
     }
 
     @Test
-    void commandFromValuesThatDoNotReachIt() {
+    public void commandFromValuesThatDoNotReachIt() {
         assertThat(RuleTests.lines(new CommandInjectionRule(), """
                 class Runner {
                     void run(HttpServletRequest request) throws IOException {

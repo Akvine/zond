@@ -14,7 +14,7 @@ class SecretsTest {
             "secretKey", "clientSecret", "privateKey", "cardNumber", "pinCode", "userPasswords", "credentials",
             "spring.datasource.password", "jwt.secret-key", "passwordValue", "TOKEN_DEFAULT", "passwordForAdmin",
             "refreshToken", "dbpassword", "password2"})
-    void namesOfSecrets(String name) {
+    public void namesOfSecrets(String name) {
         assertThat(Secrets.isSecretName(name)).as(name).isTrue();
     }
 
@@ -23,7 +23,7 @@ class SecretsTest {
             "REVOKE_TOKEN_BUTTON_TEXT", "TOKEN_HEADER", "tokenService", "passwordEncoder", "password.min-length",
             "token-uri", "INVALID_TOKEN", "RESET_PASSWORD", "showPassword", "tokenExpired", "passwordHint",
             "TOKEN_TITLE", "secretQuestionLabel", "userName", "key", "number", "tokenizer", "broken"})
-    void namesAboutSecrets(String name) {
+    public void namesAboutSecrets(String name) {
         assertThat(Secrets.isSecretName(name)).as(name).isFalse();
     }
 }

@@ -65,7 +65,7 @@ class LombokTest {
     Path dir;
 
     @Test
-    void knowsTypesOfGeneratedMethods() throws IOException {
+    public void knowsTypesOfGeneratedMethods() throws IOException {
         List<SourceFile> sources = load(Map.of("User", USER, "Point", POINT, "Plain", PLAIN, "Sample", """
                 package demo;
 
@@ -107,7 +107,7 @@ class LombokTest {
     }
 
     @Test
-    void knowsGetterCalledInsideOwnClass() throws IOException {
+    public void knowsGetterCalledInsideOwnClass() throws IOException {
         List<SourceFile> sources = load(Map.of("Box", """
                 package demo;
 
@@ -129,7 +129,7 @@ class LombokTest {
     }
 
     @Test
-    void knowsLoggerFieldAndVal() throws IOException {
+    public void knowsLoggerFieldAndVal() throws IOException {
         List<SourceFile> sources = load(Map.of(
                 "User", USER,
                 "Logged", """
@@ -162,7 +162,7 @@ class LombokTest {
     }
 
     @Test
-    void rulesSeeThroughBuilderChain() throws IOException {
+    public void rulesSeeThroughBuilderChain() throws IOException {
         List<SourceFile> sources = load(Map.of("User", USER, "Sample", """
                 package demo;
 
@@ -183,7 +183,7 @@ class LombokTest {
     }
 
     @Test
-    void generatedSetterMakesSingletonStateMutable() {
+    public void generatedSetterMakesSingletonStateMutable() {
         assertThat(RuleTests.check(new MutableStateInSingletonBeanRule(), """
                 @Service
                 @Setter
@@ -209,7 +209,7 @@ class LombokTest {
     }
 
     @Test
-    void cleanupClosesResource() {
+    public void cleanupClosesResource() {
         assertThat(RuleTests.lines(new UnclosedResourceRule(), """
                 class Sample {
                     void run() throws Exception {

@@ -15,18 +15,18 @@ import java.util.Map;
 class RuleTests {
     private final static Path DEFAULT_PATH = Path.of("Sample.java");
 
-    List<Violation> check(Rule rule, String code) {
+    public List<Violation> check(Rule rule, String code) {
         return check(rule, DEFAULT_PATH, code);
     }
 
-    List<Violation> check(Rule rule, Path path, String code) {
+    public List<Violation> check(Rule rule, Path path, String code) {
         return rule.check(parse(path, code));
     }
 
     /**
      * @param files имя файла -> его исходный код
      */
-    List<Violation> checkProject(ProjectRule rule, Map<String, String> files) {
+    public List<Violation> checkProject(ProjectRule rule, Map<String, String> files) {
         return rule.checkProject(project(files));
     }
 
@@ -34,7 +34,7 @@ class RuleTests {
      * @param files имя файла -> его исходный код
      * @return файлы одного проекта: как и после загрузчика, каждый знает объявления остальных
      */
-    List<SourceFile> project(Map<String, String> files) {
+    public List<SourceFile> project(Map<String, String> files) {
         List<SourceFile> sources = files.entrySet().stream()
                 .map(file -> parse(Path.of(file.getKey()), file.getValue()))
                 .toList();
@@ -46,11 +46,11 @@ class RuleTests {
     /**
      * @return номера строк, на которых правило нашло нарушения
      */
-    List<Integer> lines(Rule rule, String code) {
+    public static List<Integer> lines(Rule rule, String code) {
         return check(rule, code).stream().map(Violation::line).toList();
     }
 
-    SourceFile parse(Path path, String code) {
+    public SourceFile parse(Path path, String code) {
         StaticJavaParser.getParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21);
         return new SourceFile(path, StaticJavaParser.parse(code));
     }

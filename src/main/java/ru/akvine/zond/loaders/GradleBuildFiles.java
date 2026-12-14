@@ -60,16 +60,16 @@ final class GradleBuildFiles {
      * @param artifact  имя артефакта
      * @param version   версия либо пустая строка, если ее задает BOM
      */
-    record Coordinate(String group, String artifact, String version) {
+    public record Coordinate(String group, String artifact, String version) {
     }
 
     /**
      * @param dependencies зависимости кода приложения
      * @param platforms    BOM, которые задают версии
      */
-    record Declared(List<Coordinate> dependencies, List<Coordinate> platforms) {
+    public record Declared(List<Coordinate> dependencies, List<Coordinate> platforms) {
 
-        boolean isEmpty() {
+        public boolean isEmpty() {
             return dependencies.isEmpty() && platforms.isEmpty();
         }
     }
@@ -81,7 +81,7 @@ final class GradleBuildFiles {
      * @param root папка проекта либо файл в ней
      * @return зависимости всех файлов сборки Gradle в папке; пусто, если это не проект Gradle
      */
-    static Declared read(Path root) {
+    public static Declared read(Path root) {
         Path directory = Files.isDirectory(root) ? root : root.toAbsolutePath().getParent();
         List<Path> buildFiles = directory == null ? List.of() : find(directory);
         if (buildFiles.isEmpty()) {

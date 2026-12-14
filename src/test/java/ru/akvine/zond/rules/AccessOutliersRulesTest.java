@@ -93,7 +93,7 @@ class AccessOutliersRulesTest {
     }
 
     @Test
-    void controllerThatFellOutOfProtectedPrefixIsFound(@TempDir Path project) {
+    public void controllerThatFellOutOfProtectedPrefixIsFound(@TempDir Path project) {
         List<Violation> violations = shop(project, "/shop/cashier").check(new ControllerOutsideProtectedPrefixRule());
         assertThat(violations).extracting(violation -> violation.file().getFileName() + ":" + violation.line())
                 .containsExactly("CashierController.java:5");
@@ -104,7 +104,7 @@ class AccessOutliersRulesTest {
     }
 
     @Test
-    void controllerUnderProtectedPrefixOrWithOwnCheckIsFine(@TempDir Path projects) {
+    public void controllerUnderProtectedPrefixOrWithOwnCheckIsFine(@TempDir Path projects) {
         ControllerOutsideProtectedPrefixRule rule = new ControllerOutsideProtectedPrefixRule();
         assertThat(shop(projects.resolve("inside"), "/shop/admin/cashier").check(rule)).isEmpty();
         // Доступ проверяет аннотация на самом классе
@@ -125,7 +125,7 @@ class AccessOutliersRulesTest {
     }
 
     @Test
-    void packageWithFewProtectedControllersIsNotJudged(@TempDir Path project) {
+    public void packageWithFewProtectedControllersIsNotJudged(@TempDir Path project) {
         // Закрытый сосед один: пакет еще не говорит о том, что и этот контроллер должен быть закрыт
         assertThat(new ProjectFixture(project)
                 .source("SecurityConfig.java", SECURITY)
@@ -169,7 +169,7 @@ class AccessOutliersRulesTest {
             """;
 
     @Test
-    void adminSubtreeOpenToEveryoneIsFound(@TempDir Path project) {
+    public void adminSubtreeOpenToEveryoneIsFound(@TempDir Path project) {
         List<Violation> violations = new ProjectFixture(project)
                 .source("SecurityConfig.java", OPEN_ADMIN)
                 .source("AdminApi.java", ADMIN_API)
@@ -182,7 +182,7 @@ class AccessOutliersRulesTest {
     }
 
     @Test
-    void adminSubtreeThatIsClosedOrHasNoHandlersIsFine(@TempDir Path projects) {
+    public void adminSubtreeThatIsClosedOrHasNoHandlersIsFine(@TempDir Path projects) {
         AdminPathOpenToAllRule rule = new AdminPathOpenToAllRule();
         // Обработчиков под открытым поддеревом нет: это статика
         assertThat(new ProjectFixture(projects.resolve("static"))

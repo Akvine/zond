@@ -12,7 +12,7 @@ class HardcodedCredentialsRuleTest {
     private final HardcodedCredentialsRule rule = new HardcodedCredentialsRule();
 
     @Test
-    void findsSecretsWrittenAsLiterals() {
+    public void findsSecretsWrittenAsLiterals() {
         List<Violation> violations = RuleTests.check(rule, """
                 class Sample {
                     private static final String PASSWORD = "qwerty123";
@@ -43,7 +43,7 @@ class HardcodedCredentialsRuleTest {
     }
 
     @Test
-    void wordAboutSecretInNameIsNotSecret() {
+    public void wordAboutSecretInNameIsNotSecret() {
         assertThat(RuleTests.lines(rule, """
                 class Texts {
                     static final String REVOKE_TOKEN_BUTTON_TEXT = "Revoke";
@@ -62,7 +62,7 @@ class HardcodedCredentialsRuleTest {
     }
 
     @Test
-    void textAddressAndKeyNameAreNotSecretValues() {
+    public void textAddressAndKeyNameAreNotSecretValues() {
         assertThat(RuleTests.lines(rule, """
                 class Sample {
                     String token = "Отозвать токен";
@@ -79,7 +79,7 @@ class HardcodedCredentialsRuleTest {
     }
 
     @Test
-    void ignoresTestClasses() {
+    public void ignoresTestClasses() {
         assertThat(RuleTests.lines(rule, """
                 class LoginTest {
                     private String password = "qwerty123";

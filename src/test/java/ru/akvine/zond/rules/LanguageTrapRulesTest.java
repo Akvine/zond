@@ -21,7 +21,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class LanguageTrapRulesTest {
 
     @Test
-    void keyMustBeComparedByContent() {
+    public void keyMustBeComparedByContent() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("RouteId.java", """
                 class RouteId {
@@ -87,7 +87,7 @@ class LanguageTrapRulesTest {
     }
 
     @Test
-    void viewIsNotCopy() {
+    public void viewIsNotCopy() {
         List<Violation> violations = RuleTests.check(new CollectionViewRule(), """
                 class Basket {
                     private final List<Item> items;
@@ -135,7 +135,7 @@ class LanguageTrapRulesTest {
     }
 
     @Test
-    void recordComparesArrayByReference() {
+    public void recordComparesArrayByReference() {
         List<Violation> violations = RuleTests.check(new RecordWithArrayRule(), """
                 record Packet(String id, byte[] payload) {
                 }
@@ -161,7 +161,7 @@ class LanguageTrapRulesTest {
     }
 
     @Test
-    void failureInStaticInitializerBreaksClass() {
+    public void failureInStaticInitializerBreaksClass() {
         List<Violation> violations = RuleTests.check(new StaticInitializerFailureRule(), """
                 class Settings {
                     private static final int LIMIT = Integer.parseInt(System.getenv("LIMIT"));

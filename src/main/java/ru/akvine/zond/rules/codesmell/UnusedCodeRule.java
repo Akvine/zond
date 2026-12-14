@@ -70,15 +70,15 @@ public class UnusedCodeRule extends AbstractRule {
         List<Violation> violations = new ArrayList<>();
 
         Set<String> usedMethods = new HashSet<>();
-        sourceFile.findAll(MethodCallExpr.class).forEach(call -> usedMethods.add(call.getNameAsString()));
-        sourceFile.findAll(MethodReferenceExpr.class)
+        sourceFile.nodesOf(MethodCallExpr.class).forEach(call -> usedMethods.add(call.getNameAsString()));
+        sourceFile.nodesOf(MethodReferenceExpr.class)
                 .forEach(reference -> usedMethods.add(reference.getIdentifier()));
         Set<String> reflective = reflectivelyUsedNames(sourceFile);
         usedMethods.addAll(reflective);
 
         Set<String> usedVariables = new HashSet<>();
-        sourceFile.findAll(NameExpr.class).forEach(name -> usedVariables.add(name.getNameAsString()));
-        sourceFile.findAll(FieldAccessExpr.class).forEach(access -> usedVariables.add(access.getNameAsString()));
+        sourceFile.nodesOf(NameExpr.class).forEach(name -> usedVariables.add(name.getNameAsString()));
+        sourceFile.nodesOf(FieldAccessExpr.class).forEach(access -> usedVariables.add(access.getNameAsString()));
         usedVariables.addAll(methodReferenceScopes(unit));
         usedVariables.addAll(reflective);
 
@@ -90,7 +90,7 @@ public class UnusedCodeRule extends AbstractRule {
         }
 
         // Аннотация на поле или методе означает, что им пользуется фреймворк, а не код
-        for (FieldDeclaration field : sourceFile.findAll(FieldDeclaration.class)) {
+        for (FieldDeclaration field : sourceFile.nodesOf(FieldDeclaration.class)) {
             if (!field.isPrivate() || !field.getAnnotations().isEmpty() || isInsideLombokClass(field)) {
                 continue;
             }
@@ -102,7 +102,7 @@ public class UnusedCodeRule extends AbstractRule {
             }
         }
 
-        for (MethodDeclaration method : sourceFile.findAll(MethodDeclaration.class)) {
+        for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
             if (!method.isPrivate()
                     || !method.getAnnotations().isEmpty()
                     || SERIALIZATION_METHODS.contains(method.getNameAsString())) {
@@ -149,7 +149,7 @@ public class UnusedCodeRule extends AbstractRule {
     }
 
     private Set<String> reflectivelyUsedNames(SourceFile sourceFile) {
-        return sourceFile.findAll(MethodCallExpr.class).stream()
+        return sourceFile.nodesOf(MethodCallExpr.class).stream()
                 .filter(call -> REFLECTIVE_LOOKUPS.contains(call.getNameAsString()))
                 .flatMap(call -> call.getArguments().stream())
                 .filter(Expression::isStringLiteralExpr)
@@ -183,7 +183,7 @@ public class UnusedCodeRule extends AbstractRule {
         CompilationUnit unit = sourceFile.unit();
         String name = importDeclaration.getName().getIdentifier();
 
-        boolean usedInCode = sourceFile.findAll(SimpleName.class).stream()
+        boolean usedInCode = sourceFile.nodesOf(SimpleName.class).stream()
                 .anyMatch(simpleName -> simpleName.getIdentifier().equals(name));
         if (usedInCode || isUsedAsQualifier(sourceFile, name)) {
             return true;
@@ -195,7 +195,7 @@ public class UnusedCodeRule extends AbstractRule {
 
     // Имена аннотаций и составные имена (Outer.Inner) хранятся как Name, а не SimpleName
     private boolean isUsedAsQualifier(SourceFile sourceFile, String name) {
-        for (Name qualified : sourceFile.findAll(Name.class)) {
+        for (Name qualified : sourceFile.nodesOf(Name.class)) {
             if (isPartOfHeader(qualified)) {
                 continue;
             }

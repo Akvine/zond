@@ -46,7 +46,7 @@ class CommonCallDepthTest {
             """;
 
     @Test
-    void commonDepthAppliesToEveryRuleWithThisParameter() {
+    public void commonDepthAppliesToEveryRuleWithThisParameter() {
         RuleSettings settings = RuleSettings.of(Map.of(), Map.of(DEPTH, "7"));
 
         assertThat(depthOf(new SqlConcatenationRule(), settings)).isEqualTo(7);
@@ -54,7 +54,7 @@ class CommonCallDepthTest {
     }
 
     @Test
-    void ruleOwnDepthIsMoreImportantThanCommon() {
+    public void ruleOwnDepthIsMoreImportantThanCommon() {
         RuleSettings settings = RuleSettings.of(Map.of("jr-18." + DEPTH, "2"), Map.of(DEPTH, "7"));
 
         assertThat(depthOf(new SqlConcatenationRule(), settings)).isEqualTo(2);
@@ -62,13 +62,13 @@ class CommonCallDepthTest {
     }
 
     @Test
-    void defaultsStayWhenNothingIsConfigured() {
+    public void defaultsStayWhenNothingIsConfigured() {
         assertThat(depthOf(new SqlConcatenationRule(), RuleSettings.empty())).isEqualTo(4);
         assertThat(depthOf(new WriteInReadOnlyTransactionRule(), RuleSettings.empty())).isEqualTo(3);
     }
 
     @Test
-    void depthDecidesHowFarValueIsTraced() {
+    public void depthDecidesHowFarValueIsTraced() {
         assertThat(lines(RuleSettings.empty())).isEmpty();
         assertThat(lines(RuleSettings.of(Map.of(), Map.of(DEPTH, "6")))).containsExactly(20);
         assertThat(lines(RuleSettings.of(Map.of("jr-18." + DEPTH, "2"), Map.of(DEPTH, "6")))).isEmpty();
@@ -77,7 +77,7 @@ class CommonCallDepthTest {
     }
 
     @Test
-    void mistakeInCommonDepthIsReported() {
+    public void mistakeInCommonDepthIsReported() {
         List<Rule> rules = List.of(new SqlConcatenationRule());
 
         assertThat(new RuleCatalog(rules, RuleSettings.of(Map.of(), Map.of(DEPTH, "много"))).findSettingsProblems())

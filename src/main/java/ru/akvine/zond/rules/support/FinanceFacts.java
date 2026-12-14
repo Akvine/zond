@@ -1,13 +1,12 @@
 package ru.akvine.zond.rules.support;
 
-import com.github.javaparser.ast.expr.*;
-import lombok.experimental.UtilityClass;
+import static ru.akvine.zond.rules.support.Evidence.*;
 
+import com.github.javaparser.ast.expr.*;
 import java.math.BigDecimal;
 import java.util.Optional;
 import java.util.regex.Pattern;
-
-import static ru.akvine.zond.rules.support.Evidence.*;
+import lombok.experimental.UtilityClass;
 
 @UtilityClass
 public class FinanceFacts {
@@ -17,18 +16,30 @@ public class FinanceFacts {
             Pattern.compile("(RoundingMode\\.)?(UP|DOWN|CEILING|FLOOR|HALF_UP|HALF_DOWN|HALF_EVEN)");
 
     public boolean decimal(MethodCallExpr c) {
-        return "BigDecimal".equals(receiverType(c)) || c.getScope().filter(v -> v instanceof ObjectCreationExpr o
-                && o.getType().getNameAsString().equals("BigDecimal")).isPresent();
+        return "BigDecimal".equals(receiverType(c))
+                || c.getScope()
+                        .filter(v -> v instanceof ObjectCreationExpr o
+                                && o.getType().getNameAsString().equals("BigDecimal"))
+                        .isPresent();
     }
 
     public Optional<BigDecimal> amount(Expression value) {
         Expression e = LocalTypes.findInitializer(value).orElse(value);
-        if (e instanceof ObjectCreationExpr o && o.getType().getNameAsString().equals("BigDecimal")
-                && o.getArguments().size() == 1) e = o.getArgument(0);
-        if (e instanceof MethodCallExpr call && named(call, "valueOf") && receiver(call).equals("BigDecimal")
-                && call.getArguments().size() == 1) e = call.getArgument(0);
+        if (e instanceof ObjectCreationExpr o
+                && o.getType().getNameAsString().equals("BigDecimal")
+                && o.getArguments().size() == 1) {
+            e = o.getArgument(0);
+        }
+        if (e instanceof MethodCallExpr call
+                && named(call, "valueOf")
+                && receiver(call).equals("BigDecimal")
+                && call.getArguments().size() == 1) {
+            e = call.getArgument(0);
+        }
         String raw = literal(e);
-        if (!NUMBER.matcher(raw).matches()) return Optional.empty();
+        if (!NUMBER.matcher(raw).matches()) {
+            return Optional.empty();
+        }
         return Optional.of(new BigDecimal(raw));
     }
 
@@ -36,18 +47,23 @@ public class FinanceFacts {
 
     public String currency(Expression value) {
         Expression e = LocalTypes.findInitializer(value).orElse(value);
-        if (e instanceof MethodCallExpr call && named(call, "of") && MONEY.matcher(receiver(call)).matches()
+        if (e instanceof MethodCallExpr call
+                && named(call, "of")
+                && MONEY.matcher(receiver(call)).matches()
                 && call.getArguments().size() == 2) {
             String code = literal(call.getArgument(1));
-            if (CURRENCY.matcher(code).matches()) return code;
+            if (CURRENCY.matcher(code).matches()) {
+                return code;
+            }
         }
         return "";
     }
 
     public String rounding(MethodCallExpr c) {
-        if (c.getArguments().isEmpty()) return "";
+        if (c.getArguments().isEmpty()) {
+            return "";
+        }
         String mode = literal(c.getArgument(c.getArguments().size() - 1));
-        return ROUNDING.matcher(mode).matches()
-                ? mode.replace("RoundingMode.", "") : "";
+        return ROUNDING.matcher(mode).matches() ? mode.replace("RoundingMode.", "") : "";
     }
 }

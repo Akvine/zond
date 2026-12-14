@@ -41,7 +41,7 @@ public class DisabledSecurityRule extends AbstractRule {
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
         boolean isStateless = STATELESS.matcher(sourceFile.text()).find();
-        for (MethodCallExpr call : sourceFile.findAll(MethodCallExpr.class)) {
+        for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
             String name = call.getNameAsString();
 
             // Для API без сессий (токен в заголовке, STATELESS) защита от CSRF не нужна: подделывать нечего

@@ -15,7 +15,7 @@ class TransactionOnPrivateMethodRuleTest {
     private final TransactionOnPrivateMethodRule rule = new TransactionOnPrivateMethodRule();
 
     @Test
-    void findsTransactionalOnPrivateMethods() {
+    public void findsTransactionalOnPrivateMethods() {
         List<Violation> violations = rule.check(parse("""
                 class Service {
                     @Transactional
@@ -32,7 +32,7 @@ class TransactionOnPrivateMethodRuleTest {
     }
 
     @Test
-    void ignoresValidCode() {
+    public void ignoresValidCode() {
         List<Violation> violations = rule.check(parse("""
                 @Transactional
                 class Service {

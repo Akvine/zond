@@ -2,6 +2,7 @@ package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.TypeDeclaration;
@@ -9,9 +10,6 @@ import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.nodeTypes.NodeWithType;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
-import ru.akvine.zond.loaders.ProjectDeclarations;
-import ru.akvine.zond.models.SourceFile;
-
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -21,6 +19,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import ru.akvine.zond.loaders.ProjectDeclarations;
+import ru.akvine.zond.models.SourceFile;
 
 /**
  * Граф вызовов между методами проекта: кто кого вызывает, в том числе из другого класса и файла.
@@ -67,8 +67,7 @@ public final class CallGraph {
      * @param caller метод, в котором стоит вызов
      * @param target вызванный метод
      */
-    public record Call(MethodCallExpr site, MethodDeclaration caller, MethodDeclaration target) {
-    }
+    public record Call(MethodCallExpr site, MethodDeclaration caller, MethodDeclaration target) {}
 
     public static CallGraph of(List<SourceFile> sources) {
         return CACHE.get(sources, CallGraph::new);
@@ -81,7 +80,7 @@ public final class CallGraph {
             index(source);
         }
         for (SourceFile source : sources) {
-            for (MethodDeclaration caller : source.findAll(MethodDeclaration.class)) {
+            for (MethodDeclaration caller : source.nodesOf(MethodDeclaration.class)) {
                 caller.getBody().ifPresent(body -> link(caller, body));
             }
         }
@@ -137,17 +136,21 @@ public final class CallGraph {
     private void index(SourceFile source) {
         for (TypeDeclaration<?> type : types(source)) {
             for (ClassOrInterfaceType parent : ProjectDeclarations.declaredParents(type)) {
-                classes.resolve(parent).ifPresent(declared ->
-                        subtypes.computeIfAbsent(declared, key -> new ArrayList<>()).add(type));
+                classes.resolve(parent)
+                        .ifPresent(declared -> subtypes.computeIfAbsent(declared, key -> new ArrayList<>())
+                                .add(type));
             }
             for (MethodDeclaration method : type.getMethods()) {
                 methodNames.add(method.getNameAsString());
-                parameterCounts.computeIfAbsent(method.getNameAsString(), name -> new HashSet<>())
+                parameterCounts
+                        .computeIfAbsent(method.getNameAsString(), name -> new HashSet<>())
                         .add(method.getParameters().size());
                 if (method.getParameters().stream().anyMatch(Parameter::isVarArgs)) {
                     varArgsNames.add(method.getNameAsString());
                 }
-                byTypeName.computeIfAbsent(type.getNameAsString(), name -> new ArrayList<>()).add(method);
+                byTypeName
+                        .computeIfAbsent(type.getNameAsString(), name -> new ArrayList<>())
+                        .add(method);
                 MethodCalls.location(method).ifPresent(location -> byLocation.put(location, method));
             }
         }
@@ -165,16 +168,23 @@ public final class CallGraph {
                 linkedSites.add(site);
             }
             List<MethodDeclaration> targets = withImplementations(declared);
-            if (declared.size() == 1 && declared.getFirst().getBody().isEmpty()
-                    && site.getScope().isPresent() && !targets.isEmpty()) {
-                Optional<MethodDeclaration> bean = SpringBeans.select(site.getScope().get(), targets, classes, factories);
+            if (declared.size() == 1
+                    && declared.getFirst().getBody().isEmpty()
+                    && site.getScope().isPresent()
+                    && !targets.isEmpty()) {
+                Optional<MethodDeclaration> bean =
+                        SpringBeans.select(site.getScope().get(), targets, classes, factories);
                 if (bean.isPresent()) {
                     injectedSites.add(site);
                     targets = List.of(bean.get());
                 }
             }
-            if (declared.size() == 1) contracts.put(site, declared.getFirst());
-            if (!targets.isEmpty()) targetsBySite.put(site, List.copyOf(targets));
+            if (declared.size() == 1) {
+                contracts.put(site, declared.getFirst());
+            }
+            if (!targets.isEmpty()) {
+                targetsBySite.put(site, List.copyOf(targets));
+            }
             for (MethodDeclaration target : targets) {
                 Call call = new Call(site, caller, target);
                 outgoing.computeIfAbsent(caller, method -> new ArrayList<>()).add(call);
@@ -184,7 +194,8 @@ public final class CallGraph {
             // откуда вызывают его, нужно: исходящих вызовов у него нет, входящие записываются на него самого
             for (MethodDeclaration target : declared) {
                 if (target.getBody().isEmpty()) {
-                    incoming.computeIfAbsent(target, method -> new ArrayList<>()).add(new Call(site, caller, target));
+                    incoming.computeIfAbsent(target, method -> new ArrayList<>())
+                            .add(new Call(site, caller, target));
                 }
             }
         }
@@ -192,14 +203,18 @@ public final class CallGraph {
 
     private boolean mayBeProjectMethod(MethodCallExpr site) {
         String name = site.getNameAsString();
-        return methodNames.contains(name) && (varArgsNames.contains(name)
-                || parameterCounts.get(name).contains(site.getArguments().size()));
+        return methodNames.contains(name)
+                && (varArgsNames.contains(name)
+                        || parameterCounts
+                                .get(name)
+                                .contains(site.getArguments().size()));
     }
 
     private List<MethodDeclaration> resolve(MethodCallExpr site) {
         Optional<MethodDeclaration> declared = Types.declaration(site);
         if (declared.isPresent()) {
-            Optional<MethodDeclaration> resolved = declared.flatMap(MethodCalls::location).map(byLocation::get);
+            Optional<MethodDeclaration> resolved =
+                    declared.flatMap(MethodCalls::location).map(byLocation::get);
             if (resolved.isPresent()) {
                 exactSites.add(site);
             }
@@ -224,11 +239,10 @@ public final class CallGraph {
             typeName = LocalTypes.typeOf(scope.get());
         }
 
-        List<MethodDeclaration> candidates = typeName.map(name -> byTypeName.getOrDefault(name, List.of()))
-                .orElse(List.of())
-                .stream()
-                .filter(method -> MethodCalls.matches(method, site))
-                .toList();
+        List<MethodDeclaration> candidates =
+                typeName.map(name -> byTypeName.getOrDefault(name, List.of())).orElse(List.of()).stream()
+                        .filter(method -> MethodCalls.matches(method, site))
+                        .toList();
         if (candidates.isEmpty()) {
             return List.of();
         }
@@ -236,16 +250,20 @@ public final class CallGraph {
                 .filter(type -> typeName.filter(type.getNameAsString()::equals).isPresent());
         if (written.isPresent()) {
             // Даже единственный Gateway в проекте может не иметь отношения к импортированному vendor.Gateway.
-            var owner = classes.resolve(written.get());
+            Optional<ClassOrInterfaceDeclaration> owner = classes.resolve(written.get());
             if (owner.isPresent()) {
                 candidates = candidates.stream()
-                        .filter(method -> method.getParentNode().orElse(null) == owner.get()).toList();
+                        .filter(method -> method.getParentNode().orElse(null) == owner.get())
+                        .toList();
             } else {
                 // Записи и перечисления тоже могут объявлять методы.
                 Optional<String> explicit = explicitName(written.get());
                 if (explicit.isPresent()) {
-                    candidates = candidates.stream().filter(method -> enclosingType(method)
-                            .flatMap(TypeDeclaration::getFullyQualifiedName).equals(explicit)).toList();
+                    candidates = candidates.stream()
+                            .filter(method -> enclosingType(method)
+                                    .flatMap(TypeDeclaration::getFullyQualifiedName)
+                                    .equals(explicit))
+                            .toList();
                 }
             }
         }
@@ -270,9 +288,11 @@ public final class CallGraph {
         }
         return type.findCompilationUnit().stream()
                 .flatMap(unit -> unit.getImports().stream())
-                .filter(item -> !item.isAsterisk() && !item.isStatic()
+                .filter(item -> !item.isAsterisk()
+                        && !item.isStatic()
                         && item.getName().getIdentifier().equals(type.getNameAsString()))
-                .map(item -> item.getNameAsString()).findFirst();
+                .map(item -> item.getNameAsString())
+                .findFirst();
     }
 
     /**
@@ -285,18 +305,25 @@ public final class CallGraph {
             return candidates;
         }
         List<MethodDeclaration> sameFile = candidates.stream()
-                .filter(method -> method.findCompilationUnit().filter(found -> found == unit.get()).isPresent())
+                .filter(method -> method.findCompilationUnit()
+                        .filter(found -> found == unit.get())
+                        .isPresent())
                 .toList();
         if (!sameFile.isEmpty()) {
             return sameFile;
         }
-        List<MethodDeclaration> imported = candidates.stream().filter(method -> isImported(unit.get(), method)).toList();
+        List<MethodDeclaration> imported = candidates.stream()
+                .filter(method -> isImported(unit.get(), method))
+                .toList();
         if (!imported.isEmpty()) {
             return imported;
         }
         String ownPackage = packageOf(unit.get());
         return candidates.stream()
-                .filter(method -> method.findCompilationUnit().map(this::packageOf).filter(ownPackage::equals).isPresent())
+                .filter(method -> method.findCompilationUnit()
+                        .map(this::packageOf)
+                        .filter(ownPackage::equals)
+                        .isPresent())
                 .toList();
     }
 
@@ -306,7 +333,8 @@ public final class CallGraph {
         if (type.isEmpty()) {
             return false;
         }
-        String owner = type.get().contains(".") ? type.get().substring(0, type.get().lastIndexOf('.')) : "";
+        String owner =
+                type.get().contains(".") ? type.get().substring(0, type.get().lastIndexOf('.')) : "";
         return unit.getImports().stream()
                 .filter(declaration -> !declaration.isStatic())
                 .anyMatch(declaration -> declaration.isAsterisk()
@@ -315,12 +343,15 @@ public final class CallGraph {
     }
 
     private String packageOf(CompilationUnit unit) {
-        return unit.getPackageDeclaration().map(declaration -> declaration.getNameAsString()).orElse("");
+        return unit.getPackageDeclaration()
+                .map(declaration -> declaration.getNameAsString())
+                .orElse("");
     }
 
     // Имя с большой буквы, которое не объявлено переменной или полем, - имя класса проекта
     private boolean isTypeReference(Expression scope) {
-        return scope.isNameExpr() && Character.isUpperCase(scope.asNameExpr().getNameAsString().charAt(0))
+        return scope.isNameExpr()
+                && Character.isUpperCase(scope.asNameExpr().getNameAsString().charAt(0))
                 && byTypeName.containsKey(scope.asNameExpr().getNameAsString())
                 && LocalTypes.findDeclaration(scope).isEmpty();
     }
@@ -338,15 +369,18 @@ public final class CallGraph {
         return result;
     }
 
-    List<MethodDeclaration> overrides(MethodDeclaration method) {
+    public List<MethodDeclaration> overrides(MethodDeclaration method) {
         List<MethodDeclaration> result = new ArrayList<>();
-        enclosingType(method).ifPresent(type -> collectImplementations(type, method, result,
-                Collections.newSetFromMap(new IdentityHashMap<>())));
+        enclosingType(method)
+                .ifPresent(type -> collectImplementations(
+                        type, method, result, Collections.newSetFromMap(new IdentityHashMap<>())));
         return result;
     }
 
     private void collectImplementations(
-            TypeDeclaration<?> type, MethodDeclaration declared, List<MethodDeclaration> result,
+            TypeDeclaration<?> type,
+            MethodDeclaration declared,
+            List<MethodDeclaration> result,
             Set<TypeDeclaration<?>> visited) {
         if (!visited.add(type)) {
             return;
@@ -375,12 +409,11 @@ public final class CallGraph {
 
     private List<TypeDeclaration<?>> types(SourceFile source) {
         List<TypeDeclaration<?>> types = new ArrayList<>();
-        for (Node node : source.findAll(Node.class)) {
+        for (Node node : source.nodesOf(Node.class)) {
             if (node instanceof TypeDeclaration<?> type) {
                 types.add(type);
             }
         }
         return types;
     }
-
 }

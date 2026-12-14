@@ -12,7 +12,7 @@ public interface SourceLoader {
     /**
      * @param root .java файл или директория, которая обходится рекурсивно
      */
-    default LoadResult load(Path root) {
+    public default LoadResult load(Path root) {
         return load(root, path -> true);
     }
 
@@ -20,14 +20,14 @@ public interface SourceLoader {
      * @param root     .java файл или директория, которая обходится рекурсивно
      * @param included какие из найденных файлов разбирать; остальные пропускаются до разбора
      */
-    default LoadResult load(Path root, Predicate<Path> included) {
+    public default LoadResult load(Path root, Predicate<Path> included) {
         return load(root, included, List.of());
     }
 
     /**
      * @param classpath jar-файлы и папки с jar-файлами: библиотеки проекта, по которым разрешаются типы
      */
-    default LoadResult load(Path root, Predicate<Path> included, List<Path> classpath) {
+    public default LoadResult load(Path root, Predicate<Path> included, List<Path> classpath) {
         return load(root, included, classpath, SINGLE_THREAD);
     }
 
@@ -37,5 +37,5 @@ public interface SourceLoader {
      * @param classpath jar-файлы и папки с jar-файлами: библиотеки проекта, по которым разрешаются типы
      * @param threads   во сколько потоков разбирать файлы; 1 - по очереди
      */
-    LoadResult load(Path root, Predicate<Path> included, List<Path> classpath, int threads);
+    public LoadResult load(Path root, Predicate<Path> included, List<Path> classpath, int threads);
 }

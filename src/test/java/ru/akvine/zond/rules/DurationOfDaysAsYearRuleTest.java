@@ -16,7 +16,7 @@ class DurationOfDaysAsYearRuleTest {
     private final DurationOfDaysAsYearRule rule = new DurationOfDaysAsYearRule();
 
     @Test
-    void findsOnlyYearLengthInDays() {
+    public void findsOnlyYearLengthInDays() {
         List<Violation> violations = rule.check(parse("""
                 class Years {
                     Duration year = Duration.ofDays(365);

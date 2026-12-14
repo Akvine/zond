@@ -9,7 +9,7 @@ class SystemExitRuleTest {
     private final SystemExitRule rule = new SystemExitRule();
 
     @Test
-    void findsExitOutsideMain() {
+    public void findsExitOutsideMain() {
         assertThat(RuleTests.lines(rule, """
                 class Sample {
                     void stop() {

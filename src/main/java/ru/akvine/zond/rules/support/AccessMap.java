@@ -78,7 +78,7 @@ public final class AccessMap {
      */
     public static Optional<AccessMap> of(List<SourceFile> sources, List<ConfigFile> configFiles) {
         List<MethodDeclaration> configurations = sources.stream()
-                .flatMap(source -> source.findAll(MethodDeclaration.class).stream())
+                .flatMap(source -> source.nodesOf(MethodDeclaration.class).stream())
                 .filter(method -> SecurityMatchers.configures(method) && !TestClasses.isInside(method))
                 .toList();
         boolean prefixed = configFiles.stream()
@@ -87,7 +87,7 @@ public final class AccessMap {
                         .flatMap(key -> configFile.find(key).stream())
                         .anyMatch(property -> !ROOT.equals(property.value().trim()) && !property.value().isBlank()));
         boolean scoped = sources.stream()
-                .flatMap(source -> source.findAll(MethodCallExpr.class).stream())
+                .flatMap(source -> source.nodesOf(MethodCallExpr.class).stream())
                 .anyMatch(call -> SCOPING.contains(call.getNameAsString()) && !TestClasses.isInside(call));
         if (configurations.size() != 1 || prefixed || scoped) {
             return Optional.empty();
@@ -107,7 +107,7 @@ public final class AccessMap {
         ProjectClasses classes = ProjectClasses.of(sources);
         List<Controller> controllers = new ArrayList<>();
         for (SourceFile source : sources) {
-            for (ClassOrInterfaceDeclaration type : source.findAll(ClassOrInterfaceDeclaration.class)) {
+            for (ClassOrInterfaceDeclaration type : source.nodesOf(ClassOrInterfaceDeclaration.class)) {
                 if (type.isInterface() || type.isAbstract() || !Annotations.hasAny(type, CONTROLLERS)
                         || TestClasses.isInside(type)) {
                     continue;

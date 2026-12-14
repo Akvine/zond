@@ -11,18 +11,18 @@ import java.util.List;
 
 public interface Rule {
 
-    String name();
+    public String name();
 
-    String code();
+    public String code();
 
-    String description();
+    public String description();
 
-    boolean enabled();
+    public boolean enabled();
 
     /**
      * @return пороги правила, которые можно менять в настройках; у большинства правил их нет
      */
-    default List<RuleParameter> parameters() {
+    public default List<RuleParameter> parameters() {
         return List.of();
     }
 
@@ -31,12 +31,12 @@ public interface Rule {
      *
      * @return найденные нарушения или пустой список
      */
-    List<Violation> check(SourceFile sourceFile);
+    public List<Violation> check(SourceFile sourceFile);
 
 
-    ErrorLevel errorLevel();
+    public ErrorLevel errorLevel();
 
-    ErrorType errorType();
+    public ErrorType errorType();
 
     /**
      * @return насколько правило уверено в своих находках, если сама находка этого не уточняет.
@@ -48,11 +48,11 @@ public interface Rule {
      * требования к нему - производительность, безопасность, устойчивость к null - к тестам не относятся,
      * а упавший тест и есть нужный исход ошибки в тесте
      */
-    default boolean appliesToTests() {
+    public default boolean appliesToTests() {
         return false;
     }
 
-    default Confidence confidence() {
+    public default Confidence confidence() {
         return errorType() == ErrorType.CODE_SMELL ? Confidence.CONFIRMED : Confidence.PROBABLE;
     }
 }

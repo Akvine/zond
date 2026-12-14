@@ -38,7 +38,7 @@ class LanguagePitfallRulesTest {
     Path dir;
 
     @Test
-    void oddCheckFailsForNegativeNumbers() {
+    public void oddCheckFailsForNegativeNumbers() {
         assertThat(RuleTests.lines(new OddCheckWithModuloRule(), """
                 class Sample {
                     boolean check(int value, List<String> items, int[] array) {
@@ -66,7 +66,7 @@ class LanguagePitfallRulesTest {
     }
 
     @Test
-    void removeOnListOfIntegersTakesIndex() {
+    public void removeOnListOfIntegersTakesIndex() {
         assertThat(RuleTests.lines(new ListRemoveByIndexRule(), """
                 class Sample {
                     private List<Integer> ids = new ArrayList<>();
@@ -86,7 +86,7 @@ class LanguagePitfallRulesTest {
     }
 
     @Test
-    void charInStringBuilderConstructorIsCapacity() {
+    public void charInStringBuilderConstructorIsCapacity() {
         List<Violation> violations = RuleTests.check(new StringBuilderCharConstructorRule(), """
                 class Sample {
                     String run(char first, String text, int size) {
@@ -105,7 +105,7 @@ class LanguagePitfallRulesTest {
     }
 
     @Test
-    void constructorMustNotCallOverriddenMethod() {
+    public void constructorMustNotCallOverriddenMethod() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("Base.java", """
                 class Base {
@@ -143,7 +143,7 @@ class LanguagePitfallRulesTest {
     }
 
     @Test
-    void keyMustNotChangeAfterInsert() {
+    public void keyMustNotChangeAfterInsert() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("Point.java", "@Data class Point { private int x; }");
         files.put("Session.java", "class Session { private String name; void setName(String name) {} }");
@@ -172,7 +172,7 @@ class LanguagePitfallRulesTest {
     }
 
     @Test
-    void serializableClassNeedsVersionAndSerializableFields() {
+    public void serializableClassNeedsVersionAndSerializableFields() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("Address.java", "class Address { private String city; }");
         files.put("Money.java", "class Money implements Serializable { private static final long serialVersionUID = 1L; }");
@@ -202,7 +202,7 @@ class LanguagePitfallRulesTest {
     }
 
     @Test
-    void equalsWithInstanceofBreaksSymmetryInHierarchy() {
+    public void equalsWithInstanceofBreaksSymmetryInHierarchy() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("Point.java", """
                 class Point {
@@ -250,7 +250,7 @@ class LanguagePitfallRulesTest {
     }
 
     @Test
-    void mapperShouldFillEveryAvailableField() {
+    public void mapperShouldFillEveryAvailableField() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("User.java", "class User { private Long id; private String name; private String email; private String phone; private String password; }");
         files.put("UserDto.java", "@Data class UserDto { private Long id; private String name; private String email; private String phone; private String link; }");
@@ -308,7 +308,7 @@ class LanguagePitfallRulesTest {
     }
 
     @Test
-    void externalServicesShouldUseHttps() {
+    public void externalServicesShouldUseHttps() {
         ConfigFile config = new ConfigFile(Path.of("application.properties"), List.of(
                 new ConfigProperty("payments.url", "http://api.payments.com/v1", 1),
                 new ConfigProperty("auth.url", "https://auth.example.org", 2),
@@ -327,7 +327,7 @@ class LanguagePitfallRulesTest {
     }
 
     @Test
-    void webApplicationShouldStopGracefully() throws IOException {
+    public void webApplicationShouldStopGracefully() throws IOException {
         write("pom.xml", """
                 <project>
                   <parent>
@@ -361,7 +361,7 @@ class LanguagePitfallRulesTest {
     }
 
     @Test
-    void newSpringBootStopsGracefullyByDefault() throws IOException {
+    public void newSpringBootStopsGracefullyByDefault() throws IOException {
         write("build.gradle", """
                 plugins {
                     id 'org.springframework.boot' version '3.4.1'

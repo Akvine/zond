@@ -57,7 +57,7 @@ public class ValueDeepRecursionRule extends AbstractRule {
             return violations;
         }
 
-        for (MethodDeclaration method : sourceFile.findAll(MethodDeclaration.class)) {
+        for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
             if (method.getBody().isEmpty() || method.getParameters().isEmpty() || !isNumeric(method)) {
                 continue;
             }

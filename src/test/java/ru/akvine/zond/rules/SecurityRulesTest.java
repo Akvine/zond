@@ -25,7 +25,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class SecurityRulesTest {
 
     @Test
-    void weakHash() {
+    public void weakHash() {
         assertThat(RuleTests.lines(new WeakHashRule(), """
                 class Sample {
                     void run(String input) throws Exception {
@@ -41,7 +41,7 @@ class SecurityRulesTest {
     }
 
     @Test
-    void disabledSecurity() {
+    public void disabledSecurity() {
         List<Violation> violations = RuleTests.check(new DisabledSecurityRule(), """
                 class Config {
                     void configure(HttpSecurity http, CorsRegistry registry) throws Exception {
@@ -69,7 +69,7 @@ class SecurityRulesTest {
     }
 
     @Test
-    void headerInjection() {
+    public void headerInjection() {
         List<Violation> violations = RuleTests.check(new HeaderInjectionRule(), """
                 class Sample {
                     ResponseEntity<byte[]> run(String fileName, HttpServletResponse response) {
@@ -87,7 +87,7 @@ class SecurityRulesTest {
     }
 
     @Test
-    void seededSecureRandom() {
+    public void seededSecureRandom() {
         assertThat(RuleTests.lines(new SeededSecureRandomRule(), """
                 class Sample {
                     void run(byte[] seed, Config config) throws Exception {
@@ -104,7 +104,7 @@ class SecurityRulesTest {
     }
 
     @Test
-    void inMemoryWorkbook() {
+    public void inMemoryWorkbook() {
         assertThat(RuleTests.lines(new InMemoryWorkbookRule(), """
                 class Sample {
                     void run(InputStream in) throws Exception {
@@ -117,7 +117,7 @@ class SecurityRulesTest {
     }
 
     @Test
-    void unboundedRequestCollection() {
+    public void unboundedRequestCollection() {
         assertThat(RuleTests.lines(new UnboundedRequestCollectionRule(), """
                 class GenerateRequest {
                     private List<Column> columns;
@@ -137,7 +137,7 @@ class SecurityRulesTest {
     }
 
     @Test
-    void requestBodyWithoutValid() {
+    public void requestBodyWithoutValid() {
         assertThat(RuleTests.lines(new RequestBodyWithoutValidRule(), """
                 class Controller {
                     void create(@RequestBody OrderDto order) {}
@@ -149,7 +149,7 @@ class SecurityRulesTest {
     }
 
     @Test
-    void insecureRandom() {
+    public void insecureRandom() {
         assertThat(RuleTests.lines(new InsecureRandomRule(), """
                 class TokenService {
                     String next() {
@@ -167,7 +167,7 @@ class SecurityRulesTest {
     }
 
     @Test
-    void insecureRandomFlowsIntoSecret() {
+    public void insecureRandomFlowsIntoSecret() {
         assertThat(RuleTests.lines(new InsecureRandomRule(), """
                 class VisitorCookies {
                     void remember(HttpServletResponse response) {
@@ -190,7 +190,7 @@ class SecurityRulesTest {
     }
 
     @Test
-    void commandInjection() {
+    public void commandInjection() {
         assertThat(RuleTests.lines(new CommandInjectionRule(), """
                 class Sample {
                     void run(String host) throws Exception {
@@ -204,7 +204,7 @@ class SecurityRulesTest {
     }
 
     @Test
-    void trustBoundaryViolation() {
+    public void trustBoundaryViolation() {
         assertThat(RuleTests.lines(new TrustBoundaryViolationRule(), """
                 class Login extends HttpServlet {
                     public void doPost(HttpServletRequest request, HttpServletResponse response) {
@@ -221,7 +221,7 @@ class SecurityRulesTest {
     }
 
     @Test
-    void commandInjectionThroughRuntimeVariableAndArguments() {
+    public void commandInjectionThroughRuntimeVariableAndArguments() {
         assertThat(RuleTests.lines(new CommandInjectionRule(), """
                 class Exec extends HttpServlet {
                     public void doPost(HttpServletRequest request, HttpServletResponse response) throws IOException {
@@ -243,7 +243,7 @@ class SecurityRulesTest {
     }
 
     @Test
-    void unsafeDeserialization() {
+    public void unsafeDeserialization() {
         assertThat(RuleTests.lines(new UnsafeDeserializationRule(), """
                 class Sample {
                     Object run(InputStream in) throws Exception {
@@ -254,7 +254,7 @@ class SecurityRulesTest {
     }
 
     @Test
-    void trustAllSsl() {
+    public void trustAllSsl() {
         assertThat(RuleTests.lines(new TrustAllSslRule(), """
                 class Sample {
                     void run(HttpsURLConnection connection) {

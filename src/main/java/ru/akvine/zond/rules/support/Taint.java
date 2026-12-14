@@ -196,7 +196,7 @@ public final class Taint {
         private final String title;
         private final Confidence confidence;
 
-        Kind(String title, Confidence confidence) {
+        private Kind(String title, Confidence confidence) {
             this.title = title;
             this.confidence = confidence;
         }
@@ -300,14 +300,14 @@ public final class Taint {
         this.graph = CallGraph.of(sources);
         this.classes = ProjectClasses.of(sources);
         for (SourceFile source : sources) {
-            for (TypeDeclaration<?> type : source.findAll(TypeDeclaration.class).stream()
+            for (TypeDeclaration<?> type : source.nodesOf(TypeDeclaration.class).stream()
                     .map(found -> (TypeDeclaration<?>) found).toList()) {
                 types.putIfAbsent(type.getNameAsString(), type);
             }
         }
         for (SourceFile source : sources) {
             // new Order(comment), new OrderRecord(comment): аргумент конструктора попадает в свойство
-            for (ObjectCreationExpr creation : source.findAll(ObjectCreationExpr.class)) {
+            for (ObjectCreationExpr creation : source.nodesOf(ObjectCreationExpr.class)) {
                 String type = creation.getType().getNameAsString();
                 List<String> properties = constructorProperties(type, creation.getArguments().size());
                 for (int index = 0; index < properties.size(); index++) {
@@ -315,7 +315,7 @@ public final class Taint {
                             .add(creation.getArgument(index));
                 }
             }
-            for (MethodCallExpr call : source.findAll(MethodCallExpr.class)) {
+            for (MethodCallExpr call : source.nodesOf(MethodCallExpr.class)) {
                 if (call.getArguments().size() != 1 || call.getScope().isEmpty()) {
                     continue;
                 }

@@ -24,17 +24,35 @@ public class JvmHeapExceedsContainerMemoryRule extends EnterpriseRule {
 
     @Override
     protected void inspect(Review scan) {
-        scan.files(TextFileType.KUBERNETES).forEach(file -> {
-            for (Kubernetes.Workload workload : Kubernetes.workloads(file)) {
-                for (YamlNode container : workload.containers()) {
-                    YamlNode limit = container.get("resources").get("limits").get("memory");
-                    long bytes = CapacityFacts.bytes(limit.text(), false);
-                    if (bytes <= 0) continue;
-                    CapacityFacts.heap(container).filter(heap -> CapacityFacts.bytes(heap, true) >= bytes)
-                            .ifPresent(heap -> scan.report(file.path(), limit.line(), container.get("name").text()
-                                    + " запускается с -Xmx" + heap + " при лимите " + limit.text() + ". Оставьте место для нативной памяти"));
-                }
-            }
-        });
+        scan.files(TextFileType.KUBERNETES)
+                .forEach(
+                        file -> {
+                            for (Kubernetes.Workload workload : Kubernetes.workloads(file)) {
+                                for (YamlNode container : workload.containers()) {
+                                    YamlNode limit =
+                                            container.get("resources").get("limits").get("memory");
+                                    long bytes = CapacityFacts.bytes(limit.text(), false);
+                                    if (bytes <= 0) {
+                                        continue;
+                                    }
+                                    CapacityFacts.heap(container)
+                                            .filter(
+                                                    heap ->
+                                                            CapacityFacts.bytes(heap, true)
+                                                                    >= bytes)
+                                            .ifPresent(
+                                                    heap ->
+                                                            scan.report(
+                                                                    file.path(),
+                                                                    limit.line(),
+                                                                    container.get("name").text()
+                                                                            + " запускается с -Xmx"
+                                                                            + heap
+                                                                            + " при лимите "
+                                                                            + limit.text()
+                                                                            + ". Оставьте место для нативной памяти"));
+                                }
+                            }
+                        });
     }
 }

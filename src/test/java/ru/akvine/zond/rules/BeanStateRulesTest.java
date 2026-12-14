@@ -17,7 +17,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class BeanStateRulesTest {
 
     @Test
-    void statefulObjectMustNotBeSingletonBean() {
+    public void statefulObjectMustNotBeSingletonBean() {
         List<Violation> violations = RuleTests.check(new StatefulBeanAsSingletonRule(), """
                 import java.sql.Connection;
                 @Configuration
@@ -68,7 +68,7 @@ class BeanStateRulesTest {
     }
 
     @Test
-    void jdbcNamesAreCheckedOnlyWithJdbcImport() {
+    public void jdbcNamesAreCheckedOnlyWithJdbcImport() {
         // Connection из другой библиотеки (JMS, AMQP) потокобезопасен
         assertThat(RuleTests.lines(new StatefulBeanAsSingletonRule(), """
                 import jakarta.jms.Connection;
@@ -81,7 +81,7 @@ class BeanStateRulesTest {
     }
 
     @Test
-    void ownClassWithLibraryNameIsNotStateful() {
+    public void ownClassWithLibraryNameIsNotStateful() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("Transformer.java", "class Transformer { String apply(String value) { return value; } }");
         files.put("Beans.java", """
@@ -96,7 +96,7 @@ class BeanStateRulesTest {
     }
 
     @Test
-    void statefulObjectInFieldOfSingletonIsShared() {
+    public void statefulObjectInFieldOfSingletonIsShared() {
         List<Violation> violations = RuleTests.check(new StatefulBeanAsSingletonRule(), """
                 @Service
                 class ReportService {
@@ -136,7 +136,7 @@ class BeanStateRulesTest {
     }
 
     @Test
-    void fieldsOfShortLivedBeansAndPlainClassesAreNotShared() {
+    public void fieldsOfShortLivedBeansAndPlainClassesAreNotShared() {
         assertThat(RuleTests.lines(new StatefulBeanAsSingletonRule(), """
                 @Component
                 @Scope("prototype")
@@ -152,7 +152,7 @@ class BeanStateRulesTest {
     }
 
     @Test
-    void sharedBeanMustNotBeReconfiguredAtRuntime() {
+    public void sharedBeanMustNotBeReconfiguredAtRuntime() {
         List<Violation> violations = RuleTests.check(new SharedBeanReconfigurationRule(), """
                 @Service
                 @RequiredArgsConstructor
@@ -201,7 +201,7 @@ class BeanStateRulesTest {
     }
 
     @Test
-    void configurationAtStartupIsAllowed() {
+    public void configurationAtStartupIsAllowed() {
         assertThat(RuleTests.lines(new SharedBeanReconfigurationRule(), """
                 @Service
                 class Exporter implements CommandLineRunner {
@@ -263,7 +263,7 @@ class BeanStateRulesTest {
             """;
 
     @Test
-    void consumerMustNotConfigureBeanSharedWithOthers() {
+    public void consumerMustNotConfigureBeanSharedWithOthers() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("PartnerClient.java", PARTNER_CLIENT);
         files.put("BillingClient.java", "@Service @RequiredArgsConstructor class BillingClient { private final RestTemplate restTemplate; }");
@@ -283,7 +283,7 @@ class BeanStateRulesTest {
     }
 
     @Test
-    void prototypeBeanBelongsToItsConsumer() {
+    public void prototypeBeanBelongsToItsConsumer() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("PartnerClient.java", PARTNER_CLIENT);
         files.put("BillingClient.java", "@Service @RequiredArgsConstructor class BillingClient { private final RestTemplate restTemplate; }");
@@ -301,7 +301,7 @@ class BeanStateRulesTest {
     }
 
     @Test
-    void qualifiedAndOwnObjectsAreNotShared() {
+    public void qualifiedAndOwnObjectsAreNotShared() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("BillingClient.java", "@Service @RequiredArgsConstructor class BillingClient { private final RestTemplate restTemplate; }");
         files.put("QualifiedClient.java", """
@@ -329,7 +329,7 @@ class BeanStateRulesTest {
     }
 
     @Test
-    void configurationClassesAndShortLivedBeansAreSkipped() {
+    public void configurationClassesAndShortLivedBeansAreSkipped() {
         assertThat(RuleTests.lines(new SharedBeanReconfigurationRule(), """
                 @Configuration
                 class WebConfig implements WebMvcConfigurer {

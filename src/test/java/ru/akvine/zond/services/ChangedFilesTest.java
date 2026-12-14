@@ -46,7 +46,7 @@ class ChangedFilesTest {
     private final GitChangedFiles changedFiles = new GitChangedFiles();
 
     @Test
-    void findsUncommittedAndUntrackedFiles() throws Exception {
+    public void findsUncommittedAndUntrackedFiles() throws Exception {
         Assumptions.assumeTrue(gitWorks(), "git не установлен");
         git("init", "-q");
         write("Committed.java", "class Committed {}");
@@ -65,7 +65,7 @@ class ChangedFilesTest {
     }
 
     @Test
-    void comparesWithBranchPoint() throws Exception {
+    public void comparesWithBranchPoint() throws Exception {
         Assumptions.assumeTrue(gitWorks(), "git не установлен");
         git("init", "-q");
         write("Base.java", "class Base {}");
@@ -90,7 +90,7 @@ class ChangedFilesTest {
     }
 
     @Test
-    void everythingIsChangedBeforeFirstCommit() throws Exception {
+    public void everythingIsChangedBeforeFirstCommit() throws Exception {
         Assumptions.assumeTrue(gitWorks(), "git не установлен");
         git("init", "-q");
         write("Staged.java", "class Staged {}");
@@ -102,7 +102,7 @@ class ChangedFilesTest {
     }
 
     @Test
-    void folderOutsideRepositoryHasNoAnswer() {
+    public void folderOutsideRepositoryHasNoAnswer() {
         Assumptions.assumeTrue(gitWorks(), "git не установлен");
         Assumptions.assumeTrue(changedFiles.find(dir, "").isEmpty(), "временная папка лежит внутри репозитория git");
 
@@ -110,7 +110,7 @@ class ChangedFilesTest {
     }
 
     @Test
-    void withoutGitFilesAreComparedByHashWithPreviousScan(@TempDir Path snapshots) throws IOException {
+    public void withoutGitFilesAreComparedByHashWithPreviousScan(@TempDir Path snapshots) throws IOException {
         HashChangedFiles hashes = new HashChangedFiles(snapshots);
         write("src/main/java/Kept.java", "class Kept {}");
         write("src/main/java/Edited.java", "class Edited {}");
@@ -151,7 +151,7 @@ class ChangedFilesTest {
     }
 
     @Test
-    void hashesAreKeptPerFolderAndOnlyForCheckedFiles(@TempDir Path snapshots) throws IOException {
+    public void hashesAreKeptPerFolderAndOnlyForCheckedFiles(@TempDir Path snapshots) throws IOException {
         HashChangedFiles hashes = new HashChangedFiles(snapshots);
         write("one/src/main/java/First.java", "class First {}");
         write("one/src/test/java/FirstTest.java", "class FirstTest {}");
@@ -177,7 +177,7 @@ class ChangedFilesTest {
     }
 
     @Test
-    void referenceMustLookLikeGitName() {
+    public void referenceMustLookLikeGitName() {
         assertThat(GitChangedFiles.validate("  origin/main ")).isEqualTo("origin/main");
         assertThat(GitChangedFiles.validate("HEAD~3")).isEqualTo("HEAD~3");
         assertThat(GitChangedFiles.validate("v1.2.0")).isEqualTo("v1.2.0");
@@ -192,7 +192,7 @@ class ChangedFilesTest {
     }
 
     @Test
-    void threadCountIsValidated() {
+    public void threadCountIsValidated() {
         assertThat(SessionSettings.parseThreads("")).isEqualTo(1);
         assertThat(SessionSettings.parseThreads(" 8 ")).isEqualTo(8);
         assertThat(SessionSettings.parseThreads("0")).isZero();
@@ -207,7 +207,7 @@ class ChangedFilesTest {
     }
 
     @Test
-    void findingsAreShownOnlyInChangedFilesButProjectIsReadWhole() throws IOException {
+    public void findingsAreShownOnlyInChangedFilesButProjectIsReadWhole() throws IOException {
         // Edited использует Helper: чтобы это увидеть, правилу о неиспользуемых классах нужен весь проект
         write("src/main/java/Old.java", BROKEN.formatted("Old"));
         write("src/main/java/Edited.java", """

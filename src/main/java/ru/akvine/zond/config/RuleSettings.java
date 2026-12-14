@@ -50,13 +50,19 @@ public class RuleSettings {
     // Параметр -> значение, общее для всех правил
     private final Map<String, String> common = new LinkedHashMap<>();
     private boolean explainPaths;
+    private volatile String analysisKey;
 
     public boolean explainPaths() { return explainPaths; }
 
     public String analysisKey() {
-        var sorted = new java.util.TreeMap<String,Map<String,String>>();
-        configured.forEach((rule,values) -> sorted.put(rule,new java.util.TreeMap<>(values)));
-        return new java.util.TreeMap<>(common) + "|" + sorted;
+        String key = analysisKey;
+        if (key == null) {
+            Map<String, Map<String, String>> sorted = new java.util.TreeMap<>();
+            configured.forEach((rule, values) -> sorted.put(rule, new java.util.TreeMap<>(values)));
+            key = new java.util.TreeMap<>(common) + "|" + sorted;
+            analysisKey = key;
+        }
+        return key;
     }
 
     @Autowired
@@ -79,6 +85,7 @@ public class RuleSettings {
             configured.computeIfAbsent(key.substring(0, separator), rule -> new LinkedHashMap<>())
                     .put(key.substring(separator + 1).toLowerCase(Locale.ROOT), value.trim());
         });
+        configured.replaceAll((rule, values) -> Collections.unmodifiableMap(values));
     }
 
     public static RuleSettings empty() {

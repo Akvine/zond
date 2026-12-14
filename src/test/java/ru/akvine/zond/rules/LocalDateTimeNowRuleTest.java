@@ -16,7 +16,7 @@ class LocalDateTimeNowRuleTest {
     private final LocalDateTimeNowRule rule = new LocalDateTimeNowRule();
 
     @Test
-    void findsOnlyLocalDateTimeNowWithoutZone() {
+    public void findsOnlyLocalDateTimeNowWithoutZone() {
         List<Violation> violations = rule.check(parse("""
                 class Timestamps {
                     LocalDateTime created = LocalDateTime.now();

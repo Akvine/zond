@@ -32,27 +32,127 @@ public class PaginationOverChangingDatasetRule extends EnterpriseRule {
 
     @Override
     protected void inspect(Review scan) {
-        scan.calls("of").filter(c -> receiver(c).equals("PageRequest") && c.getArguments().size() >= 2)
-                .forEach(page -> Nodes.enclosingLoop(page).ifPresent(loop -> {
-                    String counter = ref(page.getArgument(0)).replace("++", "");
-                    if (!COUNTER.matcher(counter).matches() || loop.findFirst(UnaryExpr.class, e ->
-                            e.getOperator().name().endsWith("INCREMENT") && ref(e.getExpression()).equals(counter)).isEmpty()) return;
-                    if (!(page.getParentNode().orElse(null) instanceof MethodCallExpr query)
-                            || !QUERY.matcher(query.getNameAsString()).matches() || !Repositories.isRepositoryCall(query)) return;
-                    assigned(query).ifPresent(rows -> {
-                        String name = rows.getNameAsString();
-                        String setter = query.getNameAsString().replaceFirst("^find(All)?By", "set");
-                        boolean persisted = inside(loop).anyMatch(c -> named(c, "saveAll", "deleteAll")
-                                && receiver(c).equals(receiver(query)) && uses(c, name) && before(query, c));
-                        if (!persisted && !TransactionScopes.isInTransaction(query, scan.graph())) return;
-                        boolean removed = inside(loop).anyMatch(c -> named(c, "deleteAll") && uses(c, name)
-                                && receiver(c).equals(receiver(query)));
-                        boolean changed = inside(loop).filter(c -> named(c, setter) && c.getArguments().size() == 1)
-                                .filter(c -> !ref(c.getArgument(0)).equals(ref(query.getArgument(0))))
-                                .anyMatch(c -> changesRow(c, name));
-                        if (removed || changed) scan.report(page, "Выборка " + name + " уменьшается. Используйте курсор по стабильному ключу");
-                    });
-                }));
+        scan.calls("of")
+                .filter(c -> receiver(c).equals("PageRequest") && c.getArguments().size() >= 2)
+                .forEach(
+                        page ->
+                                Nodes.enclosingLoop(page)
+                                        .ifPresent(
+                                                loop -> {
+                                                    String counter =
+                                                            ref(page.getArgument(0))
+                                                                    .replace("++", "");
+                                                    if (!COUNTER.matcher(counter).matches()
+                                                            || loop.findFirst(
+                                                                            UnaryExpr.class,
+                                                                            e ->
+                                                                                    e.getOperator()
+                                                                                                    .name()
+                                                                                                    .endsWith(
+                                                                                                            "INCREMENT")
+                                                                                            && ref(e
+                                                                                                            .getExpression())
+                                                                                                    .equals(
+                                                                                                            counter))
+                                                                    .isEmpty()) {
+                                                        return;
+                                                    }
+                                                    if (!(page.getParentNode().orElse(null)
+                                                                    instanceof MethodCallExpr query)
+                                                            || !QUERY.matcher(
+                                                                            query.getNameAsString())
+                                                                    .matches()
+                                                            || !Repositories.isRepositoryCall(
+                                                                    query)) {
+                                                        return;
+                                                    }
+                                                    assigned(query)
+                                                            .ifPresent(
+                                                                    rows -> {
+                                                                        String name =
+                                                                                rows
+                                                                                        .getNameAsString();
+                                                                        String setter =
+                                                                                query.getNameAsString()
+                                                                                        .replaceFirst(
+                                                                                                "^find(All)?By",
+                                                                                                "set");
+                                                                        boolean persisted =
+                                                                                inside(loop)
+                                                                                        .anyMatch(
+                                                                                                c ->
+                                                                                                        named(
+                                                                                                                        c,
+                                                                                                                        "saveAll",
+                                                                                                                        "deleteAll")
+                                                                                                                && receiver(
+                                                                                                                                c)
+                                                                                                                        .equals(
+                                                                                                                                receiver(
+                                                                                                                                        query))
+                                                                                                                && uses(
+                                                                                                                        c,
+                                                                                                                        name)
+                                                                                                                && before(
+                                                                                                                        query,
+                                                                                                                        c));
+                                                                        if (!persisted
+                                                                                && !TransactionScopes
+                                                                                        .isInTransaction(
+                                                                                                query,
+                                                                                                scan
+                                                                                                        .graph())) {
+                                                                            return;
+                                                                        }
+                                                                        boolean removed =
+                                                                                inside(loop)
+                                                                                        .anyMatch(
+                                                                                                c ->
+                                                                                                        named(
+                                                                                                                        c,
+                                                                                                                        "deleteAll")
+                                                                                                                && uses(
+                                                                                                                        c,
+                                                                                                                        name)
+                                                                                                                && receiver(
+                                                                                                                                c)
+                                                                                                                        .equals(
+                                                                                                                                receiver(
+                                                                                                                                        query)));
+                                                                        boolean changed =
+                                                                                inside(loop)
+                                                                                        .filter(
+                                                                                                c ->
+                                                                                                        named(
+                                                                                                                        c,
+                                                                                                                        setter)
+                                                                                                                && c.getArguments()
+                                                                                                                                .size()
+                                                                                                                        == 1)
+                                                                                        .filter(
+                                                                                                c ->
+                                                                                                        !ref(c
+                                                                                                                        .getArgument(
+                                                                                                                                0))
+                                                                                                                .equals(
+                                                                                                                        ref(
+                                                                                                                                query
+                                                                                                                                        .getArgument(
+                                                                                                                                                0))))
+                                                                                        .anyMatch(
+                                                                                                c ->
+                                                                                                        changesRow(
+                                                                                                                c,
+                                                                                                                name));
+                                                                        if (removed || changed) {
+                                                                            scan.report(
+                                                                                    page,
+                                                                                    "Выборка "
+                                                                                            + name
+                                                                                            + " уменьшается. Используйте курсор по стабильному ключу");
+                                                                        }
+                                                                    });
+                                                }));
     }
 
     private boolean changesRow(MethodCallExpr c, String rows) {

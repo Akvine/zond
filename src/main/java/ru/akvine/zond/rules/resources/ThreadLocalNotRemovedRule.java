@@ -38,7 +38,7 @@ public class ThreadLocalNotRemovedRule extends AbstractRule {
         List<MethodCallExpr> calls = sourceFile.findAll(MethodCallExpr.class);
         List<Violation> violations = new ArrayList<>();
 
-        for (FieldDeclaration field : sourceFile.findAll(FieldDeclaration.class)) {
+        for (FieldDeclaration field : sourceFile.nodesOf(FieldDeclaration.class)) {
             for (VariableDeclarator variable : field.getVariables()) {
                 if (!THREAD_LOCAL_TYPES.contains(LocalTypes.typeName(variable.getType()))) {
                     continue;

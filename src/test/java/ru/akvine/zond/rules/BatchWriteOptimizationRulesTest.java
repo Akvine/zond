@@ -74,7 +74,7 @@ class BatchWriteOptimizationRulesTest {
     Path dir;
 
     @Test
-    void batchValuesWithoutSqlTypes() {
+    public void batchValuesWithoutSqlTypes() {
         ProjectFixture project = new ProjectFixture(dir).write("build.gradle", OLD_SPRING).source("Rows.java", BATCHES);
 
         // Карты, массивы без типов, MapSqlParameterSource без типа и createBatch из карт; типы из бинов, из
@@ -86,7 +86,7 @@ class BatchWriteOptimizationRulesTest {
     }
 
     @Test
-    void batchValuesWithoutSqlTypesDependOnSpringVersion() {
+    public void batchValuesWithoutSqlTypesDependOnSpringVersion() {
         // Spring Boot 3.2.1 сам не спрашивает тип у PostgreSQL и SQL Server
         assertThat(new ProjectFixture(dir.resolve("new")).write("build.gradle", NEW_SPRING).source("Rows.java", BATCHES)
                 .check(new UntypedBatchParametersRule())).isEmpty();
@@ -112,7 +112,7 @@ class BatchWriteOptimizationRulesTest {
     }
 
     @Test
-    void jdbcUrlWithoutBatchRewrite() {
+    public void jdbcUrlWithoutBatchRewrite() {
         String writer = """
                 class Writer {
                     private JdbcTemplate jdbcTemplate;
@@ -174,7 +174,7 @@ class BatchWriteOptimizationRulesTest {
     }
 
     @Test
-    void identityInsertInsideStatementText() {
+    public void identityInsertInsideStatementText() {
         String queries = """
                 class Queries {
                     private static final String PRE = "set identity_insert %s on\\n";
@@ -201,7 +201,7 @@ class BatchWriteOptimizationRulesTest {
     }
 
     @Test
-    void batchOutsideTransaction() {
+    public void batchOutsideTransaction() {
         String writer = """
                 class Writer {
                     private JdbcTemplate jdbcTemplate;
@@ -275,7 +275,7 @@ class BatchWriteOptimizationRulesTest {
     }
 
     @Test
-    void valueDerivedFromMapKeyOnEveryRow() {
+    public void valueDerivedFromMapKeyOnEveryRow() {
         String exporter = """
                 class Exporter {
                     void export(List<Map<String, Object>> rows) {
@@ -310,7 +310,7 @@ class BatchWriteOptimizationRulesTest {
     }
 
     @Test
-    void connectionTakenPastTransaction() {
+    public void connectionTakenPastTransaction() {
         String saver = """
                 class Saver {
                     private DataSource dataSource;
@@ -369,7 +369,7 @@ class BatchWriteOptimizationRulesTest {
     }
 
     @Test
-    void workUnderLockBeforeCacheLookup() {
+    public void workUnderLockBeforeCacheLookup() {
         String code = """
                 class Pools {
                     private static final Logger log = LoggerFactory.getLogger(Pools.class);
@@ -412,7 +412,7 @@ class BatchWriteOptimizationRulesTest {
     }
 
     @Test
-    void sameQueryInsideTwoCalledMethods() {
+    public void sameQueryInsideTwoCalledMethods() {
         String masker = """
                 class Masker {
                     private Dictionary dictionary;
@@ -483,7 +483,7 @@ class BatchWriteOptimizationRulesTest {
     }
 
     @Test
-    void enumLookupByScanningValuesOnEveryElement() {
+    public void enumLookupByScanningValuesOnEveryElement() {
         String kinds = """
                 enum Kind {
                     A("a"), B("b"), C("c"), D("d");
@@ -559,7 +559,7 @@ class BatchWriteOptimizationRulesTest {
     }
 
     @Test
-    void reflectionInMethodCalledOnEveryElement() {
+    public void reflectionInMethodCalledOnEveryElement() {
         String fields = """
                 class Fields {
                     private static final Map<Class<?>, List<Field>> CACHE = new ConcurrentHashMap<>();

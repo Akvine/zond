@@ -31,13 +31,25 @@ public class HttpTimeoutChainMismatchRule extends EnterpriseRule {
     protected void inspect(Review scan) {
         for (ConfigFile file : CapacityFacts.production(scan)) {
             long budget = CapacityFacts.duration(file, "spring.mvc.async.request-timeout");
-            if (budget <= 0) continue;
+            if (budget <= 0) {
+                continue;
+            }
             for (ConfigProperty p : file.properties()) {
                 String key = p.key().replace("-", "").toLowerCase(Locale.ROOT);
-                if (!TIMEOUT.matcher(key).matches()) continue;
+                if (!TIMEOUT.matcher(key).matches()) {
+                    continue;
+                }
                 long read = millis(p.value());
-                if (read > budget) scan.report(file.path(), p.line(), "MVC допускает " + budget
-                        + " мс, клиент " + read + " мс. Сверьте путь запроса и политику отмены");
+                if (read > budget) {
+                    scan.report(
+                            file.path(),
+                            p.line(),
+                            "MVC допускает "
+                                    + budget
+                                    + " мс, клиент "
+                                    + read
+                                    + " мс. Сверьте путь запроса и политику отмены");
+                }
             }
         }
     }

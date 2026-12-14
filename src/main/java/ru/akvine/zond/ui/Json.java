@@ -14,7 +14,7 @@ class Json {
     /**
      * @return строка в кавычках с экранированием либо null
      */
-    String text(String value) {
+    public String text(String value) {
         if (value == null) {
             return "null";
         }
@@ -44,14 +44,14 @@ class Json {
     /**
      * @param items элементы, уже записанные в JSON
      */
-    String array(Collection<String> items) {
+    public String array(Collection<String> items) {
         return "[" + String.join(",", items) + "]";
     }
 
     /**
      * @param fields имя и значение по очереди; значения уже записаны в JSON
      */
-    String object(String... fields) {
+    public String object(String... fields) {
         StringBuilder json = new StringBuilder("{");
         for (int i = 0; i < fields.length; i += 2) {
             if (i > 0) {

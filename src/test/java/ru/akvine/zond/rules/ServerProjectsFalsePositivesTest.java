@@ -38,7 +38,7 @@ class ServerProjectsFalsePositivesTest {
     Path dir;
 
     @Test
-    void assertTrueFalseIsOldStyleFail() {
+    public void assertTrueFalseIsOldStyleFail() {
         String code = """
                 class ConfigServiceTest {
                     @Test
@@ -68,7 +68,7 @@ class ServerProjectsFalsePositivesTest {
     }
 
     @Test
-    void constantUnderTestAndNotEqualsKeepArgumentOrder() {
+    public void constantUnderTestAndNotEqualsKeepArgumentOrder() {
         String code = """
                 class DatasourceConstantsTest {
                     @Test
@@ -85,7 +85,7 @@ class ServerProjectsFalsePositivesTest {
     }
 
     @Test
-    void methodReturnsNullOnlyForNullDefault() throws IOException {
+    public void methodReturnsNullOnlyForNullDefault() throws IOException {
         Files.writeString(dir.resolve("DirectoryBrowserSupport.java"), """
                 class DirectoryBrowserSupport {
                     public static final String DEFAULT_CSP_VALUE = "sandbox; default-src 'none';";
@@ -127,7 +127,7 @@ class ServerProjectsFalsePositivesTest {
     }
 
     @Test
-    void englishMessagesAreFallbackWithoutBaseFile() {
+    public void englishMessagesAreFallbackWithoutBaseFile() {
         List<Violation> found = new ProjectFixture(dir)
                 .write("themes/login/messages/messages_en.properties", """
                         doLogIn=Sign In
@@ -150,7 +150,7 @@ class ServerProjectsFalsePositivesTest {
     }
 
     @Test
-    void commandOfConsoleProgramPrintsToConsole() {
+    public void commandOfConsoleProgramPrintsToConsole() {
         String command = """
                 import org.apache.commons.cli.CommandLine;
                 public class TopicListSubCommand implements SubCommand {
@@ -173,7 +173,7 @@ class ServerProjectsFalsePositivesTest {
     }
 
     @Test
-    void compiledFreemarkerTemplateGetsModelNotText() {
+    public void compiledFreemarkerTemplateGetsModelNotText() {
         String code = """
                 @RestController
                 class MailController {
@@ -194,7 +194,7 @@ class ServerProjectsFalsePositivesTest {
     }
 
     @Test
-    void urlReturnedByCalledApiIsNotSsrf() {
+    public void urlReturnedByCalledApiIsNotSsrf() {
         String code = """
                 @RestController
                 class UploadController {
@@ -212,7 +212,7 @@ class ServerProjectsFalsePositivesTest {
     }
 
     @Test
-    void jaxRsExceptionMapperHandlesParseErrors() {
+    public void jaxRsExceptionMapperHandlesParseErrors() {
         Map<String, String> files = Map.of(
                 "TellerApiResource.java", """
                         @Path("/tellers")
@@ -244,7 +244,7 @@ class ServerProjectsFalsePositivesTest {
     }
 
     @Test
-    void wrappersOverMemoryAndStandardStreamsHoldNothing() {
+    public void wrappersOverMemoryAndStandardStreamsHoldNothing() {
         String code = """
                 class SevenZOutputFile {
                     byte[] header() throws IOException {
@@ -270,7 +270,7 @@ class ServerProjectsFalsePositivesTest {
     }
 
     @Test
-    void hashCodeOfSubclassUsesInheritedEquals() {
+    public void hashCodeOfSubclassUsesInheritedEquals() {
         String code = """
                 class FunctionType extends PrototypeObjectType {
                     @Override
@@ -291,7 +291,7 @@ class ServerProjectsFalsePositivesTest {
     }
 
     @Test
-    void referenceComparisonAsFastPathOrSentinel() {
+    public void referenceComparisonAsFastPathOrSentinel() {
         String code = """
                 class DOMNodePointer {
                     private static final String UNKNOWN_NAMESPACE = "<<unknown namespace>>";
@@ -325,7 +325,7 @@ class ServerProjectsFalsePositivesTest {
     }
 
     @Test
-    void methodWhoseResultProjectNeverChecksIsConvention() {
+    public void methodWhoseResultProjectNeverChecksIsConvention() {
         String code = """
                 class TreeBuilder {
                     private final List<Element> stack = new ArrayList<>();
@@ -359,7 +359,7 @@ class ServerProjectsFalsePositivesTest {
     }
 
     @Test
-    void preconditionsAndFlagTernaryProveNotNull() {
+    public void preconditionsAndFlagTernaryProveNotNull() {
         String code = """
                 class TypedScopeCreator {
                     void define(Node rValue, Node root) {
@@ -380,7 +380,7 @@ class ServerProjectsFalsePositivesTest {
     }
 
     @Test
-    void testsCheckingThroughNewTesterOrConditionalThrow() {
+    public void testsCheckingThroughNewTesterOrConditionalThrow() {
         String tests = """
                 class CompactHashSetCodecTest {
                     @Test
@@ -425,7 +425,7 @@ class ServerProjectsFalsePositivesTest {
     }
 
     @Test
-    void ownMethodNamedLikeRequestReaderIsNotSource() {
+    public void ownMethodNamedLikeRequestReaderIsNotSource() {
         String code = """
                 class RestUtil {
                     public static HttpHeaders getHeader(String mediaType) {
@@ -453,7 +453,7 @@ class ServerProjectsFalsePositivesTest {
     }
 
     @Test
-    void httpClientDescriptionIsNotHttpCall() {
+    public void httpClientDescriptionIsNotHttpCall() {
         String code = """
                 class KeycloakSubsystemParser {
                     void readElement(XMLExtendedStreamReader reader, List<ModelNode> list) {
@@ -471,7 +471,7 @@ class ServerProjectsFalsePositivesTest {
     }
 
     @Test
-    void staplerWebMethodsAndViewTemplatesUseMethods() throws IOException {
+    public void staplerWebMethodsAndViewTemplatesUseMethods() throws IOException {
         Path module = dir.resolve("core");
         Path views = module.resolve("src/main/resources/hudson/console/ConsoleAnnotationDescriptor");
         Files.createDirectories(views);

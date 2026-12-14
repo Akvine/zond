@@ -9,7 +9,7 @@ class ThreadRunRuleTest {
     private final ThreadRunRule rule = new ThreadRunRule();
 
     @Test
-    void findsRunCalledOnThread() {
+    public void findsRunCalledOnThread() {
         assertThat(RuleTests.lines(rule, """
                 class Sample {
                     void run(Thread worker, Runnable task) {

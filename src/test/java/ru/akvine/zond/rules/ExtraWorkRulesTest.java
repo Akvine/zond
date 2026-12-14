@@ -55,7 +55,7 @@ class ExtraWorkRulesTest {
     Path dir;
 
     @Test
-    void converterReadsLazyRelationOfEveryElement() {
+    public void converterReadsLazyRelationOfEveryElement() {
         ProjectFixture project = new ProjectFixture(dir)
                 .source("OrderEntity.java", ORDER_ENTITY)
                 .source("OrderModel.java", ORDER_MODEL)
@@ -123,7 +123,7 @@ class ExtraWorkRulesTest {
     }
 
     @Test
-    void relationLoadedInAdvanceIsNotReported() {
+    public void relationLoadedInAdvanceIsNotReported() {
         String service = """
                 @Service
                 class OrderService {
@@ -177,7 +177,7 @@ class ExtraWorkRulesTest {
     }
 
     @Test
-    void sameValueIsComputedTwiceInOneExpression() {
+    public void sameValueIsComputedTwiceInOneExpression() {
         List<Violation> violations = RuleTests.check(new RepeatedComputationRule(), """
                 @Service
                 class Checker {
@@ -200,7 +200,7 @@ class ExtraWorkRulesTest {
     }
 
     @Test
-    void constantTemplateIsParsedOnEveryCall() {
+    public void constantTemplateIsParsedOnEveryCall() {
         assertThat(RuleTests.lines(new ConstantHelperPerCallRule(), """
                 class Dates {
                     private static final Pattern DIGITS = Pattern.compile("\\\\d+");
@@ -231,7 +231,7 @@ class ExtraWorkRulesTest {
     }
 
     @Test
-    void countQueryAnswersExistenceQuestion() {
+    public void countQueryAnswersExistenceQuestion() {
         assertThat(RuleTests.lines(new RepositoryCountForExistenceRule(), """
                 @Service
                 class Orders {
@@ -253,7 +253,7 @@ class ExtraWorkRulesTest {
     }
 
     @Test
-    void pageIsLoadedOnlyForContent() {
+    public void pageIsLoadedOnlyForContent() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("OrderRepository.java", """
                 interface OrderRepository extends JpaRepository<Order, Long> {
@@ -287,7 +287,7 @@ class ExtraWorkRulesTest {
     }
 
     @Test
-    void sortingIsWastedWhenOrderIsNotUsed() {
+    public void sortingIsWastedWhenOrderIsNotUsed() {
         assertThat(RuleTests.lines(new SortBeforeUnorderedTerminalRule(), """
                 class Stats {
                     long count(List<String> names) {
@@ -310,7 +310,7 @@ class ExtraWorkRulesTest {
     }
 
     @Test
-    void sequenceIsAskedForEveryIdentifier() {
+    public void sequenceIsAskedForEveryIdentifier() {
         SequenceAllocationSizeOneRule rule = new SequenceAllocationSizeOneRule();
 
         assertThat(RuleTests.lines(rule, """
@@ -332,7 +332,7 @@ class ExtraWorkRulesTest {
     }
 
     @Test
-    void listIsCollectedForSingleQuestion() {
+    public void listIsCollectedForSingleQuestion() {
         List<Violation> violations = RuleTests.check(new IntermediateCollectionRule(), """
                 class Names {
                     int blank(List<String> names) {

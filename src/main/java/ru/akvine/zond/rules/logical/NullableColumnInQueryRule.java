@@ -123,7 +123,7 @@ public class NullableColumnInQueryRule extends AbstractContextRule {
 
     // Метод репозитория, запрос которого проверяется
     private record Site(SourceFile sourceFile, MethodDeclaration method) {
-        String name() {
+        public String name() {
             return method.getNameAsString();
         }
     }
@@ -133,11 +133,11 @@ public class NullableColumnInQueryRule extends AbstractContextRule {
     }
 
     private record Column(String text, Nullability nullability) {
-        Confidence confidence() {
+        public Confidence confidence() {
             return nullability == Nullability.BY_SCHEMA ? Confidence.CONFIRMED : Confidence.PROBABLE;
         }
 
-        String source() {
+        public String source() {
             return nullability == Nullability.BY_SCHEMA
                     ? "в миграциях колонка объявлена без NOT NULL"
                     : "у поля сущности нет ни nullable = false, ни @NotNull";
@@ -160,7 +160,7 @@ public class NullableColumnInQueryRule extends AbstractContextRule {
         Project project = new Project(ProjectClasses.of(context.sources()), DbSchema.of(context));
         List<Violation> violations = new ArrayList<>();
         for (SourceFile sourceFile : context.sources()) {
-            for (ClassOrInterfaceDeclaration type : sourceFile.findAll(ClassOrInterfaceDeclaration.class)) {
+            for (ClassOrInterfaceDeclaration type : sourceFile.nodesOf(ClassOrInterfaceDeclaration.class)) {
                 Optional<ClassOrInterfaceDeclaration> entity = Queries.isSpringDataRepository(type, project.classes())
                         ? RepositoryEntities.entityOf(type, project.classes())
                         : Optional.empty();

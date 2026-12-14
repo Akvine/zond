@@ -31,7 +31,7 @@ class FalsePositiveContextsTest {
     Path dir;
 
     @Test
-    void constantThatDescribesSecretIsNotSecret() {
+    public void constantThatDescribesSecretIsNotSecret() {
         assertThat(RuleTests.lines(new HardcodedCredentialsRule(), """
                 class Codes {
                     static final String SECRET_IN_TO_STRING_RULE_CODE = "jr:372";
@@ -43,7 +43,7 @@ class FalsePositiveContextsTest {
     }
 
     @Test
-    void consoleInterfacePrintsToConsole() {
+    public void consoleInterfacePrintsToConsole() {
         String menu = """
                 package app.cli;
                 class MainMenu {
@@ -85,7 +85,7 @@ class FalsePositiveContextsTest {
     }
 
     @Test
-    void declarationInsideMethodIsIllustration() {
+    public void declarationInsideMethodIsIllustration() {
         assertThat(RuleTests.lines(new CommentedOutCodeRule(), """
                 class PoolRule {
                     // private final Cache cache = new Cache();
@@ -101,7 +101,7 @@ class FalsePositiveContextsTest {
     }
 
     @Test
-    void positionIsNotMagicNumber() {
+    public void positionIsNotMagicNumber() {
         assertThat(RuleTests.lines(new MagicNumberRule(), """
                 class Menu {
                     void open(int choice, Matcher matcher, boolean reversed) {
@@ -129,7 +129,7 @@ class FalsePositiveContextsTest {
     }
 
     @Test
-    void ordinalIsNotMagicNumber() {
+    public void ordinalIsNotMagicNumber() {
         assertThat(RuleTests.lines(new MagicNumberRule(), """
                 class UserDao {
                     void save(PreparedStatement statement, ResultSet rs, Row row, User user) throws SQLException {
@@ -145,7 +145,7 @@ class FalsePositiveContextsTest {
     }
 
     @Test
-    void classNamedInConfigurationIsCreatedByFramework() throws IOException {
+    public void classNamedInConfigurationIsCreatedByFramework() throws IOException {
         Files.createDirectories(dir.resolve("app/src/main/resources/db"));
         Files.writeString(dir.resolve("app/src/main/resources/db/changelog.xml"), """
                 <changeSet id="1" author="app">
@@ -177,7 +177,7 @@ class FalsePositiveContextsTest {
     }
 
     @Test
-    void settingsAreNotDependencies() {
+    public void settingsAreNotDependencies() {
         String settings = """
                 @Component
                 class ReportSettings {
@@ -203,7 +203,7 @@ class FalsePositiveContextsTest {
     }
 
     @Test
-    void unwrappedCauseIsPassed() {
+    public void unwrappedCauseIsPassed() {
         assertThat(RuleTests.lines(new LostExceptionCauseRule(), """
                 class Tasks {
                     Object await(Future<Object> future) {
@@ -228,7 +228,7 @@ class FalsePositiveContextsTest {
     }
 
     @Test
-    void consoleStreamKeepsConsoleCharset() {
+    public void consoleStreamKeepsConsoleCharset() {
         assertThat(RuleTests.lines(new DefaultCharsetRule(), """
                 class Input {
                     private final BufferedReader console = new BufferedReader(new InputStreamReader(System.in));
@@ -240,7 +240,7 @@ class FalsePositiveContextsTest {
     }
 
     @Test
-    void poolOfSingleCallDoesNotGrow() {
+    public void poolOfSingleCallDoesNotGrow() {
         assertThat(RuleTests.lines(new UnboundedExecutorRule(), """
                 class Loader {
                     private final ExecutorService shared = Executors.newFixedThreadPool(8);
@@ -271,7 +271,7 @@ class FalsePositiveContextsTest {
     }
 
     @Test
-    void yamlIsNotSharedBetweenThreads() {
+    public void yamlIsNotSharedBetweenThreads() {
         assertThat(RuleTests.lines(new MapperPerCallRule(), """
                 @Component
                 class Parsers {
@@ -286,7 +286,7 @@ class FalsePositiveContextsTest {
     }
 
     @Test
-    void documentedNullIsContract() {
+    public void documentedNullIsContract() {
         assertThat(RuleTests.lines(new NullInsteadOfEmptyCollectionRule(), """
                 class Ranges {
                     /**

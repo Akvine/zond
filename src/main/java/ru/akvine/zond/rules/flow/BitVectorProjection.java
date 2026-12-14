@@ -4,7 +4,6 @@ import com.microsoft.z3.BitVecExpr;
 import com.microsoft.z3.BoolExpr;
 import com.microsoft.z3.Context;
 import com.microsoft.z3.Expr;
-
 import java.util.*;
 
 /** Для несовместимых A (путь) и B (проверяемая ветвь) строим I = ∃private.A.
@@ -14,43 +13,58 @@ import java.util.*;
 final class BitVectorProjection {
     private BitVectorProjection() {}
 
-    static BoolExpr interpolate(Context ctx, Set<BoolExpr> path, Set<BitVecExpr> locals) {
-        if (locals.isEmpty() || locals.size()>8 || path.size()>48) return null;
-        var remaining = new HashSet<>(locals);
-        var clauses = new ArrayList<>(path);
+    public static BoolExpr interpolate(Context ctx, Set<BoolExpr> path, Set<BitVecExpr> locals) {
+        if (locals.isEmpty() || locals.size() > 8 || path.size() > 48) {
+            return null;
+        }
+        HashSet<BitVecExpr> remaining = new HashSet<>(locals);
+        ArrayList<BoolExpr> clauses = new ArrayList<>(path);
         while (!remaining.isEmpty()) {
-            BitVecExpr variable=null;
-            Expr<?> replacement=null;
-            for (var c : clauses) {
-                if (!c.isEq()) continue;
-                var args=c.getArgs();
-                for (int i=0; i<2; i++) {
-                    if (args[i] instanceof BitVecExpr v && remaining.contains(v) && independent(args[1-i],remaining)) {
-                        variable=v;
-                        replacement=args[1-i];
+            BitVecExpr variable = null;
+            Expr<?> replacement = null;
+            for (BoolExpr c : clauses) {
+                if (!c.isEq()) {
+                    continue;
+                }
+                Expr<?>[] args = c.getArgs();
+                for (int i = 0; i < 2; i++) {
+                    if (args[i] instanceof BitVecExpr v
+                            && remaining.contains(v)
+                            && independent(args[1 - i], remaining)) {
+                        variable = v;
+                        replacement = args[1 - i];
                         break;
                     }
                 }
-                if (variable!=null) break;
+                if (variable != null) {
+                    break;
+                }
             }
-            if (variable==null) return null;
-            for (int i=0;i<clauses.size();i++)
-                clauses.set(i,(BoolExpr)clauses.get(i).substitute(variable,replacement));
+            if (variable == null) {
+                return null;
+            }
+            for (int i = 0; i < clauses.size(); i++) {
+                clauses.set(i, (BoolExpr) clauses.get(i).substitute(variable, replacement));
+            }
             remaining.remove(variable);
         }
-        var result=(BoolExpr)ctx.mkAnd(clauses.toArray(BoolExpr[]::new)).simplify();
-        return result.isTrue() || result.isFalse() || !independent(result,locals) ? null : result;
+        BoolExpr result = (BoolExpr) ctx.mkAnd(clauses.toArray(BoolExpr[]::new)).simplify();
+        return result.isTrue() || result.isFalse() || !independent(result, locals) ? null : result;
     }
 
     private static boolean independent(Expr<?> root, Set<BitVecExpr> locals) {
-        var queue=new ArrayDeque<Expr<?>>();
-        var seen=new HashSet<Expr<?>>();
+        ArrayDeque<Expr<?>> queue = new ArrayDeque<Expr<?>>();
+        HashSet<Expr<?>> seen = new HashSet<Expr<?>>();
         queue.add(root);
         while (!queue.isEmpty()) {
-            var current=queue.removeFirst();
-            if (!seen.add(current)) continue;
-            if (seen.size()>256 || locals.contains(current)) return false;
-            Collections.addAll(queue,current.getArgs());
+            Expr<?> current = queue.removeFirst();
+            if (!seen.add(current)) {
+                continue;
+            }
+            if (seen.size() > 256 || locals.contains(current)) {
+                return false;
+            }
+            Collections.addAll(queue, current.getArgs());
         }
         return true;
     }

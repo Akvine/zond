@@ -30,7 +30,7 @@ public class ProfileSpecificBeanMissingRule extends EnterpriseRule {
 
     @Override
     protected void inspect(Review scan) {
-        var conditions = SpringConditions.of(scan.context());
+        SpringConditions conditions = SpringConditions.of(scan.context());
         List<ClassOrInterfaceDeclaration> beans = scan.classes().all().stream().filter(SpringBeans::isBean).toList();
         Set<String> available = new HashSet<>();
         Set<String> excluded = new HashSet<>();
@@ -46,14 +46,36 @@ public class ProfileSpecificBeanMissingRule extends EnterpriseRule {
             (off ? excluded : available).add(m.getTypeAsString());
         });
         excluded.removeAll(available);
-        if (excluded.isEmpty()) return;
+        if (excluded.isEmpty()) {
+            return;
+        }
         for (ClassOrInterfaceDeclaration bean : beans) {
-            if (conditions.match(bean) != SpringConditions.Match.YES) continue;
+            if (conditions.match(bean) != SpringConditions.Match.YES) {
+                continue;
+            }
             for (SpringBeans.Dependency d : SpringBeans.findDependencies(bean)) {
-                if (d.deferred() || d.declaredType().findAncestor(FieldDeclaration.class)
-                        .filter(f -> "false".equals(Evidence.annotation(f, "Autowired", "required")) || Annotations.has(f, "Nullable")).isPresent()
-                        || d.declaredType().findAncestor(Parameter.class).filter(p -> Annotations.has(p, "Nullable")).isPresent()) continue;
-                if (!excluded.contains(d.type())) continue;
+                if (d.deferred()
+                        || d.declaredType()
+                                .findAncestor(FieldDeclaration.class)
+                                .filter(
+                                        f ->
+                                                "false"
+                                                                .equals(
+                                                                        Evidence.annotation(
+                                                                                f,
+                                                                                "Autowired",
+                                                                                "required"))
+                                                        || Annotations.has(f, "Nullable"))
+                                .isPresent()
+                        || d.declaredType()
+                                .findAncestor(Parameter.class)
+                                .filter(p -> Annotations.has(p, "Nullable"))
+                                .isPresent()) {
+                    continue;
+                }
+                if (!excluded.contains(d.type())) {
+                    continue;
+                }
                 scan.report(d.declaredType(), "Условия конфигурации исключают найденные реализации " + d.type());
             }
         }

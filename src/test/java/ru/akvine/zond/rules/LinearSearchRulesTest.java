@@ -40,7 +40,7 @@ class LinearSearchRulesTest {
             """;
 
     @Test
-    void lookupByKeyInsideLoopNeedsMap() {
+    public void lookupByKeyInsideLoopNeedsMap() {
         List<Violation> violations = RuleTests.check(new LinearSearchInsteadOfMapRule(), LOOKUPS_IN_LOOP);
 
         // Стрим без равенства по ключу, поиск постоянного значения и поиск в коллекции самого элемента - не сюда
@@ -53,13 +53,13 @@ class LinearSearchRulesTest {
     }
 
     @Test
-    void streamInLoopLeavesKeyLookupsToMapRule() {
+    public void streamInLoopLeavesKeyLookupsToMapRule() {
         // Обычный стрим по внешней коллекции остается за прежним правилом, поиск по ключу оно больше не дублирует
         assertThat(RuleTests.lines(new StreamInLoopRule(), LOOKUPS_IN_LOOP)).containsExactly(13, 14);
     }
 
     @Test
-    void nestedLoopWithEqualityIsLookup() {
+    public void nestedLoopWithEqualityIsLookup() {
         assertThat(RuleTests.lines(new LinearSearchInsteadOfMapRule(), """
                 class Report {
                     private static final List<String> KINDS = List.of("A", "B", "C");
@@ -107,7 +107,7 @@ class LinearSearchRulesTest {
     }
 
     @Test
-    void shortOuterLoopIsNotQuadratic() {
+    public void shortOuterLoopIsNotQuadratic() {
         // Значений перечисления и перечисленных в коде режимов считаные единицы
         assertThat(RuleTests.lines(new LinearSearchInsteadOfMapRule(), """
                 class Report {
@@ -128,7 +128,7 @@ class LinearSearchRulesTest {
     }
 
     @Test
-    void lookupMethodOverFieldIsSuspicion() {
+    public void lookupMethodOverFieldIsSuspicion() {
         List<Violation> violations = RuleTests.check(new LinearSearchInsteadOfMapRule(), """
                 class Registry {
                     private final List<Handler> handlers;
@@ -172,7 +172,7 @@ class LinearSearchRulesTest {
     }
 
     @Test
-    void testsAreNotChecked() {
+    public void testsAreNotChecked() {
         assertThat(RuleTests.lines(new LinearSearchInsteadOfMapRule(), """
                 class ReportTest {
                     @Test

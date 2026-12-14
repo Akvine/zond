@@ -861,7 +861,7 @@ public class CodeContexts {
         return isDeferred(node, null);
     }
 
-    static boolean isDeferred(Node node, Node boundary) {
+    public static boolean isDeferred(Node node, Node boundary) {
         return isInsideTask(node, boundary, call -> isExecutorCall(call)
                 || SCHEDULING_METHODS.contains(call.getNameAsString()), true);
     }

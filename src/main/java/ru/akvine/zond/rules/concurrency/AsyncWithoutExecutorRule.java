@@ -78,7 +78,7 @@ public class AsyncWithoutExecutorRule extends AbstractRule implements ContextRul
     }
 
     private List<Violation> find(SourceFile sourceFile) {
-        return sourceFile.findAll(AnnotationExpr.class).stream()
+        return sourceFile.nodesOf(AnnotationExpr.class).stream()
                 .filter(annotation -> ASYNC.equals(annotation.getName().getIdentifier()))
                 .filter(annotation -> !hasExecutor(annotation))
                 .map(annotation -> violation(sourceFile, annotation,
@@ -91,7 +91,7 @@ public class AsyncWithoutExecutorRule extends AbstractRule implements ContextRul
     private boolean hasDefaultExecutor(List<SourceFile> sourceFiles) {
         int executors = 0;
         for (SourceFile sourceFile : sourceFiles) {
-            for (ClassOrInterfaceDeclaration type : sourceFile.findAll(ClassOrInterfaceDeclaration.class)) {
+            for (ClassOrInterfaceDeclaration type : sourceFile.nodesOf(ClassOrInterfaceDeclaration.class)) {
                 boolean configurer = type.getImplementedTypes().stream()
                         .anyMatch(parent -> CONFIGURERS.contains(parent.getNameAsString()))
                         || type.getExtendedTypes().stream()
@@ -100,7 +100,7 @@ public class AsyncWithoutExecutorRule extends AbstractRule implements ContextRul
                     return true;
                 }
             }
-            for (MethodDeclaration method : sourceFile.findAll(MethodDeclaration.class)) {
+            for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
                 Optional<AnnotationExpr> bean = Annotations.find(method, BEAN);
                 if (bean.isEmpty()) {
                     continue;

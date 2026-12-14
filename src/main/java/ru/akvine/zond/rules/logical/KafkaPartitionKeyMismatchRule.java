@@ -26,16 +26,45 @@ public class KafkaPartitionKeyMismatchRule extends EnterpriseRule {
 
     @Override
     protected void inspect(Review scan) {
-        scan.methods().filter(m -> m.getBody().isPresent()).forEach(m -> {
-            Map<String, MethodCallExpr> sent = new HashMap<>();
-            inside(m).filter(c -> named(c, "send") && c.getArguments().size() == 3 && Messaging.isKafkaSend(c)
-                    && c.getArgument(0).isStringLiteralExpr() && c.getArgument(2).isNameExpr()).forEach(c -> {
-                String key = receiver(c) + "/" + literal(c.getArgument(0)) + "/" + ref(c.getArgument(2));
-                MethodCallExpr first = sent.putIfAbsent(key, c);
-                if (first != null && !Branches.areExclusive(first, c) && same(first.getArgument(2), c.getArgument(2))
-                        && !first.getArgument(1).equals(c.getArgument(1)))
-                    scan.report(c, "Ключи " + first.getArgument(1) + " и " + c.getArgument(1) + " могут направить события в разные партиции");
-            });
-        });
+        scan.methods()
+                .filter(m -> m.getBody().isPresent())
+                .forEach(
+                        m -> {
+                            Map<String, MethodCallExpr> sent = new HashMap<>();
+                            inside(m)
+                                    .filter(
+                                            c ->
+                                                    named(c, "send")
+                                                            && c.getArguments().size() == 3
+                                                            && Messaging.isKafkaSend(c)
+                                                            && c.getArgument(0)
+                                                                    .isStringLiteralExpr()
+                                                            && c.getArgument(2).isNameExpr())
+                                    .forEach(
+                                            c -> {
+                                                String key =
+                                                        receiver(c)
+                                                                + "/"
+                                                                + literal(c.getArgument(0))
+                                                                + "/"
+                                                                + ref(c.getArgument(2));
+                                                MethodCallExpr first = sent.putIfAbsent(key, c);
+                                                if (first != null
+                                                        && !Branches.areExclusive(first, c)
+                                                        && same(
+                                                                first.getArgument(2),
+                                                                c.getArgument(2))
+                                                        && !first.getArgument(1)
+                                                                .equals(c.getArgument(1))) {
+                                                    scan.report(
+                                                            c,
+                                                            "Ключи "
+                                                                    + first.getArgument(1)
+                                                                    + " и "
+                                                                    + c.getArgument(1)
+                                                                    + " могут направить события в разные партиции");
+                                                }
+                                            });
+                        });
     }
 }

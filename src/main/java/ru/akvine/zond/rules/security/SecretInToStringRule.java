@@ -59,7 +59,7 @@ public class SecretInToStringRule extends AbstractRule implements ProjectRule {
 
     private List<Violation> check(SourceFile sourceFile, ProtectedProperties properties) {
         List<Violation> violations = new ArrayList<>();
-        for (ClassOrInterfaceDeclaration type : sourceFile.findAll(ClassOrInterfaceDeclaration.class)) {
+        for (ClassOrInterfaceDeclaration type : sourceFile.nodesOf(ClassOrInterfaceDeclaration.class)) {
             // Написанный вручную toString() Lombok не заменяет: печатается только то, что в нем названо
             boolean written = !type.getMethodsByName(TO_STRING).isEmpty();
             boolean generated = !written && Annotations.hasAny(type, TO_STRING_GENERATORS);

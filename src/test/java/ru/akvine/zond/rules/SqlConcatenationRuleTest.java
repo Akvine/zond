@@ -12,7 +12,7 @@ class SqlConcatenationRuleTest {
     private final SqlConcatenationRule rule = new SqlConcatenationRule();
 
     @Test
-    void findsQueriesBuiltFromRequestData() {
+    public void findsQueriesBuiltFromRequestData() {
         List<Violation> violations = RuleTests.check(rule, """
                 @RestController
                 class Users {
@@ -37,7 +37,7 @@ class SqlConcatenationRuleTest {
     }
 
     @Test
-    void ignoresValuesTheClientDoesNotControl() {
+    public void ignoresValuesTheClientDoesNotControl() {
         assertThat(RuleTests.lines(rule, """
                 @Service
                 class Reports {

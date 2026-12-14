@@ -50,7 +50,7 @@ class LargeProjectFalsePositivesTest {
     Path dir;
 
     @Test
-    void pathVariableNamedByConstant() {
+    public void pathVariableNamedByConstant() {
         String code = """
                 @RestController
                 class ProfileController extends BaseController {
@@ -70,7 +70,7 @@ class LargeProjectFalsePositivesTest {
     }
 
     @Test
-    void ownDaoIsNotSpringDataRepository() {
+    public void ownDaoIsNotSpringDataRepository() {
         Map<String, String> files = Map.of(
                 "AgentAppEvent.java", "@Entity class AgentAppEvent { private Long id; private String status; }",
                 "Dao.java", "interface Dao<T> { T findById(Long id); }",
@@ -93,7 +93,7 @@ class LargeProjectFalsePositivesTest {
     }
 
     @Test
-    void changeSetsForDifferentDatabasesMayShareId() {
+    public void changeSetsForDifferentDatabasesMayShareId() {
         List<String> lines = new ProjectFixture(dir)
                 .write("src/main/resources/db/changelog/parts/0002_asset.xml", """
                         <databaseChangeLog>
@@ -118,7 +118,7 @@ class LargeProjectFalsePositivesTest {
     }
 
     @Test
-    void lombokSetterCalledOnlyAtStartupDoesNotMakeStateShared() {
+    public void lombokSetterCalledOnlyAtStartupDoesNotMakeStateShared() {
         String code = """
                 @Component
                 class ActorSystemContext {
@@ -170,7 +170,7 @@ class LargeProjectFalsePositivesTest {
     }
 
     @Test
-    void databaseDumpsAreNotMigrations() {
+    public void databaseDumpsAreNotMigrations() {
         List<String> lines = new ProjectFixture(dir)
                 .write("fineract-db/multi-tenant-demo-backups/bk_demo.sql", "DROP TABLE m_staff;\n")
                 .write("fineract-db/old-schema-files/core-ddl.sql", "DROP TABLE m_client;\n")
@@ -182,7 +182,7 @@ class LargeProjectFalsePositivesTest {
     }
 
     @Test
-    void notNullColumnsOfNewTableForEachDatabase(@TempDir Path other) {
+    public void notNullColumnsOfNewTableForEachDatabase(@TempDir Path other) {
         List<String> featureFile = new ProjectFixture(dir)
                 .write("src/main/resources/db/changelog/parts/1002_allocation_rule.xml", """
                         <databaseChangeLog>
@@ -225,7 +225,7 @@ class LargeProjectFalsePositivesTest {
     }
 
     @Test
-    void handlerThatAlwaysThrowsRethrows() {
+    public void handlerThatAlwaysThrowsRethrows() {
         List<String> lines = new ProjectFixture(dir)
                 .source("GlAccountService.java", """
                         class GlAccountService {
@@ -267,7 +267,7 @@ class LargeProjectFalsePositivesTest {
     }
 
     @Test
-    void loopOverCollectionMeansItIsNotEmpty() {
+    public void loopOverCollectionMeansItIsNotEmpty() {
         String code = """
                 class MappingService {
                     List<Mapper> fetch(List<Mapping> mappings) {
@@ -292,7 +292,7 @@ class LargeProjectFalsePositivesTest {
     }
 
     @Test
-    void nullOnlyForEmptyArgumentIsPassedThrough() {
+    public void nullOnlyForEmptyArgumentIsPassedThrough() {
         String code = """
                 class JacksonUtil {
                     static JsonNode toJsonNode(String value) {
@@ -323,7 +323,7 @@ class LargeProjectFalsePositivesTest {
     }
 
     @Test
-    void propertiesFromOwnConfigNameAndPropertySource() {
+    public void propertiesFromOwnConfigNameAndPropertySource() {
         List<String> lines = new ProjectFixture(dir)
                 .source("ThingsboardServerApplication.java", """
                         @SpringBootApplication
@@ -355,7 +355,7 @@ class LargeProjectFalsePositivesTest {
     }
 
     @Test
-    void beanOutsideScannedPackagesAndSystemPropertiesNeedNoSettings() {
+    public void beanOutsideScannedPackagesAndSystemPropertiesNeedNoSettings() {
         List<String> lines = new ProjectFixture(dir)
                 .source("ThingsboardServerApplication.java", """
                         package org.thingsboard.server;
@@ -390,7 +390,7 @@ class LargeProjectFalsePositivesTest {
     }
 
     @Test
-    void parsingFailureAndTimeoutKeepNothingWorthCause() {
+    public void parsingFailureAndTimeoutKeepNothingWorthCause() {
         String code = """
                 class Controllers {
                     RoleType roleType(String value) throws ThingsboardException {
@@ -423,7 +423,7 @@ class LargeProjectFalsePositivesTest {
     }
 
     @Test
-    void secretFlagIsNotSecret() {
+    public void secretFlagIsNotSecret() {
         String code = """
                 @Data
                 class ComponentDescriptor {
@@ -437,7 +437,7 @@ class LargeProjectFalsePositivesTest {
     }
 
     @Test
-    void fallThroughNeedsBranchThatCanComplete() {
+    public void fallThroughNeedsBranchThatCanComplete() {
         String code = """
                 class Edges {
                     Future<Void> process(ActionType type, EdgeId edgeId) {
@@ -469,7 +469,7 @@ class LargeProjectFalsePositivesTest {
     }
 
     @Test
-    void allowedCircularReferencesLowerCycleToMinor() {
+    public void allowedCircularReferencesLowerCycleToMinor() {
         ProjectFixture project = new ProjectFixture(dir)
                 .source("AssetService.java", "@Service class AssetService { @Autowired private ProfileService profiles; }")
                 .source("ProfileService.java", "@Service class ProfileService { @Autowired private AssetService assets; }");
@@ -486,7 +486,7 @@ class LargeProjectFalsePositivesTest {
     }
 
     @Test
-    void credentialsTypeConstantIsNotSecret() {
+    public void credentialsTypeConstantIsNotSecret() {
         String code = """
                 class CredentialsService {
                     void check(Device device, DeviceCredentials credentials, String token) {
@@ -500,7 +500,7 @@ class LargeProjectFalsePositivesTest {
     }
 
     @Test
-    void concurrentMapAndDeferredCallbackTolerateRemoval() {
+    public void concurrentMapAndDeferredCallbackTolerateRemoval() {
         String code = """
                 class Caches {
                     private final ConcurrentMap<String, Entry> versions = new ConcurrentHashMap<>();
@@ -527,7 +527,7 @@ class LargeProjectFalsePositivesTest {
     }
 
     @Test
-    void queryWithReturningRunsAsSelect() {
+    public void queryWithReturningRunsAsSelect() {
         String code = """
                 interface AiModelRepository extends JpaRepository<AiModelEntity, UUID> {
                     @Modifying
@@ -549,7 +549,7 @@ class LargeProjectFalsePositivesTest {
     }
 
     @Test
-    void failurePassedToCallbackAndReleaseAreNotSwallowed() {
+    public void failurePassedToCallbackAndReleaseAreNotSwallowed() {
         String code = """
                 class RuleChainProcessor {
                     void onMsg(Msg msg) {
@@ -580,7 +580,7 @@ class LargeProjectFalsePositivesTest {
     }
 
     @Test
-    void taskThatCatchesEverythingNeedsNoFuture() {
+    public void taskThatCatchesEverythingNeedsNoFuture() {
         String code = """
                 class Listener {
                     private final ExecutorService executorService = Executors.newSingleThreadExecutor();
@@ -602,7 +602,7 @@ class LargeProjectFalsePositivesTest {
     }
 
     @Test
-    void snapshotOfOwnModuleIsNotUnstable() {
+    public void snapshotOfOwnModuleIsNotUnstable() {
         List<String> lines = new ProjectFixture(dir)
                 .write("pom.xml", """
                         <project>
@@ -641,7 +641,7 @@ class LargeProjectFalsePositivesTest {
     }
 
     @Test
-    void exceptionOfLibraryTypeIsLoggedWithStack() {
+    public void exceptionOfLibraryTypeIsLoggedWithStack() {
         String code = """
                 class Handlers {
                     void handle(Command command, Throwable realCause, NonTransientDataAccessException dve) {
@@ -658,7 +658,7 @@ class LargeProjectFalsePositivesTest {
     }
 
     @Test
-    void openApiSchemaClassIsNotMoney() {
+    public void openApiSchemaClassIsNotMoney() {
         String code = """
                 final class LoansApiResourceSwagger {
                     @Schema(description = "GetLoansResponse")
@@ -675,7 +675,7 @@ class LargeProjectFalsePositivesTest {
     }
 
     @Test
-    void separatorAfterContentIsIntendedPositiveIndex() {
+    public void separatorAfterContentIsIntendedPositiveIndex() {
         String code = """
                 class Urls {
                     void parse(String relativeUrl, String email, String text) {
@@ -691,7 +691,7 @@ class LargeProjectFalsePositivesTest {
     }
 
     @Test
-    void ownStartupAnnotationMarksStartupMethod() throws IOException {
+    public void ownStartupAnnotationMarksStartupMethod() throws IOException {
         Path sources = Files.createDirectories(dir.resolve("demo"));
         Files.writeString(sources.resolve("AfterStartUp.java"), """
                 package demo;
@@ -724,7 +724,7 @@ class LargeProjectFalsePositivesTest {
     }
 
     @Test
-    void assertionInsideHelperOfTestOrItsParent() {
+    public void assertionInsideHelperOfTestOrItsParent() {
         Map<String, String> files = Map.of(
                 "AbstractMqttIntegrationTest.java", """
                         abstract class AbstractMqttIntegrationTest {
@@ -764,7 +764,7 @@ class LargeProjectFalsePositivesTest {
     }
 
     @Test
-    void libraryTypeNamedRepositoryIsNotDatabase() {
+    public void libraryTypeNamedRepositoryIsNotDatabase() {
         String code = """
                 package ru.akvine.zond.rules.logical;
 
@@ -789,7 +789,7 @@ class LargeProjectFalsePositivesTest {
     }
 
     @Test
-    void filledConstantListIsNotEmpty() {
+    public void filledConstantListIsNotEmpty() {
         String code = """
                 class Scopes {
                     private static final List<String> SHARED_SCOPES = List.of("singleton", "application");
@@ -809,7 +809,7 @@ class LargeProjectFalsePositivesTest {
     }
 
     @Test
-    void booleanAssignedFromPrimitiveIsNotNull() {
+    public void booleanAssignedFromPrimitiveIsNotNull() {
         String code = """
                 class AlarmRuleState {
                     private Boolean active;

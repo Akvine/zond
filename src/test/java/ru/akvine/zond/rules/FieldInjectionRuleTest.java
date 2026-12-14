@@ -16,7 +16,7 @@ class FieldInjectionRuleTest {
     private final FieldInjectionRule rule = new FieldInjectionRule();
 
     @Test
-    void findsFieldInjection() {
+    public void findsFieldInjection() {
         List<Violation> violations = rule.check(parse("""
                 @Service
                 class OrderService {
@@ -39,7 +39,7 @@ class FieldInjectionRuleTest {
     }
 
     @Test
-    void ignoresValidCode() {
+    public void ignoresValidCode() {
         List<Violation> violations = rule.check(parse("""
                 @Service
                 class OrderService {
@@ -65,7 +65,7 @@ class FieldInjectionRuleTest {
     }
 
     @Test
-    void ignoresTestClasses() {
+    public void ignoresTestClasses() {
         List<Violation> violations = rule.check(parse("""
                 @SpringBootTest
                 class AnnotatedTest {

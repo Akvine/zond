@@ -16,7 +16,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class MemoryLeakRulesTest {
 
     @Test
-    void internOnDataGrowsStringPool() {
+    public void internOnDataGrowsStringPool() {
         List<Violation> violations = RuleTests.check(new StringInternRule(), """
                 class Sample {
                     private static final String PREFIX = "order-";
@@ -47,7 +47,7 @@ class MemoryLeakRulesTest {
     }
 
     @Test
-    void softReferencesMakeCacheUnpredictable() {
+    public void softReferencesMakeCacheUnpredictable() {
         List<Violation> violations = RuleTests.check(new SoftReferenceCacheRule(), """
                 class Sample {
                     private final Map<SoftReference<String>, Product> byKey = new HashMap<>();

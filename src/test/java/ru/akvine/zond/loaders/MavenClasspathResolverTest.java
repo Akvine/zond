@@ -24,7 +24,7 @@ class MavenClasspathResolverTest {
     private Path project;
 
     @BeforeEach
-    void setUp() throws IOException {
+    public void setUp() throws IOException {
         repository = dir.resolve("repository");
         project = Files.createDirectories(dir.resolve("project"));
 
@@ -74,7 +74,7 @@ class MavenClasspathResolverTest {
     }
 
     @Test
-    void resolvesVersionsFromParentAndFollowsTransitiveDependencies() throws IOException {
+    public void resolvesVersionsFromParentAndFollowsTransitiveDependencies() throws IOException {
         Files.writeString(project.resolve("pom.xml"), """
                 <project>
                   <parent>
@@ -105,7 +105,7 @@ class MavenClasspathResolverTest {
     }
 
     @Test
-    void resolvesVersionsFromImportedBomAndModules() throws IOException {
+    public void resolvesVersionsFromImportedBomAndModules() throws IOException {
         // Версии приходят из BOM, подключенного через scope import; модуль наследует их от корневого pom.xml
         Files.writeString(project.resolve("pom.xml"), """
                 <project>
@@ -154,7 +154,7 @@ class MavenClasspathResolverTest {
     }
 
     @Test
-    void notMavenProjectHasNoLibraries() throws IOException {
+    public void notMavenProjectHasNoLibraries() throws IOException {
         Files.writeString(project.resolve("build.gradle"), "dependencies { implementation 'org.demo:lib-b:3.0' }");
 
         MavenClasspathResolver.Resolved resolved = new MavenClasspathResolver(repository).resolve(project);

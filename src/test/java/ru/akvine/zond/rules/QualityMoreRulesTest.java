@@ -28,7 +28,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class QualityMoreRulesTest {
 
     @Test
-    void lostStackTraceInLog() {
+    public void lostStackTraceInLog() {
         assertThat(RuleTests.lines(new LostStackTraceInLogRule(), """
                 class Sample {
                     void run() {
@@ -47,7 +47,7 @@ class QualityMoreRulesTest {
     }
 
     @Test
-    void logPlaceholderMismatch() {
+    public void logPlaceholderMismatch() {
         List<Violation> violations = RuleTests.check(new LogPlaceholderMismatchRule(), """
                 class Sample {
                     void run(Long id, String name, Exception e, Object[] values) {
@@ -68,7 +68,7 @@ class QualityMoreRulesTest {
     }
 
     @Test
-    void loggerWrongClass() {
+    public void loggerWrongClass() {
         assertThat(RuleTests.lines(new LoggerWrongClassRule(), """
                 class OrderService {
                     private static final Logger log = LoggerFactory.getLogger(PaymentService.class);
@@ -83,7 +83,7 @@ class QualityMoreRulesTest {
     }
 
     @Test
-    void genericException() {
+    public void genericException() {
         assertThat(RuleTests.lines(new GenericExceptionRule(), """
                 class Sample {
                     void run() throws Exception {
@@ -99,7 +99,7 @@ class QualityMoreRulesTest {
     }
 
     @Test
-    void logAndRethrow() {
+    public void logAndRethrow() {
         assertThat(RuleTests.lines(new LogAndRethrowRule(), """
                 class Sample {
                     void run() {
@@ -125,7 +125,7 @@ class QualityMoreRulesTest {
     }
 
     @Test
-    void unusedLocalVariable() {
+    public void unusedLocalVariable() {
         assertThat(RuleTests.lines(new UnusedLocalVariableRule(), """
                 class Sample {
                     int run(List<String> items) {
@@ -141,7 +141,7 @@ class QualityMoreRulesTest {
     }
 
     @Test
-    void cyclomaticComplexity() {
+    public void cyclomaticComplexity() {
         String code = "class Sample {\n"
                 + "    void complex(int a) {\n"
                 + "        if (a > 0) { work(); }\n".repeat(11)
@@ -158,7 +158,7 @@ class QualityMoreRulesTest {
     }
 
     @Test
-    void cyclomaticComplexityCountsEveryBranch() {
+    public void cyclomaticComplexityCountsEveryBranch() {
         CyclomaticComplexityRule strict = new CyclomaticComplexityRule();
         strict.setSettings(RuleSettings.of(Map.of("jr-193.max-complexity", "1")));
 
@@ -201,7 +201,7 @@ class QualityMoreRulesTest {
     }
 
     @Test
-    void commentedOutCode() {
+    public void commentedOutCode() {
         assertThat(RuleTests.lines(new CommentedOutCodeRule(), """
                 class Sample {
                     void run() {
@@ -219,7 +219,7 @@ class QualityMoreRulesTest {
     }
 
     @Test
-    void duplicateStringLiteral() {
+    public void duplicateStringLiteral() {
         List<Violation> violations = RuleTests.check(new DuplicateStringLiteralRule(), """
                 class Sample {
                     private static final String CONSTANT = "constant value";
@@ -241,7 +241,7 @@ class QualityMoreRulesTest {
     }
 
     @Test
-    void redundantBooleanReturn() {
+    public void redundantBooleanReturn() {
         assertThat(RuleTests.lines(new RedundantBooleanReturnRule(), """
                 class Sample {
                     boolean first(int a) {
@@ -265,7 +265,7 @@ class QualityMoreRulesTest {
     }
 
     @Test
-    void incompleteAssertion() {
+    public void incompleteAssertion() {
         assertThat(RuleTests.lines(new IncompleteAssertionRule(), """
                 class SampleTest {
                     @Test
@@ -278,7 +278,7 @@ class QualityMoreRulesTest {
     }
 
     @Test
-    void assertTrueEquals() {
+    public void assertTrueEquals() {
         assertThat(RuleTests.lines(new AssertTrueEqualsRule(), """
                 class SampleTest {
                     @Test
@@ -294,7 +294,7 @@ class QualityMoreRulesTest {
     }
 
     @Test
-    void tryFail() {
+    public void tryFail() {
         assertThat(RuleTests.lines(new TryFailRule(), """
                 class SampleTest {
                     @Test

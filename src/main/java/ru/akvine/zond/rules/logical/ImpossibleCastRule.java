@@ -78,7 +78,7 @@ public class ImpossibleCastRule extends AbstractRule implements ProjectRule {
         ProjectClasses classes = ProjectClasses.of(sourceFiles);
         List<Violation> violations = new ArrayList<>();
         for (SourceFile sourceFile : sourceFiles) {
-            for (CastExpr cast : sourceFile.findAll(CastExpr.class)) {
+            for (CastExpr cast : sourceFile.nodesOf(CastExpr.class)) {
                 if (TestClasses.isInside(cast)) {
                     continue;
                 }

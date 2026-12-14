@@ -22,7 +22,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class SpringAndJpaMoreRulesTest {
 
     @Test
-    void valueOnStaticField() {
+    public void valueOnStaticField() {
         assertThat(RuleTests.lines(new ValueOnStaticFieldRule(), """
                 class Settings {
                     @Value("${app.name}")
@@ -34,7 +34,7 @@ class SpringAndJpaMoreRulesTest {
     }
 
     @Test
-    void pathVariableMismatch() {
+    public void pathVariableMismatch() {
         assertThat(RuleTests.lines(new PathVariableMismatchRule(), """
                 @RestController
                 @RequestMapping("/users/{userId}")
@@ -50,7 +50,7 @@ class SpringAndJpaMoreRulesTest {
     }
 
     @Test
-    void requestMappingWithoutMethod() {
+    public void requestMappingWithoutMethod() {
         assertThat(RuleTests.lines(new RequestMappingWithoutMethodRule(), """
                 @RequestMapping("/api")
                 class Api {
@@ -65,7 +65,7 @@ class SpringAndJpaMoreRulesTest {
     }
 
     @Test
-    void beanMethodCallOutsideConfiguration() {
+    public void beanMethodCallOutsideConfiguration() {
         assertThat(RuleTests.lines(new BeanMethodCallOutsideConfigurationRule(), """
                 @Component
                 class Beans {
@@ -89,7 +89,7 @@ class SpringAndJpaMoreRulesTest {
     }
 
     @Test
-    void retryableWithoutRecover() {
+    public void retryableWithoutRecover() {
         assertThat(RuleTests.lines(new RetryableWithoutRecoverRule(), """
                 class Mailer {
                     @Retryable
@@ -107,7 +107,7 @@ class SpringAndJpaMoreRulesTest {
     }
 
     @Test
-    void corsAllowAll() {
+    public void corsAllowAll() {
         assertThat(RuleTests.lines(new CorsAllowAllRule(), """
                 @CrossOrigin
                 class A {}
@@ -124,7 +124,7 @@ class SpringAndJpaMoreRulesTest {
     }
 
     @Test
-    void endpointWithoutAuthorization() {
+    public void endpointWithoutAuthorization() {
         assertThat(RuleTests.lines(new EndpointWithoutAuthorizationRule(), """
                 @RestController
                 class Admin {
@@ -145,7 +145,7 @@ class SpringAndJpaMoreRulesTest {
     }
 
     @Test
-    void inMemoryFiltering() {
+    public void inMemoryFiltering() {
         assertThat(RuleTests.lines(new InMemoryFilteringRule(), """
                 class Reports {
                     void run() {
@@ -159,7 +159,7 @@ class SpringAndJpaMoreRulesTest {
     }
 
     @Test
-    void likeWithLeadingWildcard() {
+    public void likeWithLeadingWildcard() {
         assertThat(RuleTests.lines(new LikeWithLeadingWildcardRule(), """
                 interface Users {
                     @Query("select u from User u where u.name like %:name%")
@@ -173,7 +173,7 @@ class SpringAndJpaMoreRulesTest {
     }
 
     @Test
-    void modifyingWithoutClear() {
+    public void modifyingWithoutClear() {
         assertThat(RuleTests.lines(new ModifyingWithoutClearRule(), """
                 interface Users {
                     @Modifying
@@ -187,7 +187,7 @@ class SpringAndJpaMoreRulesTest {
     }
 
     @Test
-    void flushInLoop() {
+    public void flushInLoop() {
         assertThat(RuleTests.lines(new FlushInLoopRule(), """
                 class Importer {
                     void run(List<Order> orders) {
@@ -208,7 +208,7 @@ class SpringAndJpaMoreRulesTest {
     }
 
     @Test
-    void referenceOutsideTransaction() {
+    public void referenceOutsideTransaction() {
         assertThat(RuleTests.lines(new ReferenceOutsideTransactionRule(), """
                 class Orders {
                     String title(Long id) {

@@ -4,5 +4,5 @@ import ru.akvine.zond.models.ScanResult;
 
 public interface Printer {
 
-    void print(ScanResult result);
+    public void print(ScanResult result);
 }

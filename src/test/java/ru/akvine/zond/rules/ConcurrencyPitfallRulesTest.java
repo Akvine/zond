@@ -51,7 +51,7 @@ class ConcurrencyPitfallRulesTest {
     Path dir;
 
     @Test
-    void securityContextIsEmptyInAnotherThread() {
+    public void securityContextIsEmptyInAnotherThread() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("Users.java", """
                 class Users {
@@ -122,7 +122,7 @@ class ConcurrencyPitfallRulesTest {
     }
 
     @Test
-    void functionOfComputeIfAbsentRunsUnderLock() {
+    public void functionOfComputeIfAbsentRunsUnderLock() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("Prices.java", """
                 class Prices {
@@ -172,7 +172,7 @@ class ConcurrencyPitfallRulesTest {
     }
 
     @Test
-    void atomicReferenceComparesReferences() {
+    public void atomicReferenceComparesReferences() {
         List<Violation> violations = RuleTests.check(new AtomicReferenceIdentityRule(), """
                 class Counter {
                     private final AtomicReference<Integer> version = new AtomicReference<>(0);
@@ -210,7 +210,7 @@ class ConcurrencyPitfallRulesTest {
     }
 
     @Test
-    void virtualThreadsPinOnSynchronizedAndNeedNoPool() {
+    public void virtualThreadsPinOnSynchronizedAndNeedNoPool() {
         VirtualThreadPitfallRule rule = new VirtualThreadPitfallRule();
         List<Violation> violations = new ProjectFixture(dir).source("Worker.java", WORKER).check(rule);
 
@@ -234,7 +234,7 @@ class ConcurrencyPitfallRulesTest {
     }
 
     @Test
-    void maxPoolSizeNeedsBoundedQueue() {
+    public void maxPoolSizeNeedsBoundedQueue() {
         ExecutorQueueSettingsRule rule = new ExecutorQueueSettingsRule();
         List<Violation> violations = new ProjectFixture(dir).source("Pools.java", """
                         @Configuration
@@ -295,7 +295,7 @@ class ConcurrencyPitfallRulesTest {
     }
 
     @Test
-    void sharedFormattersAndDigestsAreNotThreadSafe() {
+    public void sharedFormattersAndDigestsAreNotThreadSafe() {
         List<Violation> violations = RuleTests.check(new StaticSimpleDateFormatRule(), """
                 class Formats {
                     private static final SimpleDateFormat DATE = new SimpleDateFormat("yyyy-MM-dd");

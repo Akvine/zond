@@ -21,7 +21,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class InputValidationRulesTest {
 
     @Test
-    void jndiNameMustNotComeFromRequest() {
+    public void jndiNameMustNotComeFromRequest() {
         List<Violation> violations = RuleTests.check(new JndiInjectionRule(), """
                 @RestController
                 class Resources {
@@ -46,7 +46,7 @@ class InputValidationRulesTest {
     }
 
     @Test
-    void ldapFilterMustBeEscaped() {
+    public void ldapFilterMustBeEscaped() {
         List<Violation> violations = RuleTests.check(new LdapInjectionRule(), """
                 @RestController
                 class Users {
@@ -75,7 +75,7 @@ class InputValidationRulesTest {
     }
 
     @Test
-    void xpathExpressionMustNotBeBuiltFromRequest() {
+    public void xpathExpressionMustNotBeBuiltFromRequest() {
         List<Violation> violations = RuleTests.check(new XPathInjectionRule(), """
                 @RestController
                 class Catalog {
@@ -101,7 +101,7 @@ class InputValidationRulesTest {
     }
 
     @Test
-    void uploadedFileTypeMustBeChecked() {
+    public void uploadedFileTypeMustBeChecked() {
         assertThat(RuleTests.lines(new FileUploadWithoutValidationRule(), """
                 @RestController
                 class Uploads {
@@ -134,7 +134,7 @@ class InputValidationRulesTest {
     }
 
     @Test
-    void requestMustNotBeCopiedIntoEntityAsIs() {
+    public void requestMustNotBeCopiedIntoEntityAsIs() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("User.java", "@Entity class User { private Long id; private String name; private String role; }");
         files.put("UserView.java", "class UserView { private String name; }");
@@ -165,7 +165,7 @@ class InputValidationRulesTest {
     }
 
     @Test
-    void apacheBeanUtilsTakesTargetFirst() {
+    public void apacheBeanUtilsTakesTargetFirst() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("User.java", "@Entity class User { private Long id; }");
         files.put("UserController.java", """

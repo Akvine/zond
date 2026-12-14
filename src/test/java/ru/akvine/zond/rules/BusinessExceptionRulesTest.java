@@ -24,7 +24,7 @@ class BusinessExceptionRulesTest {
     Path dir;
 
     @Test
-    void checkedExceptionBelongsToBoundary() {
+    public void checkedExceptionBelongsToBoundary() {
         ProjectFixture project = new ProjectFixture(dir)
                 .source("InsufficientFundsException.java", "class InsufficientFundsException extends Exception {}")
                 .source("LimitExceededException.java", "class LimitExceededException extends InsufficientFundsException {}")
@@ -86,7 +86,7 @@ class BusinessExceptionRulesTest {
     }
 
     @Test
-    void businessFailureIsNotBadRequest() {
+    public void businessFailureIsNotBadRequest() {
         ProjectFixture project = new ProjectFixture(dir)
                 .source("InsufficientFundsException.java", "class InsufficientFundsException extends RuntimeException {}")
                 .source("OrderAlreadyPaidException.java", """
@@ -142,7 +142,7 @@ class BusinessExceptionRulesTest {
     }
 
     @Test
-    void plainBusinessFailureMayBeLoggedByText() {
+    public void plainBusinessFailureMayBeLoggedByText() {
         ProjectFixture project = new ProjectFixture(dir)
                 .source("InsufficientFundsException.java", "class InsufficientFundsException extends RuntimeException {}")
                 .source("PaymentFailedException.java", "class PaymentFailedException extends RuntimeException {}")

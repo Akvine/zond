@@ -13,7 +13,7 @@ class ToMapWithoutMergeRuleTest {
     private final ToMapWithoutMergeRule rule = new ToMapWithoutMergeRule();
 
     @Test
-    void findsToMapWithoutMergeFunction() {
+    public void findsToMapWithoutMergeFunction() {
         List<Violation> violations = RuleTests.check(rule, """
                 class Sample {
                     void run(List<User> users) {

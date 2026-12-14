@@ -39,7 +39,7 @@ class NewProjectsFalsePositivesTest {
     Path dir;
 
     @Test
-    void templateValuesAreNotSecrets() {
+    public void templateValuesAreNotSecrets() {
         SecretInConfigRule rule = new SecretInConfigRule();
         List<String> lines = new ProjectFixture(dir)
                 .write("src/main/resources/application-prod.yml", """
@@ -63,7 +63,7 @@ class NewProjectsFalsePositivesTest {
     }
 
     @Test
-    void placeholderAddressesAreNotExternal() {
+    public void placeholderAddressesAreNotExternal() {
         InsecureHttpUrlRule rule = new InsecureHttpUrlRule();
         List<String> lines = new ProjectFixture(dir)
                 .write("src/main/resources/application-prod.yml", """
@@ -86,7 +86,7 @@ class NewProjectsFalsePositivesTest {
     }
 
     @Test
-    void inputErrorWithoutCauseConstructor() {
+    public void inputErrorWithoutCauseConstructor() {
         String code = """
                 class CronExpression {
                     void parse(String s, int i) throws ParseException {
@@ -111,7 +111,7 @@ class NewProjectsFalsePositivesTest {
     }
 
     @Test
-    void nullInputGivesNullOutput() {
+    public void nullInputGivesNullOutput() {
         String code = """
                 class Masks {
                     Map<String, Object> mask(Map<String, Object> source) {
@@ -138,7 +138,7 @@ class NewProjectsFalsePositivesTest {
     }
 
     @Test
-    void threadStopsOnInterrupt() {
+    public void threadStopsOnInterrupt() {
         String code = """
                 class Application {
                     public static void main(String[] args) {
@@ -177,7 +177,7 @@ class NewProjectsFalsePositivesTest {
     }
 
     @Test
-    void consistentHashingIsNotSecurity() {
+    public void consistentHashingIsNotSecurity() {
         String code = """
                 class ExecutorRouteConsistentHash {
                     long hash(String key) throws Exception {
@@ -195,7 +195,7 @@ class NewProjectsFalsePositivesTest {
     }
 
     @Test
-    void putIfAbsentThenAtomicIncrement() {
+    public void putIfAbsentThenAtomicIncrement() {
         String code = """
                 class Counters {
                     private final ConcurrentMap<Integer, AtomicInteger> timeouts = new ConcurrentHashMap<>();
@@ -219,7 +219,7 @@ class NewProjectsFalsePositivesTest {
     }
 
     @Test
-    void batchLoopQueriesOncePerBatch() {
+    public void batchLoopQueriesOncePerBatch() {
         String code = """
                 class WorkflowInstanceService {
                     @Autowired
@@ -245,7 +245,7 @@ class NewProjectsFalsePositivesTest {
     }
 
     @Test
-    void collectorFunctionRunsForEachElement() {
+    public void collectorFunctionRunsForEachElement() {
         String code = """
                 class Consumer {
                     @Autowired
@@ -265,7 +265,7 @@ class NewProjectsFalsePositivesTest {
     }
 
     @Test
-    void mapEntryAndEnumConstantsInCollectors() {
+    public void mapEntryAndEnumConstantsInCollectors() {
         String code = """
                 class Profiling {
                     @Transactional
@@ -289,7 +289,7 @@ class NewProjectsFalsePositivesTest {
     }
 
     @Test
-    void cacheKeyPrefixIsNotSecret() {
+    public void cacheKeyPrefixIsNotSecret() {
         String code = """
                 interface CommonConstant {
                     String LOGIN_QRCODE_TOKEN = "LQT:";
@@ -301,7 +301,7 @@ class NewProjectsFalsePositivesTest {
     }
 
     @Test
-    void parsedAddressAndFixedHostAreNotSsrf() {
+    public void parsedAddressAndFixedHostAreNotSsrf() {
         String code = """
                 class Links {
                     @GetMapping("/callback")
@@ -324,7 +324,7 @@ class NewProjectsFalsePositivesTest {
     }
 
     @Test
-    void fileNameOnlyAndValidatedRequestAreSafe() {
+    public void fileNameOnlyAndValidatedRequestAreSafe() {
         String code = """
                 class Resources {
                     @GetMapping("/download")
@@ -340,7 +340,7 @@ class NewProjectsFalsePositivesTest {
     }
 
     @Test
-    void searchCheckedByComparisonOrRegex() {
+    public void searchCheckedByComparisonOrRegex() {
         String code = """
                 class Paths {
                     String strip(String requestPath, String orgName, Matcher matcher, String other) {
@@ -361,7 +361,7 @@ class NewProjectsFalsePositivesTest {
     }
 
     @Test
-    void packageAnnotationUsesImport() {
+    public void packageAnnotationUsesImport() {
         String code = """
                 @NullMarked
                 package org.apereo.cas.web.cookie;
@@ -374,7 +374,7 @@ class NewProjectsFalsePositivesTest {
     }
 
     @Test
-    void continuedMessageLines() {
+    public void continuedMessageLines() {
         List<String> lines = new ProjectFixture(dir)
                 .write("src/main/resources/messages.properties", """
                         screen.welcome.forcedsso=Welcome back, {0}. However, \\
@@ -392,7 +392,7 @@ class NewProjectsFalsePositivesTest {
     }
 
     @Test
-    void testInfrastructureIsNotProduction() {
+    public void testInfrastructureIsNotProduction() {
         String compose = """
                 services:
                   postgres:
@@ -410,7 +410,7 @@ class NewProjectsFalsePositivesTest {
     }
 
     @Test
-    void defensiveDefaultAndEmptyArgumentsReturnNull() {
+    public void defensiveDefaultAndEmptyArgumentsReturnNull() {
         String code = """
                 class Cron {
                     TreeSet<Integer> getSet(int type) {
@@ -440,7 +440,7 @@ class NewProjectsFalsePositivesTest {
     }
 
     @Test
-    void staticPoolOfWebSocketEndpointIsShared() {
+    public void staticPoolOfWebSocketEndpointIsShared() {
         String code = """
                 @Component
                 @ServerEndpoint("/vxeSocket/{userId}")
@@ -460,7 +460,7 @@ class NewProjectsFalsePositivesTest {
     }
 
     @Test
-    void validatedObjectAndPropertyCheck() {
+    public void validatedObjectAndPropertyCheck() {
         String code = """
                 class Files {
                     @PostMapping("/download")
@@ -491,7 +491,7 @@ class NewProjectsFalsePositivesTest {
     }
 
     @Test
-    void fieldsChangedOnlyOnStartupAndShutdown() {
+    public void fieldsChangedOnlyOnStartupAndShutdown() {
         String code = """
                 @Component
                 class MasterServer {
@@ -565,7 +565,7 @@ class NewProjectsFalsePositivesTest {
     }
 
     @Test
-    void startupChainAndEventLoopAreNotNPlusOne() {
+    public void startupChainAndEventLoopAreNotNPlusOne() {
         String code = """
                 @Component
                 class AlertServer {
@@ -620,7 +620,7 @@ class NewProjectsFalsePositivesTest {
     }
 
     @Test
-    void sameCallAtStartupAndAtRuntime() {
+    public void sameCallAtStartupAndAtRuntime() {
         String code = """
                 @Component
                 class Starter {
@@ -644,7 +644,7 @@ class NewProjectsFalsePositivesTest {
     }
 
     @Test
-    void webSocketEndpointHasInstancePerConnection() {
+    public void webSocketEndpointHasInstancePerConnection() {
         String code = """
                 @Component
                 @ServerEndpoint("/vxeSocket/{userId}/{pageId}")

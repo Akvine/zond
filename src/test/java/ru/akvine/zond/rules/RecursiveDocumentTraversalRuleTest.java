@@ -15,7 +15,7 @@ class RecursiveDocumentTraversalRuleTest {
     private final RecursiveDocumentTraversalRule rule = new RecursiveDocumentTraversalRule();
 
     @Test
-    void domTreeWalkedByRecursion() {
+    public void domTreeWalkedByRecursion() {
         String code = """
                 import org.w3c.dom.Element;
                 import org.w3c.dom.Node;
@@ -42,7 +42,7 @@ class RecursiveDocumentTraversalRuleTest {
     }
 
     @Test
-    void jsonTreeFlattenedInLambda() {
+    public void jsonTreeFlattenedInLambda() {
         String code = """
                 class JsonFlattener {
                     void flatten(String prefix, JsonNode node, Map<String, String> result) {
@@ -59,7 +59,7 @@ class RecursiveDocumentTraversalRuleTest {
     }
 
     @Test
-    void streamingParserWithMutualRecursion() {
+    public void streamingParserWithMutualRecursion() {
         String code = """
                 class EventReader {
                     Object readValue(JsonParser parser) throws IOException {
@@ -97,7 +97,7 @@ class RecursiveDocumentTraversalRuleTest {
     }
 
     @Test
-    void javaSyntaxTreeIsNotDocument() {
+    public void javaSyntaxTreeIsNotDocument() {
         // Node из дерева разбора Java: глубину задает исходный код, а не присланный файл
         String code = """
                 import com.github.javaparser.ast.Node;
@@ -118,7 +118,7 @@ class RecursiveDocumentTraversalRuleTest {
     }
 
     @Test
-    void depthLimitAndExplicitStackAreSafe() {
+    public void depthLimitAndExplicitStackAreSafe() {
         String code = """
                 class Safe {
                     private static final int MAX_DEPTH = 64;
@@ -147,7 +147,7 @@ class RecursiveDocumentTraversalRuleTest {
     }
 
     @Test
-    void callWithoutDescentIsNotReported() {
+    public void callWithoutDescentIsNotReported() {
         // Случаи из ThingsBoard: перегрузка с новым объектом, иерархия клиентов, поля класса
         String code = """
                 import org.w3c.dom.Node;
@@ -176,7 +176,7 @@ class RecursiveDocumentTraversalRuleTest {
     }
 
     @Test
-    void methodReferenceOverChildren() {
+    public void methodReferenceOverChildren() {
         String code = """
                 class MetaClasses {
                     void update(JsonElement element) {
@@ -193,7 +193,7 @@ class RecursiveDocumentTraversalRuleTest {
     }
 
     @Test
-    void indentIsNotDepthLimit() {
+    public void indentIsNotDepthLimit() {
         String code = """
                 class Printer {
                     void print(JSONObject object, int indent, StringBuilder out) {
@@ -211,7 +211,7 @@ class RecursiveDocumentTraversalRuleTest {
     }
 
     @Test
-    void testsAreSkipped() {
+    public void testsAreSkipped() {
         // Документ в тесте собран самим тестом; каталоги test правилу и не достаются - их пропускает сканер
         String code = """
                 class JsonTreeTest {

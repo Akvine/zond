@@ -15,7 +15,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class TransactionBoundaryPrecisionTest {
     @Test
-    void onlySynchronousOperationsUseTheOuterTransaction() {
+    public void onlySynchronousOperationsUseTheOuterTransaction() {
         String code = """
                 class Orders {
                     OrderRepository orders;
@@ -46,7 +46,7 @@ class TransactionBoundaryPrecisionTest {
     }
 
     @Test
-    void suspendedTransactionsAndStaticMethodsAreNotTransactionalEntries() {
+    public void suspendedTransactionsAndStaticMethodsAreNotTransactionalEntries() {
         String code = """
                 class Service {
                     OrderRepository orders;
@@ -70,7 +70,7 @@ class TransactionBoundaryPrecisionTest {
     }
 
     @Test
-    void proxyBoundariesApplyToTheCallSiteAndNotToSelfInvocation() {
+    public void proxyBoundariesApplyToTheCallSiteAndNotToSelfInvocation() {
         String code = """
                 class Audit {
                     OrderRepository orders;
@@ -95,7 +95,7 @@ class TransactionBoundaryPrecisionTest {
     }
 
     @Test
-    void classAndInterfaceAnnotationsApplyAcrossBeans() {
+    public void classAndInterfaceAnnotationsApplyAcrossBeans() {
         String code = """
                 @Async class Queue {
                     OrderRepository orders;
@@ -121,7 +121,7 @@ class TransactionBoundaryPrecisionTest {
     }
 
     @Test
-    void typedParametersAreRecognizedAndUnrelatedLocalsDoNotHideAField() {
+    public void typedParametersAreRecognizedAndUnrelatedLocalsDoNotHideAField() {
         String code = """
                 class Orders {
                     OrderRepository orders;
@@ -141,7 +141,7 @@ class TransactionBoundaryPrecisionTest {
     }
 
     @Test
-    void callerTraversalDistinguishesPoolTasksAndSharedSynchronousPaths(@TempDir Path dir) {
+    public void callerTraversalDistinguishesPoolTasksAndSharedSynchronousPaths(@TempDir Path dir) {
         String code = """
                 class Batch {
                     JdbcTemplate jdbc;

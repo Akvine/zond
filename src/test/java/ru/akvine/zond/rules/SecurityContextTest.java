@@ -47,7 +47,7 @@ class SecurityContextTest {
             """;
 
     @Test
-    void sensitiveDataLoggingLooksAtWhatIsWritten() {
+    public void sensitiveDataLoggingLooksAtWhatIsWritten() {
         assertThat(RuleTests.lines(new SensitiveDataLoggingRule(), """
                 class Sample {
                     void run(String password, User user, Account account, String token) {
@@ -69,7 +69,7 @@ class SecurityContextTest {
     }
 
     @Test
-    void propertyThatAlwaysHoldsHashIsNotSecret() {
+    public void propertyThatAlwaysHoldsHashIsNotSecret() {
         Map<String, String> files = Map.of(
                 "UserService.java", """
                         class UserService {
@@ -103,7 +103,7 @@ class SecurityContextTest {
     }
 
     @Test
-    void secretComparisonIgnoresLabelsAndProtectedValues() {
+    public void secretComparisonIgnoresLabelsAndProtectedValues() {
         assertThat(RuleTests.lines(new SecretComparisonRule(), """
                 class Sample {
                     private static final String SECRET = "Secret";
@@ -121,7 +121,7 @@ class SecurityContextTest {
     }
 
     @Test
-    void sslDisabledUnderConditionDependsOnFlagValue() {
+    public void sslDisabledUnderConditionDependsOnFlagValue() {
         // Настроек нет: verifyHostname и trustAll ветку с отключением не включают, insecure = true - включает;
         // условие из двух частей не разбирается
         assertThat(lines(List.of())).containsExactly(12, 19);
@@ -139,7 +139,7 @@ class SecurityContextTest {
     }
 
     @Test
-    void sslMessageNamesTheSetting() {
+    public void sslMessageNamesTheSetting() {
         ScanContext context = context(List.of(config("application.properties", "http.client.verify-hostname", "false")));
 
         assertThat(new TrustAllSslRule().checkContext(context)).extracting(Violation::message)

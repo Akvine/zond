@@ -12,7 +12,7 @@ class ParallelStreamWithIoRuleTest {
     private final ParallelStreamWithIoRule rule = new ParallelStreamWithIoRule();
 
     @Test
-    void findsIoInsideParallelStreams() {
+    public void findsIoInsideParallelStreams() {
         List<Violation> violations = RuleTests.check(rule, """
                 class Sample {
                     void run(List<Long> ids, List<Path> paths, List<String> files) {

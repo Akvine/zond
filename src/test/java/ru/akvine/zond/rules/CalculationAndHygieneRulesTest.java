@@ -26,7 +26,7 @@ class CalculationAndHygieneRulesTest {
     Path dir;
 
     @Test
-    void integerDivisionBeforeMultiplicationLosesFraction() {
+    public void integerDivisionBeforeMultiplicationLosesFraction() {
         List<Violation> violations = RuleTests.check(new IntegerDivisionBeforeMultiplyRule(), """
                 class Progress {
                     private long done;
@@ -63,7 +63,7 @@ class CalculationAndHygieneRulesTest {
     }
 
     @Test
-    void placeholderIsNotFilledByConcatenation() {
+    public void placeholderIsNotFilledByConcatenation() {
         List<Violation> violations = RuleTests.check(new FormatPlaceholderInConcatenationRule(), """
                 class Loader {
                     private static final String TEMPLATE = "Файл %s " + "размером %d";
@@ -88,7 +88,7 @@ class CalculationAndHygieneRulesTest {
     }
 
     @Test
-    void scaledFractionIsTruncatedByCast() {
+    public void scaledFractionIsTruncatedByCast() {
         assertThat(RuleTests.lines(new FloatingScaleTruncationRule(), """
                 class MoneyConverter {
                     long toMinor(String amount) {
@@ -111,7 +111,7 @@ class CalculationAndHygieneRulesTest {
     }
 
     @Test
-    void fractionAfterSeparatorNeedsLeadingZeros() {
+    public void fractionAfterSeparatorNeedsLeadingZeros() {
         assertThat(RuleTests.lines(new UnpaddedFractionRule(), """
                 class Format {
                     String money(long minor) {
@@ -134,7 +134,7 @@ class CalculationAndHygieneRulesTest {
     }
 
     @Test
-    void constantWithoutStaticBelongsToEveryObject() {
+    public void constantWithoutStaticBelongsToEveryObject() {
         String code = """
                 class Validator {
                     private final int MAX_SIZE = 200;
@@ -154,7 +154,7 @@ class CalculationAndHygieneRulesTest {
     }
 
     @Test
-    void dumpInProjectFolderGoesToRepository() {
+    public void dumpInProjectFolderGoesToRepository() {
         List<Violation> violations = new ProjectFixture(dir)
                 .write(".gitignore", "# логи\n*.log\n/tmp/\n")
                 .write("java_pid12876.hprof", "dump")

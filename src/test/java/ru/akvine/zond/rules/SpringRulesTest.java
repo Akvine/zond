@@ -25,7 +25,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class SpringRulesTest {
 
     @Test
-    void asyncWithoutExecutor() {
+    public void asyncWithoutExecutor() {
         assertThat(RuleTests.lines(new AsyncWithoutExecutorRule(), """
                 class Sample {
                     @Async
@@ -45,7 +45,7 @@ class SpringRulesTest {
     }
 
     @Test
-    void lazyOnInjectedDependency() {
+    public void lazyOnInjectedDependency() {
         List<Violation> violations = RuleTests.check(new LazyInjectionRule(), """
                 @Service
                 class Sample {
@@ -94,7 +94,7 @@ class SpringRulesTest {
     }
 
     @Test
-    void lazyWithoutCycleIsNotReported() {
+    public void lazyWithoutCycleIsNotReported() {
         // @Lazy на тяжелом клиенте: он не зависит от Sample, цикла нет - бин просто создается при первом обращении
         assertThat(RuleTests.check(new LazyInjectionRule(), """
                 @Service
@@ -110,7 +110,7 @@ class SpringRulesTest {
     }
 
     @Test
-    void cacheableSelfInvocation() {
+    public void cacheableSelfInvocation() {
         List<Violation> violations = RuleTests.check(new CacheableSelfInvocationRule(), """
                 class Sample {
                     public User load(Long id) {
@@ -135,7 +135,7 @@ class SpringRulesTest {
     }
 
     @Test
-    void retryableSelfInvocation() {
+    public void retryableSelfInvocation() {
         List<Violation> violations = RuleTests.check(new RetryableSelfInvocationRule(), """
                 class Sample {
                     public void run() {
@@ -152,7 +152,7 @@ class SpringRulesTest {
     }
 
     @Test
-    void httpCallInsideTransaction() {
+    public void httpCallInsideTransaction() {
         List<Violation> violations = RuleTests.check(new TransactionalHttpCallRule(), """
                 class Sample {
                     @Transactional
@@ -177,7 +177,7 @@ class SpringRulesTest {
     }
 
     @Test
-    void fileIoInsideTransaction() {
+    public void fileIoInsideTransaction() {
         assertThat(RuleTests.lines(new TransactionalFileIoRule(), """
                 @Transactional
                 class Sample {
@@ -195,7 +195,7 @@ class SpringRulesTest {
     }
 
     @Test
-    void transactionalOnFinal() {
+    public void transactionalOnFinal() {
         List<Violation> violations = RuleTests.check(new TransactionalOnFinalRule(), """
                 class Sample {
                     @Transactional
@@ -226,7 +226,7 @@ class SpringRulesTest {
     }
 
     @Test
-    void manualServiceCreation() {
+    public void manualServiceCreation() {
         assertThat(RuleTests.lines(new ManualServiceCreationRule(), """
                 @Service
                 class Sample {
@@ -251,7 +251,7 @@ class SpringRulesTest {
     }
 
     @Test
-    void manualRepositoryCreation() {
+    public void manualRepositoryCreation() {
         assertThat(RuleTests.lines(new ManualRepositoryCreationRule(), """
                 class Sample {
                     void run() {
@@ -270,7 +270,7 @@ class SpringRulesTest {
     }
 
     @Test
-    void repositoryCallInLoop() {
+    public void repositoryCallInLoop() {
         assertThat(RuleTests.lines(new RepositoryCallInLoopRule(), """
                 class Sample {
                     void run(List<Long> ids) {
@@ -299,7 +299,7 @@ class SpringRulesTest {
     }
 
     @Test
-    void scheduledWithoutLock() {
+    public void scheduledWithoutLock() {
         assertThat(RuleTests.lines(new ScheduledWithoutLockRule(), """
                 class Sample {
                     @Scheduled(fixedRate = 1000)
@@ -321,7 +321,7 @@ class SpringRulesTest {
     }
 
     @Test
-    void asyncVoid() {
+    public void asyncVoid() {
         assertThat(RuleTests.lines(new AsyncVoidRule(), """
                 class Sample {
                     @Async

@@ -48,7 +48,7 @@ class DeferredWorkAndWiringPrecisionTest {
     }
 
     @Test
-    void taskThatLoopOnlyRegistersInSchedulerIsNotQueryPerElement() {
+    public void taskThatLoopOnlyRegistersInSchedulerIsNotQueryPerElement() {
         // Лямбда в цикле только ставится в расписание: запрос пойдет позже и по расписанию, а не по числу банков
         assertThat(RuleTests.checkProject(new RepositoryCallInLoopRule(), reports("""
                 @Configuration
@@ -71,7 +71,7 @@ class DeferredWorkAndWiringPrecisionTest {
     }
 
     @Test
-    void taskRunInsideLoopIsStillQueryPerElement() {
+    public void taskRunInsideLoopIsStillQueryPerElement() {
         // Та же лямбда, но ее выполняют тут же, на каждом элементе
         List<Violation> violations = RuleTests.checkProject(new RepositoryCallInLoopRule(), reports("""
                 @Component
@@ -90,7 +90,7 @@ class DeferredWorkAndWiringPrecisionTest {
     }
 
     @Test
-    void queryInsideTaskHandedToPoolIsOnlySuspicion() {
+    public void queryInsideTaskHandedToPoolIsOnlySuspicion() {
         List<Violation> violations = RuleTests.checkProject(new RepositoryCallInLoopRule(), reports("""
                 @Component
                 public class Schedules {
@@ -116,7 +116,7 @@ class DeferredWorkAndWiringPrecisionTest {
     }
 
     @Test
-    void assertionCalledWithFullClassNameProtectsValue() {
+    public void assertionCalledWithFullClassNameProtectsValue() {
         assertThat(RuleTests.lines(new PossibleNullDereferenceRule(), """
                 class Loader {
                     Item find(long id) {
@@ -144,7 +144,7 @@ class DeferredWorkAndWiringPrecisionTest {
     }
 
     @Test
-    void ownExceptionNamedAfterAnotherStatusIsNotBusinessRejection() {
+    public void ownExceptionNamedAfterAnotherStatusIsNotBusinessRejection() {
         Map<String, String> files = new LinkedHashMap<>();
         // Свои исключения проекта, но по имени это ошибка данных запроса, доступ, сессия, конфликт
         for (String name : List.of("MethodArgumentNotValidException", "BadCredentialsException",
@@ -184,7 +184,7 @@ class DeferredWorkAndWiringPrecisionTest {
     }
 
     @Test
-    void secretInSettingsFileClosedByGitignoreIsOnlySuspicion(@TempDir Path project) {
+    public void secretInSettingsFileClosedByGitignoreIsOnlySuspicion(@TempDir Path project) {
         SecretInConfigRule rule = new SecretInConfigRule();
         List<Violation> violations = new ProjectFixture(project)
                 .write(".gitignore", "target/\n/app/src/main/resources/application-*.properties\n")
@@ -205,7 +205,7 @@ class DeferredWorkAndWiringPrecisionTest {
     }
 
     @Test
-    void bareClientInItsOwnFieldIsFoundNextToTunedOne() {
+    public void bareClientInItsOwnFieldIsFoundNextToTunedOne() {
         // Сроки заданы другому клиенту; поле notifier остается как создано и только вызывается
         assertThat(RuleTests.lines(new HttpClientWithoutTimeoutRule(), """
                 @Configuration
@@ -227,7 +227,7 @@ class DeferredWorkAndWiringPrecisionTest {
     }
 
     @Test
-    void clientThatMayGetTimeoutsElsewhereIsNotJudged() {
+    public void clientThatMayGetTimeoutsElsewhereIsNotJudged() {
         // Клиенту дают фабрику запросов, его передают дальше или возвращают: сроки могли прийти оттуда
         assertThat(RuleTests.lines(new HttpClientWithoutTimeoutRule(), """
                 @Configuration
@@ -294,7 +294,7 @@ class DeferredWorkAndWiringPrecisionTest {
     }
 
     @Test
-    void beanOfSameTypeButAnotherNameIsNotShared() {
+    public void beanOfSameTypeButAnotherNameIsNotShared() {
         // Бинов RestTemplate два, и каждый класс получает свой - по имени поля
         assertThat(RuleTests.checkProject(new SharedBeanReconfigurationRule(), clients(TWO_CLIENTS, """
                 @Service
@@ -315,7 +315,7 @@ class DeferredWorkAndWiringPrecisionTest {
     }
 
     @Test
-    void beanInjectedUnderSameNameElsewhereIsShared() {
+    public void beanInjectedUnderSameNameElsewhereIsShared() {
         List<Violation> sameName = RuleTests.checkProject(new SharedBeanReconfigurationRule(), clients(TWO_CLIENTS, """
                 @Service
                 public class Invoices {

@@ -30,7 +30,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class MissedDefectsRulesTest {
 
     @Test
-    void apacheClientWithoutTimeoutsIsFound() {
+    public void apacheClientWithoutTimeoutsIsFound() {
         assertThat(RuleTests.lines(new HttpClientWithoutTimeoutRule(), """
                 class MaxClient {
                     // срок опроса - параметр запроса, а не срок ожидания клиента
@@ -55,7 +55,7 @@ class MissedDefectsRulesTest {
     }
 
     @Test
-    void apacheClientWithTimeoutsOrReadyPartsIsFine() {
+    public void apacheClientWithTimeoutsOrReadyPartsIsFine() {
         assertThat(RuleTests.lines(new HttpClientWithoutTimeoutRule(), """
                 class Configured {
                     CloseableHttpClient client() {
@@ -83,7 +83,7 @@ class MissedDefectsRulesTest {
     }
 
     @Test
-    void httpConnectionWithoutTimeoutsIsFound() {
+    public void httpConnectionWithoutTimeoutsIsFound() {
         assertThat(RuleTests.lines(new HttpClientWithoutTimeoutRule(), """
                 class Downloader {
                     byte[] download(String address) throws IOException {
@@ -110,7 +110,7 @@ class MissedDefectsRulesTest {
     }
 
     @Test
-    void timeoutGetterDoesNotCountAsTimeoutSetting() {
+    public void timeoutGetterDoesNotCountAsTimeoutSetting() {
         assertThat(RuleTests.lines(new HttpClientWithoutTimeoutRule(), """
                 class Poller {
                     private final RestTemplate restTemplate = new RestTemplate();
@@ -148,7 +148,7 @@ class MissedDefectsRulesTest {
     }
 
     @Test
-    void firstElementOfArrayFromCallNeedsLengthCheck() {
+    public void firstElementOfArrayFromCallNeedsLengthCheck() {
         assertThat(RuleTests.lines(new ListGetFirstWithoutCheckRule(), """
                 class StatisticService {
                     Statistic latest(Advert advert, boolean today) {
@@ -170,7 +170,7 @@ class MissedDefectsRulesTest {
     }
 
     @Test
-    void firstElementOfCheckedOrSureArrayIsFine() {
+    public void firstElementOfCheckedOrSureArrayIsFine() {
         assertThat(RuleTests.lines(new ListGetFirstWithoutCheckRule(), """
                 class Reader {
                     Update checked() {
@@ -228,7 +228,7 @@ class MissedDefectsRulesTest {
     }
 
     @Test
-    void initializationVectorKeptInBeanFieldIsShared() {
+    public void initializationVectorKeptInBeanFieldIsShared() {
         List<Violation> violations = RuleTests.check(new WeakCipherRule(), """
                 @Service
                 public class TokenEncryptionService {
@@ -255,7 +255,7 @@ class MissedDefectsRulesTest {
     }
 
     @Test
-    void freshOrPerMessageInitializationVectorIsFine() {
+    public void freshOrPerMessageInitializationVectorIsFine() {
         assertThat(RuleTests.lines(new WeakCipherRule(), """
                 @Service
                 public class Encryptor {
@@ -300,7 +300,7 @@ class MissedDefectsRulesTest {
     }
 
     @Test
-    void oneTimeCodeInLogIsFound() {
+    public void oneTimeCodeInLogIsFound() {
         List<Violation> violations = RuleTests.checkProject(new SensitiveDataLoggingRule(), Map.of(
                 "LogTwoFactorNotificationSender.java", """
                         @Slf4j
@@ -339,7 +339,7 @@ class MissedDefectsRulesTest {
     }
 
     @Test
-    void valueNamedSecretByMessageIsFound() {
+    public void valueNamedSecretByMessageIsFound() {
         assertThat(RuleTests.checkProject(new SensitiveDataLoggingRule(), Map.of("Importer.java", """
                 @Slf4j
                 public class Importer {
@@ -358,7 +358,7 @@ class MissedDefectsRulesTest {
     }
 
     @Test
-    void valueReadElsewhereAsSecretIsFoundInLog() {
+    public void valueReadElsewhereAsSecretIsFoundInLog() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("MessageDispatcher.java", """
                 @Slf4j
@@ -387,7 +387,7 @@ class MissedDefectsRulesTest {
     }
 
     @Test
-    void sameGetterOnAnotherVariableOrCarrierIsNotSecretRead() {
+    public void sameGetterOnAnotherVariableOrCarrierIsNotSecretRead() {
         assertThat(RuleTests.checkProject(new SensitiveDataLoggingRule(), Map.of("LoginForm.java", """
                 @Slf4j
                 public class LoginForm {
@@ -420,7 +420,7 @@ class MissedDefectsRulesTest {
             """;
 
     @Test
-    void actuatorOpenToEveryoneIsFoundByWhatIsExposed(@TempDir Path projects) {
+    public void actuatorOpenToEveryoneIsFoundByWhatIsExposed(@TempDir Path projects) {
         List<Violation> metrics = new ProjectFixture(projects.resolve("metrics"))
                 .source("SecurityConfig.java", OPEN_ACTUATOR)
                 .write("src/main/resources/application.properties",
@@ -439,7 +439,7 @@ class MissedDefectsRulesTest {
     }
 
     @Test
-    void actuatorOpenToEveryoneIsFineWhenOnlyHealthIsExposed(@TempDir Path projects) {
+    public void actuatorOpenToEveryoneIsFineWhenOnlyHealthIsExposed(@TempDir Path projects) {
         assertThat(new ProjectFixture(projects.resolve("default"))
                 .source("SecurityConfig.java", OPEN_ACTUATOR)
                 .write("src/main/resources/application.properties", "server.port=8080\n")
@@ -497,7 +497,7 @@ class MissedDefectsRulesTest {
     }
 
     @Test
-    void resilienceAnnotationsAreInertWithStarterForAnotherBoot(@TempDir Path projects) {
+    public void resilienceAnnotationsAreInertWithStarterForAnotherBoot(@TempDir Path projects) {
         List<Violation> violations = new ProjectFixture(projects.resolve("boot3"))
                 .source("MarketClient.java", RATE_LIMITED)
                 .write("pom.xml", pom("3.3.1", "resilience4j-spring-boot2"))
@@ -510,7 +510,7 @@ class MissedDefectsRulesTest {
     }
 
     @Test
-    void resilienceAnnotationsWorkWithMatchingStarterOrOwnAspects(@TempDir Path projects) {
+    public void resilienceAnnotationsWorkWithMatchingStarterOrOwnAspects(@TempDir Path projects) {
         assertThat(new ProjectFixture(projects.resolve("matching"))
                 .source("MarketClient.java", RATE_LIMITED)
                 .write("pom.xml", pom("3.3.1", "resilience4j-spring-boot3"))
@@ -535,7 +535,7 @@ class MissedDefectsRulesTest {
     }
 
     @Test
-    void generalHandlerAnsweringBadRequestHidesServerFailures() {
+    public void generalHandlerAnsweringBadRequestHidesServerFailures() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("ApiExceptionHandler.java", """
                 @RestControllerAdvice
@@ -571,7 +571,7 @@ class MissedDefectsRulesTest {
     }
 
     @Test
-    void beanThatNobodyUsesAndClassUsedOnlyByTestsAreFound() {
+    public void beanThatNobodyUsesAndClassUsedOnlyByTestsAreFound() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("src/main/java/app/Application.java", """
                 @SpringBootApplication
@@ -672,7 +672,28 @@ class MissedDefectsRulesTest {
     }
 
     @Test
-    void classesReachedByNameAreNotCalledUnused() {
+    public void testOnlyClusterNamesAreSortedBeforeTakingExamples() {
+        Map<String, String> files = new LinkedHashMap<>();
+        files.put("src/main/java/app/Launcher.java", """
+                @SpringBootApplication
+                public class Launcher { public static void main(String[] args) {} }
+                """);
+        files.put("src/main/java/app/OfflineFactory.java", """
+                public class OfflineFactory {
+                    public void build() { new ZipClient(); new ChartClient(); new ApiClient(); new BlobClient(); }
+                }
+                """);
+        for (String name : List.of("ZipClient", "ChartClient", "ApiClient", "BlobClient")) {
+            files.put("src/main/java/app/" + name + ".java", "public class " + name + " {}");
+        }
+        files.put("src/test/java/app/FirstTest.java",
+                "class FirstTest { @Test void check() { new OfflineFactory().build(); } }");
+        List<Violation> violations = RuleTests.checkProject(new UnusedClassRule(), files);
+        assertThat(messageOf(violations, "OfflineFactory.java")).contains("(4): ApiClient, BlobClient, ChartClient");
+    }
+
+    @Test
+    public void classesReachedByNameAreNotCalledUnused() {
         // Программа с обычным main: расширения в ней подключают по имени, и ссылка только из теста ничего не значит
         Map<String, String> program = new LinkedHashMap<>();
         program.put("src/main/java/app/Main.java", """
@@ -747,7 +768,7 @@ class MissedDefectsRulesTest {
     }
 
     @Test
-    void propertyKeptOnlyInIgnoredFileIsMoreThanInformation(@TempDir Path projects) {
+    public void propertyKeptOnlyInIgnoredFileIsMoreThanInformation(@TempDir Path projects) {
         String service = """
                 @Service
                 public class OtpService {
@@ -772,7 +793,7 @@ class MissedDefectsRulesTest {
     }
 
     @Test
-    void relationFetchedByQueryOfTheListIsNotLoadedPerElement(@TempDir Path projects) {
+    public void relationFetchedByQueryOfTheListIsNotLoadedPerElement(@TempDir Path projects) {
         ProjectFixture project = new ProjectFixture(projects.resolve("adverts"))
                 .source("AdvertEntity.java", """
                         @Entity

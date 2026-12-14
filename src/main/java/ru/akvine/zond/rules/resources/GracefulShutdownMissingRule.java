@@ -47,7 +47,7 @@ public class GracefulShutdownMissingRule extends AbstractContextRule {
      */
     private record BootVersion(TextFile file, int line, int major, int minor) {
 
-        boolean isGracefulByDefault() {
+        public boolean isGracefulByDefault() {
             return major > GRACEFUL_BY_DEFAULT_MAJOR
                     || major == GRACEFUL_BY_DEFAULT_MAJOR && minor >= GRACEFUL_BY_DEFAULT_MINOR;
         }

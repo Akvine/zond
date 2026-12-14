@@ -26,16 +26,33 @@ public class RetryMultiplicationRule extends EnterpriseRule {
 
     @Override
     protected void inspect(Review scan) {
-        scan.methods().filter(m -> TransactionFacts.attempts(m) > 1).forEach(m -> {
-            for (CallGraph.Call edge : scan.graph().callsFrom(m)) {
-                long inner = TransactionFacts.attempts(edge.target());
-                if (inner <= 1 || !TransactionScopes.throughProxy(edge.site(), edge.target())
-                        || CodeContexts.isDeferred(edge.site()) || TransactionScopes.isAsync(edge.target())) continue;
-                long outer = TransactionFacts.attempts(m);
-                scan.report(edge.site(), m.getNameAsString() + " → " + edge.target().getNameAsString()
-                        + ". Максимальное число попыток — " + outer + " × " + inner + " = "
-                        + BigInteger.valueOf(outer).multiply(BigInteger.valueOf(inner)));
-            }
-        });
+        scan.methods()
+                .filter(m -> TransactionFacts.attempts(m) > 1)
+                .forEach(
+                        m -> {
+                            for (CallGraph.Call edge : scan.graph().callsFrom(m)) {
+                                long inner = TransactionFacts.attempts(edge.target());
+                                if (inner <= 1
+                                        || !TransactionScopes.throughProxy(
+                                                edge.site(), edge.target())
+                                        || CodeContexts.isDeferred(edge.site())
+                                        || TransactionScopes.isAsync(edge.target())) {
+                                    continue;
+                                }
+                                long outer = TransactionFacts.attempts(m);
+                                scan.report(
+                                        edge.site(),
+                                        m.getNameAsString()
+                                                + " → "
+                                                + edge.target().getNameAsString()
+                                                + ". Максимальное число попыток — "
+                                                + outer
+                                                + " × "
+                                                + inner
+                                                + " = "
+                                                + BigInteger.valueOf(outer)
+                                                        .multiply(BigInteger.valueOf(inner)));
+                            }
+                        });
     }
 }

@@ -41,18 +41,52 @@ public class AsyncMutableArgumentRule extends EnterpriseRule {
     }
 
     private void check(Review scan, MethodCallExpr task) {
-        method(task).stream().flatMap(Evidence::inside).filter(AsyncFacts::mutation)
-                .filter(c -> before(task, c) && !CodeContexts.isDeferred(c) && c.getScope().isPresent())
-                .filter(c -> !waited(task, c)).forEach(change -> {
-                    Expression value = change.getScope().orElseThrow();
-                    if (!value.isNameExpr() && !value.isFieldAccessExpr()) return;
-                    boolean captured = task.getArguments().stream().anyMatch(a -> same(a, value)
-                            || a.isLambdaExpr() && a.findFirst(NameExpr.class,
-                            n -> same(n, value)).isPresent());
-                    if (!captured || SHARED_TYPE.matcher(LocalTypes.typeOf(value).orElse("")).matches()
-                            || LocalTypes.findInitializer(value).filter(init -> init instanceof MethodCallExpr call
-                            && named(call, "createEntityManager")).isPresent()) return;
-                    scan.report(change, "Передайте снимок " + value + " в " + task.getNameAsString());
-                });
+        method(task).stream()
+                .flatMap(Evidence::inside)
+                .filter(AsyncFacts::mutation)
+                .filter(
+                        c ->
+                                before(task, c)
+                                        && !CodeContexts.isDeferred(c)
+                                        && c.getScope().isPresent())
+                .filter(c -> !waited(task, c))
+                .forEach(
+                        change -> {
+                            Expression value = change.getScope().orElseThrow();
+                            if (!value.isNameExpr() && !value.isFieldAccessExpr()) {
+                                return;
+                            }
+                            boolean captured =
+                                    task.getArguments().stream()
+                                            .anyMatch(
+                                                    a ->
+                                                            same(a, value)
+                                                                    || a.isLambdaExpr()
+                                                                            && a.findFirst(
+                                                                                            NameExpr
+                                                                                                    .class,
+                                                                                            n ->
+                                                                                                    same(
+                                                                                                            n,
+                                                                                                            value))
+                                                                                    .isPresent());
+                            if (!captured
+                                    || SHARED_TYPE
+                                            .matcher(LocalTypes.typeOf(value).orElse(""))
+                                            .matches()
+                                    || LocalTypes.findInitializer(value)
+                                            .filter(
+                                                    init ->
+                                                            init instanceof MethodCallExpr call
+                                                                    && named(
+                                                                            call,
+                                                                            "createEntityManager"))
+                                            .isPresent()) {
+                                return;
+                            }
+                            scan.report(
+                                    change,
+                                    "Передайте снимок " + value + " в " + task.getNameAsString());
+                        });
     }
 }

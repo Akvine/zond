@@ -1,60 +1,99 @@
 package ru.akvine.zond.rules.flow;
 
+import static com.github.javaparser.ast.expr.BinaryExpr.Operator.*;
+import static ru.akvine.zond.rules.flow.FlowAnalysis.Kind.*;
+
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.*;
+import java.util.*;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.rules.support.CallGraph;
-
-import java.util.*;
-
-import static ru.akvine.zond.rules.flow.FlowAnalysis.Kind.*;
-import static com.github.javaparser.ast.expr.BinaryExpr.Operator.*;
 
 /** Корни анализа по выбранным правилам. Сводки зависимостей вычисляются при первом обращении. */
 record FlowDemand(Set<FlowAnalysis.Kind> kinds) {
     static final FlowDemand ALL = new FlowDemand(Set.of());
-    private static final Set<FlowAnalysis.Kind> SUPPORTED = Set.of(DIVISION_BY_ZERO, INDEX_OUT_OF_BOUNDS,
-            EMPTY_OPTIONAL, NULL_ARGUMENT, NON_FINITE_ARITHMETIC, NULL_DEREFERENCE, POSSIBLE_NULL_DEREFERENCE);
+    private static final Set<FlowAnalysis.Kind> SUPPORTED = Set.of(
+            DIVISION_BY_ZERO,
+            INDEX_OUT_OF_BOUNDS,
+            EMPTY_OPTIONAL,
+            NULL_ARGUMENT,
+            NON_FINITE_ARITHMETIC,
+            NULL_DEREFERENCE,
+            POSSIBLE_NULL_DEREFERENCE);
     private static final Set<String> INDEX = Set.of("get", "charAt", "substring");
 
-    static FlowDemand forRules(Set<FlowAnalysis.Kind> requested) {
+    public static FlowDemand forRules(Set<FlowAnalysis.Kind> requested) {
         return requested.isEmpty() || !SUPPORTED.containsAll(requested) ? ALL : new FlowDemand(Set.copyOf(requested));
     }
 
-    Set<MethodDeclaration> roots(List<SourceFile> sources, CallGraph graph) {
+    public Set<MethodDeclaration> roots(List<SourceFile> sources, CallGraph graph) {
         Set<MethodDeclaration> selected = Collections.newSetFromMap(new IdentityHashMap<>());
-        if (kinds.isEmpty()) return selected;
+        if (kinds.isEmpty()) {
+            return selected;
+        }
         Deque<MethodDeclaration> work = new ArrayDeque<>();
-        for (var source : sources) for (var method : source.findAll(MethodDeclaration.class)) {
-            if (method.getBody().isPresent() && relevant(method)) work.add(method);
+        for (SourceFile source : sources) {
+            for (MethodDeclaration method : source.nodesOf(MethodDeclaration.class)) {
+                if (method.getBody().isPresent() && relevant(method)) {
+                    work.add(method);
+                }
+            }
         }
         // Ошибка может проявляться только на аргументах конкретного вызывающего метода.
         while (!work.isEmpty()) {
-            var next = work.removeFirst();
-            if (selected.add(next)) graph.callsTo(next).forEach(call -> work.addLast(call.caller()));
+            MethodDeclaration next = work.removeFirst();
+            if (selected.add(next)) {
+                graph.callsTo(next).forEach(call -> work.addLast(call.caller()));
+            }
         }
         return selected;
     }
 
     private boolean relevant(MethodDeclaration method) {
-        if (kinds.contains(NON_FINITE_ARITHMETIC) && (method.findFirst(BinaryExpr.class).isPresent()
-                || method.findFirst(AssignExpr.class).isPresent() || method.findFirst(CastExpr.class).isPresent()
-                || method.findFirst(UnaryExpr.class).isPresent())) return true;
-        if (kinds.contains(NULL_ARGUMENT) && method.findFirst(MethodCallExpr.class,c -> !c.getArguments().isEmpty()).isPresent())
+        if (kinds.contains(NON_FINITE_ARITHMETIC)
+                && (method.findFirst(BinaryExpr.class).isPresent()
+                        || method.findFirst(AssignExpr.class).isPresent()
+                        || method.findFirst(CastExpr.class).isPresent()
+                        || method.findFirst(UnaryExpr.class).isPresent())) {
             return true;
+        }
+        if (kinds.contains(NULL_ARGUMENT)
+                && method.findFirst(MethodCallExpr.class, c -> !c.getArguments().isEmpty())
+                        .isPresent()) {
+            return true;
+        }
         if ((kinds.contains(NULL_DEREFERENCE) || kinds.contains(POSSIBLE_NULL_DEREFERENCE))
-                && (method.findFirst(MethodCallExpr.class).isPresent() || method.findFirst(FieldAccessExpr.class).isPresent()
-                || method.findFirst(ArrayAccessExpr.class).isPresent() || method.findFirst(MethodReferenceExpr.class).isPresent()
-                || method.findFirst(com.github.javaparser.ast.stmt.ForEachStmt.class).isPresent()
-                || method.findFirst(com.github.javaparser.ast.stmt.SynchronizedStmt.class).isPresent()
-                || method.findFirst(com.github.javaparser.ast.stmt.SwitchStmt.class).isPresent())) return true;
-        if (kinds.contains(DIVISION_BY_ZERO) && (method.findFirst(BinaryExpr.class,
-                b -> b.getOperator()==DIVIDE || b.getOperator()==REMAINDER).isPresent()
-                || method.findFirst(AssignExpr.class, a -> a.getOperator()==AssignExpr.Operator.DIVIDE
-                || a.getOperator()==AssignExpr.Operator.REMAINDER).isPresent())) return true;
-        if (kinds.contains(INDEX_OUT_OF_BOUNDS) && method.findFirst(ArrayAccessExpr.class).isPresent()) return true;
-        return method.findFirst(MethodCallExpr.class, call ->
-                kinds.contains(INDEX_OUT_OF_BOUNDS) && INDEX.contains(call.getNameAsString())
-                || kinds.contains(EMPTY_OPTIONAL) && FlowInterpreter.OPTIONAL_ACCESS.contains(call.getNameAsString())).isPresent();
+                && (method.findFirst(MethodCallExpr.class).isPresent()
+                        || method.findFirst(FieldAccessExpr.class).isPresent()
+                        || method.findFirst(ArrayAccessExpr.class).isPresent()
+                        || method.findFirst(MethodReferenceExpr.class).isPresent()
+                        || method.findFirst(com.github.javaparser.ast.stmt.ForEachStmt.class)
+                                .isPresent()
+                        || method.findFirst(com.github.javaparser.ast.stmt.SynchronizedStmt.class)
+                                .isPresent()
+                        || method.findFirst(com.github.javaparser.ast.stmt.SwitchStmt.class)
+                                .isPresent())) {
+            return true;
+        }
+        if (kinds.contains(DIVISION_BY_ZERO)
+                && (method.findFirst(BinaryExpr.class, b -> b.getOperator() == DIVIDE || b.getOperator() == REMAINDER)
+                                .isPresent()
+                        || method.findFirst(
+                                        AssignExpr.class,
+                                        a -> a.getOperator() == AssignExpr.Operator.DIVIDE
+                                                || a.getOperator() == AssignExpr.Operator.REMAINDER)
+                                .isPresent())) {
+            return true;
+        }
+        if (kinds.contains(INDEX_OUT_OF_BOUNDS)
+                && method.findFirst(ArrayAccessExpr.class).isPresent()) {
+            return true;
+        }
+        return method.findFirst(
+                        MethodCallExpr.class,
+                        call -> kinds.contains(INDEX_OUT_OF_BOUNDS) && INDEX.contains(call.getNameAsString())
+                                || kinds.contains(EMPTY_OPTIONAL)
+                                        && FlowInterpreter.OPTIONAL_ACCESS.contains(call.getNameAsString()))
+                .isPresent();
     }
 }

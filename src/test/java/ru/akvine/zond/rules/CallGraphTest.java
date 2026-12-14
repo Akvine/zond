@@ -24,7 +24,7 @@ class CallGraphTest {
     Path dir;
 
     @Test
-    void linksCallsByNameAndParameterCount() throws IOException {
+    public void linksCallsByNameAndParameterCount() throws IOException {
         Path packageDirectory = Files.createDirectories(dir.resolve("demo"));
         Files.writeString(packageDirectory.resolve("Registry.java"), """
                 package demo;
@@ -64,7 +64,7 @@ class CallGraphTest {
 
     private List<String> targets(CallGraph graph, List<SourceFile> sources, String call) {
         MethodCallExpr site = sources.stream()
-                .flatMap(source -> source.findAll(MethodCallExpr.class).stream())
+                .flatMap(source -> source.nodesOf(MethodCallExpr.class).stream())
                 .filter(found -> found.toString().equals(call))
                 .findFirst()
                 .orElseThrow(() -> new AssertionError("В коде нет вызова " + call));

@@ -57,7 +57,7 @@ class JpaRulesTest {
             """;
 
     @Test
-    void relationAccessIsIgnoredOutsidePersistenceCode() {
+    public void relationAccessIsIgnoredOutsidePersistenceCode() {
         assertThat(RuleTests.lines(new RelationSizeInLoopRule(), """
                 class Sample {
                     void run(List<MethodCallExpr> calls) {
@@ -68,7 +68,7 @@ class JpaRulesTest {
     }
 
     @Test
-    void entityWithData() {
+    public void entityWithData() {
         assertThat(RuleTests.lines(new EntityWithDataRule(), """
                 @Data
                 @Entity
@@ -85,7 +85,7 @@ class JpaRulesTest {
     }
 
     @Test
-    void entityEqualsWithRelations() {
+    public void entityEqualsWithRelations() {
         List<Violation> violations = RuleTests.check(new EntityEqualsWithRelationsRule(), """
                 @Entity
                 class Order {
@@ -131,7 +131,7 @@ class JpaRulesTest {
     }
 
     @Test
-    void entityToStringWithRelations() {
+    public void entityToStringWithRelations() {
         assertThat(RuleTests.lines(new EntityToStringWithRelationsRule(), """
                 @Entity
                 class Order {
@@ -160,7 +160,7 @@ class JpaRulesTest {
     }
 
     @Test
-    void lazyAccessOutsideTransaction() {
+    public void lazyAccessOutsideTransaction() {
         assertThat(RuleTests.lines(new LazyAccessOutsideTransactionRule(), """
                 @Service
                 class OrderService {
@@ -206,7 +206,7 @@ class JpaRulesTest {
     }
 
     @Test
-    void enumeratedOrdinal() {
+    public void enumeratedOrdinal() {
         assertThat(RuleTests.lines(new EnumeratedOrdinalRule(), """
                 @Entity
                 class Order {
@@ -221,7 +221,7 @@ class JpaRulesTest {
     }
 
     @Test
-    void entityWithoutVersion() {
+    public void entityWithoutVersion() {
         assertThat(RuleTests.lines(new EntityWithoutVersionRule(), """
                 @Entity
                 class Plain {
@@ -242,7 +242,7 @@ class JpaRulesTest {
     }
 
     @Test
-    void findAllWithoutPaging() {
+    public void findAllWithoutPaging() {
         assertThat(RuleTests.lines(new FindAllWithoutPagingRule(), """
                 class Sample {
                     void run(Pageable pageable) {
@@ -255,22 +255,22 @@ class JpaRulesTest {
     }
 
     @Test
-    void relationSizeInLoop() {
+    public void relationSizeInLoop() {
         assertThat(RuleTests.lines(new RelationSizeInLoopRule(), RELATION_ACCESS)).containsExactly(4, 8);
     }
 
     @Test
-    void relationContainsInLoop() {
+    public void relationContainsInLoop() {
         assertThat(RuleTests.lines(new RelationContainsInLoopRule(), RELATION_ACCESS)).containsExactly(5);
     }
 
     @Test
-    void manyToMany() {
+    public void manyToMany() {
         assertThat(RuleTests.lines(new ManyToManyRule(), RELATIONS)).containsExactly(3);
     }
 
     @Test
-    void eagerFetch() {
+    public void eagerFetch() {
         List<Violation> violations = RuleTests.check(new EagerFetchRule(), RELATIONS);
 
         assertThat(violations).extracting(Violation::line).containsExactly(5, 9);
@@ -279,7 +279,7 @@ class JpaRulesTest {
     }
 
     @Test
-    void entityFinalMethod() {
+    public void entityFinalMethod() {
         assertThat(RuleTests.lines(new EntityFinalMethodRule(), """
                 @Entity
                 final class Closed {
@@ -297,7 +297,7 @@ class JpaRulesTest {
     }
 
     @Test
-    void entityWithoutNoArgsConstructor() {
+    public void entityWithoutNoArgsConstructor() {
         assertThat(RuleTests.lines(new EntityWithoutNoArgsConstructorRule(), """
                 @Entity
                 class WithArgs {
@@ -324,7 +324,7 @@ class JpaRulesTest {
     }
 
     @Test
-    void entityWithoutId() {
+    public void entityWithoutId() {
         assertThat(RuleTests.lines(new EntityWithoutIdRule(), """
                 @Entity
                 class NoId {

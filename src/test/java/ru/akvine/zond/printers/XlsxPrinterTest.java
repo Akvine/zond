@@ -25,7 +25,7 @@ class XlsxPrinterTest {
     Path dir;
 
     @Test
-    void writesSummaryAndViolations() throws IOException {
+    public void writesSummaryAndViolations() throws IOException {
         Path root = dir.resolve("project");
         ScanResult result = new ScanResult(
                 root,
@@ -78,7 +78,7 @@ class XlsxPrinterTest {
     }
 
     @Test
-    void writesReportWithoutViolations() throws IOException {
+    public void writesReportWithoutViolations() throws IOException {
         Path report = dir.resolve("empty.xlsx");
 
         new XlsxPrinter(report).print(new ScanResult(dir, 5, 10, 0, List.of(), 0, false, List.of()));
@@ -91,7 +91,7 @@ class XlsxPrinterTest {
     }
 
     @Test
-    void factoryChoosesPrinterByExtension() {
+    public void factoryChoosesPrinterByExtension() {
         PrinterFactory factory = new PrinterFactory(new ReportFormatter());
 
         assertThat(factory.create(null)).isInstanceOf(ConsolePrinter.class);

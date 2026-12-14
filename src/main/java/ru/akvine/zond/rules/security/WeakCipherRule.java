@@ -62,7 +62,7 @@ public class WeakCipherRule extends AbstractRule {
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
 
-        for (MethodCallExpr call : sourceFile.findAll(MethodCallExpr.class)) {
+        for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
             if (!MethodCalls.isCallOn(call, CIPHER, GET_INSTANCE) || call.getArguments().isEmpty()) {
                 continue;
             }
@@ -73,7 +73,7 @@ public class WeakCipherRule extends AbstractRule {
                             "'" + call + "': " + problem + "; используйте AES/GCM/NoPadding со случайным IV")));
         }
 
-        for (ObjectCreationExpr creation : sourceFile.findAll(ObjectCreationExpr.class)) {
+        for (ObjectCreationExpr creation : sourceFile.nodesOf(ObjectCreationExpr.class)) {
             Integer position = IV_POSITIONS.get(creation.getType().getNameAsString());
             if (position == null || creation.getArguments().size() <= position) {
                 continue;

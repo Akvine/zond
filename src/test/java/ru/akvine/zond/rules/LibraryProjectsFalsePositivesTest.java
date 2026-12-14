@@ -35,7 +35,7 @@ class LibraryProjectsFalsePositivesTest {
     Path dir;
 
     @Test
-    void junit4MessageComesFirst() {
+    public void junit4MessageComesFirst() {
         String code = """
                 class HDPathTest {
                     @Test
@@ -51,7 +51,7 @@ class LibraryProjectsFalsePositivesTest {
     }
 
     @Test
-    void fxmlHandlerIsCalledFromMarkup() {
+    public void fxmlHandlerIsCalledFromMarkup() {
         Map<String, String> files = Map.of(
                 "MainController.java", """
                         import javafx.event.ActionEvent;
@@ -77,7 +77,7 @@ class LibraryProjectsFalsePositivesTest {
     }
 
     @Test
-    void moduleApiIsOnlySuspected() {
+    public void moduleApiIsOnlySuspected() {
         List<SourceFile> sources = List.of(
                 RuleTests.parse(dir.resolve("core/src/main/java/Wallet.java"), """
                         public class Wallet {
@@ -112,7 +112,7 @@ class LibraryProjectsFalsePositivesTest {
     }
 
     @Test
-    void serviceLoaderCreatesRegisteredClasses() throws IOException {
+    public void serviceLoaderCreatesRegisteredClasses() throws IOException {
         Path module = dir.resolve("extensions/avro");
         Files.createDirectories(module.resolve("src/main/resources/META-INF/services"));
         Files.writeString(module.resolve("src/main/resources/META-INF/services/com.hazelcast.SerializerHook"), """
@@ -142,7 +142,7 @@ class LibraryProjectsFalsePositivesTest {
     }
 
     @Test
-    void protocolFieldsBitsAndUnits() {
+    public void protocolFieldsBitsAndUnits() {
         String code = """
                 class Gt06ProtocolDecoder {
                     Position decode(ByteBuf buf, int status) {
@@ -163,7 +163,7 @@ class LibraryProjectsFalsePositivesTest {
     }
 
     @Test
-    void frameworkMessageAndSuperEquals() {
+    public void frameworkMessageAndSuperEquals() {
         String code = """
                 class NavisetProtocolDecoder extends BaseProtocolDecoder {
                     @Override
@@ -190,7 +190,7 @@ class LibraryProjectsFalsePositivesTest {
     }
 
     @Test
-    void parsingInsideDecoderThatThrows() {
+    public void parsingInsideDecoderThatThrows() {
         String code = """
                 class TaipProtocolDecoder {
                     @Override
@@ -215,7 +215,7 @@ class LibraryProjectsFalsePositivesTest {
     }
 
     @Test
-    void consoleProgramsAndExamples() {
+    public void consoleProgramsAndExamples() {
         String tool = """
                 @Command(name = "wallet-tool")
                 class WalletTool {
@@ -270,7 +270,7 @@ class LibraryProjectsFalsePositivesTest {
     }
 
     @Test
-    void dropScriptsAndMysqlComments() {
+    public void dropScriptsAndMysqlComments() {
         List<String> destructive = new ProjectFixture(dir)
                 .write("src/main/resources/org/activiti/db/drop/activiti.mysql.drop.engine.sql",
                         "drop table if exists ACT_RU_JOB;\n")
@@ -293,7 +293,7 @@ class LibraryProjectsFalsePositivesTest {
     }
 
     @Test
-    void indexScriptForAnotherDatabase() {
+    public void indexScriptForAnotherDatabase() {
         String index = "CREATE INDEX ACT_IDX_HI_TASK_INST ON ACT_HI_TASKINST(PROC_INST_ID_);\n";
         List<String> lines = new ProjectFixture(dir)
                 .write("src/main/resources/org/activiti/db/upgrade/activiti.mysql.upgradestep.710.to.711.engine.sql", index)
@@ -306,7 +306,7 @@ class LibraryProjectsFalsePositivesTest {
     }
 
     @Test
-    void handlerCallbacksAssertAndGeneratedSuites() {
+    public void handlerCallbacksAssertAndGeneratedSuites() {
         String handler = """
                 class ClientCompatibilityTest {
                     @Test
@@ -367,7 +367,7 @@ class LibraryProjectsFalsePositivesTest {
     }
 
     @Test
-    void unknownCallKeepsIntRange() {
+    public void unknownCallKeepsIntRange() {
         String code = """
                 class Jt600ProtocolDecoder {
                     int decode(ByteBuf buf, boolean longFormat, boolean shortFormat) {

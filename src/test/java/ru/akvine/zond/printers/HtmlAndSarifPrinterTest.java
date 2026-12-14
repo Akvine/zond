@@ -21,7 +21,7 @@ class HtmlAndSarifPrinterTest {
     Path dir;
 
     @Test
-    void formatIsChosenByExtension() {
+    public void formatIsChosenByExtension() {
         assertThat(ReportFormat.of("report.html")).isEqualTo(ReportFormat.HTML);
         assertThat(ReportFormat.of("report.SARIF")).isEqualTo(ReportFormat.SARIF);
         assertThat(ReportFormat.of("report.sarif.json")).isEqualTo(ReportFormat.SARIF);
@@ -38,7 +38,7 @@ class HtmlAndSarifPrinterTest {
     }
 
     @Test
-    void sarifListsRulesAndResults() throws IOException {
+    public void sarifListsRulesAndResults() throws IOException {
         Path report = dir.resolve("out/report.sarif");
         new SarifPrinter(report).print(result());
 
@@ -62,7 +62,7 @@ class HtmlAndSarifPrinterTest {
     }
 
     @Test
-    void sarifWithoutViolationsIsStillValid() throws IOException {
+    public void sarifWithoutViolationsIsStillValid() throws IOException {
         Path report = dir.resolve("empty.sarif");
         new SarifPrinter(report).print(new ScanResult(dir, 5, 10, 0, List.of(), 0, false, List.of()));
 
@@ -72,7 +72,7 @@ class HtmlAndSarifPrinterTest {
     }
 
     @Test
-    void htmlShowsSummaryAndViolationsByFile() throws IOException {
+    public void htmlShowsSummaryAndViolationsByFile() throws IOException {
         Path report = dir.resolve("out/report.html");
         new HtmlPrinter(report).print(result());
 
@@ -102,7 +102,7 @@ class HtmlAndSarifPrinterTest {
     }
 
     @Test
-    void htmlHasConfidenceFilter() throws IOException {
+    public void htmlHasConfidenceFilter() throws IOException {
         Path root = dir.resolve("project");
         Path order = root.resolve("src/main/java/Order.java");
         ScanResult result = new ScanResult(root, 1, 10, 0, List.of(
@@ -134,7 +134,7 @@ class HtmlAndSarifPrinterTest {
     }
 
     @Test
-    void htmlWithoutViolationsHasNoFilters() throws IOException {
+    public void htmlWithoutViolationsHasNoFilters() throws IOException {
         Path report = dir.resolve("empty.html");
         new HtmlPrinter(report).print(new ScanResult(dir, 5, 10, 0, List.of(), 0, false, List.of()));
 

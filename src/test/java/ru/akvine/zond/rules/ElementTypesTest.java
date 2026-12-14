@@ -48,7 +48,7 @@ class ElementTypesTest {
     Path dir;
 
     @Test
-    void knowsLambdaParameterByCollectionElement() throws IOException {
+    public void knowsLambdaParameterByCollectionElement() throws IOException {
         List<SourceFile> sources = load(Map.of("Order", ORDER, "Item", ITEM, "Sample", """
                 package demo;
 
@@ -81,7 +81,7 @@ class ElementTypesTest {
     }
 
     @Test
-    void knowsElementOfCollectionBehindLombokGetter() throws IOException {
+    public void knowsElementOfCollectionBehindLombokGetter() throws IOException {
         List<SourceFile> sources = load(Map.of("Order", ORDER, "Item", ITEM, "Sample", """
                 package demo;
 
@@ -115,7 +115,7 @@ class ElementTypesTest {
     }
 
     @Test
-    void doesNotGuessElementOfWildcardAndTypeVariable() throws IOException {
+    public void doesNotGuessElementOfWildcardAndTypeVariable() throws IOException {
         List<SourceFile> sources = load(Map.of("Item", ITEM, "Sample", """
                 package demo;
 
@@ -141,7 +141,7 @@ class ElementTypesTest {
     }
 
     @Test
-    void takesWrittenTypeNameWhenLibraryIsNotOnClasspath() throws IOException {
+    public void takesWrittenTypeNameWhenLibraryIsNotOnClasspath() throws IOException {
         List<SourceFile> sources = load(Map.of("Base", """
                 package demo;
 
@@ -183,7 +183,7 @@ class ElementTypesTest {
     }
 
     @Test
-    void doesNotAskSolverInsideHugeBlock() throws IOException {
+    public void doesNotAskSolverInsideHugeBlock() throws IOException {
         // Решатель ищет имя, перебирая предыдущие операторы блока: на тысяче похожих строк это минуты
         String checks = "        use(holder.load());\n".repeat(301);
         List<SourceFile> sources = load(Map.of("Holder", """
@@ -226,7 +226,7 @@ class ElementTypesTest {
     // Тип выражения, переданного в use(...) или mark(...)
     private Optional<String> typeOf(List<SourceFile> sources, String method, String text) {
         Expression argument = sources.stream()
-                .flatMap(source -> source.findAll(MethodCallExpr.class).stream())
+                .flatMap(source -> source.nodesOf(MethodCallExpr.class).stream())
                 .filter(call -> call.getNameAsString().equals(method) && call.getArguments().size() == 1
                         && call.getArgument(0).toString().equals(text))
                 .map(call -> call.getArgument(0))

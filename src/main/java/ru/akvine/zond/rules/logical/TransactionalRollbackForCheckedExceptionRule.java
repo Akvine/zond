@@ -56,7 +56,7 @@ public class TransactionalRollbackForCheckedExceptionRule implements Rule {
     @Override
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
-        for (MethodDeclaration method : sourceFile.findAll(MethodDeclaration.class)) {
+        for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
             // Приватные не учитываем: на них @Transactional не работает в принципе, это ловит отдельное правило
             if (method.isPrivate()) {
                 continue;
@@ -88,18 +88,38 @@ public class TransactionalRollbackForCheckedExceptionRule implements Rule {
                     : unknownExceptions;
             TransactionalAnnotations.transactionOf(method)
                     .filter(annotation -> !TransactionalAnnotations.supportsOnly(annotation))
-                    .ifPresent(annotation -> {
-                        List<String> uncovered = thrown.stream()
-                                .filter(name -> !TransactionalAnnotations.coversChecked(annotation, method, name)).toList();
-                        if (uncovered.isEmpty()) return;
-                        boolean known = uncovered.stream().anyMatch(checkedExceptions::contains);
-                        Violation violation = violation(sourceFile, method,
-                                "@Transactional без подходящего rollbackFor над методом '" + method.getNameAsString()
-                                        + "', который бросает checked-исключение " + String.join(", ", uncovered)
-                                        + ": транзакция не откатится, а будет зафиксирована"
-                                        + (known ? "" : UNKNOWN_NOTE));
-                        violations.add(known ? violation : violation.withConfidence(Confidence.SUSPICION));
-                    });
+                    .ifPresent(
+                            annotation -> {
+                                List<String> uncovered =
+                                        thrown.stream()
+                                                .filter(
+                                                        name ->
+                                                                !TransactionalAnnotations
+                                                                        .coversChecked(
+                                                                                annotation,
+                                                                                method,
+                                                                                name))
+                                                .toList();
+                                if (uncovered.isEmpty()) {
+                                    return;
+                                }
+                                boolean known =
+                                        uncovered.stream().anyMatch(checkedExceptions::contains);
+                                Violation violation =
+                                        violation(
+                                                sourceFile,
+                                                method,
+                                                "@Transactional без подходящего rollbackFor над методом '"
+                                                        + method.getNameAsString()
+                                                        + "', который бросает checked-исключение "
+                                                        + String.join(", ", uncovered)
+                                                        + ": транзакция не откатится, а будет зафиксирована"
+                                                        + (known ? "" : UNKNOWN_NOTE));
+                                violations.add(
+                                        known
+                                                ? violation
+                                                : violation.withConfidence(Confidence.SUSPICION));
+                            });
         }
         return violations;
     }

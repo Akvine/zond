@@ -9,7 +9,7 @@ class StringConcatenationInLoopRuleTest {
     private final StringConcatenationInLoopRule rule = new StringConcatenationInLoopRule();
 
     @Test
-    void findsStringAccumulatedInLoop() {
+    public void findsStringAccumulatedInLoop() {
         assertThat(RuleTests.lines(rule, """
                 class Sample {
                     String run(List<String> items) {

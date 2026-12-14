@@ -66,7 +66,7 @@ class EntitySaveRulesTest {
     Path dir;
 
     @Test
-    void newEntityWithAssignedIdIsMerged() {
+    public void newEntityWithAssignedIdIsMerged() {
         ProjectFixture project = new ProjectFixture(dir)
                 .source("Country.java", COUNTRY)
                 .source("BaseEntity.java", BASE_ENTITY)
@@ -128,7 +128,7 @@ class EntitySaveRulesTest {
     }
 
     @Test
-    void changeOutsideTransactionNeedsSave() {
+    public void changeOutsideTransactionNeedsSave() {
         ProjectFixture project = new ProjectFixture(dir)
                 .source("BaseEntity.java", BASE_ENTITY)
                 .source("Order.java", ORDER)

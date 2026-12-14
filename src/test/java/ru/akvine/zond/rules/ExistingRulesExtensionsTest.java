@@ -18,7 +18,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ExistingRulesExtensionsTest {
 
     @Test
-    void asyncMethodOfAnotherBeanDoesNotJoinTransaction() {
+    public void asyncMethodOfAnotherBeanDoesNotJoinTransaction() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("Notifier.java", """
                 @Service
@@ -73,7 +73,7 @@ class ExistingRulesExtensionsTest {
     }
 
     @Test
-    void removalInForEachMaySilentlySkipLastElement() {
+    public void removalInForEachMaySilentlySkipLastElement() {
         List<Violation> violations = RuleTests.check(new CollectionModificationInForEachRule(), """
                 class Sample {
                     void clean(List<Order> orders) {

@@ -9,7 +9,7 @@ class IdenticalBranchesRuleTest {
     private final IdenticalBranchesRule rule = new IdenticalBranchesRule();
 
     @Test
-    void findsIdenticalBranchesAndRepeatedConditions() {
+    public void findsIdenticalBranchesAndRepeatedConditions() {
         assertThat(RuleTests.lines(rule, """
                 class Sample {
                     int run(int a, int b) {

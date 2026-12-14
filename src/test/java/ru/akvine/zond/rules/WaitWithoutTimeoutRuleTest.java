@@ -9,7 +9,7 @@ class WaitWithoutTimeoutRuleTest {
     private final WaitWithoutTimeoutRule rule = new WaitWithoutTimeoutRule();
 
     @Test
-    void findsWaitingWithoutTimeout() {
+    public void findsWaitingWithoutTimeout() {
         assertThat(RuleTests.lines(rule, """
                 class Sample {
                     void bad(CountDownLatch latch, Future<String> future, CompletableFuture<String> promise, ExecutorService executor) throws Exception {

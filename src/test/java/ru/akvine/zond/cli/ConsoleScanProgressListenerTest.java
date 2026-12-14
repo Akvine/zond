@@ -12,7 +12,7 @@ class ConsoleScanProgressListenerTest {
     private final Rule rule = new TransactionOnPrivateMethodRule();
 
     @Test
-    void showsPercentInItsOwnColumn() {
+    public void showsPercentInItsOwnColumn() {
         ConsoleScanProgressListener listener = new ConsoleScanProgressListener(true);
 
         // Счетчик и процент выровнены по ширине: строки хода сканирования стоят ровными колонками
@@ -22,14 +22,14 @@ class ConsoleScanProgressListenerTest {
     }
 
     @Test
-    void percentCanBeSwitchedOff() {
+    public void percentCanBeSwitchedOff() {
         ConsoleScanProgressListener listener = new ConsoleScanProgressListener(false);
 
         assertThat(listener.format(5, 328, rule)).isEqualTo("[  5 / 328]  TransactionOnPrivateMethodRule (jr:1)");
     }
 
     @Test
-    void percentIsShownUnlessSettingSaysFalse() {
+    public void percentIsShownUnlessSettingSaysFalse() {
         assertThat(settings(new MockEnvironment()).progressPercent()).isTrue();
         assertThat(settings(new MockEnvironment().withProperty("zond.progress.percent", "true")).progressPercent()).isTrue();
         assertThat(settings(new MockEnvironment().withProperty("zond.progress.percent", "false")).progressPercent()).isFalse();

@@ -26,22 +26,105 @@ public class DetachedEntityAfterMergeRule extends EnterpriseRule {
 
     @Override
     protected void inspect(Review scan) {
-        scan.calls("merge").filter(Evidence::entityManager).filter(c -> c.getArguments().size() == 1).forEach(c -> {
-            Expression original = c.getArgument(0);
-            if (!original.isNameExpr() || c.getParentNode().orElse(null) instanceof AssignExpr a
-                    && same(original, a.getTarget())) return;
-            method(c).ifPresent(m -> {
-                boolean attached = inside(m).anyMatch(v -> named(v, "persist") && before(v, c)
-                        && !v.getArguments().isEmpty() && same(original, v.getArgument(0)))
-                        || LocalTypes.findInitializer(original).filter(i -> i instanceof MethodCallExpr v
-                        && named(v, "find", "getReference", "merge") && entityManager(v)).isPresent();
-                if (attached && inside(m).noneMatch(v -> named(v, "detach", "clear") && before(v, c))) return;
-                inside(m).filter(PersistenceFacts::setter).filter(v -> before(c, v)
-                        && v.getScope().filter(s -> same(s, original)).isPresent())
-                        .filter(v -> inside(m).noneMatch(w -> before(v, w) && writes(w)
-                                && w.getArguments().stream().anyMatch(x -> same(x, original))))
-                        .findFirst().ifPresent(v -> scan.report(v, "Если " + original + " отсоединён, изменяйте результат merge"));
-            });
-        });
+        scan.calls("merge")
+                .filter(Evidence::entityManager)
+                .filter(c -> c.getArguments().size() == 1)
+                .forEach(
+                        c -> {
+                            Expression original = c.getArgument(0);
+                            if (!original.isNameExpr()
+                                    || c.getParentNode().orElse(null) instanceof AssignExpr a
+                                            && same(original, a.getTarget())) {
+                                return;
+                            }
+                            method(c)
+                                    .ifPresent(
+                                            m -> {
+                                                boolean attached =
+                                                        inside(m)
+                                                                        .anyMatch(
+                                                                                v ->
+                                                                                        named(
+                                                                                                        v,
+                                                                                                        "persist")
+                                                                                                && before(
+                                                                                                        v,
+                                                                                                        c)
+                                                                                                && !v.getArguments()
+                                                                                                        .isEmpty()
+                                                                                                && same(
+                                                                                                        original,
+                                                                                                        v
+                                                                                                                .getArgument(
+                                                                                                                        0)))
+                                                                || LocalTypes.findInitializer(
+                                                                                original)
+                                                                        .filter(
+                                                                                i ->
+                                                                                        i
+                                                                                                        instanceof
+                                                                                                        MethodCallExpr
+                                                                                                                        v
+                                                                                                && named(
+                                                                                                        v,
+                                                                                                        "find",
+                                                                                                        "getReference",
+                                                                                                        "merge")
+                                                                                                && entityManager(
+                                                                                                        v))
+                                                                        .isPresent();
+                                                if (attached
+                                                        && inside(m)
+                                                                .noneMatch(
+                                                                        v ->
+                                                                                named(
+                                                                                                v,
+                                                                                                "detach",
+                                                                                                "clear")
+                                                                                        && before(
+                                                                                                v,
+                                                                                                c))) {
+                                                    return;
+                                                }
+                                                inside(m)
+                                                        .filter(PersistenceFacts::setter)
+                                                        .filter(
+                                                                v ->
+                                                                        before(c, v)
+                                                                                && v.getScope()
+                                                                                        .filter(
+                                                                                                s ->
+                                                                                                        same(
+                                                                                                                s,
+                                                                                                                original))
+                                                                                        .isPresent())
+                                                        .filter(
+                                                                v ->
+                                                                        inside(m)
+                                                                                .noneMatch(
+                                                                                        w ->
+                                                                                                before(
+                                                                                                                v,
+                                                                                                                w)
+                                                                                                        && writes(
+                                                                                                                w)
+                                                                                                        && w
+                                                                                                                .getArguments()
+                                                                                                                .stream()
+                                                                                                                .anyMatch(
+                                                                                                                        x ->
+                                                                                                                                same(
+                                                                                                                                        x,
+                                                                                                                                        original))))
+                                                        .findFirst()
+                                                        .ifPresent(
+                                                                v ->
+                                                                        scan.report(
+                                                                                v,
+                                                                                "Если "
+                                                                                        + original
+                                                                                        + " отсоединён, изменяйте результат merge"));
+                                            });
+                        });
     }
 }

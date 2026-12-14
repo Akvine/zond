@@ -30,15 +30,28 @@ public class RetryBudgetExceededRule extends EnterpriseRule {
             for (ConfigProperty p : file.properties()) {
                 Matcher matcher = Pattern.compile("resilience4j\\.retry\\.instances\\.([^.]+)\\.max-?attempts",
                         Pattern.CASE_INSENSITIVE).matcher(p.key());
-                if (!matcher.matches()) continue;
+                if (!matcher.matches()) {
+                    continue;
+                }
                 String name = matcher.group(1);
                 String prefix = "resilience4j.retry.instances." + name;
                 long attempts = positive(p.value());
                 long delay = CapacityFacts.duration(file, prefix + ".wait-duration");
                 long timeout = CapacityFacts.duration(file, "resilience4j.timelimiter.instances." + name + ".timeout-duration");
-                if (delay > 0 && timeout > 0 && attempts > 1 && attempts - 1 > timeout / delay)
-                    scan.report(file.path(), p.line(), "Задержка повторов для " + name + " — " + (attempts - 1) + " × " + delay
-                            + " мс. Проверьте, охватывает ли таймаут " + timeout + " мс все попытки");
+                if (delay > 0 && timeout > 0 && attempts > 1 && attempts - 1 > timeout / delay) {
+                    scan.report(
+                            file.path(),
+                            p.line(),
+                            "Задержка повторов для "
+                                    + name
+                                    + " — "
+                                    + (attempts - 1)
+                                    + " × "
+                                    + delay
+                                    + " мс. Проверьте, охватывает ли таймаут "
+                                    + timeout
+                                    + " мс все попытки");
+                }
             }
         }
     }

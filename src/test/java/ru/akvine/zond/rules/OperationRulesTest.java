@@ -32,7 +32,7 @@ class OperationRulesTest {
     Path dir;
 
     @Test
-    void severalScheduledTasksNeedMoreThanOneThread() {
+    public void severalScheduledTasksNeedMoreThanOneThread() {
         SchedulerSingleThreadRule rule = new SchedulerSingleThreadRule();
         ProjectFixture plain = new ProjectFixture(dir.resolve("plain")).source("Jobs.java", JOBS);
         // Задача с @Async выполняется в другом пуле и очередь планировщика не занимает
@@ -86,7 +86,7 @@ class OperationRulesTest {
     }
 
     @Test
-    void mdcMustBeCleanedInFinally() {
+    public void mdcMustBeCleanedInFinally() {
         List<Integer> lines = RuleTests.lines(new MdcWithoutCleanupRule(), """
                 class Handlers {
                     void leaky(String id) {
@@ -130,7 +130,7 @@ class OperationRulesTest {
     }
 
     @Test
-    void pageSizeFromRequestNeedsUpperBound() {
+    public void pageSizeFromRequestNeedsUpperBound() {
         ProjectFixture project = new ProjectFixture(dir)
                 .source("ItemController.java", """
                         @RestController

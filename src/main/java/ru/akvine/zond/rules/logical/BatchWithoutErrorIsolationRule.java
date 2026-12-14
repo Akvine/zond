@@ -108,7 +108,7 @@ public class BatchWithoutErrorIsolationRule extends AbstractRule implements Proj
         Set<Node> reported = Collections.newSetFromMap(new IdentityHashMap<>());
         List<Violation> violations = new ArrayList<>();
         for (SourceFile sourceFile : sourceFiles) {
-            for (MethodDeclaration job : sourceFile.findAll(MethodDeclaration.class)) {
+            for (MethodDeclaration job : sourceFile.nodesOf(MethodDeclaration.class)) {
                 if (!isJob(job) || TestClasses.isInside(job) || isOneTransaction(job)) {
                     continue;
                 }

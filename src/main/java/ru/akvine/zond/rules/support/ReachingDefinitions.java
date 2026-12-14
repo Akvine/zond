@@ -79,30 +79,30 @@ public final class ReachingDefinitions {
     private static final class State {
         private final Map<String, Set<Node>> definitions = new HashMap<>();
 
-        State copy() {
+        public State copy() {
             State copy = new State();
             definitions.forEach((name, nodes) -> copy.definitions.put(name, identitySet(nodes)));
             return copy;
         }
 
-        void define(String name, Node definition) {
+        public void define(String name, Node definition) {
             Set<Node> nodes = identitySet(List.of());
             nodes.add(definition);
             definitions.put(name, nodes);
         }
 
-        void add(String name, Node definition) {
+        public void add(String name, Node definition) {
             definitions.computeIfAbsent(name, key -> identitySet(List.of())).add(definition);
         }
 
-        void replaceWith(State other) {
+        public void replaceWith(State other) {
             definitions.clear();
             if (other != null) {
                 other.definitions.forEach((name, nodes) -> definitions.put(name, identitySet(nodes)));
             }
         }
 
-        boolean covers(State other) {
+        public boolean covers(State other) {
             return other.definitions.entrySet().stream().allMatch(entry -> definitions.containsKey(entry.getKey())
                     && definitions.get(entry.getKey()).containsAll(entry.getValue()));
         }

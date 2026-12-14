@@ -16,7 +16,7 @@ class PeriodBetweenForExactIntervalRuleTest {
     private final PeriodBetweenForExactIntervalRule rule = new PeriodBetweenForExactIntervalRule();
 
     @Test
-    void findsSingleComponentUsedAsInterval() {
+    public void findsSingleComponentUsedAsInterval() {
         List<Violation> violations = rule.check(parse("""
                 class Intervals {
                     long days(LocalDate a, LocalDate b) {
@@ -40,7 +40,7 @@ class PeriodBetweenForExactIntervalRuleTest {
     }
 
     @Test
-    void ignoresValidCode() {
+    public void ignoresValidCode() {
         List<Violation> violations = rule.check(parse("""
                 class Intervals {
                     String full(LocalDate a, LocalDate b) {

@@ -123,7 +123,7 @@ public class EnumLongerThanColumnRule extends AbstractContextRule {
     private Map<String, List<EnumDeclaration>> enumsOf(List<SourceFile> sources) {
         Map<String, List<EnumDeclaration>> enums = new HashMap<>();
         for (SourceFile source : sources) {
-            for (EnumDeclaration declaration : source.findAll(EnumDeclaration.class)) {
+            for (EnumDeclaration declaration : source.nodesOf(EnumDeclaration.class)) {
                 enums.computeIfAbsent(declaration.getNameAsString(), name -> new ArrayList<>()).add(declaration);
             }
         }

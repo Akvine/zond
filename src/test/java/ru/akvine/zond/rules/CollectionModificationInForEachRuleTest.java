@@ -9,7 +9,7 @@ class CollectionModificationInForEachRuleTest {
     private final CollectionModificationInForEachRule rule = new CollectionModificationInForEachRule();
 
     @Test
-    void findsModificationOfIteratedCollection() {
+    public void findsModificationOfIteratedCollection() {
         assertThat(RuleTests.lines(rule, """
                 class Sample {
                     void run(List<String> items, Map<String, String> map) {

@@ -28,7 +28,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class FalsePositiveCostRulesTest {
 
     @Test
-    void optionalChainIsNotLoop() {
+    public void optionalChainIsNotLoop() {
         List<Violation> violations = RuleTests.checkProject(new RepositoryCallInLoopRule(), Map.of("OrderService.java", """
                 @Service
                 class OrderService {
@@ -49,7 +49,7 @@ class FalsePositiveCostRulesTest {
     }
 
     @Test
-    void resultOfCallIsNotHttpClient() {
+    public void resultOfCallIsNotHttpClient() {
         List<Violation> violations = RuleTests.checkProject(new HttpCallInLoopRule(), Map.of("Reporter.java", """
                 @Service
                 class Reporter {
@@ -67,7 +67,7 @@ class FalsePositiveCostRulesTest {
     }
 
     @Test
-    void shortConstantIsCheapToWalk() {
+    public void shortConstantIsCheapToWalk() {
         assertThat(RuleTests.lines(new StreamInLoopRule(), """
                 class Names {
                     private static final Set<String> PREFIXES = Set.of("get", "is", "has");
@@ -84,7 +84,7 @@ class FalsePositiveCostRulesTest {
     }
 
     @Test
-    void matcherOfCompiledPatternDoesNotCompile() {
+    public void matcherOfCompiledPatternDoesNotCompile() {
         assertThat(RuleTests.lines(new RegexInLoopRule(), """
                 class Cleaner {
                     private static final Pattern SPACES = Pattern.compile("\\\\s+");
@@ -101,7 +101,7 @@ class FalsePositiveCostRulesTest {
     }
 
     @Test
-    void recordPrintedOnceIsNotLogInLoop() {
+    public void recordPrintedOnceIsNotLogInLoop() {
         assertThat(RuleTests.lines(new LoggingInLoopRule(), """
                 class Cleaner {
                     void clean(List<Block> blocks) {
@@ -119,7 +119,7 @@ class FalsePositiveCostRulesTest {
     }
 
     @Test
-    void readingReadyValueIsNotComputation() {
+    public void readingReadyValueIsNotComputation() {
         assertThat(RuleTests.lines(new OptionalOrElseCallRule(), """
                 class Defaults {
                     String name(Optional<String> name, List<String> names, Stage stage) {
@@ -133,7 +133,7 @@ class FalsePositiveCostRulesTest {
     }
 
     @Test
-    void linesOfStringAreAlreadyInMemory() {
+    public void linesOfStringAreAlreadyInMemory() {
         assertThat(RuleTests.lines(new CollectUnboundedStreamRule(), """
                 class Texts {
                     List<String> split(String text) {
@@ -147,7 +147,7 @@ class FalsePositiveCostRulesTest {
     }
 
     @Test
-    void processOutputIsNotUpload() {
+    public void processOutputIsNotUpload() {
         assertThat(RuleTests.lines(new WholeUploadInMemoryRule(), """
                 class Runner {
                     byte[] output(Process process) throws IOException {
@@ -161,7 +161,7 @@ class FalsePositiveCostRulesTest {
     }
 
     @Test
-    void exactlyOneIsNotExistenceCheck() {
+    public void exactlyOneIsNotExistenceCheck() {
         assertThat(RuleTests.lines(new StreamCountForExistenceRule(), """
                 class Checks {
                     boolean single(List<Item> items) { return items.stream().filter(Item::isActive).count() == 1; }
@@ -174,7 +174,7 @@ class FalsePositiveCostRulesTest {
     }
 
     @Test
-    void countOfCollectionFitsInt() {
+    public void countOfCollectionFitsInt() {
         assertThat(RuleTests.lines(new NarrowingCastRule(), """
                 class Counters {
                     int active(List<Item> items) {
@@ -203,7 +203,7 @@ class FalsePositiveCostRulesTest {
     }
 
     @Test
-    void shareIsCoefficient() {
+    public void shareIsCoefficient() {
         List<Violation> violations = RuleTests.checkProject(new MoneyInFloatingPointRule(), Map.of("Split.java", """
                 @Entity
                 class Split {
@@ -216,7 +216,7 @@ class FalsePositiveCostRulesTest {
     }
 
     @Test
-    void counterFromZeroIsNeverNegative() {
+    public void counterFromZeroIsNeverNegative() {
         assertThat(RuleTests.lines(new OddCheckWithModuloRule(), """
                 class Rows {
                     void stripe(List<Row> rows) {
@@ -236,7 +236,7 @@ class FalsePositiveCostRulesTest {
     }
 
     @Test
-    void secondWayOfCallingIsNotOversight() {
+    public void secondWayOfCallingIsNotOversight() {
         StringBuilder checked = new StringBuilder();
         for (int index = 0; index < 20; index++) {
             checked.append("        if (rules.evaluate(order)) { count++; }\n");

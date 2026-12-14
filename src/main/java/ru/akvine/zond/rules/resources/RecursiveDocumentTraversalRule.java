@@ -118,7 +118,7 @@ public class RecursiveDocumentTraversalRule extends AbstractRule {
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
         CompilationUnit unit = sourceFile.unit();
-        for (TypeDeclaration<?> type : sourceFile.findAll(TypeDeclaration.class)) {
+        for (TypeDeclaration<?> type : sourceFile.nodesOf(TypeDeclaration.class)) {
             if (TestClasses.isInside(type)) {
                 continue;
             }

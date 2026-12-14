@@ -9,7 +9,7 @@ class IntOverflowBeforeLongRuleTest {
     private final IntOverflowBeforeLongRule rule = new IntOverflowBeforeLongRule();
 
     @Test
-    void findsIntMultiplicationStoredAsLong() {
+    public void findsIntMultiplicationStoredAsLong() {
         assertThat(RuleTests.lines(rule, """
                 class Sample {
                     private long total;

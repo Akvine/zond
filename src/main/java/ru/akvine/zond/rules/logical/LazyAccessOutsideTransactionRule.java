@@ -123,7 +123,7 @@ public class LazyAccessOutsideTransactionRule extends AbstractRule implements Co
 
     private List<Violation> check(List<SourceFile> sourceFiles, boolean openInViewDisabled) {
         boolean isWeb = sourceFiles.stream()
-                .flatMap(sourceFile -> sourceFile.findAll(ClassOrInterfaceDeclaration.class).stream())
+                .flatMap(sourceFile -> sourceFile.nodesOf(ClassOrInterfaceDeclaration.class).stream())
                 .anyMatch(type -> Annotations.hasAny(type, CONTROLLERS));
         Project project = new Project(
                 CallGraph.of(sourceFiles), ProjectClasses.of(sourceFiles), isWeb && !openInViewDisabled);
@@ -138,7 +138,7 @@ public class LazyAccessOutsideTransactionRule extends AbstractRule implements Co
 
     private List<Violation> check(SourceFile sourceFile, Project project) {
         List<Violation> violations = new ArrayList<>();
-        for (MethodDeclaration method : sourceFile.findAll(MethodDeclaration.class)) {
+        for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
             if (method.getBody().isEmpty() || TestClasses.isInside(method)
                     || TransactionScopes.isInTransaction(method.getBody().get(), project.graph())) {
                 continue;
@@ -228,8 +228,10 @@ public class LazyAccessOutsideTransactionRule extends AbstractRule implements Co
     }
 
     private Set<String> remainingRelations(MethodCallExpr load, ProjectClasses classes, Set<String> relations) {
-        var loaded = RepositoryFetch.paths(load,classes);
-        if (loaded.isEmpty()) return Set.of();
+        Optional<Set<String>> loaded = RepositoryFetch.paths(load,classes);
+        if (loaded.isEmpty()) {
+            return Set.of();
+        }
         relations.removeAll(loaded.get());
         return relations;
     }

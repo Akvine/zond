@@ -38,7 +38,7 @@ class RuleCatalogConsistencyTest {
     private static List<Rule> rules;
 
     @BeforeAll
-    static void findRules() throws ReflectiveOperationException {
+    public static void findRules() throws ReflectiveOperationException {
         // Все неабстрактные классы правил, а не только бины: так видно и правило, на котором забыли @Component
         ClassPathScanningCandidateComponentProvider scanner = new ClassPathScanningCandidateComponentProvider(false);
         scanner.addIncludeFilter(new AssignableTypeFilter(Rule.class));
@@ -52,24 +52,24 @@ class RuleCatalogConsistencyTest {
     }
 
     @Test
-    void rulesAreFound() {
+    public void rulesAreFound() {
         assertThat(rules).hasSizeGreaterThan(200);
     }
 
     @Test
-    void codesAreUnique() {
+    public void codesAreUnique() {
         assertThat(duplicates(Rule::code)).as("коды, которые заняты несколькими правилами").isEmpty();
     }
 
     @Test
-    void codesHaveExpectedFormat() {
+    public void codesHaveExpectedFormat() {
         assertThat(rules)
                 .as("правила с кодом не вида jr:<номер>")
                 .allSatisfy(rule -> assertThat(rule.code()).as(rule.name()).matches(CODE));
     }
 
     @Test
-    void everyCodeConstantBelongsToExactlyOneRule() throws IllegalAccessException {
+    public void everyCodeConstantBelongsToExactlyOneRule() throws IllegalAccessException {
         Set<String> declared = new HashSet<>();
         for (Field field : RuleCodes.class.getDeclaredFields()) {
             if (Modifier.isStatic(field.getModifiers()) && field.getType() == String.class) {
@@ -83,12 +83,12 @@ class RuleCatalogConsistencyTest {
     }
 
     @Test
-    void namesAreUnique() {
+    public void namesAreUnique() {
         assertThat(duplicates(Rule::name)).as("имена, которые носят несколько правил").isEmpty();
     }
 
     @Test
-    void everyRuleHasDescription() {
+    public void everyRuleHasDescription() {
         assertThat(rules).allSatisfy(rule -> assertThat(rule.description())
                 .as("описание правила " + rule.name())
                 .isNotBlank()
@@ -96,12 +96,12 @@ class RuleCatalogConsistencyTest {
     }
 
     @Test
-    void descriptionsAreUnique() {
+    public void descriptionsAreUnique() {
         assertThat(duplicates(Rule::description)).as("описания, скопированные из другого правила").isEmpty();
     }
 
     @Test
-    void everyRuleHasLevelAndType() {
+    public void everyRuleHasLevelAndType() {
         assertThat(rules).allSatisfy(rule -> {
             assertThat(rule.errorLevel()).as("уровень правила " + rule.name()).isNotNull();
             assertThat(rule.errorType()).as("тип правила " + rule.name()).isNotNull().isNotEqualTo(ErrorType.UNKNOWN);
@@ -109,7 +109,7 @@ class RuleCatalogConsistencyTest {
     }
 
     @Test
-    void everyRuleIsSpringBean() {
+    public void everyRuleIsSpringBean() {
         // Без @Component правило компилируется и проходит свои тесты, но при сканировании не запускается
         assertThat(rules)
                 .filteredOn(rule -> !rule.getClass().isAnnotationPresent(Component.class))
@@ -119,7 +119,7 @@ class RuleCatalogConsistencyTest {
     }
 
     @Test
-    void parametersAreWellFormed() {
+    public void parametersAreWellFormed() {
         for (Rule rule : rules) {
             List<RuleParameter> parameters = rule.parameters();
             assertThat(parameters.stream().map(RuleParameter::name))

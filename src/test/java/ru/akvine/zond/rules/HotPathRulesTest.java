@@ -26,7 +26,7 @@ class HotPathRulesTest {
     Path dir;
 
     @Test
-    void doubleLookupInMapIsReported() {
+    public void doubleLookupInMapIsReported() {
         String code = """
                 class Counters {
                     private final Map<String, Integer> counts = new HashMap<>();
@@ -87,7 +87,7 @@ class HotPathRulesTest {
     }
 
     @Test
-    void bulkOperationSearchingInListIsReported() {
+    public void bulkOperationSearchingInListIsReported() {
         String code = """
                 class Filters {
                     void remove(Set<Long> active, List<Long> blocked) {
@@ -120,7 +120,7 @@ class HotPathRulesTest {
     }
 
     @Test
-    void shiftingListHeadInLoopIsReported() {
+    public void shiftingListHeadInLoopIsReported() {
         String code = """
                 class Queues {
                     void drain(List<Task> queue) {
@@ -174,7 +174,7 @@ class HotPathRulesTest {
     }
 
     @Test
-    void expensiveObjectCreatedOnEveryIterationIsReported() {
+    public void expensiveObjectCreatedOnEveryIterationIsReported() {
         String code = """
                 class Importer {
                     void parse(List<Row> rows) throws Exception {
@@ -225,7 +225,7 @@ class HotPathRulesTest {
     }
 
     @Test
-    void randomUuidInLoopOfParallelTaskIsReported() {
+    public void randomUuidInLoopOfParallelTaskIsReported() {
         ProjectFixture project = new ProjectFixture(dir)
                 .source("ColumnFacade.java", """
                         class ColumnFacade {
@@ -336,7 +336,7 @@ class HotPathRulesTest {
     }
 
     @Test
-    void sortingForSingleElementIsReported() {
+    public void sortingForSingleElementIsReported() {
         String code = """
                 class Extremes {
                     int smallest(List<Integer> source) {
@@ -389,7 +389,7 @@ class HotPathRulesTest {
     }
 
     @Test
-    void largeConstantThreadPoolIsReported() {
+    public void largeConstantThreadPoolIsReported() {
         ProjectFixture project = new ProjectFixture(dir)
                 .source("Pools.java", """
                         class Pools {

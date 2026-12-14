@@ -9,7 +9,7 @@ class JumpInFinallyRuleTest {
     private final JumpInFinallyRule rule = new JumpInFinallyRule();
 
     @Test
-    void findsReturnAndThrowInFinally() {
+    public void findsReturnAndThrowInFinally() {
         assertThat(RuleTests.lines(rule, """
                 class Sample {
                     int value() {
@@ -44,7 +44,7 @@ class JumpInFinallyRuleTest {
     }
 
     @Test
-    void findsBreakAndContinueThatLeaveFinally() {
+    public void findsBreakAndContinueThatLeaveFinally() {
         assertThat(RuleTests.lines(rule, """
                 class Sample {
                     void skip(List<String> items) {

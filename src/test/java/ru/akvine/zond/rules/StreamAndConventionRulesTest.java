@@ -24,7 +24,7 @@ class StreamAndConventionRulesTest {
     Path dir;
 
     @Test
-    void readLoopWithoutEndOfStreamCheck() {
+    public void readLoopWithoutEndOfStreamCheck() {
         assertThat(RuleTests.lines(new ReadLoopWithoutEofRule(), """
                 class Reader {
                     void copy(InputStream in, OutputStream out, byte[] buffer) throws IOException {
@@ -73,7 +73,7 @@ class StreamAndConventionRulesTest {
     }
 
     @Test
-    void resultIgnoredWhereProjectChecksIt() {
+    public void resultIgnoredWhereProjectChecksIt() {
         String validator = """
                 class OrderValidator {
                     boolean check(Order order) {
@@ -109,7 +109,7 @@ class StreamAndConventionRulesTest {
     }
 
     @Test
-    void throwingChecksAndSwitchValuesAreNotIgnoredResults() {
+    public void throwingChecksAndSwitchValuesAreNotIgnoredResults() {
         String guard = """
                 class Guard {
                     Order requireOrder(long id) { return find(id); }
@@ -130,7 +130,7 @@ class StreamAndConventionRulesTest {
     }
 
     @Test
-    void ignoredResultOfMethodWithoutSideEffects() {
+    public void ignoredResultOfMethodWithoutSideEffects() {
         String names = """
                 class Names {
                     private final List<String> seen = new ArrayList<>();
@@ -177,7 +177,7 @@ class StreamAndConventionRulesTest {
     }
 
     @Test
-    void commandBuiltOnlyFromOwnValuesIsNotReported() {
+    public void commandBuiltOnlyFromOwnValuesIsNotReported() {
         assertThat(RuleTests.lines(new CommandInjectionRule(), """
                 class Tools {
                     private static final String SCRIPT = "/opt/backup.sh";
@@ -197,7 +197,7 @@ class StreamAndConventionRulesTest {
     }
 
     @Test
-    void ownSourcesFromTaintLibraryFile() throws IOException {
+    public void ownSourcesFromTaintLibraryFile() throws IOException {
         Path library = Files.writeString(dir.resolve("taint-extra.properties"), "request-methods=getVertxParam\n");
         TaintLibrary.extend(library);
 

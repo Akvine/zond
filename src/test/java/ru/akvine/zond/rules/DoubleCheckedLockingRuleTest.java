@@ -9,7 +9,7 @@ class DoubleCheckedLockingRuleTest {
     private final DoubleCheckedLockingRule rule = new DoubleCheckedLockingRule();
 
     @Test
-    void findsDoubleCheckedLockingWithoutVolatile() {
+    public void findsDoubleCheckedLockingWithoutVolatile() {
         assertThat(RuleTests.lines(rule, """
                 class Sample {
                     private static Sample instance;

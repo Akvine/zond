@@ -39,7 +39,7 @@ public class EntityInControllerRule extends AbstractRule implements ProjectRule 
         ProjectClasses classes = ProjectClasses.of(sourceFiles);
         List<Violation> violations = new ArrayList<>();
         for (SourceFile sourceFile : sourceFiles) {
-            for (ClassOrInterfaceDeclaration type : sourceFile.findAll(ClassOrInterfaceDeclaration.class)) {
+            for (ClassOrInterfaceDeclaration type : sourceFile.nodesOf(ClassOrInterfaceDeclaration.class)) {
                 if (!Annotations.hasAny(type, CONTROLLER_ANNOTATIONS)) {
                     continue;
                 }

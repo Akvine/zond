@@ -37,7 +37,7 @@ public class IteratorNextWithoutHasNextRule extends AbstractRule {
 
     @Override
     public List<Violation> check(SourceFile sourceFile) {
-        return sourceFile.findAll(MethodCallExpr.class).stream()
+        return sourceFile.nodesOf(MethodCallExpr.class).stream()
                 .filter(call -> NEXT.equals(call.getNameAsString()) && call.getArguments().isEmpty())
                 .filter(call -> call.getScope().filter(scope -> isUnchecked(scope, call)).isPresent())
                 .map(call -> violation(sourceFile, call,

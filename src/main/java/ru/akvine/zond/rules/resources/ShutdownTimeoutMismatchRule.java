@@ -26,16 +26,42 @@ public class ShutdownTimeoutMismatchRule extends EnterpriseRule {
     @Override
     protected void inspect(Review scan) {
         long timeout = scan.setting("spring.lifecycle.timeout-per-shutdown-phase").map(Evidence::millis).orElse(-1L);
-        if (timeout <= 0 || scan.setting("server.shutdown").filter("immediate"::equalsIgnoreCase).isPresent()
-                || CapacityFacts.replicas(scan) < 1) return;
-        scan.files(TextFileType.KUBERNETES).forEach(file -> Kubernetes.workloads(file).stream()
-                .filter(Kubernetes.Workload::isLongRunning).forEach(w -> {
-                    YamlNode grace = w.podSpec().get("terminationGracePeriodSeconds");
-                    long seconds = grace.exists() ? positive(grace.text()) : 30;
-                    if (seconds < 0 && !grace.is("0")) return;
-                    if (timeout / 1000.0 > Math.max(0, seconds))
-                        scan.report(file.path(), grace.exists() ? grace.line() : w.podSpec().line(),
-                                w.name() + " получает " + Math.max(0, seconds) + " с, фаза Spring допускает " + timeout + " мс");
-                }));
+        if (timeout <= 0
+                || scan.setting("server.shutdown").filter("immediate"::equalsIgnoreCase).isPresent()
+                || CapacityFacts.replicas(scan) < 1) {
+            return;
+        }
+        scan.files(TextFileType.KUBERNETES)
+                .forEach(
+                        file ->
+                                Kubernetes.workloads(file).stream()
+                                        .filter(Kubernetes.Workload::isLongRunning)
+                                        .forEach(
+                                                w -> {
+                                                    YamlNode grace =
+                                                            w.podSpec()
+                                                                    .get(
+                                                                            "terminationGracePeriodSeconds");
+                                                    long seconds =
+                                                            grace.exists()
+                                                                    ? positive(grace.text())
+                                                                    : 30;
+                                                    if (seconds < 0 && !grace.is("0")) {
+                                                        return;
+                                                    }
+                                                    if (timeout / 1000.0 > Math.max(0, seconds)) {
+                                                        scan.report(
+                                                                file.path(),
+                                                                grace.exists()
+                                                                        ? grace.line()
+                                                                        : w.podSpec().line(),
+                                                                w.name()
+                                                                        + " получает "
+                                                                        + Math.max(0, seconds)
+                                                                        + " с, фаза Spring допускает "
+                                                                        + timeout
+                                                                        + " мс");
+                                                    }
+                                                }));
     }
 }

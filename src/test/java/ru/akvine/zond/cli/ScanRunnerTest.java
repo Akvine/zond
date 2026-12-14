@@ -70,7 +70,7 @@ class ScanRunnerTest {
     private int pagePort;
 
     @BeforeEach
-    void setUp() throws IOException {
+    public void setUp() throws IOException {
         Files.writeString(dir.resolve("Bad.java"), """
                 class Bad {
                     @Transactional
@@ -80,7 +80,7 @@ class ScanRunnerTest {
     }
 
     @Test
-    void scansFolderChosenInMenuAndWritesReportFromSettings() throws IOException {
+    public void scansFolderChosenInMenuAndWritesReportFromSettings() throws IOException {
         Path report = dir.resolve("settings-report.txt");
         ScanRunner runner = runner(report.toString(), "\"" + dir + "\"", SCAN, EXIT);
 
@@ -91,7 +91,7 @@ class ScanRunnerTest {
     }
 
     @Test
-    void asksForFolderWhenScanStartedWithoutOne() {
+    public void asksForFolderWhenScanStartedWithoutOne() {
         Path report = dir.resolve("settings-report.txt");
         ScanRunner runner = runner(report.toString(), CANCEL, SCAN, dir.toString(), EXIT);
 
@@ -102,7 +102,7 @@ class ScanRunnerTest {
     }
 
     @Test
-    void reportArgumentOverridesSettings() {
+    public void reportArgumentOverridesSettings() {
         Path fromSettings = dir.resolve("settings-report.txt");
         Path fromArgument = dir.resolve("argument-report.txt");
         ScanRunner runner = runner(fromSettings.toString());
@@ -114,7 +114,7 @@ class ScanRunnerTest {
     }
 
     @Test
-    void stopsWhenInputEnds() {
+    public void stopsWhenInputEnds() {
         ScanRunner runner = runner("");
 
         runner.run(new DefaultApplicationArguments());
@@ -123,7 +123,7 @@ class ScanRunnerTest {
     }
 
     @Test
-    void wrongMenuItemIsAskedAgain() {
+    public void wrongMenuItemIsAskedAgain() {
         ScanRunner runner = runner("", CANCEL, "9", "abc", EXIT);
 
         runner.run(new DefaultApplicationArguments());
@@ -132,7 +132,7 @@ class ScanRunnerTest {
     }
 
     @Test
-    void settingsChangedInMenuAreSavedAndApplied() throws IOException {
+    public void settingsChangedInMenuAreSavedAndApplied() throws IOException {
         Path config = configDir.resolve("app.properties");
         Files.writeString(config, """
                 # мои настройки
@@ -188,7 +188,7 @@ class ScanRunnerTest {
     }
 
     @Test
-    void disabledRuleCanBeEnabledBack() throws IOException {
+    public void disabledRuleCanBeEnabledBack() throws IOException {
         ScanRunner runner = runner("",
                 CANCEL,
                 SETTINGS,
@@ -202,7 +202,7 @@ class ScanRunnerTest {
     }
 
     @Test
-    void exportsRuleListNextToReports() throws IOException {
+    public void exportsRuleListNextToReports() throws IOException {
         ScanRunner runner = runner(dir.resolve("report.txt").toString(),
                 CANCEL, RULES, "1", "2", "3", "4", EXIT);
 
@@ -221,7 +221,7 @@ class ScanRunnerTest {
     }
 
     @Test
-    void minLevelArgumentHidesLessSevereRules() {
+    public void minLevelArgumentHidesLessSevereRules() {
         // Единственное правило понижено до MAJOR - при пороге CRITICAL оно не запускается
         ruleSettings = RuleSettings.of(Map.of("jr-1.level", "MAJOR"));
         ScanRunner runner = runner("");
@@ -235,7 +235,7 @@ class ScanRunnerTest {
     }
 
     @Test
-    void disableArgumentSwitchesRuleOff() {
+    public void disableArgumentSwitchesRuleOff() {
         ScanRunner runner = runner("");
 
         runner.run(new DefaultApplicationArguments("--path=" + dir, "--disable=jr:1"));
@@ -244,7 +244,7 @@ class ScanRunnerTest {
     }
 
     @Test
-    void onlyArgumentRunsNamedRule() {
+    public void onlyArgumentRunsNamedRule() {
         ScanRunner everything = runner("");
         everything.run(new DefaultApplicationArguments("--path=" + dir));
 
@@ -256,7 +256,7 @@ class ScanRunnerTest {
     }
 
     @Test
-    void onlyArgumentWithUnknownRuleIsError() {
+    public void onlyArgumentWithUnknownRuleIsError() {
         ScanRunner runner = runner("");
 
         // Опечатка в коде правила оставила бы прогон без единого правила
@@ -266,7 +266,7 @@ class ScanRunnerTest {
     }
 
     @Test
-    void excludeArgumentSkipsMatchingPaths() throws IOException {
+    public void excludeArgumentSkipsMatchingPaths() throws IOException {
         // Единственный файл с нарушением переносим в каталог, который исключаем
         Path generated = Files.createDirectories(dir.resolve("src/generated"));
         Files.move(dir.resolve("Bad.java"), generated.resolve("Bad.java"));
@@ -281,7 +281,7 @@ class ScanRunnerTest {
     }
 
     @Test
-    void skipTestsArgumentExcludesTestDirectories() throws IOException {
+    public void skipTestsArgumentExcludesTestDirectories() throws IOException {
         // Единственный файл с нарушением переносим в каталог test
         Path test = Files.createDirectories(dir.resolve("src/test/java"));
         Files.move(dir.resolve("Bad.java"), test.resolve("Bad.java"));
@@ -302,7 +302,7 @@ class ScanRunnerTest {
     }
 
     @Test
-    void threadsArgumentRunsScanInParallel() {
+    public void threadsArgumentRunsScanInParallel() {
         ScanRunner parallel = runner("");
         parallel.run(new DefaultApplicationArguments("--path=" + dir, "--threads=4"));
         assertThat(parallel.getExitCode()).isEqualTo(1);
@@ -314,7 +314,7 @@ class ScanRunnerTest {
     }
 
     @Test
-    void wrongThreadsArgumentIsAnError() {
+    public void wrongThreadsArgumentIsAnError() {
         ScanRunner notNumber = runner("");
         notNumber.run(new DefaultApplicationArguments("--path=" + dir, "--threads=many"));
         assertThat(notNumber.getExitCode()).isEqualTo(2);
@@ -330,7 +330,7 @@ class ScanRunnerTest {
     }
 
     @Test
-    void changedOnlyOutsideGitRepositoryComparesWithPreviousScan() throws IOException {
+    public void changedOnlyOutsideGitRepositoryComparesWithPreviousScan() throws IOException {
         Assumptions.assumeTrue(new GitChangedFiles().find(dir, "").isEmpty(), "временная папка лежит в репозитории git");
         // Прошлой проверки не было: сравнивать не с чем, поэтому проверяется все
         ScanRunner first = runner("");
@@ -356,14 +356,14 @@ class ScanRunnerTest {
     }
 
     @Test
-    void wrongGitReferenceStopsTheRun() {
+    public void wrongGitReferenceStopsTheRun() {
         ScanRunner wrongReference = runner("");
         wrongReference.run(new DefaultApplicationArguments("--path=" + dir, "--changed-since=--upload-pack"));
         assertThat(wrongReference.getExitCode()).isEqualTo(2);
     }
 
     @Test
-    void fileKindsAreSwitchedOffBySettingsAndArguments() throws IOException {
+    public void fileKindsAreSwitchedOffBySettingsAndArguments() throws IOException {
         // Правило для Java находок не даст: нарушение остается только в SQL-файле
         Files.delete(dir.resolve("Bad.java"));
         Files.writeString(dir.resolve("V1__init.sql"), "drop table old_table;\n");
@@ -399,7 +399,7 @@ class ScanRunnerTest {
     }
 
     @Test
-    void minConfidenceArgumentHidesLessCertainFindings() {
+    public void minConfidenceArgumentHidesLessCertainFindings() {
         // Единственное правило дает находки с уверенностью "вероятно"
         ScanRunner all = runner("");
         all.run(new DefaultApplicationArguments("--path=" + dir, "--min-confidence=probable"));
@@ -419,7 +419,7 @@ class ScanRunnerTest {
     }
 
     @Test
-    void unknownMinLevelIsAnError() {
+    public void unknownMinLevelIsAnError() {
         ScanRunner runner = runner("");
 
         runner.run(new DefaultApplicationArguments("--path=" + dir, "--min-level=HIGH"));
@@ -428,7 +428,7 @@ class ScanRunnerTest {
     }
 
     @Test
-    void ruleLevelFromSettingsIsApplied() throws IOException {
+    public void ruleLevelFromSettingsIsApplied() throws IOException {
         // Единственное правило понижено до INFO - при пороге MAJOR оно не запускается
         ruleSettings = RuleSettings.of(Map.of("jr-1.level", "info"));
         ScanRunner hidden = runner("");
@@ -442,7 +442,7 @@ class ScanRunnerTest {
     }
 
     @Test
-    void mistakeInRuleSettingsIsAnError() {
+    public void mistakeInRuleSettingsIsAnError() {
         ruleSettings = RuleSettings.of(Map.of("jr-999.level", "INFO"));
         ScanRunner runner = runner("");
 
@@ -452,7 +452,7 @@ class ScanRunnerTest {
     }
 
     @Test
-    void uiArgumentOpensPageInsteadOfScanning() {
+    public void uiArgumentOpensPageInsteadOfScanning() {
         Path report = dir.resolve("settings-report.txt");
         ScanRunner runner = runner(report.toString());
 
@@ -466,7 +466,7 @@ class ScanRunnerTest {
     }
 
     @Test
-    void uiFromSettingsOpensPageOnPortFromSettings() {
+    public void uiFromSettingsOpensPageOnPortFromSettings() {
         environment.setProperty("zond.ui.enabled", "true");
         environment.setProperty("zond.ui.port", "9100");
         ScanRunner runner = runner("");
@@ -479,7 +479,7 @@ class ScanRunnerTest {
     }
 
     @Test
-    void uiFromSettingsIsSwitchedOffByArgument() {
+    public void uiFromSettingsIsSwitchedOffByArgument() {
         environment.setProperty("zond.ui.enabled", "true");
         Path report = dir.resolve("settings-report.txt");
         ScanRunner runner = runner(report.toString());
@@ -492,7 +492,7 @@ class ScanRunnerTest {
     }
 
     @Test
-    void pageIsNotOpenedByDefault() {
+    public void pageIsNotOpenedByDefault() {
         ScanRunner runner = runner("", EXIT);
 
         runner.run(new DefaultApplicationArguments());
@@ -503,7 +503,7 @@ class ScanRunnerTest {
 
     // Порт проверяется и без --ui: опечатка в настройках видна сразу, а не в день, когда страницу включат
     @Test
-    void wrongUiPortIsAnError() {
+    public void wrongUiPortIsAnError() {
         ScanRunner runner = runner("");
 
         runner.run(new DefaultApplicationArguments("--path=" + dir, "--ui-port=99999"));

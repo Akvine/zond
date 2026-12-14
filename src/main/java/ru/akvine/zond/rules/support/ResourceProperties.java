@@ -8,6 +8,7 @@ import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.StringLiteralExpr;
 import lombok.experimental.UtilityClass;
+import ru.akvine.zond.models.AnalysisRun;
 
 import java.io.IOException;
 import java.io.Reader;
@@ -15,10 +16,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Значение, которое код берет из своего файла настроек:
@@ -38,7 +37,6 @@ public class ResourceProperties {
     private static final List<String> RESOURCE_DIRECTORIES = List.of("src/main/resources", "src/test/resources", "resources", "");
     // На сколько каталогов вверх от исходника искать каталог ресурсов модуля
     private static final int MAX_LEVELS = 12;
-    private static final Map<Path, Optional<Properties>> FILES = new ConcurrentHashMap<>();
 
     /**
      * @return текст выражения: литерал, переменная, которой он присвоен один раз, или настройка из файла
@@ -95,7 +93,9 @@ public class ResourceProperties {
                 .filter(name -> name.endsWith(EXTENSION))
                 .findFirst()
                 .flatMap(name -> find(source.get().getParent(), name.startsWith("/") ? name.substring(1) : name))
-                .flatMap(path -> FILES.computeIfAbsent(path, ResourceProperties::read));
+                .flatMap(path -> AnalysisRun.of(read)
+                        .map(run -> run.resource(path, ResourceProperties::read))
+                        .orElseGet(() -> read(path)));
     }
 
     private Optional<Path> find(Path directory, String name) {

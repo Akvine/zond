@@ -56,7 +56,7 @@ public class Messaging {
      * @return методы, которые получают сообщения из очереди или топика
      */
     public List<MethodDeclaration> listeners(SourceFile sourceFile) {
-        return sourceFile.findAll(MethodDeclaration.class).stream().filter(Messaging::isListener).toList();
+        return sourceFile.nodesOf(MethodDeclaration.class).stream().filter(Messaging::isListener).toList();
     }
 
     public boolean isListener(MethodDeclaration method) {

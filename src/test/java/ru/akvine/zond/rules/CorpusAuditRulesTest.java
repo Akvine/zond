@@ -55,7 +55,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class CorpusAuditRulesTest {
 
     @Test
-    void assertionInCatchIsFineWhenTryAssertsToo() {
+    public void assertionInCatchIsFineWhenTryAssertsToo() {
         assertThat(RuleTests.lines(new AssertionOnlyInCatchRule(), """
                 class TransitionTest {
                     @Test
@@ -80,7 +80,7 @@ class CorpusAuditRulesTest {
     }
 
     @Test
-    void pageWithoutSortIsJudgedByWhereItGoes() {
+    public void pageWithoutSortIsJudgedByWhereItGoes() {
         List<Violation> violations = RuleTests.check(new PaginationWithoutSortRule(), """
                 class Pages {
                     private OrderRepository orderRepository;
@@ -102,7 +102,7 @@ class CorpusAuditRulesTest {
     }
 
     @Test
-    void indexFromSearchRespectsGuardsAroundSearch() {
+    public void indexFromSearchRespectsGuardsAroundSearch() {
         assertThat(RuleTests.lines(new IndexOutOfBoundsRule(), """
                 class Names {
                     String withoutQuery(String url) {
@@ -133,7 +133,7 @@ class CorpusAuditRulesTest {
     }
 
     @Test
-    void optionalFoundByTheSameConditionIsPresent() {
+    public void optionalFoundByTheSameConditionIsPresent() {
         assertThat(RuleTests.lines(new OptionalMisuseRule(), """
                 class Organizations {
                     String identifier(List<Organization> all, String code) {
@@ -148,7 +148,7 @@ class CorpusAuditRulesTest {
     }
 
     @Test
-    void asyncWithoutNameIsFineWhenDefaultExecutorIsConfigured(@TempDir Path dir) throws IOException {
+    public void asyncWithoutNameIsFineWhenDefaultExecutorIsConfigured(@TempDir Path dir) throws IOException {
         String mailer = """
                 @Service
                 class Mailer {
@@ -195,7 +195,7 @@ class CorpusAuditRulesTest {
     }
 
     @Test
-    void scheduledTaskGuardedByLockCall() {
+    public void scheduledTaskGuardedByLockCall() {
         assertThat(RuleTests.lines(new ScheduledWithoutLockRule(), """
                 @Component
                 class Jobs {
@@ -222,7 +222,7 @@ class CorpusAuditRulesTest {
     }
 
     @Test
-    void waitOnCompletedFutureDoesNotBlock() {
+    public void waitOnCompletedFutureDoesNotBlock() {
         assertThat(RuleTests.lines(new WaitWithoutTimeoutRule(), """
                 class Tasks {
                     private ExecutorService executor;
@@ -249,7 +249,7 @@ class CorpusAuditRulesTest {
     }
 
     @Test
-    void submittedTaskThatHandlesItsOwnErrors() {
+    public void submittedTaskThatHandlesItsOwnErrors() {
         assertThat(RuleTests.lines(new IgnoredSubmitResultRule(), """
                 class Sender {
                     private ExecutorService executorService;
@@ -282,7 +282,7 @@ class CorpusAuditRulesTest {
     }
 
     @Test
-    void firstElementInsideMatchingCatch() {
+    public void firstElementInsideMatchingCatch() {
         assertThat(RuleTests.lines(new ListGetFirstWithoutCheckRule(), """
                 class Settings {
                     String header(List<String> loaded) {
@@ -300,7 +300,7 @@ class CorpusAuditRulesTest {
     }
 
     @Test
-    void clientBuiltInFactoryMethodLivesWithItsResult() {
+    public void clientBuiltInFactoryMethodLivesWithItsResult() {
         assertThat(RuleTests.lines(new HttpClientPerCallRule(), """
                 class Notifiers {
                     RestTemplate notifierTemplate(Proxy proxy) {
@@ -318,7 +318,7 @@ class CorpusAuditRulesTest {
     }
 
     @Test
-    void exactDoubleLiteralHasNoBinaryError() {
+    public void exactDoubleLiteralHasNoBinaryError() {
         assertThat(RuleTests.lines(new BigDecimalMisuseRule(), """
                 class Prices {
                     BigDecimal zero = new BigDecimal(0.00);
@@ -331,7 +331,7 @@ class CorpusAuditRulesTest {
     }
 
     @Test
-    void messageOfOwnExceptionIsMeantForClient() {
+    public void messageOfOwnExceptionIsMeantForClient() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("ShopException.java", "class ShopException extends RuntimeException { }");
         files.put("Errors.java", """
@@ -361,7 +361,7 @@ class CorpusAuditRulesTest {
     }
 
     @Test
-    void publisherPassedToWebFluxResponseDoesNotBlock() {
+    public void publisherPassedToWebFluxResponseDoesNotBlock() {
         assertThat(RuleTests.lines(new BlockingCallInReactiveRule(), """
                 import reactor.core.publisher.Mono;
                 class PostHandler {
@@ -381,7 +381,7 @@ class CorpusAuditRulesTest {
     }
 
     @Test
-    void expressionCheckedByLibraryPredicateIsNotNull() {
+    public void expressionCheckedByLibraryPredicateIsNotNull() {
         assertThat(RuleTests.lines(new NullArgumentRule(), """
                 class Listener {
                     void handle(Event event) {
@@ -407,7 +407,7 @@ class CorpusAuditRulesTest {
     }
 
     @Test
-    void testLibraryNeededByMainCodeOrOnlyAsPlatform(@TempDir Path dir) throws IOException {
+    public void testLibraryNeededByMainCodeOrOnlyAsPlatform(@TempDir Path dir) throws IOException {
         write(dir, "test-util/build.gradle", """
                 dependencies {
                     implementation platform("org.junit:junit-bom:6.0.0")
@@ -450,7 +450,7 @@ class CorpusAuditRulesTest {
     }
 
     @Test
-    void rowsToWriteAndQueryArgumentsAreNotValuesForInClause() {
+    public void rowsToWriteAndQueryArgumentsAreNotValuesForInClause() {
         // У строк для записи и у позиционных аргументов запроса порядок и повторы значимы
         assertThat(RuleTests.lines(new RepositoryCollectionParameterRule(), """
                 interface CardRepository extends JpaRepository<Card, Long> {
@@ -467,7 +467,7 @@ class CorpusAuditRulesTest {
     }
 
     @Test
-    void nullAsPrivateSignalCheckedByEveryCaller() {
+    public void nullAsPrivateSignalCheckedByEveryCaller() {
         // Закрытый метод отдает null как знак «пропустить», и каждый, кто его вызывает, это проверяет
         assertThat(RuleTests.lines(new NullInsteadOfEmptyCollectionRule(), """
                 class Head {
@@ -516,7 +516,7 @@ class CorpusAuditRulesTest {
     }
 
     @Test
-    void valueThatChangesOnEveryCallIsNotRememberedAsChecked() {
+    public void valueThatChangesOnEveryCallIsNotRememberedAsChecked() {
         // poll() каждый раз отдает новое значение: проверка одного вызова ничего не говорит о следующем.
         // peek() и геттер при повторе отдают то же самое
         assertThat(RuleTests.lines(new NullArgumentRule(), """
@@ -553,7 +553,7 @@ class CorpusAuditRulesTest {
     }
 
     @Test
-    void schemaScriptsAndKeys(@TempDir Path dir) throws IOException {
+    public void schemaScriptsAndKeys(@TempDir Path dir) throws IOException {
         write(dir, "db/schema.sql", """
                 DROP TABLE vets IF EXISTS;
                 CREATE TABLE vets (id INTEGER PRIMARY KEY, name VARCHAR(30));
@@ -575,7 +575,7 @@ class CorpusAuditRulesTest {
     }
 
     @Test
-    void tableDefinedTwiceWithDifferentColumnsIsNotCompared(@TempDir Path dir) throws IOException {
+    public void tableDefinedTwiceWithDifferentColumnsIsNotCompared(@TempDir Path dir) throws IOException {
         write(dir, "sql/configdb.sql", """
                 DROP TABLE IF EXISTS server_config;
                 CREATE TABLE server_config (id INT PRIMARY KEY, cluster VARCHAR(32), value VARCHAR(100));
@@ -613,7 +613,7 @@ class CorpusAuditRulesTest {
     }
 
     @Test
-    void lazyAccessNeedsOpenSessionToBeOff(@TempDir Path dir) throws IOException {
+    public void lazyAccessNeedsOpenSessionToBeOff(@TempDir Path dir) throws IOException {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("Order.java", """
                 @Entity
@@ -655,7 +655,7 @@ class CorpusAuditRulesTest {
     }
 
     @Test
-    void sameNamedClassesInDifferentPackagesAreDifferentBeans() {
+    public void sameNamedClassesInDifferentPackagesAreDifferentBeans() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("service/MetadataService.java", """
                 package app.service;
@@ -682,7 +682,7 @@ class CorpusAuditRulesTest {
     }
 
     @Test
-    void exceptionPassedToLogIsRecognizedWithoutItsType() {
+    public void exceptionPassedToLogIsRecognizedWithoutItsType() {
         assertThat(RuleTests.lines(new LogPlaceholderMismatchRule(), """
                 class Subscriber {
                     void listen(Flux<Post> posts, Throwable t) {
@@ -697,7 +697,7 @@ class CorpusAuditRulesTest {
     }
 
     @Test
-    void headerOfOutgoingRequestIsNotResponseHeader() {
+    public void headerOfOutgoingRequestIsNotResponseHeader() {
         assertThat(RuleTests.lines(new HeaderInjectionRule(), """
                 class Calls {
                     void send(String key, String name) {
@@ -713,7 +713,7 @@ class CorpusAuditRulesTest {
     }
 
     @Test
-    void missingPropertyOfConditionalBeanAndOneGivenByDeployment(@TempDir Path dir) throws IOException {
+    public void missingPropertyOfConditionalBeanAndOneGivenByDeployment(@TempDir Path dir) throws IOException {
         write(dir, "application.properties", "app.title=Shop\n");
         write(dir, "docker-compose.yml", """
                 services:
@@ -749,7 +749,7 @@ class CorpusAuditRulesTest {
     }
 
     @Test
-    void defaultCharsetIsUtf8SinceJava18(@TempDir Path dir) throws IOException {
+    public void defaultCharsetIsUtf8SinceJava18(@TempDir Path dir) throws IOException {
         Map<String, String> files = Map.of("Texts.java", """
                 class Texts {
                     byte[] bytes(String text) { return text.getBytes(); }
@@ -766,7 +766,7 @@ class CorpusAuditRulesTest {
     }
 
     @Test
-    void logOncePerBatchOrBeforeLeavingLoop() {
+    public void logOncePerBatchOrBeforeLeavingLoop() {
         assertThat(RuleTests.lines(new LoggingInLoopRule(), """
                 class Loader {
                     void load() {
@@ -833,7 +833,7 @@ class CorpusAuditRulesTest {
     }
 
     @Test
-    void castChosenByClassLiteral() {
+    public void castChosenByClassLiteral() {
         assertThat(RuleTests.lines(new CastWithoutInstanceofRule(), """
                 class Binder {
                     void bind(Class<?> returnType, Object value) {
@@ -851,7 +851,7 @@ class CorpusAuditRulesTest {
     }
 
     @Test
-    void sameNamedMethodsOfOtherObjectsAreNotReflection() {
+    public void sameNamedMethodsOfOtherObjectsAreNotReflection() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("Shapes.java", """
                 class Shapes {
@@ -894,7 +894,7 @@ class CorpusAuditRulesTest {
     }
 
     @Test
-    void repositoryKnownOnlyByNameIsNotConfirmed() {
+    public void repositoryKnownOnlyByNameIsNotConfirmed() {
         assertThat(RuleTests.check(new RepositoryCallInLoopRule(), """
                 class Sync {
                     private OrderRepository orderRepository;

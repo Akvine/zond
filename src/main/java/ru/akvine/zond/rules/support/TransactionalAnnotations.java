@@ -6,27 +6,27 @@ import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.nodeTypes.NodeWithAnnotations;
-import lombok.experimental.UtilityClass;
-import ru.akvine.zond.loaders.ProjectDeclarations;
-
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import lombok.experimental.UtilityClass;
+import ru.akvine.zond.loaders.ProjectDeclarations;
 
 @UtilityClass
 public class TransactionalAnnotations {
-    private final static String TRANSACTIONAL = "Transactional";
-    private final static Set<String> NAMES = Set.of(TRANSACTIONAL);
-    private final static String READ_ONLY = "readOnly";
+    private static final String TRANSACTIONAL = "Transactional";
+    private static final Set<String> NAMES = Set.of(TRANSACTIONAL);
+    private static final String READ_ONLY = "readOnly";
 
     // Режимы, при которых метод обязан получить собственное поведение, а не просто присоединиться к транзакции
-    private final static Set<String> OWN_BEHAVIOR_PROPAGATIONS =
+    private static final Set<String> OWN_BEHAVIOR_PROPAGATIONS =
             Set.of("REQUIRES_NEW", "NESTED", "NOT_SUPPORTED", "NEVER");
     private static final Set<String> WITHOUT_TRANSACTION = Set.of("NOT_SUPPORTED", "NEVER");
     private static final Set<String> PROPAGATION_ATTRIBUTES = Set.of("propagation", "value");
 
     // rollbackFor / rollbackForClassName - spring, rollbackOn - jakarta / javax
-    private final static Set<String> ROLLBACK_ATTRIBUTES = Set.of("rollbackFor", "rollbackForClassName", "rollbackOn");
+    private static final Set<String> ROLLBACK_ATTRIBUTES = Set.of("rollbackFor", "rollbackForClassName", "rollbackOn");
 
     /**
      * Сравниваем по простому имени, чтобы поймать и @Transactional, и полное имя (spring / jakarta / javax).
@@ -87,24 +87,28 @@ public class TransactionalAnnotations {
     public boolean isReadOnly(AnnotationExpr annotation) {
         return annotation.isNormalAnnotationExpr()
                 && annotation.asNormalAnnotationExpr().getPairs().stream()
-                .anyMatch(pair -> READ_ONLY.equals(pair.getNameAsString())
-                        && pair.getValue().isBooleanLiteralExpr()
-                        && pair.getValue().asBooleanLiteralExpr().getValue());
+                        .anyMatch(pair -> READ_ONLY.equals(pair.getNameAsString())
+                                && pair.getValue().isBooleanLiteralExpr()
+                                && pair.getValue().asBooleanLiteralExpr().getValue());
     }
 
     /** Аннотация, при которой вызов через прокси выполняется в транзакции. */
     public Optional<AnnotationExpr> transactionOf(MethodDeclaration method) {
-        return method.isPrivate() || method.isStatic() ? Optional.empty()
+        return method.isPrivate() || method.isStatic()
+                ? Optional.empty()
                 : findEffective(method).filter(annotation -> !excludesTransaction(annotation));
     }
 
     public boolean supportsOnly(AnnotationExpr annotation) {
-        return memberValues(annotation).stream().map(TransactionalAnnotations::lastIdentifier)
+        return memberValues(annotation).stream()
+                .map(TransactionalAnnotations::lastIdentifier)
                 .anyMatch("SUPPORTS"::equals);
     }
 
     public boolean excludesTransaction(AnnotationExpr annotation) {
-        return findOwnBehaviorPropagation(annotation).filter(WITHOUT_TRANSACTION::contains).isPresent();
+        return findOwnBehaviorPropagation(annotation)
+                .filter(WITHOUT_TRANSACTION::contains)
+                .isPresent();
     }
 
     private boolean isInterface(TypeDeclaration<?> type) {
@@ -127,38 +131,64 @@ public class TransactionalAnnotations {
     public boolean hasRollbackRule(AnnotationExpr annotation) {
         return annotation.isNormalAnnotationExpr()
                 && annotation.asNormalAnnotationExpr().getPairs().stream()
-                .anyMatch(pair -> ROLLBACK_ATTRIBUTES.contains(pair.getNameAsString()));
+                        .anyMatch(pair -> ROLLBACK_ATTRIBUTES.contains(pair.getNameAsString()));
     }
 
     /** Проверяем область действия rollbackFor отдельно для каждого объявленного исключения. */
     public boolean coversChecked(AnnotationExpr annotation, MethodDeclaration method, String name) {
-        if (!hasRollbackRule(annotation)) return false;
-        var hierarchy = new java.util.ArrayList<String>();
+        if (!hasRollbackRule(annotation)) {
+            return false;
+        }
+        ArrayList<String> hierarchy = new java.util.ArrayList<String>();
         hierarchy.add(name);
-        var declarations = ProjectDeclarations.of(method);
-        declarations.find(name, method).ifPresent(type -> declarations.ancestors(type)
+        ProjectDeclarations declarations = ProjectDeclarations.of(method);
+        declarations.find(name, method).ifPresent(type -> declarations
+                .ancestors(type)
                 .forEach(parent -> hierarchy.add(parent.getNameAsString())));
-        if (Set.of("FileNotFoundException", "EOFException", "UnsupportedEncodingException",
-                "InterruptedIOException", "MalformedURLException").contains(name)) hierarchy.add("IOException");
-        if (!hierarchy.contains("Exception")) hierarchy.add("Exception");
+        if (Set.of(
+                        "FileNotFoundException",
+                        "EOFException",
+                        "UnsupportedEncodingException",
+                        "InterruptedIOException",
+                        "MalformedURLException")
+                .contains(name)) {
+            hierarchy.add("IOException");
+        }
+        if (!hierarchy.contains("Exception")) {
+            hierarchy.add("Exception");
+        }
         hierarchy.add("Throwable");
-        var include = AnnotationValues.expressions(annotation, ROLLBACK_ATTRIBUTES);
-        var exclude = AnnotationValues.expressions(annotation, Set.of("noRollbackFor", "noRollbackForClassName", "dontRollbackOn"));
+        List<Expression> include = AnnotationValues.expressions(annotation, ROLLBACK_ATTRIBUTES);
+        List<Expression> exclude = AnnotationValues.expressions(
+                annotation, Set.of("noRollbackFor", "noRollbackForClassName", "dontRollbackOn"));
         for (String parent : hierarchy) {
-            if (matches(parent, exclude)) return false;
-            if (matches(parent, include)) return true;
+            if (matches(parent, exclude)) {
+                return false;
+            }
+            if (matches(parent, include)) {
+                return true;
+            }
         }
         // Неразрешённое выражение аннотации не позволяет утверждать, что отката не будет.
         return include.stream().anyMatch(e -> !e.isClassExpr() && !e.isStringLiteralExpr());
     }
 
     private boolean matches(String type, List<Expression> rules) {
-        for (var rule : rules) {
-            if (rule.isClassExpr() && rule.asClassExpr().getType().isClassOrInterfaceType()
-                    && rule.asClassExpr().getType().asClassOrInterfaceType().getNameAsString().equals(type)) return true;
+        for (Expression rule : rules) {
+            if (rule.isClassExpr()
+                    && rule.asClassExpr().getType().isClassOrInterfaceType()
+                    && rule.asClassExpr()
+                            .getType()
+                            .asClassOrInterfaceType()
+                            .getNameAsString()
+                            .equals(type)) {
+                return true;
+            }
             if (rule.isStringLiteralExpr()) {
                 String pattern = rule.asStringLiteralExpr().asString();
-                if (type.contains(pattern.substring(pattern.lastIndexOf('.') + 1))) return true;
+                if (type.contains(pattern.substring(pattern.lastIndexOf('.') + 1))) {
+                    return true;
+                }
             }
         }
         return false;

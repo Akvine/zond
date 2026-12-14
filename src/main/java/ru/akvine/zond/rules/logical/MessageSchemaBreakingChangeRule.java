@@ -32,24 +32,55 @@ public class MessageSchemaBreakingChangeRule extends EnterpriseRule {
         Map<String, Map<Long, RecordDeclaration>> schemas = new LinkedHashMap<>();
         Pattern version = Pattern.compile("(.+(?:Message|Event|Command|Payload))V(\\d+)");
         for (SourceFile f : scan.context().sources()) {
-            for (RecordDeclaration r : f.findAll(RecordDeclaration.class)) {
+            for (RecordDeclaration r : f.nodesOf(RecordDeclaration.class)) {
                 Matcher match = version.matcher(r.getNameAsString());
-                if (!match.matches()) continue;
+                if (!match.matches()) {
+                    continue;
+                }
                 String group = f.unit().getPackageDeclaration().map(p -> p.getNameAsString()).orElse("") + "." + match.group(1);
                 schemas.computeIfAbsent(group, k -> new HashMap<>()).put(positive(match.group(2)), r);
             }
         }
-        schemas.values().forEach(versions -> versions.forEach((v, current) -> {
-            RecordDeclaration previous = versions.get(v - 1);
-            if (previous == null || v <= 1) return;
-            for (Parameter field : previous.getParameters()) {
-                boolean compatible = current.getParameters().stream().anyMatch(p ->
-                        (p.getNameAsString().equals(field.getNameAsString())
-                                || annotation(p, "JsonAlias", "value").equals(field.getNameAsString()))
-                                && p.getTypeAsString().equals(field.getTypeAsString()));
-                if (!compatible) scan.report(current, "Проверьте совместимость с " + previous.getNameAsString()
-                        + ", прежнее поле " + field.getTypeAsString() + " " + field.getNameAsString());
-            }
-        }));
+        schemas.values()
+                .forEach(
+                        versions ->
+                                versions.forEach(
+                                        (v, current) -> {
+                                            RecordDeclaration previous = versions.get(v - 1);
+                                            if (previous == null || v <= 1) {
+                                                return;
+                                            }
+                                            for (Parameter field : previous.getParameters()) {
+                                                boolean compatible =
+                                                        current.getParameters().stream()
+                                                                .anyMatch(
+                                                                        p ->
+                                                                                (p.getNameAsString()
+                                                                                                        .equals(
+                                                                                                                field
+                                                                                                                        .getNameAsString())
+                                                                                                || annotation(
+                                                                                                                p,
+                                                                                                                "JsonAlias",
+                                                                                                                "value")
+                                                                                                        .equals(
+                                                                                                                field
+                                                                                                                        .getNameAsString()))
+                                                                                        && p.getTypeAsString()
+                                                                                                .equals(
+                                                                                                        field
+                                                                                                                .getTypeAsString()));
+                                                if (!compatible) {
+                                                    scan.report(
+                                                            current,
+                                                            "Проверьте совместимость с "
+                                                                    + previous.getNameAsString()
+                                                                    + ", прежнее поле "
+                                                                    + field.getTypeAsString()
+                                                                    + " "
+                                                                    + field.getNameAsString());
+                                                }
+                                            }
+                                        }));
     }
 }

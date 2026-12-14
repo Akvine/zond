@@ -9,7 +9,7 @@ class IdenticalOperandsRuleTest {
     private final IdenticalOperandsRule rule = new IdenticalOperandsRule();
 
     @Test
-    void findsOperationsWithIdenticalOperands() {
+    public void findsOperationsWithIdenticalOperands() {
         assertThat(RuleTests.lines(rule, """
                 class Sample {
                     boolean run(int a, int b, boolean flag) {

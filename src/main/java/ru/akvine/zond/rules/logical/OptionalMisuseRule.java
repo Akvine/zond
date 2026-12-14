@@ -76,7 +76,7 @@ public class OptionalMisuseRule extends AbstractRule {
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
 
-        for (MethodDeclaration method : sourceFile.findAll(MethodDeclaration.class)) {
+        for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
             if (!OPTIONAL.equals(LocalTypes.typeName(method.getType()))) {
                 continue;
             }
@@ -90,7 +90,7 @@ public class OptionalMisuseRule extends AbstractRule {
             }
         }
 
-        for (MethodCallExpr call : sourceFile.findAll(MethodCallExpr.class)) {
+        for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
             if (isUncheckedPrimitiveGet(call)) {
                 violations.add(violation(sourceFile, call.getName(),
                         "'" + call.getNameAsString() + "()' без проверки сразу после '"

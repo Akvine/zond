@@ -13,7 +13,7 @@ class FlatMapInfiniteStreamRuleTest {
     private final FlatMapInfiniteStreamRule rule = new FlatMapInfiniteStreamRule();
 
     @Test
-    void findsFlatMapReturningInfiniteStream() {
+    public void findsFlatMapReturningInfiniteStream() {
         List<Violation> violations = RuleTests.check(rule, """
                 class Sample {
                     void run(List<Integer> items) {

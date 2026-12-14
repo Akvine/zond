@@ -224,7 +224,7 @@ public class ElementTypes {
             return Optional.empty();
         }
         return Types.declaration(lookup).or(() -> {
-            var owner = lookup.getScope().isEmpty()
+            Optional<ClassOrInterfaceDeclaration> owner = lookup.getScope().isEmpty()
                     ? lookup.findAncestor(ClassOrInterfaceDeclaration.class)
                     : lookup.getScope().filter(Expression::isNameExpr)
                             .flatMap(scope -> ProjectDeclarations.of(scope).find(scope.toString(), scope))
@@ -289,7 +289,7 @@ public class ElementTypes {
     }
 
     // class Box<T> { List<T> items; }: T - не имя класса
-    static boolean isTypeVariable(Type type) {
+    public static boolean isTypeVariable(Type type) {
         if (!type.isClassOrInterfaceType() || type.asClassOrInterfaceType().getScope().isPresent()) {
             return false;
         }

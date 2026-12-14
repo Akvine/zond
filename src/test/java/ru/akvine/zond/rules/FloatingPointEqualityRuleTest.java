@@ -9,7 +9,7 @@ class FloatingPointEqualityRuleTest {
     private final FloatingPointEqualityRule rule = new FloatingPointEqualityRule();
 
     @Test
-    void findsFloatingPointComparedForEquality() {
+    public void findsFloatingPointComparedForEquality() {
         assertThat(RuleTests.lines(rule, """
                 class Sample {
                     private double total;
@@ -30,7 +30,7 @@ class FloatingPointEqualityRuleTest {
     }
 
     @Test
-    void exactComparisonsInNumericCode() {
+    public void exactComparisonsInNumericCode() {
         assertThat(RuleTests.lines(rule, """
                 class FastMath {
                     private double epsilon;

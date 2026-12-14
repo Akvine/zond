@@ -105,7 +105,7 @@ class UnusedDeclarationRulesTest {
     Path dir;
 
     @Test
-    void findsMethodsNobodyCalls() {
+    public void findsMethodsNobodyCalls() {
         assertThat(names(RuleTests.checkProject(new UnusedMethodRule(), PROJECT))).containsExactlyInAnyOrder(
                 // Вызов из самого себя использованием не считается
                 "Report.unusedHelper", "Report.recursive",
@@ -118,13 +118,13 @@ class UnusedDeclarationRulesTest {
     }
 
     @Test
-    void findsClassesNobodyRefersTo() {
+    public void findsClassesNobodyRefersTo() {
         // Controller создает Spring, Marker - аннотация, вложенный Inner отдельно не перечисляется
         assertThat(names(RuleTests.checkProject(new UnusedClassRule(), PROJECT))).containsExactly("Orphan");
     }
 
     @Test
-    void codeReachedOnlyFromDeadCodeIsDeadToo() {
+    public void codeReachedOnlyFromDeadCodeIsDeadToo() {
         Map<String, String> files = Map.of(
                 "Main.java", "class Main { public static void main(String[] args) { new Service().run(); } }",
                 "Service.java", """
@@ -169,13 +169,13 @@ class UnusedDeclarationRulesTest {
     }
 
     @Test
-    void singleFileIsNotEnoughToJudge() {
+    public void singleFileIsNotEnoughToJudge() {
         assertThat(RuleTests.check(new UnusedMethodRule(), "class Report { void print() {} }")).isEmpty();
         assertThat(RuleTests.check(new UnusedClassRule(), "class Report { void print() {} }")).isEmpty();
     }
 
     @Test
-    void classUsedOnlyByItselfIsUnused() {
+    public void classUsedOnlyByItselfIsUnused() {
         Map<String, String> files = Map.of(
                 "Node.java", "class Node { Node next; static Node empty() { return new Node(); } }",
                 "Main.java", "class Main { public static void main(String[] args) {} }");
@@ -184,7 +184,7 @@ class UnusedDeclarationRulesTest {
     }
 
     @Test
-    void libraryCallDoesNotKeepProjectMethodAlive() throws IOException {
+    public void libraryCallDoesNotKeepProjectMethodAlive() throws IOException {
         Map<String, String> files = Map.of(
                 "Basket", """
                         package demo;
@@ -222,7 +222,7 @@ class UnusedDeclarationRulesTest {
     }
 
     @Test
-    void testDirectoryIsNotChecked() throws IOException {
+    public void testDirectoryIsNotChecked() throws IOException {
         Path tests = Files.createDirectories(dir.resolve("src/test/java/demo"));
         Files.writeString(tests.resolve("OrderIT.java"), "package demo;\n\npublic class OrderIT extends BaseIT {}\n");
         Files.writeString(tests.resolve("BaseIT.java"), "package demo;\n\npublic class BaseIT { void prepare() {} }\n");

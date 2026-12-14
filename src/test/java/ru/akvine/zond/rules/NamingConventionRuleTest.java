@@ -12,7 +12,7 @@ class NamingConventionRuleTest {
     private final NamingConventionRule rule = new NamingConventionRule();
 
     @Test
-    void findsNamesThatBreakConventions() {
+    public void findsNamesThatBreakConventions() {
         List<Violation> violations = RuleTests.check(rule, """
                 package Sample.Pkg;
 
@@ -44,7 +44,7 @@ class NamingConventionRuleTest {
     }
 
     @Test
-    void allowsUnderscoresInTestMethodNames() {
+    public void allowsUnderscoresInTestMethodNames() {
         assertThat(RuleTests.lines(rule, """
                 class SampleTest {
                     @Test

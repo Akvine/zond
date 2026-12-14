@@ -19,7 +19,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ValueClassRulesTest {
 
     @Test
-    void keyOfHashMapMustBeImmutable() {
+    public void keyOfHashMapMustBeImmutable() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("RouteKey.java", """
                 class RouteKey {
@@ -112,7 +112,7 @@ class ValueClassRulesTest {
     }
 
     @Test
-    void subclassOfValueClassBreaksEquals() {
+    public void subclassOfValueClassBreaksEquals() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("Point.java", """
                 class Point {
@@ -203,7 +203,7 @@ class ValueClassRulesTest {
     }
 
     @Test
-    void singletonBeanMustNotExposeItsCollections() {
+    public void singletonBeanMustNotExposeItsCollections() {
         List<Violation> violations = RuleTests.check(new InternalCollectionExposureRule(), """
                 @Service
                 @Getter

@@ -56,7 +56,7 @@ class ScannerTest {
                 RuleSettings.empty());
 
     @Test
-    void reportsProgressForEachRuleInCodeOrder(@TempDir Path dir) throws IOException {
+    public void reportsProgressForEachRuleInCodeOrder(@TempDir Path dir) throws IOException {
         Files.writeString(dir.resolve("Sample.java"), "class Sample {}");
         List<String> progress = new ArrayList<>();
         Scanner ordered = new Scanner(
@@ -76,7 +76,7 @@ class ScannerTest {
     }
 
     @Test
-    void scansDirectoryAndWritesReport(@TempDir Path dir) throws IOException {
+    public void scansDirectoryAndWritesReport(@TempDir Path dir) throws IOException {
         Path sources = Files.createDirectories(dir.resolve("src/nested"));
         Files.writeString(sources.resolve("Bad.java"), """
                 class Bad {
@@ -114,7 +114,7 @@ class ScannerTest {
     }
 
     @Test
-    void findingsSurviveDeadCodeCheckWhenNothingIsUnused(@TempDir Path dir) throws IOException {
+    public void findingsSurviveDeadCodeCheckWhenNothingIsUnused(@TempDir Path dir) throws IOException {
         Files.writeString(dir.resolve("Application.java"), """
                 @SpringBootApplication
                 class Application {
@@ -146,7 +146,7 @@ class ScannerTest {
     }
 
     @Test
-    void softenedFindingKeepsItsLevel(@TempDir Path dir) throws IOException {
+    public void softenedFindingKeepsItsLevel(@TempDir Path dir) throws IOException {
         Files.writeString(dir.resolve("AssetService.java"),
                 "@Service class AssetService { @Autowired private ProfileService profiles; }");
         Files.writeString(dir.resolve("ProfileService.java"),
@@ -169,7 +169,7 @@ class ScannerTest {
     }
 
     @Test
-    void skipsRulesDisabledByOptions(@TempDir Path dir) throws IOException {
+    public void skipsRulesDisabledByOptions(@TempDir Path dir) throws IOException {
         Files.writeString(dir.resolve("Sample.java"), """
                 @Service
                 class Sample {
@@ -206,7 +206,7 @@ class ScannerTest {
     }
 
     @Test
-    void hidesViolationsSuppressedByComments(@TempDir Path dir) throws IOException {
+    public void hidesViolationsSuppressedByComments(@TempDir Path dir) throws IOException {
         Files.writeString(dir.resolve("Bad.java"), """
                 class Bad {
                     @Transactional
@@ -246,7 +246,7 @@ class ScannerTest {
     }
 
     @Test
-    void findingsInBuildOutputAreNotReported(@TempDir Path dir) throws IOException {
+    public void findingsInBuildOutputAreNotReported(@TempDir Path dir) throws IOException {
         String code = """
                 class Sample {
                     @Transactional
@@ -270,8 +270,8 @@ class ScannerTest {
     }
 
     @Test
-    void formatterCopyDoesNotHideNullableReturnOrProduceSelfDuplication(@TempDir Path dir) throws IOException {
-        var scanner = new Scanner(new FileSystemSourceLoader(), new FileSystemConfigLoader(),
+    public void formatterCopyDoesNotHideNullableReturnOrProduceSelfDuplication(@TempDir Path dir) throws IOException {
+        Scanner scanner = new Scanner(new FileSystemSourceLoader(), new FileSystemConfigLoader(),
                 new FileSystemTextFileLoader(), List.of(
                         new ru.akvine.zond.rules.codesmell.DuplicateCodeRule(),
                         new ru.akvine.zond.rules.logical.PossibleNullDereferenceRule()),
@@ -312,7 +312,7 @@ class ScannerTest {
     }
 
     @Test
-    void findingsInVendoredCodeAreNotReported(@TempDir Path dir) throws IOException {
+    public void findingsInVendoredCodeAreNotReported(@TempDir Path dir) throws IOException {
         String code = """
                 class Sample {
                     @Transactional
@@ -336,7 +336,7 @@ class ScannerTest {
     }
 
     @Test
-    void serviceDirectoriesAreNotScanned(@TempDir Path dir) throws IOException {
+    public void serviceDirectoriesAreNotScanned(@TempDir Path dir) throws IOException {
         String code = """
                 class Sample {
                     @Transactional
@@ -358,7 +358,7 @@ class ScannerTest {
     }
 
     @Test
-    void javatestsAndIntegrationTestsAreTests(@TempDir Path dir) throws IOException {
+    public void javatestsAndIntegrationTestsAreTests(@TempDir Path dir) throws IOException {
         String code = """
                 class Sample {
                     @Transactional
@@ -384,7 +384,7 @@ class ScannerTest {
     }
 
     @Test
-    void findingsInGeneratedCodeAreNotReported(@TempDir Path dir) throws IOException {
+    public void findingsInGeneratedCodeAreNotReported(@TempDir Path dir) throws IOException {
         String body = """
                 class Sample {
                     @Transactional
@@ -412,7 +412,7 @@ class ScannerTest {
     }
 
     @Test
-    void skipsTestDirectoriesWhenAsked(@TempDir Path dir) throws IOException {
+    public void skipsTestDirectoriesWhenAsked(@TempDir Path dir) throws IOException {
         String code = """
                 class Sample {
                     @Transactional
@@ -450,7 +450,7 @@ class ScannerTest {
     }
 
     @Test
-    void suppressesViolationsInConfigFiles(@TempDir Path dir) throws IOException {
+    public void suppressesViolationsInConfigFiles(@TempDir Path dir) throws IOException {
         Files.writeString(dir.resolve("application.properties"), """
                 spring.jpa.hibernate.ddl-auto=update
                 # zond:ignore jr:204
@@ -473,7 +473,7 @@ class ScannerTest {
     }
 
     @Test
-    void scansSqlAndBuildFilesAndSuppressesTheirViolations(@TempDir Path dir) throws IOException {
+    public void scansSqlAndBuildFilesAndSuppressesTheirViolations(@TempDir Path dir) throws IOException {
         Files.writeString(dir.resolve("V1__init.sql"), """
                 drop table first_table;
                 -- zond:ignore jr:290 - таблица пуста
@@ -517,7 +517,7 @@ class ScannerTest {
     }
 
     @Test
-    void skipsFileKindsSwitchedOffByOptions(@TempDir Path dir) throws IOException {
+    public void skipsFileKindsSwitchedOffByOptions(@TempDir Path dir) throws IOException {
         Files.writeString(dir.resolve("V1__init.sql"), "drop table old_table;\n");
         Files.writeString(dir.resolve("application.properties"), "spring.jpa.hibernate.ddl-auto=update\n");
         Scanner twoKinds = new Scanner(
@@ -544,7 +544,7 @@ class ScannerTest {
     }
 
     @Test
-    void parallelScanGivesSameResultAsSequential(@TempDir Path dir) throws IOException {
+    public void parallelScanGivesSameResultAsSequential(@TempDir Path dir) throws IOException {
         for (int number = 0; number < 40; number++) {
             Files.writeString(dir.resolve("Sample" + number + ".java"), """
                     @Service
@@ -590,7 +590,7 @@ class ScannerTest {
     // Правила в разных потоках печатают один и тот же файл - целиком и по частям. Раньше такая проверка
     // время от времени обрывалась ConcurrentModificationException: в консоли это была «Ошибка: null»
     @Test
-    void rulesPrintTheSameFileFromSeveralThreads(@TempDir Path dir) throws IOException {
+    public void rulesPrintTheSameFileFromSeveralThreads(@TempDir Path dir) throws IOException {
         Files.writeString(dir.resolve("Sample.java"), """
                 class Sample {
                     void first() {
@@ -628,7 +628,7 @@ class ScannerTest {
     }
 
     @Test
-    void failedRuleIsNamedInTheError(@TempDir Path dir) throws IOException {
+    public void failedRuleIsNamedInTheError(@TempDir Path dir) throws IOException {
         Files.writeString(dir.resolve("Sample.java"), "class Sample {}");
         Scanner failing = new Scanner(
                 new FileSystemSourceLoader(),
@@ -647,7 +647,7 @@ class ScannerTest {
     }
 
     @Test
-    void failureWithoutTextIsDescribedByKindAndPlace() {
+    public void failureWithoutTextIsDescribedByKindAndPlace() {
         String described = Failures.describe(new ConcurrentModificationException());
 
         assertThat(described)
@@ -672,7 +672,7 @@ class ScannerTest {
         private final int number;
         private final Set<String> printed;
 
-        PrintingRule(int number, Set<String> printed) {
+        public PrintingRule(int number, Set<String> printed) {
             this.number = number;
             this.printed = printed;
         }

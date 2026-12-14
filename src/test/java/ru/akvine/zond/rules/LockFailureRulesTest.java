@@ -250,7 +250,7 @@ class LockFailureRulesTest {
     Path dir;
 
     @Test
-    void pessimisticLockMustExpectFailure() {
+    public void pessimisticLockMustExpectFailure() {
         ProjectFixture project = new ProjectFixture(dir)
                 .source("Account.java", ACCOUNT)
                 .source("AccountRepository.java", ACCOUNT_REPOSITORY)
@@ -272,7 +272,7 @@ class LockFailureRulesTest {
     }
 
     @Test
-    void applicationWideHandlerAnswersForEveryLock() {
+    public void applicationWideHandlerAnswersForEveryLock() {
         ProjectFixture project = new ProjectFixture(dir)
                 .source("Account.java", ACCOUNT)
                 .source("AccountRepository.java", ACCOUNT_REPOSITORY)
@@ -306,7 +306,7 @@ class LockFailureRulesTest {
     }
 
     @Test
-    void strictIsolationNeedsRetry() {
+    public void strictIsolationNeedsRetry() {
         ProjectFixture project = new ProjectFixture(dir)
                 .source("PaymentService.java", """
                         class PaymentService {
@@ -366,7 +366,7 @@ class LockFailureRulesTest {
     }
 
     @Test
-    void versionedEntityUpdateNeedsRetryOrHandling() {
+    public void versionedEntityUpdateNeedsRetryOrHandling() {
         ProjectFixture project = orders().source("OrderController.java", ORDER_CONTROLLER);
         OptimisticLockWithoutRetryRule rule = new OptimisticLockWithoutRetryRule();
 
@@ -383,7 +383,7 @@ class LockFailureRulesTest {
     }
 
     @Test
-    void conflictHandlerAnswersForEveryUpdate() {
+    public void conflictHandlerAnswersForEveryUpdate() {
         ProjectFixture project = orders().source("Errors.java", """
                 @RestControllerAdvice
                 class Errors {
@@ -398,7 +398,7 @@ class LockFailureRulesTest {
     }
 
     @Test
-    void entitiesWithoutVersionAreNotChecked() {
+    public void entitiesWithoutVersionAreNotChecked() {
         ProjectFixture project = new ProjectFixture(dir)
                 .source("Note.java", NOTE)
                 .source("NoteRepository.java", NOTE_REPOSITORY)

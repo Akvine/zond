@@ -11,7 +11,7 @@ import java.util.Map;
 public record MethodContract(Map<Integer, IntegralRange> whenTrue, Map<Integer, IntegralRange> whenFalse,
                              Map<Integer, Map<String, FlowValue>> writes, SymbolicSummary symbolic,
                              Map<String, FlowValue> receiverWrites, List<ExceptionalExit> exceptions, Sequence sequence) {
-    record ExceptionalExit(String type, Map<Integer, IntegralRange> bounds,
+    public record ExceptionalExit(String type, Map<Integer, IntegralRange> bounds,
                            Map<Integer, Map<String, FlowValue>> writes, Map<String, FlowValue> receiver) {}
 
     public MethodContract(Map<Integer, IntegralRange> whenTrue, Map<Integer, IntegralRange> whenFalse,

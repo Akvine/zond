@@ -15,7 +15,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class SpringContainerRulesTest {
 
     @Test
-    void manualLookupThroughContainerIsReported() {
+    public void manualLookupThroughContainerIsReported() {
         String code = """
                 @Service
                 class Router {
@@ -62,7 +62,7 @@ class SpringContainerRulesTest {
     }
 
     @Test
-    void containerInStaticFieldIsReported() {
+    public void containerInStaticFieldIsReported() {
         String code = """
                 @Component
                 public class SpringContextHolder implements ApplicationContextAware {

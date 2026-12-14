@@ -82,7 +82,7 @@ final class ProjectParts {
     /**
      * @return части каталога, каждая со своими файлами; если делить нечего - один и тот же исходный набор
      */
-    static List<ScanContext> split(ScanContext context) {
+    public static List<ScanContext> split(ScanContext context) {
         if ("false".equalsIgnoreCase(System.getProperty(SWITCH, "").trim())) {
             return List.of(context);
         }
@@ -243,17 +243,17 @@ final class ProjectParts {
     // Имена типов, которыми пользуется файл: в объявлениях, в обращениях Limits.MAX и в аннотациях
     private Set<String> usedTypeNames(SourceFile file) {
         Set<String> names = new HashSet<>();
-        for (ClassOrInterfaceType type : file.findAll(ClassOrInterfaceType.class)) {
+        for (ClassOrInterfaceType type : file.nodesOf(ClassOrInterfaceType.class)) {
             if (type.getScope().isEmpty()) {
                 names.add(type.getNameAsString());
             }
         }
-        for (NameExpr name : file.findAll(NameExpr.class)) {
+        for (NameExpr name : file.nodesOf(NameExpr.class)) {
             if (Character.isUpperCase(name.getNameAsString().charAt(0))) {
                 names.add(name.getNameAsString());
             }
         }
-        for (AnnotationExpr annotation : file.findAll(AnnotationExpr.class)) {
+        for (AnnotationExpr annotation : file.nodesOf(AnnotationExpr.class)) {
             names.add(annotation.getName().getIdentifier());
         }
         return names;
@@ -423,7 +423,7 @@ final class ProjectParts {
      * @return находки, которые дала каждая часть проекта, получившая файл: у общего файла - все его части, у
      * файла одной части - она сама
      */
-    static List<Violation> confirmedByEveryPart(List<Violation> found, List<ScanContext> parts) {
+    public static List<Violation> confirmedByEveryPart(List<Violation> found, List<ScanContext> parts) {
         Map<Path, Integer> owners = new HashMap<>();
         for (ScanContext part : parts) {
             part.configFiles().forEach(file -> owners.merge(file.path(), 1, Integer::sum));

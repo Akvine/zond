@@ -62,7 +62,7 @@ class ErrorHandlingRulesTest {
     Path dir;
 
     @Test
-    void valueFromRequestMustBeParsedCarefully() {
+    public void valueFromRequestMustBeParsedCarefully() {
         UnhandledRequestValueParseRule rule = new UnhandledRequestValueParseRule();
         List<Violation> violations = RuleTests.check(rule, ORDER_CONTROLLER);
 
@@ -90,7 +90,7 @@ class ErrorHandlingRulesTest {
     }
 
     @Test
-    void valueValidatedOnEveryPathIsNotReported() {
+    public void valueValidatedOnEveryPathIsNotReported() {
         ProjectFixture project = new ProjectFixture(dir)
                 .source("ClientApi.java", """
                         interface ClientApi {
@@ -151,7 +151,7 @@ class ErrorHandlingRulesTest {
     }
 
     @Test
-    void failureMustNotLookLikeEmptyAnswer() {
+    public void failureMustNotLookLikeEmptyAnswer() {
         List<Violation> violations = RuleTests.check(new CatchReturnsDefaultRule(), """
                 class Loader {
                     Config load(String path) {
@@ -239,7 +239,7 @@ class ErrorHandlingRulesTest {
     }
 
     @Test
-    void optionalParameterCannotBePrimitive() {
+    public void optionalParameterCannotBePrimitive() {
         OptionalPrimitiveParameterRule rule = new OptionalPrimitiveParameterRule();
         List<Violation> violations = RuleTests.check(rule, """
                 class SearchController {
@@ -264,7 +264,7 @@ class ErrorHandlingRulesTest {
     }
 
     @Test
-    void transactionalListenerNeedsTransactionAtPublisher() {
+    public void transactionalListenerNeedsTransactionAtPublisher() {
         ProjectFixture project = new ProjectFixture(dir)
                 .source("OrderService.java", """
                         class OrderService {

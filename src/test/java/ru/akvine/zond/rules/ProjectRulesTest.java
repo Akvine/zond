@@ -18,7 +18,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ProjectRulesTest {
 
     @Test
-    void circularDependency() {
+    public void circularDependency() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("OrderService.java", """
                 @Service
@@ -71,7 +71,7 @@ class ProjectRulesTest {
     }
 
     @Test
-    void entityInController() {
+    public void entityInController() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("Order.java", """
                 @Entity

@@ -48,7 +48,7 @@ public class ExecutorWithoutMdcRule extends AbstractRule implements ProjectRule 
     }
 
     private boolean fillsContext(SourceFile sourceFile) {
-        return sourceFile.findAll(MethodCallExpr.class).stream()
+        return sourceFile.nodesOf(MethodCallExpr.class).stream()
                 .anyMatch(call -> CONTEXT_WRITES.contains(call.getNameAsString())
                         && call.getScope().filter(scope -> CONTEXT_HOLDERS.contains(scope.toString())).isPresent());
     }
@@ -60,7 +60,7 @@ public class ExecutorWithoutMdcRule extends AbstractRule implements ProjectRule 
             return List.of();
         }
 
-        return sourceFile.findAll(Expression.class).stream()
+        return sourceFile.nodesOf(Expression.class).stream()
                 .filter(ExecutorCreations::creates)
                 .filter(creation -> !isContextAware(creation))
                 .map(creation -> violation(sourceFile, creation,
@@ -87,9 +87,9 @@ public class ExecutorWithoutMdcRule extends AbstractRule implements ProjectRule 
     }
 
     private boolean propagatesContext(SourceFile sourceFile) {
-        boolean usesMdc = sourceFile.findAll(SimpleName.class).stream()
+        boolean usesMdc = sourceFile.nodesOf(SimpleName.class).stream()
                 .anyMatch(name -> MDC.equals(name.getIdentifier()));
-        return usesMdc || sourceFile.findAll(MethodCallExpr.class).stream()
+        return usesMdc || sourceFile.nodesOf(MethodCallExpr.class).stream()
                 .anyMatch(call -> CONTEXT_PROPAGATION_METHODS.contains(call.getNameAsString()));
     }
 }

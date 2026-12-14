@@ -23,7 +23,7 @@ class GradleClasspathTest {
     private MavenClasspathResolver resolver;
 
     @BeforeEach
-    void setUp() throws IOException {
+    public void setUp() throws IOException {
         cache = dir.resolve("files-2.1");
         project = Files.createDirectories(dir.resolve("project"));
         resolver = new MavenClasspathResolver(dir.resolve("m2"), cache);
@@ -54,7 +54,7 @@ class GradleClasspathTest {
     }
 
     @Test
-    void readsBuildGradleCatalogAndProperties() throws IOException {
+    public void readsBuildGradleCatalogAndProperties() throws IOException {
         Files.writeString(project.resolve("gradle.properties"), "libCVersion=3.1\n");
         Files.createDirectories(project.resolve("gradle"));
         Files.writeString(project.resolve("gradle/libs.versions.toml"), """
@@ -85,7 +85,7 @@ class GradleClasspathTest {
     }
 
     @Test
-    void kotlinScriptAndMissingLibrary() throws IOException {
+    public void kotlinScriptAndMissingLibrary() throws IOException {
         Files.writeString(project.resolve("build.gradle.kts"), """
                 dependencies {
                     implementation("org.demo:lib-b:2.0")

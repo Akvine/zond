@@ -74,7 +74,7 @@ class RealProjectFalsePositivesTest {
     Path dir;
 
     @Test
-    void publicApiOfLibraryIsNotDeadCode() {
+    public void publicApiOfLibraryIsNotDeadCode() {
         // Ни main, ни @SpringBootApplication: открытые классы и методы - API для тех, кто подключит библиотеку
         Map<String, String> library = Map.of(
                 "Conditions.java", "public class Conditions { public static Condition ne(String c) { return null; } "
@@ -95,7 +95,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void lockReleasedOutsideOrWithoutRiskIsNotReported() {
+    public void lockReleasedOutsideOrWithoutRiskIsNotReported() {
         String code = """
                 class Locks {
                     private final ReentrantLock lock = new ReentrantLock();
@@ -130,7 +130,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void variableWithSameNameInAnotherScopeIsNotTheNullableOne() {
+    public void variableWithSameNameInAnotherScopeIsNotTheNullableOne() {
         String code = """
                 class Columns {
                     void collect(AttributeOverrides multiple, Map<String, String> overrides, Map<String, String> columns, String name) {
@@ -151,7 +151,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void emptinessCheckOfMapCoversItsValues() {
+    public void emptinessCheckOfMapCoversItsValues() {
         String code = """
                 class Keys {
                     Object first(Map<String, Object> keys) {
@@ -170,7 +170,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void walkUpClassHierarchyIsNotLoopOverData() {
+    public void walkUpClassHierarchyIsNotLoopOverData() {
         String code = """
                 class Registry {
                     List<Class<?>> hierarchy(Class<?> type) {
@@ -195,7 +195,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void scheduledTaskSafeOnEveryInstanceIsNotReported() {
+    public void scheduledTaskSafeOnEveryInstanceIsNotReported() {
         String code = """
                 class Jobs {
                     private static final String SELECT_PENDING = "select * from outbox where sent_at is null for update skip locked";
@@ -233,7 +233,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void queryReturningExactlyOneRowNeedsNoEmptyHandling() {
+    public void queryReturningExactlyOneRowNeedsNoEmptyHandling() {
         String code = """
                 class Queries {
                     private static final String COUNT_PENDING = "select count(*) from outbox where sent_at is null";
@@ -260,7 +260,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void numberUnderTokenNameIsNotSecret() {
+    public void numberUnderTokenNameIsNotSecret() {
         String config = """
                 app.rate-limit.refill-tokens=60
                 app.auth.token-ttl=15m
@@ -279,7 +279,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void entityIsNotRequestDto() {
+    public void entityIsNotRequestDto() {
         Map<String, String> sources = Map.of(
                 "User.java", """
                         @Entity
@@ -303,7 +303,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void assigningParameterToVolatileFieldIsAtomic() {
+    public void assigningParameterToVolatileFieldIsAtomic() {
         String code = """
                 class Metric {
                     private volatile Timer timer;
@@ -321,7 +321,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void expectedFailureIsLoggedWithoutStack() {
+    public void expectedFailureIsLoggedWithoutStack() {
         String code = """
                 class Login {
                     void login(String user) {
@@ -343,7 +343,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void schedulerWithOnlyPeriodicTasksIsNotUnbounded() {
+    public void schedulerWithOnlyPeriodicTasksIsNotUnbounded() {
         String code = """
                 class Printers {
                     private final ScheduledExecutorService printer = Executors.newSingleThreadScheduledExecutor();
@@ -362,7 +362,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void uuidAndHexHaveNoLocaleSensitiveLetters() {
+    public void uuidAndHexHaveNoLocaleSensitiveLetters() {
         String code = """
                 class Ids {
                     String id() {
@@ -381,7 +381,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void rangeCheckedOrSmallCastIsNotReported() {
+    public void rangeCheckedOrSmallCastIsNotReported() {
         String code = """
                 class Sizes {
                     int size(long sum) {
@@ -403,7 +403,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void jmixPropertiesAreReadByFramework() {
+    public void jmixPropertiesAreReadByFramework() {
         List<String> lines = new ProjectFixture(dir)
                 .source("App.java", "@Configuration class App { @Value(\"${app.title}\") String title; }")
                 .write("src/main/resources/application.properties", """
@@ -418,7 +418,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void requestBodyWithoutConstraintsNeedsNoValid() {
+    public void requestBodyWithoutConstraintsNeedsNoValid() {
         Map<String, String> sources = Map.of(
                 "WebhookController.java", """
                         import org.telegram.telegrambots.meta.api.objects.Update;
@@ -440,7 +440,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void jetbrainsNotNullIsNotBeanValidation() {
+    public void jetbrainsNotNullIsNotBeanValidation() {
         String jetbrains = """
                 import org.jetbrains.annotations.NotNull;
                 class Listener {
@@ -461,7 +461,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void directNullCheckWinsOverImplication() {
+    public void directNullCheckWinsOverImplication() {
         String code = """
                 class ProfileValidator {
                     void verify(LocalDate startDate, LocalDate endDate, String duration) {
@@ -484,7 +484,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void badInputTranslatedToValidationErrorKeepsNoCause() {
+    public void badInputTranslatedToValidationErrorKeepsNoCause() {
         String code = """
                 class WeightValidator {
                     double parse(String weight) {
@@ -508,7 +508,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void hamcrestAssertThatIsComplete() {
+    public void hamcrestAssertThatIsComplete() {
         String code = """
                 class CohortTest {
                     @Test
@@ -525,7 +525,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void parameterWithFieldNameIsAnotherCollection() {
+    public void parameterWithFieldNameIsAnotherCollection() {
         String code = """
                 class CriteriaBuilder {
                     private final List<String> uuids = new ArrayList<>();
@@ -547,7 +547,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void ciFlagsAndEnvironmentNamesAreNotSecrets() {
+    public void ciFlagsAndEnvironmentNamesAreNotSecrets() {
         List<String> lines = new ProjectFixture(dir)
                 .write(".github/workflows/build.yaml", """
                         jobs:
@@ -569,7 +569,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void feignClientBodyIsOutgoing() {
+    public void feignClientBodyIsOutgoing() {
         Map<String, String> sources = Map.of(
                 "IskraClient.java", """
                         @FeignClient(name = "iskra", url = "${iskra.url}")
@@ -585,7 +585,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void heartbeatRunsOnEveryInstance() {
+    public void heartbeatRunsOnEveryInstance() {
         String code = """
                 class HeartbeatTaskScheduler {
                     @Scheduled(fixedDelay = 30000)
@@ -599,7 +599,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void junit4MessageGoesFirst() {
+    public void junit4MessageGoesFirst() {
         String code = """
                 import org.junit.Assert;
                 class BarriersTest {
@@ -619,7 +619,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void castAfterClassCheckOrInTypedStrategyIsSafe() {
+    public void castAfterClassCheckOrInTypedStrategyIsSafe() {
         String code = """
                 class BooleanCellConfigurer implements CellConfigurer {
                     public void configure(Cell cell, Object object) {
@@ -649,7 +649,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void methodReferenceUsedByStreamDoesNotEscape() {
+    public void methodReferenceUsedByStreamDoesNotEscape() {
         String code = """
                 class Cohort {
                     private final Set<Integer> members = new HashSet<>();
@@ -666,7 +666,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void migrationColumnsAreReadLikeLiquibaseDoes() {
+    public void migrationColumnsAreReadLikeLiquibaseDoes() {
         String entity = """
                 @Entity
                 @Table(name = "PROPERTY_ENTITY")
@@ -718,7 +718,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void singletonFieldWrittenOnStartupIsSafe() {
+    public void singletonFieldWrittenOnStartupIsSafe() {
         String code = """
                 @Service
                 class DataSourceService implements ApplicationContextAware {
@@ -750,7 +750,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void privateMethodOfTransactionalClassRunsInTransaction() {
+    public void privateMethodOfTransactionalClassRunsInTransaction() {
         String code = """
                 @Transactional
                 public class ConceptService {
@@ -782,7 +782,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void comparisonWithBooleanConstantIsSafe() {
+    public void comparisonWithBooleanConstantIsSafe() {
         String code = """
                 class Flags {
                     boolean check(Boolean sourceOnly, Long price, Long modifiers) {
@@ -796,7 +796,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void collectionOfPrototypeOrNewObjectIsNotShared() {
+    public void collectionOfPrototypeOrNewObjectIsNotShared() {
         String code = """
                 @Component
                 @Scope(value = ConfigurableBeanFactory.SCOPE_PROTOTYPE)
@@ -839,7 +839,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void resolveOfOtherClassIsNotPathSink() {
+    public void resolveOfOtherClassIsNotPathSink() {
         String code = """
                 @RestController
                 class SchemaController {
@@ -860,7 +860,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void uriParsedForValidationIsNotRequest() {
+    public void uriParsedForValidationIsNotRequest() {
         String code = """
                 @RestController
                 class LinkController {
@@ -882,7 +882,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void oauthRequestObjectIsNotAuthorizationHeader() {
+    public void oauthRequestObjectIsNotAuthorizationHeader() {
         String code = """
                 class SberIdResolver {
                     OAuth2AuthorizationRequest resolve(HttpServletRequest request) {
@@ -899,7 +899,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void javaMigrationUpdatesAllRowsOnPurpose() {
+    public void javaMigrationUpdatesAllRowsOnPurpose() {
         String code = """
                 class MigrateTermsChangeSet implements CustomTaskChange {
                     public void execute(Database database) throws CustomChangeException {
@@ -917,7 +917,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void staticMethodOfTransactionalClassIsNotTransactional() {
+    public void staticMethodOfTransactionalClassIsNotTransactional() {
         String code = """
                 @Transactional
                 public class AdministrationService {
@@ -934,7 +934,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void repositoryCallThatEndsLoopOrWaitsIsNotNPlusOne() {
+    public void repositoryCallThatEndsLoopOrWaitsIsNotNPlusOne() {
         Map<String, String> sources = Map.of(
                 "TaskService.java", """
                         @Service
@@ -971,7 +971,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void recognizedOrImpossibleExceptionNeedsNoCause() {
+    public void recognizedOrImpossibleExceptionNeedsNoCause() {
         String code = """
                 class Gateway {
                     void login(String user) {
@@ -998,7 +998,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void missingTranslationFallsBackToBaseBundle(@TempDir Path other) {
+    public void missingTranslationFallsBackToBaseBundle(@TempDir Path other) {
         List<Violation> withBase = new MessageBundleMismatchRule().checkContext(new ProjectFixture(dir)
                 .write("src/main/resources/messages.properties", "title=OpenMRS\n")
                 .write("src/main/resources/messages_ar.properties", "title=OpenMRS\nlegacy.key=x\n")
@@ -1020,7 +1020,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void recreatedTableAndSampleSchemaAreNotDestructiveMigrations() {
+    public void recreatedTableAndSampleSchemaAreNotDestructiveMigrations() {
         List<String> lines = new ProjectFixture(dir)
                 .write("src/main/resources/schema.sql", """
                         DROP TABLE IF EXISTS card_tag;
@@ -1035,7 +1035,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void releasingResourcesOnShutdownMayCatchEverything() {
+    public void releasingResourcesOnShutdownMayCatchEverything() {
         String code = """
                 class KeepAliveService {
                     public void destroy() {
@@ -1059,7 +1059,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void nullTiedToConditionOrHasCheckIsKnown() {
+    public void nullTiedToConditionOrHasCheckIsKnown() {
         String code = """
                 class Reader {
                     @Nullable
@@ -1093,7 +1093,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void enumNamesAndShortLiteralListsAreSafe() {
+    public void enumNamesAndShortLiteralListsAreSafe() {
         String code = """
                 class Utils {
                     private static final List<String> CONDITIONS = List.of("<", ">", "=");
@@ -1120,7 +1120,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void mapValueAfterKeySetOrIdentityCheckIsPresent() {
+    public void mapValueAfterKeySetOrIdentityCheckIsPresent() {
         String code = """
                 class Exporter {
                     void export(Map<String, List<String>> byProfile) {
@@ -1146,7 +1146,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void optionalGetInsideCatchingTryIsHandled() {
+    public void optionalGetInsideCatchingTryIsHandled() {
         String code = """
                 class Generator {
                     Segment next(Map<String, Segment> line) {
@@ -1166,7 +1166,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void constraintWithManualCheckIsJustDocumentation() {
+    public void constraintWithManualCheckIsJustDocumentation() {
         String code = """
                 import jakarta.validation.constraints.NotNull;
                 @Component
@@ -1185,7 +1185,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void backfillAndReferenceReloadNeedNoWhere() {
+    public void backfillAndReferenceReloadNeedNoWhere() {
         List<String> lines = new ProjectFixture(dir)
                 .write("src/main/resources/db/changelog/users.xml", """
                         <databaseChangeLog>
@@ -1211,7 +1211,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void ignoredBadNumberAndRacyImmutableCacheAreBenign() {
+    public void ignoredBadNumberAndRacyImmutableCacheAreBenign() {
         String code = """
                 class Settings {
                     private static String hostname;
@@ -1248,7 +1248,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void recordAccessorNamedLengthMayBeNull() {
+    public void recordAccessorNamedLengthMayBeNull() {
         String code = """
                 record Column(String name, Integer length) {
                 }
@@ -1264,7 +1264,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void numberFromSettingsAtStartupMayFailFast() {
+    public void numberFromSettingsAtStartupMayFailFast() {
         String code = """
                 @Configuration
                 class BotConfig {
@@ -1286,7 +1286,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void uuidStringHasKnownLength() {
+    public void uuidStringHasKnownLength() {
         String code = """
                 class FileStore {
                     String newPath() {
@@ -1303,7 +1303,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void invalidPathIsParseFailure() {
+    public void invalidPathIsParseFailure() {
         String code = """
                 class SourceTree {
                     Optional<Path> resolve(Path directory, String name) {
@@ -1320,7 +1320,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void immutableCopyFromConstructorMayBeReturned() {
+    public void immutableCopyFromConstructorMayBeReturned() {
         String code = """
                 class EntityMeta {
                     private final List<ColumnMeta> columns;
@@ -1342,7 +1342,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void booleanFromRequiredPropertyIsNotNull() {
+    public void booleanFromRequiredPropertyIsNotNull() {
         String code = """
                 @Configuration
                 class Redis {
@@ -1366,7 +1366,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void collectionFilledInStaticInitializerIsSafe() {
+    public void collectionFilledInStaticInitializerIsSafe() {
         String code = """
                 @Component
                 class SchemaColumnMapper {
@@ -1391,7 +1391,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void cleanupOfExpiredDataIsSafeOnEveryInstance() {
+    public void cleanupOfExpiredDataIsSafeOnEveryInstance() {
         String code = """
                 class IdempotencyCleanupJob {
                     @Scheduled(fixedDelay = 3600000)
@@ -1409,7 +1409,7 @@ class RealProjectFalsePositivesTest {
     }
 
     @Test
-    void recognizedExceptionIsLoggedWithoutStack() {
+    public void recognizedExceptionIsLoggedWithoutStack() {
         String code = """
                 class Loader {
                     void load(Domain domain) {

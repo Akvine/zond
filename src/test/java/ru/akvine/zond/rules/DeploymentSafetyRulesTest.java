@@ -24,7 +24,7 @@ class DeploymentSafetyRulesTest {
     private static final String CHART = "apiVersion: v2\nname: shop\nversion: 1.0.0\n";
 
     @Test
-    void secretInHelmValuesIsFound(@TempDir Path project) {
+    public void secretInHelmValuesIsFound(@TempDir Path project) {
         List<Violation> violations = new ProjectFixture(project)
                 .write("deploy/helm/Chart.yaml", CHART)
                 .write("deploy/helm/values.yaml", """
@@ -56,7 +56,7 @@ class DeploymentSafetyRulesTest {
     }
 
     @Test
-    void secretOfDeveloperStandOrOutsideChartIsNotCertain(@TempDir Path project) {
+    public void secretOfDeveloperStandOrOutsideChartIsNotCertain(@TempDir Path project) {
         ProjectFixture fixture = new ProjectFixture(project)
                 .write("chart/Chart.yaml", CHART)
                 .write("chart/values-dev.yaml", "database:\n  password: Qw7-pLz_29x\n")
@@ -70,7 +70,7 @@ class DeploymentSafetyRulesTest {
     }
 
     @Test
-    void debugAgentOpenToNetworkIsFound(@TempDir Path project) {
+    public void debugAgentOpenToNetworkIsFound(@TempDir Path project) {
         ProjectFixture fixture = new ProjectFixture(project)
                 .write("chart/Chart.yaml", CHART)
                 .write("chart/values.yaml", """
@@ -107,7 +107,7 @@ class DeploymentSafetyRulesTest {
     }
 
     @Test
-    void debugAgentOnPortOnlyDependsOnJavaVersion(@TempDir Path projects) {
+    public void debugAgentOnPortOnlyDependsOnJavaVersion(@TempDir Path projects) {
         String dockerfile = """
                 FROM eclipse-temurin:17-jre
                 COPY app.jar /app.jar
@@ -135,7 +135,7 @@ class DeploymentSafetyRulesTest {
     }
 
     @Test
-    void remoteJmxWithoutProtectionIsFound(@TempDir Path projects) {
+    public void remoteJmxWithoutProtectionIsFound(@TempDir Path projects) {
         JmxRemoteWithoutProtectionRule rule = new JmxRemoteWithoutProtectionRule();
         List<Violation> open = new ProjectFixture(projects.resolve("open"))
                 .write("docker-compose.yml", """
@@ -169,7 +169,7 @@ class DeploymentSafetyRulesTest {
     }
 
     @Test
-    void localJmxAndProtectedJmxAreFine(@TempDir Path projects) {
+    public void localJmxAndProtectedJmxAreFine(@TempDir Path projects) {
         JmxRemoteWithoutProtectionRule rule = new JmxRemoteWithoutProtectionRule();
         // Порт не задан: JMX доступен только с самой машины
         assertThat(new ProjectFixture(projects.resolve("local"))
@@ -196,7 +196,7 @@ class DeploymentSafetyRulesTest {
             """;
 
     @Test
-    void javaOptsThatStartCommandDoesNotUseIsFound(@TempDir Path projects) {
+    public void javaOptsThatStartCommandDoesNotUseIsFound(@TempDir Path projects) {
         JavaOptsNotAppliedRule rule = new JavaOptsNotAppliedRule();
         List<Violation> violations = new ProjectFixture(projects.resolve("manifest"))
                 .write("Dockerfile", DIRECT_START)
@@ -235,7 +235,7 @@ class DeploymentSafetyRulesTest {
     }
 
     @Test
-    void javaOptsThatSomeoneSubstitutesIsFine(@TempDir Path projects) {
+    public void javaOptsThatSomeoneSubstitutesIsFine(@TempDir Path projects) {
         JavaOptsNotAppliedRule rule = new JavaOptsNotAppliedRule();
         String compose = """
                 services:
@@ -286,7 +286,7 @@ class DeploymentSafetyRulesTest {
     }
 
     @Test
-    void jvmStartedThroughShellIsFound(@TempDir Path projects) {
+    public void jvmStartedThroughShellIsFound(@TempDir Path projects) {
         DockerShellFormEntrypointRule rule = new DockerShellFormEntrypointRule();
         List<Violation> violations = new ProjectFixture(projects.resolve("shell"))
                 .write("Dockerfile", """
@@ -309,7 +309,7 @@ class DeploymentSafetyRulesTest {
     }
 
     @Test
-    void jvmThatBecomesFirstProcessIsFine(@TempDir Path projects) {
+    public void jvmThatBecomesFirstProcessIsFine(@TempDir Path projects) {
         DockerShellFormEntrypointRule rule = new DockerShellFormEntrypointRule();
         for (String start : List.of(
                 "ENTRYPOINT [\"java\", \"-jar\", \"/app.jar\"]",

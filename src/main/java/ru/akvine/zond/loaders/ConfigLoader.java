@@ -13,7 +13,7 @@ public interface ConfigLoader {
      * @param root файл настроек или директория, которая обходится рекурсивно
      * @return файлы настроек Spring: application*.properties, application*.yml, bootstrap*
      */
-    default List<ConfigFile> load(Path root) {
+    public default List<ConfigFile> load(Path root) {
         return load(root, path -> true);
     }
 
@@ -22,7 +22,7 @@ public interface ConfigLoader {
      * @param included какие из найденных файлов читать
      * @return файлы настроек Spring: application*.properties, application*.yml, bootstrap*
      */
-    default List<ConfigFile> load(Path root, Predicate<Path> included) {
+    public default List<ConfigFile> load(Path root, Predicate<Path> included) {
         return load(root, included, Set.of());
     }
 
@@ -31,5 +31,5 @@ public interface ConfigLoader {
      *                    (thingsboard - это thingsboard.yml и thingsboard-dev.yml) либо полное имя файла
      *                    из @PropertySource (recaptcha.properties)
      */
-    List<ConfigFile> load(Path root, Predicate<Path> included, Set<String> customNames);
+    public List<ConfigFile> load(Path root, Predicate<Path> included, Set<String> customNames);
 }

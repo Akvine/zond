@@ -16,7 +16,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class MiscRulesTest {
 
     @Test
-    void transactionalWithAsync() {
+    public void transactionalWithAsync() {
         List<Violation> violations = RuleTests.check(new TransactionalWithAsyncRule(), """
                 class Sample {
                     @Async
@@ -43,7 +43,7 @@ class MiscRulesTest {
     }
 
     @Test
-    void tooManyParameters() {
+    public void tooManyParameters() {
         assertThat(RuleTests.lines(new TooManyParametersRule(), """
                 class Sample {
                     void five(int a, int b, int c, int d, int e) {}
@@ -56,7 +56,7 @@ class MiscRulesTest {
     }
 
     @Test
-    void lostExceptionCause() {
+    public void lostExceptionCause() {
         assertThat(RuleTests.lines(new LostExceptionCauseRule(), """
                 class Sample {
                     void run() {

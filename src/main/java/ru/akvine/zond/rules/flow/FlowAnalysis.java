@@ -18,18 +18,8 @@ import com.github.javaparser.ast.expr.EnclosedExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
-import ru.akvine.zond.enums.Confidence;
-import ru.akvine.zond.models.SourceFile;
-import ru.akvine.zond.models.AnalysisRun;
-import ru.akvine.zond.rules.support.Annotations;
-import ru.akvine.zond.rules.support.PerSources;
-import ru.akvine.zond.rules.support.ProjectClasses;
-import ru.akvine.zond.rules.support.TransactionScopes;
-import ru.akvine.zond.rules.support.CallGraph;
-import ru.akvine.zond.rules.support.Nodes;
-import ru.akvine.zond.rules.support.TestClasses;
-import ru.akvine.zond.rules.support.Types;
-
+import com.github.javaparser.ast.stmt.BlockStmt;
+import com.github.javaparser.ast.stmt.Statement;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumSet;
@@ -41,6 +31,17 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import ru.akvine.zond.enums.Confidence;
+import ru.akvine.zond.models.AnalysisRun;
+import ru.akvine.zond.models.SourceFile;
+import ru.akvine.zond.rules.support.Annotations;
+import ru.akvine.zond.rules.support.CallGraph;
+import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.PerSources;
+import ru.akvine.zond.rules.support.ProjectClasses;
+import ru.akvine.zond.rules.support.TestClasses;
+import ru.akvine.zond.rules.support.TransactionScopes;
+import ru.akvine.zond.rules.support.Types;
 
 /**
  * Анализ потока данных по всему проекту: значения переменных прослеживаются внутри метода и через вызовы.
@@ -61,10 +62,18 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
     private static final int MIN_CALLS_FOR_CONVENTION = 5;
     private static final int CHECKED_SHARE_DIVISOR = 5;
     private static final Set<String> NULL_AWARE_WRAPPERS = Set.of(
-            "ofNullable", "requireNonNull", "requireNonNullElse", "isNull", "nonNull", "defaultIfNull",
-            "firstNonNull", "checkNotNull", "notNull");
+            "ofNullable",
+            "requireNonNull",
+            "requireNonNullElse",
+            "isNull",
+            "nonNull",
+            "defaultIfNull",
+            "firstNonNull",
+            "checkNotNull",
+            "notNull");
 
     private record Request(SmtOptions options, FlowDemand demand) {}
+
     private static final PerSources<Map<Request, FlowAnalysis>> CACHE = new PerSources<>();
     private final SmtSession smt;
 
@@ -92,7 +101,6 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
             this(kind, node, message, confidence, null);
         }
 
-
         /**
          * Находка, уверенность которой определяет правило
          */
@@ -104,8 +112,7 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
     /**
      * Находка вместе с файлом, в котором она сделана
      */
-    public record Located(SourceFile file, Finding finding) {
-    }
+    public record Located(SourceFile file, Finding finding) {}
 
     private final CallGraph callGraph;
     private final AllocationFlow allocations;
@@ -119,7 +126,7 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
     // Ключом внешней карты служит само объявление: одинаково написанные методы в разных классах независимы.
     private static final int MAX_SPECIALIZATION_COST = 24;
     private static final int MAX_FORWARDING_DEPTH = 16;
-    private final Map<MethodDeclaration,Integer> costs = new IdentityHashMap<>();
+    private final Map<MethodDeclaration, Integer> costs = new IdentityHashMap<>();
     private int activeCost;
     private static final int MAX_CONTEXTS_PER_METHOD = 24;
     private static final int MAX_CONTEXTS_PER_SCAN = 12_000;
@@ -147,34 +154,37 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
     }
 
     public static FlowAnalysis of(List<SourceFile> sources, SmtOptions options) {
-        return forRules(sources,options,Set.of());
+        return forRules(sources, options, Set.of());
     }
 
     public static FlowAnalysis forRules(List<SourceFile> sources, SmtOptions options, Set<Kind> requested) {
-        Request request = new Request(options,FlowDemand.forRules(requested));
+        Request request = new Request(options, FlowDemand.forRules(requested));
         return CACHE.get(sources, ignored -> new java.util.concurrent.ConcurrentHashMap<>())
                 .computeIfAbsent(request, key -> {
-                    try (var session = new SmtSession(key.options())) {
+                    try (SmtSession session = new SmtSession(key.options())) {
                         return new FlowAnalysis(sources, session, key.demand());
                     }
                 });
     }
 
-    FlowAnalysis(List<SourceFile> sources, SmtSession session) {
-        this(sources,session,FlowDemand.ALL);
+    public FlowAnalysis(List<SourceFile> sources, SmtSession session) {
+        this(sources, session, FlowDemand.ALL);
     }
 
     private FlowAnalysis(List<SourceFile> sources, SmtSession session, FlowDemand demand) {
         this.smt = session;
-        var runInfo = sources.isEmpty() ? Optional.<AnalysisRun>empty() : AnalysisRun.of(sources.getFirst().unit());
+        Optional<AnalysisRun> runInfo = sources.isEmpty()
+                ? Optional.<AnalysisRun>empty()
+                : AnalysisRun.of(sources.getFirst().unit());
         this.contextLimit = runInfo.map(AnalysisRun::contextLimit).orElse(MAX_CONTEXTS_PER_SCAN);
-        this.persisted = runInfo
-                .filter(run -> run.store.enabled()).map(run -> new IncrementalSummary(run.store, this::targetOf)).orElse(null);
+        this.persisted = runInfo.filter(run -> run.store.enabled())
+                .map(run -> new IncrementalSummary(run.store, this::targetOf))
+                .orElse(null);
         this.callGraph = CallGraph.of(sources);
         this.classes = ProjectClasses.of(sources);
-        this.allocations = new AllocationFlow(callGraph,classes,this::constructorFields);
+        this.allocations = new AllocationFlow(callGraph, classes, this::constructorFields);
         for (SourceFile source : sources) {
-            for (MethodDeclaration method : source.findAll(MethodDeclaration.class)) {
+            for (MethodDeclaration method : source.nodesOf(MethodDeclaration.class)) {
                 // Объявление без тела (метод интерфейса) другого поведения не дает: считаем только тела
                 if (method.getBody().isPresent()) {
                     signatures.merge(signature(method), 1, Integer::sum);
@@ -184,7 +194,7 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
                 }
             }
         }
-        var roots = demand.roots(sources,callGraph);
+        Set<MethodDeclaration> roots = demand.roots(sources, callGraph);
         for (SourceFile source : sources) {
             analyze(source, demand.kinds().isEmpty() ? null : roots);
         }
@@ -198,18 +208,23 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
         Map<Node, Set<Kind>> reported = new IdentityHashMap<>();
         for (Located located : findings) {
             Finding issue = located.finding();
-            reported.computeIfAbsent(issue.node(), ignored -> EnumSet.noneOf(Kind.class)).add(issue.kind());
+            reported.computeIfAbsent(issue.node(), ignored -> EnumSet.noneOf(Kind.class))
+                    .add(issue.kind());
         }
         findings.removeIf(located -> {
             for (Finding cause = located.finding().cause(); cause != null; cause = cause.cause()) {
-                if (reported.getOrDefault(cause.node(), Set.of()).contains(cause.kind())) return true;
+                if (reported.getOrDefault(cause.node(), Set.of()).contains(cause.kind())) {
+                    return true;
+                }
             }
             return false;
         });
     }
 
     public List<Located> findings(Set<Kind> kinds) {
-        return findings.stream().filter(located -> kinds.contains(located.finding().kind())).toList();
+        return findings.stream()
+                .filter(located -> kinds.contains(located.finding().kind()))
+                .toList();
     }
 
     private void analyze(SourceFile source, Set<MethodDeclaration> roots) {
@@ -218,7 +233,9 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
         // Одно и то же место проходится несколько раз (ветка finally, лямбда) - находка нужна одна
         Set<String> seen = new HashSet<>();
         for (CallableDeclaration<?> callable : callables) {
-            if (roots != null && callable instanceof MethodDeclaration m && !roots.contains(m)) continue;
+            if (roots != null && callable instanceof MethodDeclaration m && !roots.contains(m)) {
+                continue;
+            }
             // В тестах null передают нарочно, проверяя поведение
             if (TestClasses.isInside(callable)) {
                 continue;
@@ -233,7 +250,8 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
                 continue;
             }
             for (Finding finding : interpreter.findings()) {
-                String key = finding.kind() + "@" + finding.node().getRange().map(Object::toString).orElse("");
+                String key = finding.kind() + "@"
+                        + finding.node().getRange().map(Object::toString).orElse("");
                 if (seen.add(key)) {
                     findings.add(new Located(source, finding));
                 }
@@ -255,7 +273,8 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
         Optional<FlowSummary> summary = target.map(this::summary);
         // Аннотация - обещание автора, она важнее того, что видно в теле, и действует для переопределяемых методов
         if (annotatedMethods.contains(call.getNameAsString())) {
-            FlowValue annotated = Types.declaration(call).map(this::annotatedReturn)
+            FlowValue annotated = Types.declaration(call)
+                    .map(this::annotatedReturn)
                     .orElseGet(() -> target.map(this::annotatedReturn).orElse(null));
             if (annotated != null) {
                 annotations.put(call, annotated);
@@ -269,7 +288,9 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
     @Override
     public Optional<FlowSummary> summaryOf(MethodCallExpr call, FlowState state) {
         MethodDeclaration actual = dispatch(call, state);
-        if (actual == null) return summaryOf(call);
+        if (actual == null) {
+            return summaryOf(call);
+        }
         FlowSummary value = summary(actual);
         FlowValue annotation = annotatedReturn(actual);
         return Optional.of(annotation == null ? value : value.withReturned(annotation));
@@ -277,30 +298,46 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
 
     @Override
     public boolean asyncBoundary(MethodCallExpr site, FlowState state) {
-        if (site.getScope().isEmpty()) return false;
+        if (site.getScope().isEmpty()) {
+            return false;
+        }
         MethodDeclaration method = dispatch(site, state);
-        if (method == null) method = targetOf(site).orElse(null);
-        return method != null && TransactionScopes.isAsync(method)
+        if (method == null) {
+            method = targetOf(site).orElse(null);
+        }
+        return method != null
+                && TransactionScopes.isAsync(method)
                 && TransactionScopes.throughProxy(site, method)
-                && (callGraph.isInjected(site) || method.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration owner
-                && ru.akvine.zond.rules.support.SpringBeans.isBean(owner));
+                && (callGraph.isInjected(site)
+                        || method.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration owner
+                                && ru.akvine.zond.rules.support.SpringBeans.isBean(owner));
     }
 
     // Динамическая цель зависит от пути. Кэш по одному вызову здесь использовать нельзя.
     private MethodDeclaration dispatch(MethodCallExpr call, FlowState state) {
-        if (call.getScope().isEmpty()) return null;
+        if (call.getScope().isEmpty()) {
+            return null;
+        }
         String receiver = FlowInterpreter.heapName(call.getScope().get(), state);
-        String type = receiver==null ? null : state.heap.runtimeType(receiver);
-        if (type==null && callGraph.targetsOf(call).size()>1)
+        String type = receiver == null ? null : state.heap.runtimeType(receiver);
+        if (type == null && callGraph.targetsOf(call).size() > 1) {
             type = allocations.runtimeType(call.getScope().get());
-        if (type == null) return null;
+        }
+        if (type == null) {
+            return null;
+        }
         MethodDeclaration selected = null;
         for (MethodDeclaration candidate : callGraph.targetsOf(call)) {
             if (!(candidate.getParentNode().orElse(null) instanceof TypeDeclaration<?> owner)
-                    || !type.equals(owner.getNameAsString()) || candidate.getBody().isEmpty()
+                    || !type.equals(owner.getNameAsString())
+                    || candidate.getBody().isEmpty()
                     || candidate.getParameters().size() != call.getArguments().size()
-                    || candidate.getParameters().stream().anyMatch(Parameter::isVarArgs)) continue;
-            if (selected != null) return null;
+                    || candidate.getParameters().stream().anyMatch(Parameter::isVarArgs)) {
+                continue;
+            }
+            if (selected != null) {
+                return null;
+            }
             selected = candidate;
         }
         return selected;
@@ -318,7 +355,8 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
         if (calls.size() < MIN_CALLS_FOR_CONVENTION) {
             return false;
         }
-        long checked = calls.stream().filter(call -> isCheckedForNull(call.site())).count();
+        long checked =
+                calls.stream().filter(call -> isCheckedForNull(call.site())).count();
         return checked * CHECKED_SHARE_DIVISOR < calls.size();
     }
 
@@ -334,9 +372,12 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
         if (parent instanceof MethodCallExpr wrapper && NULL_AWARE_WRAPPERS.contains(wrapper.getNameAsString())) {
             return true;
         }
-        String variable = parent instanceof VariableDeclarator declarator ? declarator.getNameAsString()
-                : parent instanceof AssignExpr assignment && assignment.getTarget().isNameExpr()
-                ? assignment.getTarget().asNameExpr().getNameAsString() : null;
+        String variable = parent instanceof VariableDeclarator declarator
+                ? declarator.getNameAsString()
+                : parent instanceof AssignExpr assignment
+                                && assignment.getTarget().isNameExpr()
+                        ? assignment.getTarget().asNameExpr().getNameAsString()
+                        : null;
         if (variable == null) {
             return false;
         }
@@ -349,8 +390,9 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
 
     private boolean isNullComparison(BinaryExpr comparison) {
         return (comparison.getOperator() == BinaryExpr.Operator.EQUALS
-                || comparison.getOperator() == BinaryExpr.Operator.NOT_EQUALS)
-                && (comparison.getLeft().isNullLiteralExpr() || comparison.getRight().isNullLiteralExpr());
+                        || comparison.getOperator() == BinaryExpr.Operator.NOT_EQUALS)
+                && (comparison.getLeft().isNullLiteralExpr()
+                        || comparison.getRight().isNullLiteralExpr());
     }
 
     /**
@@ -370,72 +412,111 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
     }
 
     private int cost(MethodDeclaration target) {
-        var body=target.getBody().orElse(null);
-        if (body==null) return 3;
-        if (body.getStatements().size()==1 && body.getStatement(0).isReturnStmt()
-                && body.findAll(MethodCallExpr.class).size()<=1) return 1;
-        if (body.getStatements().size()>12 || body.findFirst(com.github.javaparser.ast.stmt.Statement.class,
-                s -> s.isForStmt() || s.isForEachStmt() || s.isDoStmt() || s.isWhileStmt() || s.isSwitchStmt()).isPresent())
+        BlockStmt body = target.getBody().orElse(null);
+        if (body == null) {
             return 3;
+        }
+        if (body.getStatements().size() == 1
+                && body.getStatement(0).isReturnStmt()
+                && body.findAll(MethodCallExpr.class).size() <= 1) {
+            return 1;
+        }
+        if (body.getStatements().size() > 12
+                || body.findFirst(
+                                com.github.javaparser.ast.stmt.Statement.class,
+                                s -> s.isForStmt()
+                                        || s.isForEachStmt()
+                                        || s.isDoStmt()
+                                        || s.isWhileStmt()
+                                        || s.isSwitchStmt())
+                        .isPresent()) {
+            return 3;
+        }
         return 2;
     }
 
     @Override
-    public Optional<Specialization> specialize(MethodCallExpr call, FlowSummary base, List<FlowValue> arguments,
-                                              FlowState state, Function<Expression, SmtFormula.Term> expression) {
+    public Optional<Specialization> specialize(
+            MethodCallExpr call,
+            FlowSummary base,
+            List<FlowValue> arguments,
+            FlowState state,
+            Function<Expression, SmtFormula.Term> expression) {
         MethodDeclaration target = dispatch(call, state);
-        if (target == null) target = targetOf(call).orElse(null);
-        if (target == null) return Optional.empty();
+        if (target == null) {
+            target = targetOf(call).orElse(null);
+        }
+        if (target == null) {
+            return Optional.empty();
+        }
         if (active.contains(target)) {
             recursionCount++;
             return Optional.empty();
         }
         CallContext input = CallContext.capture(call, target, arguments, state, expression);
-        if (input.empty()) return Optional.empty();
-        // Цена всей цепочки учитывает делегаты между методами с ветвлениями и циклами.
-        int cost=costs.computeIfAbsent(target,this::cost);
-        if (active.size() >= MAX_FORWARDING_DEPTH || activeCost+cost>MAX_SPECIALIZATION_COST) {
-            AnalysisRun.limit(target,"Глубина межпроцедурного анализа");
+        if (input.empty()) {
             return Optional.empty();
         }
-        ContextKey key = new ContextKey(input, MAX_FORWARDING_DEPTH-active.size(), MAX_SPECIALIZATION_COST-activeCost);
+        // Цена всей цепочки учитывает делегаты между методами с ветвлениями и циклами.
+        int cost = costs.computeIfAbsent(target, this::cost);
+        if (active.size() >= MAX_FORWARDING_DEPTH || activeCost + cost > MAX_SPECIALIZATION_COST) {
+            AnalysisRun.limit(target, "Глубина межпроцедурного анализа");
+            return Optional.empty();
+        }
+        ContextKey key =
+                new ContextKey(input, MAX_FORWARDING_DEPTH - active.size(), MAX_SPECIALIZATION_COST - activeCost);
         Map<ContextKey, Specialization> cache = contexts.computeIfAbsent(target, ignored -> new HashMap<>());
         Specialization result = cache.get(key);
         if (result == null) {
             if (cache.size() >= MAX_CONTEXTS_PER_METHOD || contextCount >= contextLimit) {
-                AnalysisRun.limit(target,"Лимит контекстов вызова");
+                AnalysisRun.limit(target, "Лимит контекстов вызова");
                 return Optional.empty();
             }
             active.add(target);
-            activeCost+=cost;
+            activeCost += cost;
             AnalysisRun.visit(target);
             contextCount++;
             int cyclesBefore = recursionCount;
             try {
                 FlowInterpreter interpreter = new FlowInterpreter(this, true, smt);
                 FlowSummary summary = interpreter.run(target, input.parameters(), input);
-                List<Finding> errors = interpreter.findings().stream().filter(this::isCallError).toList();
+                List<Finding> errors = interpreter.findings().stream()
+                        .filter(this::isCallError)
+                        .toList();
                 result = new Specialization(summary, errors);
                 // Место обрыва рекурсии зависит от стека и может отличаться в другом вызове.
-                if (cyclesBefore == recursionCount) cache.put(key, result);
+                if (cyclesBefore == recursionCount) {
+                    cache.put(key, result);
+                }
             } catch (RuntimeException exception) {
                 // Частичная сводка не должна заменять результат обычного разбора.
-                AnalysisRun.limit(target,"Не удалось уточнить сводку вызова");
+                AnalysisRun.limit(target, "Не удалось уточнить сводку вызова");
                 return Optional.empty();
             } finally {
-                activeCost-=cost;
+                activeCost -= cost;
                 active.remove(target);
             }
         }
         // Контракт задаётся объявлением в месте вызова. У двух интерфейсов он может различаться
         // даже при общей реализации, поэтому накладываем его после чтения из кэша.
         FlowSummary specific = result.summary();
-        FlowValue returned = recursive.contains(target) && base.returned().numeric() && !specific.returned().isBounded()
-                ? base.returned() : base.returned().origin() instanceof MethodDeclaration
-                ? base.returned() : annotations.getOrDefault(call, specific.returned());
-        FlowSummary adjusted = new FlowSummary(returned, specific.dereferencedParams(), specific.nonNullAfterCall(),
-                specific.neverReturns(), specific.mutatesFields(), base.resultForNullParam(), base.nonNullIfArgument(),
-                specific.boundsAfterCall(), specific.contract());
+        FlowValue returned = recursive.contains(target)
+                        && base.returned().numeric()
+                        && !specific.returned().isBounded()
+                ? base.returned()
+                : base.returned().origin() instanceof MethodDeclaration
+                        ? base.returned()
+                        : annotations.getOrDefault(call, specific.returned());
+        FlowSummary adjusted = new FlowSummary(
+                returned,
+                specific.dereferencedParams(),
+                specific.nonNullAfterCall(),
+                specific.neverReturns(),
+                specific.mutatesFields(),
+                base.resultForNullParam(),
+                base.nonNullIfArgument(),
+                specific.boundsAfterCall(),
+                specific.contract());
         return Optional.of(new Specialization(adjusted, result.errors()));
     }
 
@@ -450,9 +531,11 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
 
     @Override
     public GeneratedMapping mapping(String owner, String name) {
-        var mapper = classes.find(owner).orElse(null);
-        if (mapper == null || !mapper.isInterface() || !Annotations.has(mapper, "Mapper")) return null;
-        var methods = mapper.getMethodsByName(name);
+        ClassOrInterfaceDeclaration mapper = classes.find(owner).orElse(null);
+        if (mapper == null || !mapper.isInterface() || !Annotations.has(mapper, "Mapper")) {
+            return null;
+        }
+        List<MethodDeclaration> methods = mapper.getMethodsByName(name);
         return methods.size() == 1 ? GeneratedMapping.of(mapper, methods.getFirst(), classes) : null;
     }
 
@@ -464,68 +547,108 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
     // Только однозначные конструкторы без делегирования и побочных вызовов.
     @Override
     public Map<String, Integer> constructorFields(ObjectCreationExpr creation) {
-        if (creation.getArguments().isEmpty() || creation.getAnonymousClassBody().isPresent()) return Map.of();
-        var owner = classes.find(creation.getType().getNameAsString()).orElse(null);
-        if (owner == null) return Map.of();
-        if (owner.getConstructors().isEmpty() && Annotations.hasAny(owner, Set.of("AllArgsConstructor","RequiredArgsConstructor","Value"))) {
-            boolean all = Annotations.hasAny(owner, Set.of("AllArgsConstructor","Value"));
-            Map<String,Integer> fields = new HashMap<>();
-            for (var field : owner.getFields()) {
-                if (field.isStatic()) continue;
-                if (field.isVolatile()) return Map.of();
-                for (var variable : field.getVariables()) {
-                    if (field.isFinal() && variable.getInitializer().isPresent()) continue;
-                    if (all || (field.isFinal() || Annotations.has(field, "NonNull")) && variable.getInitializer().isEmpty())
+        if (creation.getArguments().isEmpty()
+                || creation.getAnonymousClassBody().isPresent()) {
+            return Map.of();
+        }
+        ClassOrInterfaceDeclaration owner =
+                classes.find(creation.getType().getNameAsString()).orElse(null);
+        if (owner == null) {
+            return Map.of();
+        }
+        if (owner.getConstructors().isEmpty()
+                && Annotations.hasAny(owner, Set.of("AllArgsConstructor", "RequiredArgsConstructor", "Value"))) {
+            boolean all = Annotations.hasAny(owner, Set.of("AllArgsConstructor", "Value"));
+            Map<String, Integer> fields = new HashMap<>();
+            for (FieldDeclaration field : owner.getFields()) {
+                if (field.isStatic()) {
+                    continue;
+                }
+                if (field.isVolatile()) {
+                    return Map.of();
+                }
+                for (VariableDeclarator variable : field.getVariables()) {
+                    if (field.isFinal() && variable.getInitializer().isPresent()) {
+                        continue;
+                    }
+                    if (all
+                            || (field.isFinal() || Annotations.has(field, "NonNull"))
+                                    && variable.getInitializer().isEmpty()) {
                         fields.put(variable.getNameAsString(), fields.size());
+                    }
                 }
             }
             return fields.size() == creation.getArguments().size() ? Map.copyOf(fields) : Map.of();
         }
-        var candidates = owner.getConstructors().stream()
-                .filter(c -> c.getParameters().size() == creation.getArguments().size()).toList();
-        if (candidates.size() != 1) return Map.of();
-        var constructor = candidates.getFirst();
+        List<ConstructorDeclaration> candidates = owner.getConstructors().stream()
+                .filter(c -> c.getParameters().size() == creation.getArguments().size())
+                .toList();
+        if (candidates.size() != 1) {
+            return Map.of();
+        }
+        ConstructorDeclaration constructor = candidates.getFirst();
         Map<String, Integer> bindings = new HashMap<>();
-        for (var statement : constructor.getBody().getStatements()) {
-            if (!statement.isExpressionStmt() || !(statement.asExpressionStmt().getExpression() instanceof AssignExpr a)
-                    || a.getOperator() != AssignExpr.Operator.ASSIGN || !a.getTarget().isFieldAccessExpr()
-                    || !a.getTarget().asFieldAccessExpr().getScope().isThisExpr() || !a.getValue().isNameExpr()) return Map.of();
+        for (Statement statement : constructor.getBody().getStatements()) {
+            if (!statement.isExpressionStmt()
+                    || !(statement.asExpressionStmt().getExpression() instanceof AssignExpr a)
+                    || a.getOperator() != AssignExpr.Operator.ASSIGN
+                    || !a.getTarget().isFieldAccessExpr()
+                    || !a.getTarget().asFieldAccessExpr().getScope().isThisExpr()
+                    || !a.getValue().isNameExpr()) {
+                return Map.of();
+            }
             String field = a.getTarget().asFieldAccessExpr().getNameAsString();
-            var member = owner.getFieldByName(field).orElse(null);
-            var param = constructor.getParameterByName(a.getValue().asNameExpr().getNameAsString()).orElse(null);
-            if (member == null || member.isStatic() || member.isVolatile() || param == null || param.isVarArgs()
-                    || !member.getElementType().equals(param.getType())) return Map.of();
+            FieldDeclaration member = owner.getFieldByName(field).orElse(null);
+            Parameter param = constructor
+                    .getParameterByName(a.getValue().asNameExpr().getNameAsString())
+                    .orElse(null);
+            if (member == null
+                    || member.isStatic()
+                    || member.isVolatile()
+                    || param == null
+                    || param.isVarArgs()
+                    || !member.getElementType().equals(param.getType())) {
+                return Map.of();
+            }
             bindings.put(field, constructor.getParameters().indexOf(param));
         }
         return Map.copyOf(bindings);
     }
 
     @Override
-    public Optional<ClassOrInterfaceDeclaration> dto(String name) { return classes.find(name); }
+    public Optional<ClassOrInterfaceDeclaration> dto(String name) {
+        return classes.find(name);
+    }
 
     @Override
     public Optional<ClassOrInterfaceDeclaration> builderOwner(String name) {
         return classes.find(name)
                 .filter(t -> Annotations.hasAny(t, Set.of("Builder", "SuperBuilder")))
-                .filter(t -> t.getMethodsByName("builder").isEmpty() && t.getConstructors().isEmpty())
-                .filter(t -> t.getMembers().stream().noneMatch(m -> m instanceof ClassOrInterfaceDeclaration nested
-                        && nested.getNameAsString().endsWith("Builder")));
+                .filter(t -> t.getMethodsByName("builder").isEmpty()
+                        && t.getConstructors().isEmpty())
+                .filter(t -> t.getMembers().stream()
+                        .noneMatch(m -> m instanceof ClassOrInterfaceDeclaration nested
+                                && nested.getNameAsString().endsWith("Builder")));
     }
 
     @Override
     public boolean hasDirectCaller(MethodDeclaration method) {
-        return callGraph.callsTo(method).stream()
-                .anyMatch(c -> !TransactionScopes.throughProxy(c.site(), method));
+        return callGraph.callsTo(method).stream().anyMatch(c -> !TransactionScopes.throughProxy(c.site(), method));
     }
 
     private Optional<MethodDeclaration> targetOf(MethodCallExpr call) {
         return targets.computeIfAbsent(call, site -> {
             List<MethodDeclaration> candidates = callGraph.targetsOf(site);
-            if (candidates.size() != 1) return Optional.empty();
+            if (candidates.size() != 1) {
+                return Optional.empty();
+            }
             MethodDeclaration target = candidates.getFirst();
             if (target.getParameters().size() != site.getArguments().size()
                     || target.getParameters().stream().anyMatch(Parameter::isVarArgs)
-                    || target.getBody().isEmpty() || !isFinalBehavior(target, site)) return Optional.empty();
+                    || target.getBody().isEmpty()
+                    || !isFinalBehavior(target, site)) {
+                return Optional.empty();
+            }
             return Optional.of(target);
         });
     }
@@ -544,10 +667,13 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
         if (method.isStatic() || method.isFinal()) {
             return true;
         }
-        Optional<TypeDeclaration<?>> type = method.findAncestor(TypeDeclaration.class).map(found -> (TypeDeclaration<?>) found);
-        boolean isFinalType = type.isPresent() && (type.get().isRecordDeclaration()
-                || type.get() instanceof EnumDeclaration enumeration && !isOverriddenByConstant(enumeration, method)
-                || type.get() instanceof ClassOrInterfaceDeclaration declaration && declaration.isFinal());
+        Optional<TypeDeclaration<?>> type =
+                method.findAncestor(TypeDeclaration.class).map(found -> (TypeDeclaration<?>) found);
+        boolean isFinalType = type.isPresent()
+                && (type.get().isRecordDeclaration()
+                        || type.get() instanceof EnumDeclaration enumeration
+                                && !isOverriddenByConstant(enumeration, method)
+                        || type.get() instanceof ClassOrInterfaceDeclaration declaration && declaration.isFinal());
         return isFinalType || unique;
     }
 
@@ -557,7 +683,8 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
                 .flatMap(constant -> constant.getClassBody().stream())
                 .anyMatch(member -> member instanceof MethodDeclaration other
                         && other.getNameAsString().equals(method.getNameAsString())
-                        && other.getParameters().size() == method.getParameters().size());
+                        && other.getParameters().size()
+                                == method.getParameters().size());
     }
 
     private String signature(MethodDeclaration method) {
@@ -569,9 +696,11 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
     private final java.util.Deque<MethodDeclaration> summaryStack = new java.util.ArrayDeque<>();
 
     private void markCycle(MethodDeclaration entry) {
-        for (var method : summaryStack) {
+        for (MethodDeclaration method : summaryStack) {
             recursive.add(method);
-            if (method == entry) break;
+            if (method == entry) {
+                break;
+            }
         }
     }
 
@@ -592,10 +721,12 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
             summary = compute(method);
             if (recursive.contains(method)) {
                 FlowValue value = RecursiveReturns.solve(method, this::targetOf);
-                if (value != null) summary = summary.withReturned(value);
+                if (value != null) {
+                    summary = summary.withReturned(value);
+                }
             }
         } catch (RuntimeException exception) {
-            AnalysisRun.limit(method,"Не удалось построить сводку метода");
+            AnalysisRun.limit(method, "Не удалось построить сводку метода");
             summary = FlowSummary.unknown();
         } finally {
             summaryStack.pop();
@@ -607,8 +738,10 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
 
     private FlowSummary compute(MethodDeclaration method) {
         if (persisted != null) {
-            var cached = persisted.reuse(method);
-            if (cached != null) return cached;
+            FlowSummary cached = persisted.reuse(method);
+            if (cached != null) {
+                return cached;
+            }
         }
         FlowSummary base = new FlowInterpreter(this, false, smt).run(method, Map.of());
         if (base.returned().isNullish() && method.getParameters().size() <= MAX_CHECKED_PARAMETERS) {

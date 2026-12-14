@@ -73,7 +73,7 @@ public class VirtualThreadPitfallRule extends AbstractContextRule {
             return violations;
         }
         for (SourceFile sourceFile : context.sources()) {
-            for (Node node : sourceFile.findAll(Node.class)) {
+            for (Node node : sourceFile.nodesOf(Node.class)) {
                 if (TestClasses.isInside(node)) {
                     continue;
                 }
@@ -85,12 +85,22 @@ public class VirtualThreadPitfallRule extends AbstractContextRule {
                                     + " Executors.newVirtualThreadPerTaskExecutor(), а число одновременных обращений"
                                     + " к ресурсу ограничивайте через Semaphore").withLevel(ErrorLevel.MINOR));
                 }
-                if (targetJava < 24) blockingUnderMonitor(node).ifPresent(blocking -> violations.add(violation(sourceFile, blocking,
-                        "Блокирующий вызов '" + describe(blocking) + "' внутри synchronized в проекте с"
-                                + " виртуальными потоками: до JDK 24 виртуальный поток, который блокируется внутри"
-                                + " synchronized, не отпускает поток-носитель (pinning). Носителей столько же, сколько"
-                                + " ядер, и несколько таких вызовов останавливают все виртуальные потоки приложения;"
-                                + " замените synchronized на ReentrantLock либо вынесите вызов из-под блокировки")));
+                if (targetJava < 24) {
+                    blockingUnderMonitor(node)
+                            .ifPresent(
+                                    blocking ->
+                                            violations.add(
+                                                    violation(
+                                                            sourceFile,
+                                                            blocking,
+                                                            "Блокирующий вызов '"
+                                                                    + describe(blocking)
+                                                                    + "' внутри synchronized в проекте с"
+                                                                    + " виртуальными потоками: до JDK 24 виртуальный поток, который блокируется внутри"
+                                                                    + " synchronized, не отпускает поток-носитель (pinning). Носителей столько же, сколько"
+                                                                    + " ядер, и несколько таких вызовов останавливают все виртуальные потоки приложения;"
+                                                                    + " замените synchronized на ReentrantLock либо вынесите вызов из-под блокировки")));
+                }
             }
         }
         violations.sort(Comparator.comparing((Violation found) -> found.file().toString()).thenComparingInt(Violation::line));

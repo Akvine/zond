@@ -21,7 +21,7 @@ class JmixRulesTest {
     Path dir;
 
     @Test
-    void screensAndControllersMustNotBypassAccessRights() {
+    public void screensAndControllersMustNotBypassAccessRights() {
         List<Integer> lines = RuleTests.lines(new JmixUnconstrainedDataManagerRule(), """
                 @ViewController("Order.list")
                 class OrderListView extends StandardListView<Order> {
@@ -56,7 +56,7 @@ class JmixRulesTest {
     }
 
     @Test
-    void loadingInLoopIsQueryPerElement() {
+    public void loadingInLoopIsQueryPerElement() {
         List<Integer> lines = RuleTests.lines(new JmixLoadInLoopRule(), """
                 class Sync {
                     private DataManager dataManager;
@@ -97,7 +97,7 @@ class JmixRulesTest {
     }
 
     @Test
-    void savingInLoopIsTransactionPerElement() {
+    public void savingInLoopIsTransactionPerElement() {
         List<Integer> lines = RuleTests.lines(new JmixSaveInLoopRule(), """
                 class Import {
                     private DataManager dataManager;
@@ -134,7 +134,7 @@ class JmixRulesTest {
     }
 
     @Test
-    void referenceReadInLoopNeedsFetchPlan() {
+    public void referenceReadInLoopNeedsFetchPlan() {
         ProjectFixture project = new ProjectFixture(dir)
                 .source("Order.java", """
                         @JmixEntity

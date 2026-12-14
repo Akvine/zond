@@ -34,21 +34,61 @@ public class UnexpectedRollbackOnlyRule extends EnterpriseRule {
 
     @Override
     protected void inspect(Review scan) {
-        scan.methods().filter(TransactionScopes::isTransactional).forEach(m -> {
-            for (CallGraph.Call edge : scan.graph().callsFrom(m)) {
-                MethodDeclaration inner = edge.target();
-                if (!TransactionScopes.throughProxy(edge.site(), inner) || TransactionScopes.isAsync(inner)
-                        || CodeContexts.isDeferred(edge.site())
-                        || !TransactionFacts.manager(m).equals(TransactionFacts.manager(inner))
-                        || TransactionalAnnotations.transactionOf(inner).filter(a ->
-                        TransactionalAnnotations.findOwnBehaviorPropagation(a).isEmpty()
-                                && member(a, "noRollbackFor").isEmpty() && member(a, "noRollbackForClassName").isEmpty()).isEmpty()) continue;
-                edge.site().findAncestor(TryStmt.class).filter(t -> Nodes.isInside(edge.site(), t.getTryBlock()))
-                        .stream().flatMap(t -> t.getCatchClauses().stream())
-                        .filter(c -> ROLLBACK.contains(c.getParameter().getTypeAsString()))
-                        .filter(c -> c.findFirst(ThrowStmt.class).isEmpty() && inside(c).noneMatch(v -> named(v, "setRollbackOnly")))
-                        .forEach(c -> scan.report(c, inner.getNameAsString() + " участвует в общей транзакции. Проверьте путь отката"));
-            }
-        });
+        scan.methods()
+                .filter(TransactionScopes::isTransactional)
+                .forEach(
+                        m -> {
+                            for (CallGraph.Call edge : scan.graph().callsFrom(m)) {
+                                MethodDeclaration inner = edge.target();
+                                if (!TransactionScopes.throughProxy(edge.site(), inner)
+                                        || TransactionScopes.isAsync(inner)
+                                        || CodeContexts.isDeferred(edge.site())
+                                        || !TransactionFacts.manager(m)
+                                                .equals(TransactionFacts.manager(inner))
+                                        || TransactionalAnnotations.transactionOf(inner)
+                                                .filter(
+                                                        a ->
+                                                                TransactionalAnnotations
+                                                                                .findOwnBehaviorPropagation(
+                                                                                        a)
+                                                                                .isEmpty()
+                                                                        && member(
+                                                                                        a,
+                                                                                        "noRollbackFor")
+                                                                                .isEmpty()
+                                                                        && member(
+                                                                                        a,
+                                                                                        "noRollbackForClassName")
+                                                                                .isEmpty())
+                                                .isEmpty()) {
+                                    continue;
+                                }
+                                edge
+                                        .site()
+                                        .findAncestor(TryStmt.class)
+                                        .filter(t -> Nodes.isInside(edge.site(), t.getTryBlock()))
+                                        .stream()
+                                        .flatMap(t -> t.getCatchClauses().stream())
+                                        .filter(
+                                                c ->
+                                                        ROLLBACK.contains(
+                                                                c.getParameter().getTypeAsString()))
+                                        .filter(
+                                                c ->
+                                                        c.findFirst(ThrowStmt.class).isEmpty()
+                                                                && inside(c)
+                                                                        .noneMatch(
+                                                                                v ->
+                                                                                        named(
+                                                                                                v,
+                                                                                                "setRollbackOnly")))
+                                        .forEach(
+                                                c ->
+                                                        scan.report(
+                                                                c,
+                                                                inner.getNameAsString()
+                                                                        + " участвует в общей транзакции. Проверьте путь отката"));
+                            }
+                        });
     }
 }

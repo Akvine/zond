@@ -26,14 +26,16 @@ public final class Review {
         final Set<String> publishers = new HashSet<>();
         final Map<String, List<MethodCallExpr>> calls = new HashMap<>();
 
-        Index(List<SourceFile> files) {
+        public Index(List<SourceFile> files) {
             steps = new ErrorPath(files);
             for (SourceFile file : files) {
-                for (MethodDeclaration method : file.findAll(MethodDeclaration.class)) {
+                for (MethodDeclaration method : file.nodesOf(MethodDeclaration.class)) {
                     methods.add(method);
-                    if (ReactiveFacts.returnsPublisher(method)) publishers.add(method.getNameAsString());
+                    if (ReactiveFacts.returnsPublisher(method)) {
+                        publishers.add(method.getNameAsString());
+                    }
                 }
-                for (MethodCallExpr call : file.findAll(MethodCallExpr.class)) {
+                for (MethodCallExpr call : file.nodesOf(MethodCallExpr.class)) {
                     calls.computeIfAbsent(call.getNameAsString(), ignored -> new ArrayList<>()).add(call);
                 }
             }
@@ -63,7 +65,9 @@ public final class Review {
     }
 
     private Index index() {
-        if (index == null) index = INDEX.get(context.sources(), Index::new);
+        if (index == null) {
+            index = INDEX.get(context.sources(), Index::new);
+        }
         return index;
     }
 

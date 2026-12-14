@@ -117,7 +117,7 @@ class CacheRulesTest {
     Path dir;
 
     @Test
-    void mapThatOnlyGrowsIsMemoryLeak() {
+    public void mapThatOnlyGrowsIsMemoryLeak() {
         List<Integer> lines = RuleTests.lines(new UnboundedMapCacheRule(), """
                 @Service
                 class RateService {
@@ -164,7 +164,7 @@ class CacheRulesTest {
     }
 
     @Test
-    void cacheMustBeEvictedOrExpire() {
+    public void cacheMustBeEvictedOrExpire() {
         ProjectFixture project = new ProjectFixture(dir.resolve("plain"))
                 .source("Catalog.java", CATALOG)
                 .source("Cleaner.java", CLEANER);
@@ -194,7 +194,7 @@ class CacheRulesTest {
     }
 
     @Test
-    void cacheMustNotChangeBeforeCommit() {
+    public void cacheMustNotChangeBeforeCommit() {
         ProjectFixture project = new ProjectFixture(dir)
                 .source("ProductService.java", PRODUCT_SERVICE)
                 .source("CacheService.java", CACHE_SERVICE);
@@ -218,7 +218,7 @@ class CacheRulesTest {
     }
 
     @Test
-    void cachedObjectMustNotBeModified() {
+    public void cachedObjectMustNotBeModified() {
         ProjectFixture inMemory = new ProjectFixture(dir.resolve("memory"))
                 .source("CatalogService.java", CATALOG_SERVICE)
                 .source("Report.java", REPORT);

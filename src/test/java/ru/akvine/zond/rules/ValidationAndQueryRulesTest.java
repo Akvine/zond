@@ -25,7 +25,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ValidationAndQueryRulesTest {
 
     @Test
-    void modifyingQueryMisuse() {
+    public void modifyingQueryMisuse() {
         assertThat(RuleTests.lines(new ModifyingQueryMisuseRule(), """
                 interface Users {
                     @Query("update User u set u.active = false")
@@ -43,7 +43,7 @@ class ValidationAndQueryRulesTest {
     }
 
     @Test
-    void queryParameterMismatch() {
+    public void queryParameterMismatch() {
         List<Violation> found = RuleTests.check(new QueryParameterMismatchRule(), """
                 interface Users {
                     @Query("select u from User u where u.name = :name and u.age > :minAge")
@@ -70,7 +70,7 @@ class ValidationAndQueryRulesTest {
     }
 
     @Test
-    void fetchJoinWithPagination() {
+    public void fetchJoinWithPagination() {
         assertThat(RuleTests.lines(new FetchJoinWithPaginationRule(), """
                 interface Orders {
                     @Query("select o from Order o join fetch o.items")
@@ -84,7 +84,7 @@ class ValidationAndQueryRulesTest {
     }
 
     @Test
-    void nativePagingWithoutCountQuery() {
+    public void nativePagingWithoutCountQuery() {
         assertThat(RuleTests.lines(new NativePagingWithoutCountQueryRule(), """
                 interface Orders {
                     @Query(value = "select id from orders", nativeQuery = true)
@@ -98,7 +98,7 @@ class ValidationAndQueryRulesTest {
     }
 
     @Test
-    void selectStar() {
+    public void selectStar() {
         assertThat(RuleTests.lines(new SelectStarRule(), """
                 class Sample {
                     void run() {
@@ -112,7 +112,7 @@ class ValidationAndQueryRulesTest {
     }
 
     @Test
-    void singleResultWithoutHandling() {
+    public void singleResultWithoutHandling() {
         assertThat(RuleTests.lines(new SingleResultWithoutHandlingRule(), """
                 class Sample {
                     User one(Long id) {
@@ -136,7 +136,7 @@ class ValidationAndQueryRulesTest {
     }
 
     @Test
-    void jdbcTransactionWithoutRollback() {
+    public void jdbcTransactionWithoutRollback() {
         assertThat(RuleTests.lines(new JdbcTransactionWithoutRollbackRule(), """
                 class Sample {
                     void transfer(Connection connection) throws SQLException {
@@ -158,7 +158,7 @@ class ValidationAndQueryRulesTest {
     }
 
     @Test
-    void constraintOnWrongType() {
+    public void constraintOnWrongType() {
         List<Violation> found = RuleTests.check(new ConstraintOnWrongTypeRule(), """
                 class Request {
                     @NotNull
@@ -188,7 +188,7 @@ class ValidationAndQueryRulesTest {
     }
 
     @Test
-    void constraintWithoutValidated() {
+    public void constraintWithoutValidated() {
         assertThat(RuleTests.lines(new ConstraintWithoutValidatedRule(), """
                 @Service
                 class Orders {
@@ -208,7 +208,7 @@ class ValidationAndQueryRulesTest {
     }
 
     @Test
-    void nestedDtoWithoutValid() {
+    public void nestedDtoWithoutValid() {
         List<Violation> found = RuleTests.checkProject(new NestedDtoWithoutValidRule(), Map.of(
                 "Address.java", "class Address { @NotBlank private String city; }",
                 "OrderRequest.java", """
@@ -230,7 +230,7 @@ class ValidationAndQueryRulesTest {
     }
 
     @Test
-    void repositoryCollectionParameter() {
+    public void repositoryCollectionParameter() {
         assertThat(RuleTests.lines(new RepositoryCollectionParameterRule(), """
                 interface UserRepository extends JpaRepository<User, Long> {
                     List<User> findByIdIn(List<Long> ids);

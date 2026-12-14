@@ -1,28 +1,40 @@
 package ru.akvine.zond.rules;
 
-import org.junit.jupiter.api.Test;
-import ru.akvine.zond.rules.flow.FlowAnalysis;
-import ru.akvine.zond.rules.flow.SmtOptions;
+import static org.assertj.core.api.Assertions.assertThat;
 
+import static ru.akvine.zond.rules.flow.FlowAnalysis.Kind.*;
+
+import org.junit.jupiter.api.Test;
+
+import ru.akvine.zond.models.ConfigFile;
+import ru.akvine.zond.models.ScanContext;
+import ru.akvine.zond.models.SourceFile;
+import ru.akvine.zond.models.Violation;
+import ru.akvine.zond.rules.flow.FlowAnalysis;
+import ru.akvine.zond.rules.flow.FlowAnalysis.Kind;
+import ru.akvine.zond.rules.flow.FlowAnalysis.Located;
+import ru.akvine.zond.rules.flow.SmtOptions;
+import ru.akvine.zond.rules.logical.NullableDereferenceRule;
+import ru.akvine.zond.rules.logical.ProfileSpecificBeanMissingRule;
+
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-
-import static org.assertj.core.api.Assertions.assertThat;
-import static ru.akvine.zond.rules.flow.FlowAnalysis.Kind.*;
+import java.util.jar.JarOutputStream;
 
 class DeepAnalysisTest {
     private List<Integer> lines(String code) { return lines(DIVISION_BY_ZERO, code, true); }
 
     private List<Integer> lines(FlowAnalysis.Kind kind, String code, boolean solver) {
-        var sources = RuleTests.project(Map.of("Sample.java", "import java.util.*; class Sample {\n" + code + "}"));
+        List<SourceFile> sources = RuleTests.project(Map.of("Sample.java", "import java.util.*; class Sample {\n" + code + "}"));
         return FlowAnalysis.of(sources, new SmtOptions(solver, 2000, 40, true, true, true))
                 .findings(Set.of(kind)).stream().map(f -> f.finding().node().getBegin().orElseThrow().line - 1)
                 .sorted().toList();
     }
 
     @Test
-    void mapAndListSnapshots() {
+    public void mapAndListSnapshots() {
         assertThat(lines("""
                 int bad() { Map<String,Integer> m=new HashMap<>(); m.put("k",0); return 1/m.get("k"); }
                 int safe() { Map<String,Integer> m=new HashMap<>(); m.put("k",0); m.put("k",2); return 1/m.get("k"); }
@@ -36,7 +48,7 @@ class DeepAnalysisTest {
     }
 
     @Test
-    void callbacksAndEscapes() {
+    public void callbacksAndEscapes() {
         assertThat(lines("""
                 static class Box { int n; }
                 int call() { IntUnaryOperator minus = x -> x-4; return 10/minus.applyAsInt(4); }
@@ -48,7 +60,7 @@ class DeepAnalysisTest {
     }
 
     @Test
-    void validatedStringSizeAndPatterns() {
+    public void validatedStringSizeAndPatterns() {
         assertThat(lines("""
                 @Service @Validated static class Checked {
                     public int bad(@NotNull @Size(max=0) String text) { return 1/text.length(); }
@@ -59,7 +71,7 @@ class DeepAnalysisTest {
     }
 
     @Test
-    void guardedReturns() {
+    public void guardedReturns() {
         assertThat(lines("""
                 static int adjust(int x) { if (x < 0) return x-1; if (x == 0) return 7; return x+1; }
                 int bad(int n) { if(n<0) return 10/(adjust(n)-n+1); return 1; }
@@ -68,7 +80,7 @@ class DeepAnalysisTest {
     }
 
     @Test
-    void disjunctionsAndAliases() {
+    public void disjunctionsAndAliases() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 static class Box { int n; }
                 int a(Box x, Box y) { if (x==y) { x.n=0; return 10/y.n; } return 0; }
@@ -83,7 +95,7 @@ class DeepAnalysisTest {
     }
 
     @Test
-    void projectionAndBackwardSliceWithoutSolver() {
+    public void projectionAndBackwardSliceWithoutSolver() {
         assertThat(lines(DIVISION_BY_ZERO,"""
                 int slice(int x,boolean b) { if(x<0||x>20)return 0; int a=x+1; int y; if(b)y=a*2;else y=a*2; if(y==6)return 1/(x-2);return 1; }
                 int changed(int x) { if(x<0||x>20)return 0; int a=x+1; int y=a*2; x=4; if(y==6)return 1/(x-2);return 1; }
@@ -95,7 +107,7 @@ class DeepAnalysisTest {
     }
 
     @Test
-    void stridedIndexStaysWithinEvenSizedBuffer() {
+    public void stridedIndexStaysWithinEvenSizedBuffer() {
         String program="""
                 void ok(){ char[] a=new char[32];for(int i=0;i<a.length;i=i+2)a[i+1]='c'; }
                 void odd(){ char[] a=new char[31];for(int i=0;i<a.length;i=i+2)a[i+1]='c'; }
@@ -107,7 +119,7 @@ class DeepAnalysisTest {
     }
 
     @Test
-    void loopAcceleration() {
+    public void loopAcceleration() {
         assertThat(lines(DIVISION_BY_ZERO,"""
                 int sum(){ int x=0; for(int i=1;i<=100;i++)x+=i; return 1/(x-5050); }
                 int down(){ int x=3; for(int i=8;i>0;i-=2){x-=i;} return 1/(x+17); }
@@ -118,7 +130,7 @@ class DeepAnalysisTest {
     }
 
     @Test
-    void symbolicMapsAndIndexes() {
+    public void symbolicMapsAndIndexes() {
         assertThat(lines("""
                 int keys(int x,int y){ Map<Integer,Integer> m=new HashMap<>();m.put(x,0);if(x==y)return 1/m.getOrDefault(y,3);return 0; }
                 int overwrite(int x,int y){ Map<Integer,Integer> m=new HashMap<>();m.put(x,0);m.put(y,2);if(x==y)return 1/m.get(x);return 0; }
@@ -129,7 +141,7 @@ class DeepAnalysisTest {
     }
 
     @Test
-    void symbolicText() {
+    public void symbolicText() {
         assertThat(lines("""
                 int digits(String s){ if(s.matches("[0-9]{3}"))return 1/(s.length()-3);return 0; }
                 int shorter(String s){ if(s.matches("[0-9]{2,3}"))return 1/(s.length()-3);return 0; }
@@ -140,7 +152,7 @@ class DeepAnalysisTest {
     }
 
     @Test
-    void factoryAllocationsAndFieldPaths() {
+    public void factoryAllocationsAndFieldPaths() {
         assertThat(lines("""
                 interface Op { int n(); }
                 static class Zero implements Op { public int n(){return 0;} }
@@ -157,7 +169,7 @@ class DeepAnalysisTest {
     }
 
     @Test
-    void receiverFieldDependsOnFactorySite() {
+    public void receiverFieldDependsOnFactorySite() {
         assertThat(lines("""
                 interface Op { int n(); }
                 static class Zero implements Op { public int n(){return 0;} }
@@ -172,10 +184,15 @@ class DeepAnalysisTest {
     }
 
     @Test
-    void delegationBudgetAccountsForTheWholeChain() {
+    public void delegationBudgetAccountsForTheWholeChain() {
         StringBuilder methods = new StringBuilder();
-        for (int i=0; i<14; i++) methods.append("int step").append(i)
-                .append("(int x) { return step").append(i+1).append("(x); }\n");
+        for (int i = 0; i < 14; i++) {
+            methods.append("int step")
+                    .append(i)
+                    .append("(int x) { return step")
+                    .append(i + 1)
+                    .append("(x); }\n");
+        }
         methods.append("""
                 int step14(int x) { if(x<0) return 1; return 100/x; }
                 int bad() { return step0(0); }
@@ -185,10 +202,15 @@ class DeepAnalysisTest {
     }
 
     @Test
-    void deepDelegationIncludesArgumentValues() {
+    public void deepDelegationIncludesArgumentValues() {
         StringBuilder methods = new StringBuilder();
-        for (int i=0; i<10; i++) methods.append("int step").append(i)
-                .append("(int x) { return step").append(i+1).append("(x); }\n");
+        for (int i = 0; i < 10; i++) {
+            methods.append("int step")
+                    .append(i)
+                    .append("(int x) { return step")
+                    .append(i + 1)
+                    .append("(x); }\n");
+        }
         methods.append("""
                 int step10(int x) { return 100/x; }
                 int bad() { return step0(0); }
@@ -198,7 +220,7 @@ class DeepAnalysisTest {
     }
 
     @Test
-    void nestedExceptionsAndRecursionWithBlocks() {
+    public void nestedExceptionsAndRecursionWithBlocks() {
         assertThat(lines("""
                 static class Parent extends RuntimeException {}
                 static class Child extends Parent {}
@@ -213,7 +235,7 @@ class DeepAnalysisTest {
     }
 
     @Test
-    void mutualRecursiveSummaries() {
+    public void mutualRecursiveSummaries() {
         assertThat(lines("""
                 static int a(int n) { return n<1 ? 0 : b(n-1); }
                 static int b(int n) { return n<1 ? 0 : a(n-1); }
@@ -225,7 +247,7 @@ class DeepAnalysisTest {
     }
 
     @Test
-    void linearDomainsWithoutSolverRespectOverflow() {
+    public void linearDomainsWithoutSolverRespectOverflow() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 int oct(int x,int y,int z) {
                     if(x<0||x>100||y<0||y>100||z<0||z>100)return 0;
@@ -242,7 +264,7 @@ class DeepAnalysisTest {
     }
 
     @Test
-    void congruencesAndPairedInduction() {
+    public void congruencesAndPairedInduction() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 int first(int n) { int x = n*8; return 100/(x%4); }
                 int safe(int n) { int x = n*8+1; return 100/(x%4); }
@@ -255,7 +277,7 @@ class DeepAnalysisTest {
     }
 
     @Test
-    void arrayStoresAndStringPredicatesUseNativeTheories() {
+    public void arrayStoresAndStringPredicatesUseNativeTheories() {
         String examples = """
                 int array(int[] a,int i,int j,int x) { int[] b=a; b[i]=x; if(i==j) return 10/(a[j]-x); return 0; }
                 int maybe(int[] a,int i,int j,int x) { a[i]=x; return 10/(a[j]-x); }
@@ -269,7 +291,7 @@ class DeepAnalysisTest {
     }
 
     @Test
-    void ieeeProofRequiresFiniteOperand() {
+    public void ieeeProofRequiresFiniteOperand() {
         String examples = """
                 double finite(double x) { if (Double.isFinite(x)) return 1.0/(x-x); return 0; }
                 float narrow(float x) { if (!Float.isFinite(x)) return 0; return 1f/(x-x); }
@@ -280,8 +302,8 @@ class DeepAnalysisTest {
     }
 
     @Test
-    void bytecodeWithoutLibrarySources(@org.junit.jupiter.api.io.TempDir java.nio.file.Path root) throws Exception {
-        var file = root.resolve("Lib.java");
+    public void bytecodeWithoutLibrarySources(@org.junit.jupiter.api.io.TempDir java.nio.file.Path root) throws Exception {
+        Path file = root.resolve("Lib.java");
         java.nio.file.Files.writeString(file, """
                 package external;
                 @interface NotNull {}
@@ -309,14 +331,14 @@ class DeepAnalysisTest {
         assertThat(javax.tools.ToolProvider.getSystemJavaCompiler().run(null, null, null,
                 "-d", root.toString(), file.toString())).isZero();
         // JarTypeSolver на Windows может удерживать JAR до завершения JVM тестов.
-        var jar = java.nio.file.Files.createDirectories(java.nio.file.Path.of("build", "tmp", "bytecode-test"))
+        Path jar = java.nio.file.Files.createDirectories(java.nio.file.Path.of("build", "tmp", "bytecode-test"))
                 .resolve("test-library.jar");
-        try (var output = new java.util.jar.JarOutputStream(java.nio.file.Files.newOutputStream(jar))) {
+        try (JarOutputStream output = new java.util.jar.JarOutputStream(java.nio.file.Files.newOutputStream(jar))) {
             output.putNextEntry(new java.util.jar.JarEntry("external/Lib.class"));
             java.nio.file.Files.copy(root.resolve("external/Lib.class"), output);
             output.closeEntry();
         }
-        var dir = java.nio.file.Files.createDirectory(root.resolve("client"));
+        Path dir = java.nio.file.Files.createDirectory(root.resolve("client"));
         java.nio.file.Files.writeString(dir.resolve("Client.java"), """
                 import external.Lib;
                 class Client {
@@ -336,17 +358,18 @@ class DeepAnalysisTest {
                     int guardView(Lib v) { if(v.getSelection()==null)return 0; return v.getSelection().length(); }
                     int uncheckedView(Lib v) { return v.getSelection().length(); }
                     int different(Lib r, Lib other) { if(r.getBody()==null)return 0; return other.getBody().length(); }
+                    int longBlock(Lib r) { %s return r.getBody().length(); }
                 }
-                """);
-        var sources = new ru.akvine.zond.loaders.FileSystemSourceLoader().load(dir,p -> true,List.of(jar),1).sources();
-        var analysis = FlowAnalysis.of(sources);
+                """.formatted(";".repeat(301)));
+        List<SourceFile> sources = new ru.akvine.zond.loaders.FileSystemSourceLoader().load(dir,p -> true,List.of(jar),1).sources();
+        FlowAnalysis analysis = FlowAnalysis.of(sources);
         assertThat(analysis.findings(Set.of(DIVISION_BY_ZERO,NULL_DEREFERENCE,NULL_ARGUMENT,POSSIBLE_NULL_DEREFERENCE)))
                 .extracting(f -> f.finding().node().getBegin().orElseThrow().line)
-                .containsExactlyInAnyOrder(3,5,7,8,10,11,12,13,15,17,18);
+                .containsExactlyInAnyOrder(3,5,7,8,10,11,12,13,15,17,18,19);
     }
 
     @Test
-    void immutableEnumLookupNeedsEveryKeyOfTheRightType(@org.junit.jupiter.api.io.TempDir java.nio.file.Path root) throws Exception {
+    public void immutableEnumLookupNeedsEveryKeyOfTheRightType(@org.junit.jupiter.api.io.TempDir java.nio.file.Path root) throws Exception {
         java.nio.file.Files.writeString(root.resolve("Mode.java"), "enum Mode { A, B }");
         java.nio.file.Files.writeString(root.resolve("Client.java"), """
                 import java.util.Map;
@@ -372,14 +395,14 @@ class DeepAnalysisTest {
                     }
                 }
                 """);
-        var sources = new ru.akvine.zond.loaders.FileSystemSourceLoader().load(root,p -> true,List.of(),1).sources();
-        var rule = new ru.akvine.zond.rules.logical.NullableDereferenceRule();
+        List<SourceFile> sources = new ru.akvine.zond.loaders.FileSystemSourceLoader().load(root,p -> true,List.of(),1).sources();
+        NullableDereferenceRule rule = new ru.akvine.zond.rules.logical.NullableDereferenceRule();
         assertThat(sources.stream().flatMap(source -> rule.check(source).stream()))
                 .extracting(ru.akvine.zond.models.Violation::line).containsExactlyInAnyOrder(7,8,9,16,20);
     }
 
     @Test
-    void absoluteFilePathAlwaysContainsPlatformSeparator(@org.junit.jupiter.api.io.TempDir java.nio.file.Path root) throws Exception {
+    public void absoluteFilePathAlwaysContainsPlatformSeparator(@org.junit.jupiter.api.io.TempDir java.nio.file.Path root) throws Exception {
         java.nio.file.Files.writeString(root.resolve("Client.java"), """
                 import java.io.File;
                 class Client {
@@ -399,13 +422,13 @@ class DeepAnalysisTest {
                     }
                 }
                 """);
-        var sources=new ru.akvine.zond.loaders.FileSystemSourceLoader().load(root,p -> true,List.of(),1).sources();
+        List<SourceFile> sources=new ru.akvine.zond.loaders.FileSystemSourceLoader().load(root,p -> true,List.of(),1).sources();
         assertThat(FlowAnalysis.of(sources).findings(Set.of(INDEX_OUT_OF_BOUNDS)))
                 .extracting(f -> f.finding().node().getBegin().orElseThrow().line).containsExactlyInAnyOrder(5,6,7,5);
     }
 
     @Test
-    void nestedSourceAndBuilderDefault() {
+    public void nestedSourceAndBuilderDefault() {
         assertThat(lines("""
                 static class Inner { public int value; }
                 static class A { public Inner inner; }
@@ -423,7 +446,7 @@ class DeepAnalysisTest {
     }
 
     @Test
-    void generatedMappersLombokAndLibraryContracts() {
+    public void generatedMappersLombokAndLibraryContracts() {
         assertThat(lines("""
                 @AllArgsConstructor static class A { public int value; }
                 static class B { public int number; }
@@ -437,7 +460,7 @@ class DeepAnalysisTest {
     }
 
     @Test
-    void reactiveAndAsync() {
+    public void reactiveAndAsync() {
         assertThat(lines("""
                 private static Mono<Integer> getMono() { return Mono.just(5); }
                 int mono(){ return 10/getMono().map(x -> x-5).block(); }
@@ -449,7 +472,7 @@ class DeepAnalysisTest {
     }
 
     @Test
-    void containerUsesPositiveAndNegativeConditions() {
+    public void containerUsesPositiveAndNegativeConditions() {
         String code = """
                 interface Policy { int get(); }
                 @Service @Profile("prod & !test") @ConditionalOnProperty(name="feature.a",havingValue="true")
@@ -461,18 +484,18 @@ class DeepAnalysisTest {
                 }
                 """;
         for (String profile : List.of("prod","test")) {
-            var sources = RuleTests.project(Map.of("App.java",code));
-            var settings = new ru.akvine.zond.models.ConfigFile(java.nio.file.Path.of("application.properties"),
+            List<SourceFile> sources = RuleTests.project(Map.of("App.java",code));
+            ConfigFile settings = new ru.akvine.zond.models.ConfigFile(java.nio.file.Path.of("application.properties"),
                     List.of(new ru.akvine.zond.models.ConfigProperty("spring.profiles.active",profile,1),
                             new ru.akvine.zond.models.ConfigProperty("feature.a","true",2)));
-            var scan = new ru.akvine.zond.models.ScanContext(java.nio.file.Path.of("."), sources, List.of(settings), List.of());
+            ScanContext scan = new ru.akvine.zond.models.ScanContext(java.nio.file.Path.of("."), sources, List.of(settings), List.of());
             ru.akvine.zond.rules.support.SpringConditions.install(List.of(scan));
             assertThat(FlowAnalysis.of(sources).findings(Set.of(DIVISION_BY_ZERO))).hasSize(profile.equals("prod") ? 1 : 0);
         }
     }
 
     @Test
-    void aopAndRollbackRules() {
+    public void aopAndRollbackRules() {
         assertThat(RuleTests.lines(new ru.akvine.zond.rules.logical.TransactionalSelfInvocationRule(), """
                 class Service {
                     void run() { Service ref=this; ref.save(); }
@@ -490,7 +513,7 @@ class DeepAnalysisTest {
     }
 
     @Test
-    void unknownLengthAndMovingLoopBound() {
+    public void unknownLengthAndMovingLoopBound() {
         assertThat(lines(CONSTANT_CONDITION, """
                 boolean unknown(Source s) { long n=s.read().length(); return n>=0; }
                 int known(String t) { if(t.length()<0) return 1; return 0; }
@@ -501,7 +524,7 @@ class DeepAnalysisTest {
     }
 
     @Test
-    void scheduledCallsDoNotApplyWorkerWritesToTheCaller() {
+    public void scheduledCallsDoNotApplyWorkerWritesToTheCaller() {
         assertThat(lines("""
                 static class Box { int x; }
                 @Service static class Worker {
@@ -516,8 +539,8 @@ class DeepAnalysisTest {
     }
 
     @Test
-    void securityContextPropagationIsScopedToAnExecutorAndHolder() {
-        var result = RuleTests.checkProject(new ru.akvine.zond.rules.concurrency.SecurityContextInAsyncRule(),
+    public void securityContextPropagationIsScopedToAnExecutorAndHolder() {
+        List<Violation> result = RuleTests.checkProject(new ru.akvine.zond.rules.concurrency.SecurityContextInAsyncRule(),
                 Map.of("Config.java", """
                 @Configuration class Config {
                     @Bean("wrapped") Executor pool() { return new DelegatingSecurityContextExecutor(other); }
@@ -536,7 +559,7 @@ class DeepAnalysisTest {
     }
 
     @Test
-    void arrayStoresAndStringPredicatesConstrainIndexes() {
+    public void arrayStoresAndStringPredicatesConstrainIndexes() {
         assertThat(lines(INDEX_OUT_OF_BOUNDS, """
                 int array(int[] a,int i,int j){ a[i]=a.length; if(i==j) return a[a[j]]; return 0; }
                 int ok(int[] a,int i,int j){ a[i]=0; if(i==j) return a[a[j]]; return 0; }
@@ -548,8 +571,8 @@ class DeepAnalysisTest {
     }
 
     @Test
-    void targetedAnalysisRetainsTransitiveCallersAndIsolatesTheCache() {
-        var sources = RuleTests.project(Map.of("Sample.java","""
+    public void targetedAnalysisRetainsTransitiveCallersAndIsolatesTheCache() {
+        List<SourceFile> sources = RuleTests.project(Map.of("Sample.java","""
                 import java.util.Optional;
                 class Sample {
                     static int divide(int x) { return 12/x; }
@@ -559,20 +582,20 @@ class DeepAnalysisTest {
                     static int outside() { int[] a={0}; return a[1]; }
                 }
                 """));
-        var all = FlowAnalysis.of(sources);
-        var division = FlowAnalysis.forRules(sources,SmtOptions.DEFAULT,Set.of(DIVISION_BY_ZERO));
+        FlowAnalysis all = FlowAnalysis.of(sources);
+        FlowAnalysis division = FlowAnalysis.forRules(sources,SmtOptions.DEFAULT,Set.of(DIVISION_BY_ZERO));
         assertThat(division.findings(Set.of(DIVISION_BY_ZERO))).hasSize(1);
         assertThat(division.findings(Set.of(INDEX_OUT_OF_BOUNDS,EMPTY_OPTIONAL))).isEmpty();
-        for (var kind : List.of(DIVISION_BY_ZERO,INDEX_OUT_OF_BOUNDS,EMPTY_OPTIONAL)) {
-            var kinds = Set.of(kind);
-            var results = FlowAnalysis.forRules(sources,SmtOptions.DEFAULT,kinds).findings(kinds);
+        for (Kind kind : List.of(DIVISION_BY_ZERO,INDEX_OUT_OF_BOUNDS,EMPTY_OPTIONAL)) {
+            Set<Kind> kinds = Set.of(kind);
+            List<Located> results = FlowAnalysis.forRules(sources,SmtOptions.DEFAULT,kinds).findings(kinds);
             assertThat(results).hasSize(1).containsExactlyElementsOf(all.findings(kinds));
         }
     }
 
     @Test
-    void conditionalFactoryAndOptionalDependency() {
-        var rule = new ru.akvine.zond.rules.logical.ProfileSpecificBeanMissingRule();
+    public void conditionalFactoryAndOptionalDependency() {
+        ProfileSpecificBeanMissingRule rule = new ru.akvine.zond.rules.logical.ProfileSpecificBeanMissingRule();
         String code = """
                 interface Policy {}
                 @Configuration class Config {
@@ -585,18 +608,18 @@ class DeepAnalysisTest {
                 }
                 """;
         for (String value : List.of("false","true","${FEATURE}")) {
-            var sources = RuleTests.project(Map.of("App.java",code));
-            var settings = new ru.akvine.zond.models.ConfigFile(java.nio.file.Path.of("application.properties"),
+            List<SourceFile> sources = RuleTests.project(Map.of("App.java",code));
+            ConfigFile settings = new ru.akvine.zond.models.ConfigFile(java.nio.file.Path.of("application.properties"),
                     List.of(new ru.akvine.zond.models.ConfigProperty("feature.a",value,1)));
-            var scan = new ru.akvine.zond.models.ScanContext(java.nio.file.Path.of("."), sources, List.of(settings), List.of());
+            ScanContext scan = new ru.akvine.zond.models.ScanContext(java.nio.file.Path.of("."), sources, List.of(settings), List.of());
             assertThat(rule.checkContext(scan)).extracting(ru.akvine.zond.models.Violation::line)
                     .containsExactlyElementsOf(value.equals("false") ? List.of(7) : List.of());
         }
     }
 
     @Test
-    void contextInitializationIsLocalToOneTask() {
-        var findings = RuleTests.checkProject(new ru.akvine.zond.rules.concurrency.SecurityContextInAsyncRule(),
+    public void contextInitializationIsLocalToOneTask() {
+        List<Violation> findings = RuleTests.checkProject(new ru.akvine.zond.rules.concurrency.SecurityContextInAsyncRule(),
                 Map.of("Work.java","""
                 class Work {
                     void run(ExecutorService pool) {

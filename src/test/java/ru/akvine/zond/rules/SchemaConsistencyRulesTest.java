@@ -64,7 +64,7 @@ class SchemaConsistencyRulesTest {
     private final List<SourceFile> sources = new ArrayList<>();
 
     @Test
-    void schemaIsBuiltFromAllMigrationsInOrder() throws IOException {
+    public void schemaIsBuiltFromAllMigrationsInOrder() throws IOException {
         write("db/migration/V2__change.sql", """
                 alter table orders add column note text, drop column legacy;
                 alter table orders rename column note to remark;
@@ -99,7 +99,7 @@ class SchemaConsistencyRulesTest {
     }
 
     @Test
-    void quotedColumnWithoutSpaceAndSchemaForTests() throws IOException {
+    public void quotedColumnWithoutSpaceAndSchemaForTests() throws IOException {
         // `id`BIGINT пишут и без пробела после кавычки
         write("src/main/resources/schema.sql", """
                 CREATE TABLE `invoices` (
@@ -124,7 +124,7 @@ class SchemaConsistencyRulesTest {
     }
 
     @Test
-    void entityFieldsAreComparedWithColumns() throws IOException {
+    public void entityFieldsAreComparedWithColumns() throws IOException {
         write("db/migration/V1__init.sql", """
                 create table orders (
                     id bigint primary key,
@@ -153,7 +153,7 @@ class SchemaConsistencyRulesTest {
     }
 
     @Test
-    void entitiesAreNotCheckedWithoutMigrations() {
+    public void entitiesAreNotCheckedWithoutMigrations() {
         source("Order.java", ORDER);
 
         assertThat(lines(new EntityFieldWithoutColumnRule())).isEmpty();
@@ -161,7 +161,7 @@ class SchemaConsistencyRulesTest {
     }
 
     @Test
-    void liquibaseColumnsAreKnownToo() throws IOException {
+    public void liquibaseColumnsAreKnownToo() throws IOException {
         write("db/changelog/changelog.xml", """
                 <?xml version="1.0" encoding="UTF-8"?>
                 <databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog">
@@ -209,7 +209,7 @@ class SchemaConsistencyRulesTest {
     }
 
     @Test
-    void tableNeedsPrimaryKey() throws IOException {
+    public void tableNeedsPrimaryKey() throws IOException {
         write("db/migration/V1__init.sql", """
                 create table customers (id bigint primary key);
                 create table events (id bigint, payload text);
@@ -228,7 +228,7 @@ class SchemaConsistencyRulesTest {
     }
 
     @Test
-    void renamesAndTypeChangesBreakRunningVersion() throws IOException {
+    public void renamesAndTypeChangesBreakRunningVersion() throws IOException {
         write("db/migration/V1__init.sql", "create table orders (id bigint primary key, total int);\n");
         write("db/migration/V2__change.sql", """
                 alter table orders rename column total to amount;
@@ -250,7 +250,7 @@ class SchemaConsistencyRulesTest {
     }
 
     @Test
-    void indexOnExistingTableShouldBeConcurrent() throws IOException {
+    public void indexOnExistingTableShouldBeConcurrent() throws IOException {
         write("db/migration/V1__init.sql", """
                 create table orders (id bigint primary key, code varchar(10));
                 create index idx_code on orders (code);
@@ -274,7 +274,7 @@ class SchemaConsistencyRulesTest {
     }
 
     @Test
-    void derivedQueryMethodsMustNameExistingProperties() {
+    public void derivedQueryMethodsMustNameExistingProperties() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("Base.java", "class Base { private Long id; private Instant createdAt; }");
         files.put("Address.java", "class Address { private String city; }");
@@ -319,7 +319,7 @@ class SchemaConsistencyRulesTest {
     }
 
     @Test
-    void jpqlMustNameExistingFields() {
+    public void jpqlMustNameExistingFields() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("Address.java", "class Address { private String city; }");
         files.put("Customer.java", """

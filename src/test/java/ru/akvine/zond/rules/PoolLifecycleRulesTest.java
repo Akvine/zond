@@ -57,7 +57,7 @@ class PoolLifecycleRulesTest {
             """;
 
     @Test
-    void poolThatDropsTasksOnShutdownIsFound(@TempDir Path projects) {
+    public void poolThatDropsTasksOnShutdownIsFound(@TempDir Path projects) {
         ExecutorTasksLostOnShutdownRule rule = new ExecutorTasksLostOnShutdownRule();
         // Версии Spring Boot в сборке нет (свой родительский pom): о старом Spring говорят пакеты javax
         List<Violation> violations = new ProjectFixture(projects.resolve("legacy"))
@@ -72,7 +72,7 @@ class PoolLifecycleRulesTest {
     }
 
     @Test
-    void poolOfSpringWithGracefulStopIsFine(@TempDir Path projects) {
+    public void poolOfSpringWithGracefulStopIsFine(@TempDir Path projects) {
         ExecutorTasksLostOnShutdownRule rule = new ExecutorTasksLostOnShutdownRule();
         // С Spring Boot 3.2 пул при закрытии контекста сам дает принятым задачам завершиться
         assertThat(new ProjectFixture(projects.resolve("modern"))
@@ -94,7 +94,7 @@ class PoolLifecycleRulesTest {
             """;
 
     @Test
-    void inheritableThreadLocalNextToPoolIsFound() {
+    public void inheritableThreadLocalNextToPoolIsFound() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("TenantHolder.java", HOLDER);
         files.put("Notifier.java", """
@@ -113,7 +113,7 @@ class PoolLifecycleRulesTest {
     }
 
     @Test
-    void inheritableThreadLocalWithoutPoolsIsFine() {
+    public void inheritableThreadLocalWithoutPoolsIsFine() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("TenantHolder.java", HOLDER);
         // Планировщик создает свои потоки при запуске, а не из потока запроса
@@ -146,7 +146,7 @@ class PoolLifecycleRulesTest {
             """;
 
     @Test
-    void poolOfNeighbourApplicationDoesNotCount(@TempDir Path dir) {
+    public void poolOfNeighbourApplicationDoesNotCount(@TempDir Path dir) {
         // Два приложения в одном хранилище: пул сервиса billing задач сервиса shop не выполняет
         ProjectFixture project = new ProjectFixture(dir)
                 .write("shop/pom.xml", "<project/>")

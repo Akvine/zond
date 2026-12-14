@@ -27,12 +27,23 @@ public class DatabaseTimezoneMismatchRule extends EnterpriseRule {
     protected void inspect(Review scan) {
         Pattern zone = Pattern.compile("(?i)[?&](?:serverTimezone|connectionTimeZone)=([^&;]+)");
         for (ConfigFile file : CapacityFacts.production(scan)) {
-            file.find("spring.jpa.properties.hibernate.jdbc.time_zone").ifPresent(jpa ->
-                    file.find("spring.datasource.url").ifPresent(jdbc -> {
-                        Matcher match = zone.matcher(jdbc.value());
-                        if (match.find() && CapacityFacts.mismatch(jpa.value(), match.group(1)))
-                            scan.report(file.path(), jpa.line(), "Сверьте преобразование времени Hibernate и драйвером для одной БД");
-                    }));
+            file.find("spring.jpa.properties.hibernate.jdbc.time_zone")
+                    .ifPresent(
+                            jpa ->
+                                    file.find("spring.datasource.url")
+                                            .ifPresent(
+                                                    jdbc -> {
+                                                        Matcher match = zone.matcher(jdbc.value());
+                                                        if (match.find()
+                                                                && CapacityFacts.mismatch(
+                                                                        jpa.value(),
+                                                                        match.group(1))) {
+                                                            scan.report(
+                                                                    file.path(),
+                                                                    jpa.line(),
+                                                                    "Сверьте преобразование времени Hibernate и драйвером для одной БД");
+                                                        }
+                                                    }));
         }
     }
 }

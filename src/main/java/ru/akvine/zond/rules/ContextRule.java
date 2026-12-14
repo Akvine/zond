@@ -17,7 +17,7 @@ public interface ContextRule extends Rule {
      *
      * @return найденные нарушения или пустой список
      */
-    List<Violation> checkContext(ScanContext context);
+    public List<Violation> checkContext(ScanContext context);
 
     /**
      * Папка с несколькими независимыми проектами проверяется по частям, а файл настроек над ними (в общем
@@ -26,12 +26,12 @@ public interface ContextRule extends Rule {
      *
      * @return true, если находка в общем файле должна подтвердиться во всех частях проекта
      */
-    default boolean judgesByAbsenceInCode() {
+    public default boolean judgesByAbsenceInCode() {
         return false;
     }
 
     @Override
-    default List<Violation> check(SourceFile sourceFile) {
+    public default List<Violation> check(SourceFile sourceFile) {
         return List.of();
     }
 }

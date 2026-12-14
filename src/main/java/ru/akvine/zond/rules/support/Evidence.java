@@ -1,16 +1,15 @@
 package ru.akvine.zond.rules.support;
 
+import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.*;
 import com.github.javaparser.ast.expr.*;
-import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.nodeTypes.NodeWithAnnotations;
 import com.github.javaparser.ast.stmt.*;
-import lombok.experimental.UtilityClass;
-
 import java.time.Duration;
 import java.util.*;
 import java.util.regex.*;
 import java.util.stream.Stream;
+import lombok.experimental.UtilityClass;
 
 /** Небольшие предикаты для проверок с несколькими связанными операциями. */
 @UtilityClass
@@ -26,7 +25,8 @@ public class Evidence {
     public String ref(Expression value) {
         Expression expr = Nodes.unwrap(value);
         return expr.isFieldAccessExpr() && expr.asFieldAccessExpr().getScope().isThisExpr()
-                ? expr.asFieldAccessExpr().getNameAsString() : expr.toString();
+                ? expr.asFieldAccessExpr().getNameAsString()
+                : expr.toString();
     }
 
     public String receiverType(MethodCallExpr call) {
@@ -34,19 +34,23 @@ public class Evidence {
     }
 
     public boolean same(Expression a, Expression b) {
-        if (!ref(a).equals(ref(b))) return false;
+        if (!ref(a).equals(ref(b))) {
+            return false;
+        }
         Optional<Node> first = LocalTypes.findDeclaration(a);
         Optional<Node> second = LocalTypes.findDeclaration(b);
         return first.orElse(null) == second.orElse(null);
     }
 
     public boolean sameReceiver(MethodCallExpr first, MethodCallExpr other) {
-        return first.getScope().isPresent() && other.getScope().isPresent()
+        return first.getScope().isPresent()
+                && other.getScope().isPresent()
                 && same(first.getScope().get(), other.getScope().get());
     }
 
     public boolean uses(Node node, String name) {
-        return node.findFirst(NameExpr.class, n -> name.equals(n.getNameAsString())).isPresent();
+        return node.findFirst(NameExpr.class, n -> name.equals(n.getNameAsString()))
+                .isPresent();
     }
 
     public boolean named(MethodCallExpr call, String... names) {
@@ -63,8 +67,7 @@ public class Evidence {
     }
 
     public boolean before(Node a, Node b) {
-        return a.getEnd().flatMap(end -> b.getBegin().map(end::isBefore)).orElse(false)
-                && !Branches.areExclusive(a, b);
+        return a.getEnd().flatMap(end -> b.getBegin().map(end::isBefore)).orElse(false) && !Branches.areExclusive(a, b);
     }
 
     public boolean between(Node first, Node middle, Node last) {
@@ -77,7 +80,9 @@ public class Evidence {
     }
 
     public boolean discarded(MethodCallExpr call) {
-        if (!(call.getParentNode().orElse(null) instanceof ExpressionStmt stmt)) return false;
+        if (!(call.getParentNode().orElse(null) instanceof ExpressionStmt stmt)) {
+            return false;
+        }
         if (stmt.getParentNode().orElse(null) instanceof LambdaExpr lambda) {
             return lambda.getParentNode().orElse(null) instanceof MethodCallExpr parent
                     && named(parent, "forEach", "ifPresent", "doOnNext", "doOnSuccess", "doOnError", "peek");
@@ -97,8 +102,12 @@ public class Evidence {
     }
 
     public String literal(Expression expression) {
-        if (expression.isStringLiteralExpr()) return expression.asStringLiteralExpr().asString();
-        if (expression.isTextBlockLiteralExpr()) return expression.asTextBlockLiteralExpr().asString();
+        if (expression.isStringLiteralExpr()) {
+            return expression.asStringLiteralExpr().asString();
+        }
+        if (expression.isTextBlockLiteralExpr()) {
+            return expression.asTextBlockLiteralExpr().asString();
+        }
         return expression.toString();
     }
 
@@ -117,15 +126,19 @@ public class Evidence {
     public long millis(String raw) {
         Matcher m = DURATION.matcher(raw.trim());
         try {
-            if (!m.matches()) return Duration.parse(raw).toMillis();
+            if (!m.matches()) {
+                return Duration.parse(raw).toMillis();
+            }
             long amount = Long.parseLong(m.group(1));
-            return Math.multiplyExact(amount, switch (Objects.toString(m.group(2), "ms").toLowerCase(Locale.ROOT)) {
-                case "s" -> 1000L;
-                case "m" -> 60_000L;
-                case "h" -> 3_600_000L;
-                case "d" -> 86_400_000L;
-                default -> 1L;
-            });
+            return Math.multiplyExact(
+                    amount,
+                    switch (Objects.toString(m.group(2), "ms").toLowerCase(Locale.ROOT)) {
+                        case "s" -> 1000L;
+                        case "m" -> 60_000L;
+                        case "h" -> 3_600_000L;
+                        case "d" -> 86_400_000L;
+                        default -> 1L;
+                    });
         } catch (IllegalArgumentException | ArithmeticException | java.time.DateTimeException ignored) {
             return -1;
         }
@@ -133,10 +146,14 @@ public class Evidence {
 
     public boolean writes(MethodCallExpr c) {
         return named(c, "save", "saveAll", "saveAndFlush", "delete", "deleteById", "deleteAll")
-                && (Repositories.isRepositoryCall(c) || c.getScope().filter(scope ->
-                LocalTypes.findDeclaration(scope).flatMap(LocalTypes::declaredType)
-                        .filter(Repositories::isRepository).isPresent()
-                        && Types.projectType(scope).isEmpty()).isPresent())
+                        && (Repositories.isRepositoryCall(c)
+                                || c.getScope()
+                                        .filter(scope -> LocalTypes.findDeclaration(scope)
+                                                        .flatMap(LocalTypes::declaredType)
+                                                        .filter(Repositories::isRepository)
+                                                        .isPresent()
+                                                && Types.projectType(scope).isEmpty())
+                                        .isPresent())
                 || named(c, "persist", "merge", "remove") && entityManager(c)
                 || named(c, "update", "batchUpdate") && receiverType(c).endsWith("JdbcTemplate")
                 || named(c, "executeUpdate") && QUERIES.contains(receiverType(c));
@@ -147,23 +164,42 @@ public class Evidence {
     }
 
     public boolean asyncCall(MethodCallExpr c) {
-        return CodeContexts.isExecutorCall(c) && (!named(c, "submit") || receiverType(c).isBlank()
-                || EXECUTOR.matcher(receiverType(c)).matches())
+        return CodeContexts.isExecutorCall(c)
+                        && (!named(c, "submit")
+                                || receiverType(c).isBlank()
+                                || EXECUTOR.matcher(receiverType(c)).matches())
                 || named(c, "runAsync", "supplyAsync")
-                && (receiver(c).endsWith("CompletableFuture") || c.getScope().isEmpty());
+                        && (receiver(c).endsWith("CompletableFuture")
+                                || c.getScope().isEmpty());
     }
 
     public boolean waited(MethodCallExpr task, MethodCallExpr next) {
-        if (task.findAncestor(MethodCallExpr.class, c -> named(c, "join", "get")
-                && c.getScope().orElse(null) == task && before(c, next)).isPresent()) return true;
-        return assigned(task).filter(v -> method(next).stream().flatMap(Evidence::inside)
-                .anyMatch(c -> named(c, "get", "join") && between(task, c, next) && !CodeContexts.isDeferred(c)
-                        && c.findAncestor(IfStmt.class).map(b -> Nodes.isInside(next, b)).orElse(true)
-                        && c.getScope().flatMap(LocalTypes::findDeclaration).orElse(null) == v)).isPresent();
+        if (task.findAncestor(
+                        MethodCallExpr.class,
+                        c -> named(c, "join", "get") && c.getScope().orElse(null) == task && before(c, next))
+                .isPresent()) {
+            return true;
+        }
+        return assigned(task)
+                .filter(v -> method(next).stream()
+                        .flatMap(Evidence::inside)
+                        .anyMatch(c -> named(c, "get", "join")
+                                && between(task, c, next)
+                                && !CodeContexts.isDeferred(c)
+                                && c.findAncestor(IfStmt.class)
+                                        .map(b -> Nodes.isInside(next, b))
+                                        .orElse(true)
+                                && c.getScope()
+                                                .flatMap(LocalTypes::findDeclaration)
+                                                .orElse(null)
+                                        == v))
+                .isPresent();
     }
 
     public boolean longRunning(MethodCallExpr call) {
-        return writes(call) || HttpCalls.describeKnownClient(call).isPresent() || Messaging.describeSend(call).isPresent();
+        return writes(call)
+                || HttpCalls.describeKnownClient(call).isPresent()
+                || Messaging.describeSend(call).isPresent();
     }
 
     public Optional<MethodDeclaration> target(Review scan, MethodCallExpr site) {

@@ -23,6 +23,7 @@ import com.github.javaparser.ast.stmt.BlockStmt;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import com.github.javaparser.ast.type.Type;
 import com.github.javaparser.resolution.TypeSolver;
+import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration;
 import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration;
 import com.github.javaparser.resolution.model.SymbolReference;
 import com.github.javaparser.resolution.model.typesystem.ReferenceTypeImpl;
@@ -33,8 +34,10 @@ import ru.akvine.zond.loaders.FileSystemSourceLoader;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Predicate;
@@ -59,6 +62,9 @@ public class Types {
     };
     private static final DataKey<CallTarget> CALL_TARGET = new DataKey<>() {
     };
+    private static final DataKey<Map<ResolvedReferenceTypeDeclaration, Hierarchy>> HIERARCHIES = new DataKey<>() {
+    };
+    private static final int MAX_CACHED_HIERARCHIES = 4096;
     private static final DataKey<Optional<String>> WRITTEN_TYPE_NAME = new DataKey<>() {
     };
     private static final DataKey<Optional<AnnotationDeclaration>> ANNOTATION_DECLARATION = new DataKey<>() {
@@ -98,11 +104,11 @@ public class Types {
     /**
      * Чем закончилось разрешение вызова
      *
-     * @param resolved    решатель нашел вызванный метод
+     * @param method      результат разрешения, общий для графа вызовов, байткода и анализа исключений
      * @param declaration узел его объявления; пусто для метода из JDK или библиотеки
      */
-    private record CallTarget(boolean resolved, Optional<Node> declaration) {
-        private static final CallTarget UNRESOLVED = new CallTarget(false, Optional.empty());
+    private record CallTarget(Optional<ResolvedMethodDeclaration> method, Optional<Node> declaration, boolean library) {
+        private static final CallTarget UNRESOLVED = new CallTarget(Optional.empty(), Optional.empty(), false);
     }
 
     /**
@@ -212,7 +218,9 @@ public class Types {
      * ни в исходниках, ни в библиотеках, попадает сюда по имени из extends / implements
      */
     public synchronized Set<String> hierarchy(Expression expression) {
-        return resolve(expression).map(type -> hierarchy(type).names).orElse(Set.of());
+        return resolve(expression)
+                .map(type -> java.util.Collections.unmodifiableSet(hierarchy(expression, type).names))
+                .orElse(Set.of());
     }
 
     /**
@@ -220,7 +228,7 @@ public class Types {
      * объявлен не в проекте
      */
     public synchronized List<TypeDeclaration<?>> projectHierarchy(Expression expression) {
-        return resolve(expression).map(type -> List.copyOf(hierarchy(type).sources)).orElse(List.of());
+        return resolve(expression).map(type -> List.copyOf(hierarchy(expression, type).sources)).orElse(List.of());
     }
 
     /**
@@ -228,7 +236,7 @@ public class Types {
      * и те, что известны лишь по имени из extends / implements
      */
     public synchronized Set<String> libraryHierarchy(Expression expression) {
-        return resolve(expression).map(type -> Set.copyOf(hierarchy(type).libraryNames)).orElse(Set.of());
+        return resolve(expression).map(type -> Set.copyOf(hierarchy(expression, type).libraryNames)).orElse(Set.of());
     }
 
     /**
@@ -252,11 +260,11 @@ public class Types {
      * @return true - подходит; false - тип из JDK и ни одно имя не подошло; пусто - судить нужно по другим признакам
      */
     public synchronized Optional<Boolean> matches(Expression expression, Predicate<String> typeName) {
-        return resolve(expression).flatMap(type -> matches(type, typeName));
+        return resolve(expression).flatMap(type -> matches(expression, type, typeName));
     }
 
     public synchronized Optional<Boolean> matches(Type type, Predicate<String> typeName) {
-        return resolve(type).flatMap(resolved -> matches(resolved, typeName));
+        return resolve(type).flatMap(resolved -> matches(type, resolved, typeName));
     }
 
     /**
@@ -267,11 +275,11 @@ public class Types {
      * либо известен не полностью
      */
     public synchronized Optional<Boolean> isKindOf(Expression expression, Set<String> libraryTypes) {
-        return resolve(expression).flatMap(type -> isKindOf(type, libraryTypes));
+        return resolve(expression).flatMap(type -> isKindOf(expression, type, libraryTypes));
     }
 
     public synchronized Optional<Boolean> isKindOf(Type type, Set<String> libraryTypes) {
-        return resolve(type).flatMap(resolved -> isKindOf(resolved, libraryTypes));
+        return resolve(type).flatMap(resolved -> isKindOf(type, resolved, libraryTypes));
     }
 
     /**
@@ -307,6 +315,16 @@ public class Types {
                 .map(node -> (MethodDeclaration) node);
     }
 
+    // У байткода свой кеш точек вызова. Для него сохраняем точное разрешение даже в блоках,
+    // где массовый поиск всех типов отключён из-за квадратичной стоимости.
+    public synchronized Optional<ResolvedMethodDeclaration> bytecodeMethod(MethodCallExpr call) {
+        Optional<ResolvedMethodDeclaration> resolved = target(call).method();
+        if (resolved.isEmpty() && isInHugeBlock(call)) {
+            return resolveDirectly(call);
+        }
+        return resolved;
+    }
+
     /**
      * @return простые имена исключений из throws вызванного метода - своего либо библиотечного; пусто, если
      * вызов не удалось разрешить. Нужен редко, поэтому считается отдельно от цели вызова и только по запросу
@@ -316,10 +334,11 @@ public class Types {
             return call.getData(THROWN);
         }
         Optional<Set<String>> thrown = Optional.empty();
-        if (hasSolver(call)) {
+        Optional<ResolvedMethodDeclaration> method = target(call).method();
+        if (method.isPresent()) {
             try {
                 Set<String> names = new HashSet<>();
-                for (ResolvedType type : call.resolve().getSpecifiedExceptions()) {
+                for (ResolvedType type : method.get().getSpecifiedExceptions()) {
                     names.add(type.isReferenceType()
                             ? lastName(type.asReferenceType().getQualifiedName())
                             : type.describe());
@@ -337,8 +356,7 @@ public class Types {
      * @return true, если вызов разрешен и ведет в JDK или библиотеку, а не в исходники проекта
      */
     public synchronized boolean isLibraryCall(MethodCallExpr call) {
-        CallTarget target = target(call);
-        return target.resolved() && target.declaration().isEmpty();
+        return target(call).library();
     }
 
     // Один и тот же вызов разрешают граф вызовов и несколько правил, а это самая дорогая операция решателя
@@ -348,15 +366,26 @@ public class Types {
         }
 
         CallTarget target = CallTarget.UNRESOLVED;
-        if (hasSolver(call)) {
+        Optional<ResolvedMethodDeclaration> method = hasSolver(call) ? resolveDirectly(call) : Optional.empty();
+        if (method.isPresent()) {
             try {
-                target = new CallTarget(true, call.resolve().toAst());
+                Optional<Node> declaration = method.get().toAst();
+                target = new CallTarget(method, declaration, declaration.isEmpty());
             } catch (RuntimeException | StackOverflowError exception) {
-                // Метод не найден либо решатель не справился с перегрузками и обобщениями
+                // Дескриптор уже известен. Ошибка чтения AST не доказывает библиотечное происхождение.
+                target = new CallTarget(method, Optional.empty(), false);
             }
         }
         call.setData(CALL_TARGET, target);
         return target;
+    }
+
+    public synchronized Optional<ResolvedMethodDeclaration> resolveDirectly(MethodCallExpr call) {
+        try {
+            return Optional.of(call.resolve());
+        } catch (RuntimeException | StackOverflowError unresolved) {
+            return Optional.empty();
+        }
     }
 
     /**
@@ -522,14 +551,14 @@ public class Types {
         return false;
     }
 
-    private Optional<Boolean> matches(ResolvedType type, Predicate<String> typeName) {
-        if (hierarchy(type).names.stream().anyMatch(typeName)) {
+    private Optional<Boolean> matches(Node usage, ResolvedType type, Predicate<String> typeName) {
+        if (hierarchy(usage, type).names.stream().anyMatch(typeName)) {
             return Optional.of(true);
         }
         return isJdkType(type) ? Optional.of(false) : Optional.empty();
     }
 
-    private Optional<Boolean> isKindOf(ResolvedType type, Set<String> libraryTypes) {
+    private Optional<Boolean> isKindOf(Node usage, ResolvedType type, Set<String> libraryTypes) {
         if (type.isPrimitive() || type.isArray()) {
             return Optional.of(false);
         }
@@ -537,7 +566,7 @@ public class Types {
             return Optional.empty();
         }
 
-        Hierarchy hierarchy = hierarchy(type);
+        Hierarchy hierarchy = hierarchy(usage, type);
         if (hierarchy.libraryNames.stream().anyMatch(libraryTypes::contains)) {
             return Optional.of(true);
         }
@@ -569,14 +598,35 @@ public class Types {
         return node.getAnnotations().stream().map(annotation -> annotation.getName().getIdentifier());
     }
 
-    private Hierarchy hierarchy(ResolvedType type) {
-        Hierarchy hierarchy = new Hierarchy();
+    /** Имена могут совпасть у двух модулей. Делим иерархию только для одного объекта объявления. */
+    public void shareHierarchies(List<CompilationUnit> units) {
+        Map<ResolvedReferenceTypeDeclaration, Hierarchy> index = new IdentityHashMap<>();
+        for (CompilationUnit unit : units) {
+            unit.setData(HIERARCHIES, index);
+        }
+    }
+
+    private Hierarchy hierarchy(Node usage, ResolvedType type) {
         Optional<ResolvedReferenceTypeDeclaration> declaration = declaration(type);
-        if (declaration.isPresent()) {
-            collect(declaration.get(), hierarchy);
-        } else {
+        if (declaration.isEmpty()) {
             // У ссылочного типа не нашлось объявления - о предках ничего не известно
-            hierarchy.complete = !type.isReferenceType();
+            Hierarchy unknown = new Hierarchy();
+            unknown.complete = !type.isReferenceType();
+            return unknown;
+        }
+        Map<ResolvedReferenceTypeDeclaration, Hierarchy> index = usage.findCompilationUnit()
+                .filter(unit -> unit.containsData(HIERARCHIES))
+                .map(unit -> unit.getData(HIERARCHIES))
+                .orElse(null);
+        ResolvedReferenceTypeDeclaration owner = declaration.get();
+        Hierarchy cached = index == null ? null : index.get(owner);
+        if (cached != null) {
+            return cached;
+        }
+        Hierarchy hierarchy = new Hierarchy();
+        collect(owner, hierarchy);
+        if (index != null && index.size() < MAX_CACHED_HIERARCHIES) {
+            index.put(owner, hierarchy);
         }
         return hierarchy;
     }

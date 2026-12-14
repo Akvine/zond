@@ -14,7 +14,7 @@ import static ru.akvine.zond.rules.EnterpriseSamples.verify;
 
 class EnterpriseConcurrencyRulesTest {
     @Test
-    void executorSelfDeadlock() {
+    public void executorSelfDeadlock() {
         verify(new ExecutorSelfDeadlockRule(), """
                 class S { ExecutorService pool=Executors.newSingleThreadExecutor(); void run(){ pool.submit(() -> { Future<String> f=pool.submit(this::load); return f.get(); }); } }
                 """, """
@@ -23,7 +23,7 @@ class EnterpriseConcurrencyRulesTest {
     }
 
     @Test
-    void threadPoolStarvation() {
+    public void threadPoolStarvation() {
         verify(new ThreadPoolStarvationRule(), """
                 class S { ExecutorService pool=Executors.newFixedThreadPool(3); void run(){ pool.submit(() -> { Future<String> f=pool.submit(this::load); return f.get(); }); } }
                 """, """
@@ -32,7 +32,7 @@ class EnterpriseConcurrencyRulesTest {
     }
 
     @Test
-    void completableFutureExceptionLost() {
+    public void completableFutureExceptionLost() {
         verify(new CompletableFutureExceptionLostRule(), """
                 class S { void run(CompletableFuture<String> f){ f.thenAccept(this::save); f.join(); } }
                 """, """
@@ -41,7 +41,7 @@ class EnterpriseConcurrencyRulesTest {
     }
 
     @Test
-    void futureTimeoutDoesNotStopWork() {
+    public void futureTimeoutDoesNotStopWork() {
         verify(new FutureTimeoutDoesNotStopWorkRule(), """
                 class S { ExecutorService pool; OrderRepository repo; void run(){ var f=pool.submit(() -> repo.save(order)); try { f.get(5, SECONDS); } catch(TimeoutException e){ repo.save(order); } } }
                 """, """
@@ -50,7 +50,7 @@ class EnterpriseConcurrencyRulesTest {
     }
 
     @Test
-    void asyncMutableArgument() {
+    public void asyncMutableArgument() {
         verify(new AsyncMutableArgumentRule(), """
                 class S { ExecutorService pool; void run(List<Order> orders){ var f=pool.submit(() -> send(orders)); orders.clear(); } }
                 """, """
@@ -59,7 +59,7 @@ class EnterpriseConcurrencyRulesTest {
     }
 
     @Test
-    void concurrentEntityManagerAccess() {
+    public void concurrentEntityManagerAccess() {
         verify(new ConcurrentEntityManagerAccessRule(), """
                 class S { ExecutorService pool; void run(EntityManagerFactory factory){ var em=factory.createEntityManager(); var f=pool.submit(() -> em.persist(order)); em.clear(); } }
                 """, """
@@ -68,7 +68,7 @@ class EnterpriseConcurrencyRulesTest {
     }
 
     @Test
-    void lockScopeMismatch() {
+    public void lockScopeMismatch() {
         verify(new LockScopeMismatchRule(), """
                 class S { int count; void inc(){ synchronized(a){ count++; } } void dec(){ synchronized(b){ count--; } } }
                 """, """
@@ -77,7 +77,7 @@ class EnterpriseConcurrencyRulesTest {
     }
 
     @Test
-    void concurrentMapMutableValue() {
+    public void concurrentMapMutableValue() {
         verify(new ConcurrentMapMutableValueRule(), """
                 class S { Map<Long,List<Order>> map=new ConcurrentHashMap<>(); void put(){ map.computeIfAbsent(id,k -> new ArrayList<>()).add(order); } }
                 """, """

@@ -32,28 +32,91 @@ public class InvalidStateTransitionRule extends EnterpriseRule {
 
     @Override
     protected void inspect(Review scan) {
-        scan.calls("setStatus", "setState").filter(c -> c.getArguments().size() == 1)
-                .forEach(c -> c.findAncestor(IfStmt.class).filter(branch -> Nodes.isInside(c, branch.getThenStmt()))
-                        .map(IfStmt::getCondition).filter(Expression::isBinaryExpr).map(Expression::asBinaryExpr)
-                        .filter(b -> b.getOperator() == BinaryExpr.Operator.EQUALS && b.getLeft() instanceof MethodCallExpr read
-                                && read.getNameAsString().equals("g" + c.getNameAsString().substring(1))
-                                && sameReceiver(c, read))
-                        .ifPresent(b -> {
-                            String from = state(ref(b.getRight()));
-                            String to = state(ref(c.getArgument(0)));
-                            if (from.isEmpty() || to.isEmpty()) return;
-                            Set<String> allowed = new LinkedHashSet<>();
-                            method(c).ifPresent(m -> m.getAnnotations().stream()
-                                    .filter(a -> a.getName().getIdentifier().equals("AllowedTransition") && state(member(a, "from")).equals(from))
-                                    .map(a -> state(member(a, "to"))).filter(s -> !s.isEmpty()).forEach(allowed::add));
-                            for (String item : transitions.split(",")) {
-                                String[] pair = item.trim().split("->");
-                                if (pair.length == 2 && pair[0].equals(receiverType(c) + "." + from)
-                                        && !state(pair[1]).isEmpty()) allowed.add(state(pair[1]));
-                            }
-                            if (!allowed.isEmpty() && !allowed.contains(to))
-                                scan.report(c, from + " → " + to + ". Разрешены " + allowed);
-                        }));
+        scan.calls("setStatus", "setState")
+                .filter(c -> c.getArguments().size() == 1)
+                .forEach(
+                        c ->
+                                c.findAncestor(IfStmt.class)
+                                        .filter(branch -> Nodes.isInside(c, branch.getThenStmt()))
+                                        .map(IfStmt::getCondition)
+                                        .filter(Expression::isBinaryExpr)
+                                        .map(Expression::asBinaryExpr)
+                                        .filter(
+                                                b ->
+                                                        b.getOperator()
+                                                                        == BinaryExpr.Operator
+                                                                                .EQUALS
+                                                                && b.getLeft()
+                                                                        instanceof
+                                                                        MethodCallExpr read
+                                                                && read.getNameAsString()
+                                                                        .equals(
+                                                                                "g"
+                                                                                        + c.getNameAsString()
+                                                                                                .substring(
+                                                                                                        1))
+                                                                && sameReceiver(c, read))
+                                        .ifPresent(
+                                                b -> {
+                                                    String from = state(ref(b.getRight()));
+                                                    String to = state(ref(c.getArgument(0)));
+                                                    if (from.isEmpty() || to.isEmpty()) {
+                                                        return;
+                                                    }
+                                                    Set<String> allowed = new LinkedHashSet<>();
+                                                    method(c)
+                                                            .ifPresent(
+                                                                    m ->
+                                                                            m
+                                                                                    .getAnnotations()
+                                                                                    .stream()
+                                                                                    .filter(
+                                                                                            a ->
+                                                                                                    a.getName()
+                                                                                                                    .getIdentifier()
+                                                                                                                    .equals(
+                                                                                                                            "AllowedTransition")
+                                                                                                            && state(
+                                                                                                                            member(
+                                                                                                                                    a,
+                                                                                                                                    "from"))
+                                                                                                                    .equals(
+                                                                                                                            from))
+                                                                                    .map(
+                                                                                            a ->
+                                                                                                    state(
+                                                                                                            member(
+                                                                                                                    a,
+                                                                                                                    "to")))
+                                                                                    .filter(
+                                                                                            s ->
+                                                                                                    !s
+                                                                                                            .isEmpty())
+                                                                                    .forEach(
+                                                                                            allowed
+                                                                                                    ::add));
+                                                    for (String item : transitions.split(",")) {
+                                                        String[] pair = item.trim().split("->");
+                                                        if (pair.length == 2
+                                                                && pair[0].equals(
+                                                                        receiverType(c)
+                                                                                + "."
+                                                                                + from)
+                                                                && !state(pair[1]).isEmpty()) {
+                                                            allowed.add(state(pair[1]));
+                                                        }
+                                                    }
+                                                    if (!allowed.isEmpty()
+                                                            && !allowed.contains(to)) {
+                                                        scan.report(
+                                                                c,
+                                                                from
+                                                                        + " → "
+                                                                        + to
+                                                                        + ". Разрешены "
+                                                                        + allowed);
+                                                    }
+                                                }));
     }
 
     @Value("${zond.transitions:}")

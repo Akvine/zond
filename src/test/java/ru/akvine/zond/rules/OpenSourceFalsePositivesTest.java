@@ -56,7 +56,7 @@ class OpenSourceFalsePositivesTest {
     Path dir;
 
     @Test
-    void substringFromStartAndHandledIndexFailures() {
+    public void substringFromStartAndHandledIndexFailures() {
         String code = """
                 class Sample {
                     String cut(String body, String name, int limit) {
@@ -91,7 +91,7 @@ class OpenSourceFalsePositivesTest {
     }
 
     @Test
-    void settingsClassIsNotRequestDto() {
+    public void settingsClassIsNotRequestDto() {
         Map<String, String> files = Map.of(
                 "KafkaProperties.java", """
                         @ConfigurationProperties("kafka")
@@ -124,7 +124,7 @@ class OpenSourceFalsePositivesTest {
     }
 
     @Test
-    void intendedTruncation() {
+    public void intendedTruncation() {
         String code = """
                 class Sample {
                     private long bits;
@@ -145,7 +145,7 @@ class OpenSourceFalsePositivesTest {
     }
 
     @Test
-    void switchWithEveryConstantOrFallback() {
+    public void switchWithEveryConstantOrFallback() {
         String code = """
                 class Sample {
                     enum State { NEW, DONE }
@@ -198,7 +198,7 @@ class OpenSourceFalsePositivesTest {
     }
 
     @Test
-    void caseChangeComparedWithTextWithoutLocaleLetters() {
+    public void caseChangeComparedWithTextWithoutLocaleLetters() {
         String code = """
                 class Sample {
                     boolean run(String type, String format, String unit, String title) {
@@ -219,7 +219,7 @@ class OpenSourceFalsePositivesTest {
     }
 
     @Test
-    void uploadedNameIsCheckedBeforeUse() {
+    public void uploadedNameIsCheckedBeforeUse() {
         String code = """
                 @RestController
                 class FileController {
@@ -264,7 +264,7 @@ class OpenSourceFalsePositivesTest {
     }
 
     @Test
-    void valueOfKnownKey() {
+    public void valueOfKnownKey() {
         String code = """
                 class Sample {
                     private final Map<String, Properties> byBank = new HashMap<>();
@@ -299,7 +299,7 @@ class OpenSourceFalsePositivesTest {
     }
 
     @Test
-    void booleanWithFallback() {
+    public void booleanWithFallback() {
         String code = """
                 class Sample {
                     String mask(String value, Boolean unique, Boolean keep, Map<String, Object> attributes) {
@@ -322,7 +322,7 @@ class OpenSourceFalsePositivesTest {
     }
 
     @Test
-    void searchResultCheckedWhileAssigned() {
+    public void searchResultCheckedWhileAssigned() {
         String code = """
                 class Sample {
                     boolean parse(String token, String mail) {
@@ -343,7 +343,7 @@ class OpenSourceFalsePositivesTest {
     }
 
     @Test
-    void broadCatchThatKeepsStackTrace() {
+    public void broadCatchThatKeepsStackTrace() {
         String code = """
                 class Sample {
                     Result upload(File file) {
@@ -372,7 +372,7 @@ class OpenSourceFalsePositivesTest {
     }
 
     @Test
-    void myBatisGeneratorMarksEveryMember() {
+    public void myBatisGeneratorMarksEveryMember() {
         String mapper = """
                 public interface TopicMapper {
                     /**
@@ -401,7 +401,7 @@ class OpenSourceFalsePositivesTest {
     }
 
     @Test
-    void knownKeyIsRejectedBeforePut() {
+    public void knownKeyIsRejectedBeforePut() {
         String code = """
                 class Sample {
                     private final Map<String, Card> cards = new HashMap<>();
@@ -427,7 +427,7 @@ class OpenSourceFalsePositivesTest {
     }
 
     @Test
-    void reactiveRepositoryDoesNotBlock() {
+    public void reactiveRepositoryDoesNotBlock() {
         String code = """
                 import reactor.core.publisher.Flux;
                 import reactor.core.publisher.Mono;
@@ -461,7 +461,7 @@ class OpenSourceFalsePositivesTest {
     }
 
     @Test
-    void offerToQueueWithoutLimit() {
+    public void offerToQueueWithoutLimit() {
         String code = """
                 class Sample {
                     private final PriorityQueue<Integer> minHeap = new PriorityQueue<>();
@@ -486,7 +486,7 @@ class OpenSourceFalsePositivesTest {
     }
 
     @Test
-    void helperThatAlwaysThrowsIsAnExit() {
+    public void helperThatAlwaysThrowsIsAnExit() {
         String code = """
                 class MemberService {
                     void updatePassword(String phone, String password) {
@@ -512,7 +512,7 @@ class OpenSourceFalsePositivesTest {
     }
 
     @Test
-    void staticInstanceIsNotSetYetInsideItsOwnConstructor() {
+    public void staticInstanceIsNotSetYetInsideItsOwnConstructor() {
         String code = """
                 final class IvoryTower {
                     private static final IvoryTower INSTANCE = new IvoryTower();
@@ -534,7 +534,7 @@ class OpenSourceFalsePositivesTest {
     }
 
     @Test
-    void equalsOnValueThatWasAlreadyUsed() {
+    public void equalsOnValueThatWasAlreadyUsed() {
         String code = """
                 class Sample {
                     Locale parse(String str, Order order, Map<String, Link> links) {
@@ -557,7 +557,7 @@ class OpenSourceFalsePositivesTest {
     }
 
     @Test
-    void checkWrittenAsAssertionCall() {
+    public void checkWrittenAsAssertionCall() {
         String code = """
                 class Sample {
                     void put(Map<String, Object> current, String segment, Object other, List<Member> members) {
@@ -579,7 +579,7 @@ class OpenSourceFalsePositivesTest {
     }
 
     @Test
-    void mapKeyedByOwnIdentifier() {
+    public void mapKeyedByOwnIdentifier() {
         String code = """
                 class Sample {
                     void run(List<SysMenu> menus, List<Header> headers) {
@@ -599,7 +599,7 @@ class OpenSourceFalsePositivesTest {
 
     // Два сервиса в одном хранилище: у каждого свой pom.xml, свой запускаемый класс, свои адреса и свои таблицы
     @Test
-    void separateApplicationsOfOneRepository() throws IOException {
+    public void separateApplicationsOfOneRepository() throws IOException {
         String controller = """
                 package %s;
                 @RestController

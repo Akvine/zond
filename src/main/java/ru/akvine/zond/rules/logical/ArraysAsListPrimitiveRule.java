@@ -41,7 +41,7 @@ public class ArraysAsListPrimitiveRule extends AbstractRule {
     @Override
     public List<Violation> check(SourceFile sourceFile) {
         // Сначала дешевая проверка имени, затем тип аргумента: его приходится спрашивать у решателя типов
-        return sourceFile.findAll(MethodCallExpr.class).stream()
+        return sourceFile.nodesOf(MethodCallExpr.class).stream()
                 .filter(call -> call.getArguments().size() == 1)
                 .flatMap(call -> container(call)
                         .filter(container -> isPrimitiveArray(call.getArgument(0)))

@@ -57,7 +57,7 @@ public class DuplicateEndpointRule extends AbstractRule implements ProjectRule {
         Modules modules = Modules.of(sourceFiles);
         List<Violation> violations = new ArrayList<>();
         for (SourceFile sourceFile : sourceFiles) {
-            for (ClassOrInterfaceDeclaration type : sourceFile.findAll(ClassOrInterfaceDeclaration.class)) {
+            for (ClassOrInterfaceDeclaration type : sourceFile.nodesOf(ClassOrInterfaceDeclaration.class)) {
                 boolean narrowedByType = Mappings.find(type)
                         .filter(mapping -> Mappings.hasMember(mapping, NARROWING_MEMBERS))
                         .isPresent();

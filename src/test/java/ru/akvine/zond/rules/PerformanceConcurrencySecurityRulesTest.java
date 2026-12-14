@@ -24,7 +24,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class PerformanceConcurrencySecurityRulesTest {
 
     @Test
-    void regexInLoop() {
+    public void regexInLoop() {
         assertThat(RuleTests.lines(new RegexInLoopRule(), """
                 class Sample {
                     void run(List<String> lines) {
@@ -41,7 +41,7 @@ class PerformanceConcurrencySecurityRulesTest {
     }
 
     @Test
-    void mapperPerCall() {
+    public void mapperPerCall() {
         assertThat(RuleTests.lines(new MapperPerCallRule(), """
                 class Sample {
                     private final ObjectMapper shared = new ObjectMapper();
@@ -55,7 +55,7 @@ class PerformanceConcurrencySecurityRulesTest {
     }
 
     @Test
-    void keySetWithGet() {
+    public void keySetWithGet() {
         assertThat(RuleTests.lines(new KeySetWithGetRule(), """
                 class Sample {
                     void run(Map<String, Integer> prices) {
@@ -71,7 +71,7 @@ class PerformanceConcurrencySecurityRulesTest {
     }
 
     @Test
-    void wholeUploadInMemory() {
+    public void wholeUploadInMemory() {
         assertThat(RuleTests.lines(new WholeUploadInMemoryRule(), """
                 class Uploads {
                     void store(MultipartFile file, HttpServletRequest request) throws Exception {
@@ -84,7 +84,7 @@ class PerformanceConcurrencySecurityRulesTest {
     }
 
     @Test
-    void boxingInLoop() {
+    public void boxingInLoop() {
         assertThat(RuleTests.lines(new BoxingInLoopRule(), """
                 class Sample {
                     long total(List<Long> values) {
@@ -101,7 +101,7 @@ class PerformanceConcurrencySecurityRulesTest {
     }
 
     @Test
-    void futureWithoutErrorHandling() {
+    public void futureWithoutErrorHandling() {
         assertThat(RuleTests.lines(new FutureWithoutErrorHandlingRule(), """
                 class Sample {
                     void run() {
@@ -115,7 +115,7 @@ class PerformanceConcurrencySecurityRulesTest {
     }
 
     @Test
-    void synchronizedCollectionIteration() {
+    public void synchronizedCollectionIteration() {
         assertThat(RuleTests.lines(new SynchronizedCollectionIterationRule(), """
                 class Sample {
                     private final List<String> names = Collections.synchronizedList(new ArrayList<>());
@@ -134,7 +134,7 @@ class PerformanceConcurrencySecurityRulesTest {
     }
 
     @Test
-    void atomicGetThenSet() {
+    public void atomicGetThenSet() {
         assertThat(RuleTests.lines(new AtomicGetThenSetRule(), """
                 class Sample {
                     private final AtomicInteger counter = new AtomicInteger();
@@ -148,7 +148,7 @@ class PerformanceConcurrencySecurityRulesTest {
     }
 
     @Test
-    void sleepInLoop() {
+    public void sleepInLoop() {
         assertThat(RuleTests.lines(new SleepInLoopRule(), """
                 class Sample {
                     void waitFor() throws Exception {
@@ -162,7 +162,7 @@ class PerformanceConcurrencySecurityRulesTest {
     }
 
     @Test
-    void synchronizedMethodWithIo() {
+    public void synchronizedMethodWithIo() {
         assertThat(RuleTests.lines(new SynchronizedMethodWithIoRule(), """
                 @Service
                 class Counters {
@@ -177,7 +177,7 @@ class PerformanceConcurrencySecurityRulesTest {
     }
 
     @Test
-    void insecureCookie() {
+    public void insecureCookie() {
         assertThat(RuleTests.lines(new InsecureCookieRule(), """
                 class Sample {
                     void login(HttpServletResponse response) {
@@ -194,7 +194,7 @@ class PerformanceConcurrencySecurityRulesTest {
     }
 
     @Test
-    void jwtWithoutSignatureCheck() {
+    public void jwtWithoutSignatureCheck() {
         assertThat(RuleTests.lines(new JwtWithoutSignatureCheckRule(), """
                 class Tokens {
                     void read(String token) {
@@ -207,7 +207,7 @@ class PerformanceConcurrencySecurityRulesTest {
     }
 
     @Test
-    void secretComparison() {
+    public void secretComparison() {
         assertThat(RuleTests.lines(new SecretComparisonRule(), """
                 class Auth {
                     boolean check(String token, String expectedToken, User user, String password, String name) {
@@ -221,7 +221,7 @@ class PerformanceConcurrencySecurityRulesTest {
     }
 
     @Test
-    void insecureTempFile() {
+    public void insecureTempFile() {
         assertThat(RuleTests.lines(new InsecureTempFileRule(), """
                 class Sample {
                     void run() throws Exception {

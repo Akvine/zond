@@ -32,20 +32,69 @@ public class ConcurrentEntityManagerAccessRule extends EnterpriseRule {
 
     @Override
     protected void inspect(Review scan) {
-        scan.calls("createEntityManager").forEach(create -> assigned(create).ifPresent(em -> {
-            Node owner = em.findAncestor(MethodDeclaration.class).map(Node.class::cast).orElseGet(() ->
-                    em.findAncestor(ClassOrInterfaceDeclaration.class).map(Node.class::cast).orElse(em));
-            List<MethodCallExpr> uses = inside(owner).filter(c -> c.getScope().flatMap(LocalTypes::findDeclaration)
-                    .orElse(null) == em && !CodeContexts.isUnderExplicitLock(c)).toList();
-            for (MethodCallExpr c : uses) {
-                Optional<MethodCallExpr> dispatch = c.findAncestor(MethodCallExpr.class, Evidence::asyncCall);
-                if (dispatch.isEmpty() || Nodes.isInside(create, dispatch.get())) continue;
-                if (Loops.isRepeated(dispatch.get()) || uses.stream().anyMatch(other -> before(dispatch.get(), other)
-                        && !waited(dispatch.get(), other))) {
-                    scan.report(c, "Создавайте отдельный EntityManager для каждого потока");
-                    break;
-                }
-            }
-        }));
+        scan.calls("createEntityManager")
+                .forEach(
+                        create ->
+                                assigned(create)
+                                        .ifPresent(
+                                                em -> {
+                                                    Node owner =
+                                                            em.findAncestor(MethodDeclaration.class)
+                                                                    .map(Node.class::cast)
+                                                                    .orElseGet(
+                                                                            () ->
+                                                                                    em.findAncestor(
+                                                                                                    ClassOrInterfaceDeclaration
+                                                                                                            .class)
+                                                                                            .map(
+                                                                                                    Node
+                                                                                                                    .class
+                                                                                                            ::cast)
+                                                                                            .orElse(
+                                                                                                    em));
+                                                    List<MethodCallExpr> uses =
+                                                            inside(owner)
+                                                                    .filter(
+                                                                            c ->
+                                                                                    c.getScope()
+                                                                                                            .flatMap(
+                                                                                                                    LocalTypes
+                                                                                                                            ::findDeclaration)
+                                                                                                            .orElse(
+                                                                                                                    null)
+                                                                                                    == em
+                                                                                            && !CodeContexts
+                                                                                                    .isUnderExplicitLock(
+                                                                                                            c))
+                                                                    .toList();
+                                                    for (MethodCallExpr c : uses) {
+                                                        Optional<MethodCallExpr> dispatch =
+                                                                c.findAncestor(
+                                                                        MethodCallExpr.class,
+                                                                        Evidence::asyncCall);
+                                                        if (dispatch.isEmpty()
+                                                                || Nodes.isInside(
+                                                                        create, dispatch.get())) {
+                                                            continue;
+                                                        }
+                                                        if (Loops.isRepeated(dispatch.get())
+                                                                || uses.stream()
+                                                                        .anyMatch(
+                                                                                other ->
+                                                                                        before(
+                                                                                                        dispatch
+                                                                                                                .get(),
+                                                                                                        other)
+                                                                                                && !waited(
+                                                                                                        dispatch
+                                                                                                                .get(),
+                                                                                                        other))) {
+                                                            scan.report(
+                                                                    c,
+                                                                    "Создавайте отдельный EntityManager для каждого потока");
+                                                            break;
+                                                        }
+                                                    }
+                                                }));
     }
 }

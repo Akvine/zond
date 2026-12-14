@@ -26,11 +26,21 @@ public class CacheKeyCollisionRule extends EnterpriseRule {
     protected void inspect(Review scan) {
         Map<String, CacheFacts.Entry> keys = new HashMap<>();
         for (CacheFacts.Entry entry : CacheFacts.entries(scan, "Cacheable")) {
-            if (entry.key().isEmpty()) continue;
+            if (entry.key().isEmpty()) {
+                continue;
+            }
             CacheFacts.Entry first = keys.putIfAbsent(entry.region() + "/" + entry.key(), entry);
-            if (first != null && !first.method().getType().equals(entry.method().getType()))
-                scan.report(entry.annotation(), "Кеш " + entry.region() + " общий для " + first.method().getNameAsString()
-                        + " и " + entry.method().getNameAsString() + ". Разделите ключи");
+            if (first != null && !first.method().getType().equals(entry.method().getType())) {
+                scan.report(
+                        entry.annotation(),
+                        "Кеш "
+                                + entry.region()
+                                + " общий для "
+                                + first.method().getNameAsString()
+                                + " и "
+                                + entry.method().getNameAsString()
+                                + ". Разделите ключи");
+            }
         }
     }
 }

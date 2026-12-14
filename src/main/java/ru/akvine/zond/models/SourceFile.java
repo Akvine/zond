@@ -79,19 +79,23 @@ public final class SourceFile {
         return printed;
     }
 
+    /** Общий список только для чтения. Для сортировки или удаления узлов используйте {@link #findAll(Class)}. */
     @SuppressWarnings("unchecked")
-    private <N extends Node> List<N> nodesOf(Class<N> type) {
+    public <N extends Node> List<N> nodesOf(Class<N> type) {
         return (List<N>) nodesByType.computeIfAbsent(type, this::collect);
     }
 
     private List<Node> collect(Class<?> type) {
+        if (type == Node.class) {
+            return nodes();
+        }
         List<Node> found = new ArrayList<>();
         for (Node node : nodes()) {
             if (type.isInstance(node)) {
                 found.add(node);
             }
         }
-        return found;
+        return List.copyOf(found);
     }
 
     private List<Node> nodes() {
@@ -103,7 +107,7 @@ public final class SourceFile {
             if (nodes == null) {
                 List<Node> collected = new ArrayList<>();
                 unit.walk(Node.TreeTraversal.PREORDER, collected::add);
-                nodes = collected;
+                nodes = List.copyOf(collected);
             }
             return nodes;
         }

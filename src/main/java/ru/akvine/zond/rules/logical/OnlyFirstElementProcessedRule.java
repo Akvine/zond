@@ -108,7 +108,7 @@ public class OnlyFirstElementProcessedRule extends AbstractRule implements Proje
         CallGraph graph = CallGraph.of(sourceFiles);
         List<Violation> violations = new ArrayList<>();
         for (SourceFile sourceFile : sourceFiles) {
-            for (MethodDeclaration method : sourceFile.findAll(MethodDeclaration.class)) {
+            for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
                 String name = method.getNameAsString();
                 if (method.getBody().isEmpty() || TestClasses.isInside(method) || MAIN.equals(name)
                         || isSelector(name) || !performsAction(method)) {

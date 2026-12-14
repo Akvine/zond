@@ -16,7 +16,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class CodeContextRulesTest {
 
     @Test
-    void errorReportsInLoopAreNotFlood() {
+    public void errorReportsInLoopAreNotFlood() {
         assertThat(RuleTests.lines(new LoggingInLoopRule(), """
                 class Sample {
                     void run(List<Order> orders) {
@@ -48,7 +48,7 @@ class CodeContextRulesTest {
     }
 
     @Test
-    void retryLoopRepeatsAttemptsNotData() {
+    public void retryLoopRepeatsAttemptsNotData() {
         String code = """
                 class Sample {
                     Order load(Long id, List<Long> ids, List<Entry> entries) throws Exception {
@@ -93,7 +93,7 @@ class CodeContextRulesTest {
     }
 
     @Test
-    void broadCatchIsAllowedAtTaskBoundaryWhenExceptionIsKept() {
+    public void broadCatchIsAllowedAtTaskBoundaryWhenExceptionIsKept() {
         assertThat(RuleTests.lines(new BroadCatchRule(), """
                 class Jobs implements Runnable {
                     @Scheduled(fixedDelay = 1000)
@@ -159,7 +159,7 @@ class CodeContextRulesTest {
     }
 
     @Test
-    void duplicateKeyAtStartupIsConfigurationError() {
+    public void duplicateKeyAtStartupIsConfigurationError() {
         assertThat(RuleTests.lines(new ToMapWithoutMergeRule(), """
                 @Service
                 class Registry {
@@ -205,7 +205,7 @@ class CodeContextRulesTest {
     }
 
     @Test
-    void containerAndLambdaSignaturesMayThrowException() {
+    public void containerAndLambdaSignaturesMayThrowException() {
         assertThat(RuleTests.lines(new GenericExceptionRule(), """
                 @Configuration
                 class Beans {

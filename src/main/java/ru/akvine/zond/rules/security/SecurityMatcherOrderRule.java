@@ -40,7 +40,7 @@ public class SecurityMatcherOrderRule extends AbstractRule {
     @Override
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
-        for (MethodDeclaration method : sourceFile.findAll(MethodDeclaration.class)) {
+        for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
             if (SecurityMatchers.configures(method)) {
                 check(sourceFile, SecurityMatchers.of(method), violations);
             }

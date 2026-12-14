@@ -13,7 +13,7 @@ class ThisEscapeInConstructorRuleTest {
     private final ThisEscapeInConstructorRule rule = new ThisEscapeInConstructorRule();
 
     @Test
-    void findsThisLeavingConstructor() {
+    public void findsThisLeavingConstructor() {
         List<Violation> violations = RuleTests.check(rule, """
                 class Sample {
                     private final List<Listener> listeners = new ArrayList<>();
@@ -46,7 +46,7 @@ class ThisEscapeInConstructorRuleTest {
     }
 
     @Test
-    void reportsLambdaOnceAndIgnoresAnonymousClasses() {
+    public void reportsLambdaOnceAndIgnoresAnonymousClasses() {
         assertThat(RuleTests.lines(rule, """
                 class Sample {
                     Sample(ExecutorService executor) {

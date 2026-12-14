@@ -71,7 +71,7 @@ public class InheritableThreadLocalWithPoolRule extends AbstractRule implements 
     public List<Violation> checkProject(List<SourceFile> sourceFiles) {
         List<Holder> holders = new ArrayList<>();
         for (SourceFile sourceFile : sourceFiles) {
-            for (ObjectCreationExpr creation : sourceFile.findAll(ObjectCreationExpr.class)) {
+            for (ObjectCreationExpr creation : sourceFile.nodesOf(ObjectCreationExpr.class)) {
                 if (INHERITABLE.equals(creation.getType().getNameAsString()) && !TestClasses.isInside(creation)) {
                     holders.add(new Holder(sourceFile, creation));
                 }
@@ -120,7 +120,7 @@ public class InheritableThreadLocalWithPoolRule extends AbstractRule implements 
 
     // Первое место в файле, по которому видно, что задачи выполняют потоки пула
     private Optional<String> poolIn(SourceFile sourceFile) {
-        Optional<String> created = sourceFile.findAll(ObjectCreationExpr.class).stream()
+        Optional<String> created = sourceFile.nodesOf(ObjectCreationExpr.class).stream()
                 .filter(creation -> !TestClasses.isInside(creation))
                 .map(creation -> creation.getType().getNameAsString())
                 .filter(POOL_TYPES::contains)
@@ -128,7 +128,7 @@ public class InheritableThreadLocalWithPoolRule extends AbstractRule implements 
         if (created.isPresent()) {
             return created;
         }
-        Optional<String> annotated = sourceFile.findAll(AnnotationExpr.class).stream()
+        Optional<String> annotated = sourceFile.nodesOf(AnnotationExpr.class).stream()
                 .filter(annotation -> !TestClasses.isInside(annotation))
                 .map(annotation -> annotation.getNameAsString())
                 .filter(POOL_ANNOTATIONS::contains)

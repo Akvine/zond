@@ -12,7 +12,7 @@ class UnclosedResourceRuleTest {
     private final UnclosedResourceRule rule = new UnclosedResourceRule();
 
     @Test
-    void findsResourcesThatAreNeverClosed() {
+    public void findsResourcesThatAreNeverClosed() {
         List<Violation> violations = RuleTests.check(rule, """
                 class Sample {
                     void leak(Path path) throws Exception {

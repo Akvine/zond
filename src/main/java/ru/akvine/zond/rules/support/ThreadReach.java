@@ -106,12 +106,12 @@ public final class ThreadReach {
                 testUnits.add(source.unit());
                 continue;
             }
-            for (MethodCallExpr call : source.findAll(MethodCallExpr.class)) {
+            for (MethodCallExpr call : source.nodesOf(MethodCallExpr.class)) {
                 if (!graph.isLinked(call) && graph.hasMethodNamed(call.getNameAsString())) {
                     loose.computeIfAbsent(call.getNameAsString(), name -> new ArrayList<>()).add(call);
                 }
             }
-            for (MethodReferenceExpr reference : source.findAll(MethodReferenceExpr.class)) {
+            for (MethodReferenceExpr reference : source.nodesOf(MethodReferenceExpr.class)) {
                 referenced.computeIfAbsent(reference.getIdentifier(), name -> new ArrayList<>()).add(reference);
             }
         }

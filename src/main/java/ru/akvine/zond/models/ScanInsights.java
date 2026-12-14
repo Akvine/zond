@@ -9,10 +9,18 @@ public record ScanInsights(List<String> summary, Map<Violation, Detail> details,
     public record Detail(String fingerprint, String state, String group, String reason, String suggestion) {
         public String describe(boolean confidence) {
             StringBuilder text = new StringBuilder();
-            if (!state.isEmpty()) text.append(state.equals("new") ? " Новая." : " Известная.");
-            if (!group.isEmpty()) text.append(" Общая причина ").append(group).append('.');
-            if (confidence && !reason.isEmpty()) text.append(' ').append(reason);
-            if (!suggestion.isEmpty()) text.append(' ').append(suggestion);
+            if (!state.isEmpty()) {
+                text.append(state.equals("new") ? " Новая." : " Известная.");
+            }
+            if (!group.isEmpty()) {
+                text.append(" Общая причина ").append(group).append('.');
+            }
+            if (confidence && !reason.isEmpty()) {
+                text.append(' ').append(reason);
+            }
+            if (!suggestion.isEmpty()) {
+                text.append(' ').append(suggestion);
+            }
             return text.toString();
         }
     }

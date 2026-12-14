@@ -36,7 +36,7 @@ public class EntityAsRequestBodyRule extends AbstractRule implements ProjectRule
         ProjectClasses classes = ProjectClasses.of(sourceFiles);
         List<Violation> violations = new ArrayList<>();
         for (SourceFile sourceFile : sourceFiles) {
-            for (Parameter parameter : sourceFile.findAll(Parameter.class)) {
+            for (Parameter parameter : sourceFile.nodesOf(Parameter.class)) {
                 if (!Annotations.hasAny(parameter, BODY_ANNOTATIONS)) {
                     continue;
                 }

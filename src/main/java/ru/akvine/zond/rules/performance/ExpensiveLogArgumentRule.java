@@ -52,7 +52,7 @@ public class ExpensiveLogArgumentRule extends AbstractRule {
 
     @Override
     public List<Violation> check(SourceFile sourceFile) {
-        return sourceFile.findAll(MethodCallExpr.class).stream()
+        return sourceFile.nodesOf(MethodCallExpr.class).stream()
                 .filter(Loggers::isLogCall)
                 .filter(call -> QUIET_LEVELS.contains(call.getNameAsString()))
                 .filter(call -> !isGuarded(call))

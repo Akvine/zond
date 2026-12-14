@@ -35,7 +35,7 @@ class TypeAwareRulesTest {
     Path dir;
 
     @Test
-    void selfInvocationTellsOverloadsApart() throws IOException {
+    public void selfInvocationTellsOverloadsApart() throws IOException {
         List<String> found = check(new TransactionalSelfInvocationRule(), Map.of("Orders", """
                 package demo;
 
@@ -57,7 +57,7 @@ class TypeAwareRulesTest {
     }
 
     @Test
-    void uncheckedExceptionIsKnownByItsAncestors() throws IOException {
+    public void uncheckedExceptionIsKnownByItsAncestors() throws IOException {
         List<String> found = check(new TransactionalRollbackForCheckedExceptionRule(), Map.of(
                 "AppException", """
                         package demo;
@@ -87,7 +87,7 @@ class TypeAwareRulesTest {
     }
 
     @Test
-    void lockIsKnownByItsAncestors() throws IOException {
+    public void lockIsKnownByItsAncestors() throws IOException {
         List<String> found = check(new LockWithoutFinallyRule(), Map.of(
                 "OrderLock", """
                         package demo;
@@ -113,7 +113,7 @@ class TypeAwareRulesTest {
     }
 
     @Test
-    void ownClassNamedLikeResourceIsNotResource() throws IOException {
+    public void ownClassNamedLikeResourceIsNotResource() throws IOException {
         List<String> found = check(new UnclosedResourceRule(), Map.of(
                 "Socket", """
                         package demo;
@@ -150,7 +150,7 @@ class TypeAwareRulesTest {
     }
 
     @Test
-    void httpClientIsKnownByType() throws IOException {
+    public void httpClientIsKnownByType() throws IOException {
         List<String> found = check(new TransactionalHttpCallRule(), Map.of(
                 "Billing", """
                         package demo;
@@ -184,7 +184,7 @@ class TypeAwareRulesTest {
     }
 
     @Test
-    void streamCopyIsNotFileOperation() throws IOException {
+    public void streamCopyIsNotFileOperation() throws IOException {
         List<String> found = check(new TransactionalFileIoRule(), Map.of("Uploads", """
                 package demo;
 
@@ -202,7 +202,7 @@ class TypeAwareRulesTest {
     }
 
     @Test
-    void manuallyCreatedBeanIsKnownByStereotype() throws IOException {
+    public void manuallyCreatedBeanIsKnownByStereotype() throws IOException {
         List<String> found = check(new ManualServiceCreationRule(), Map.of(
                 "ReportService", """
                         package demo;
@@ -232,7 +232,7 @@ class TypeAwareRulesTest {
     }
 
     @Test
-    void repositoryDependencyIsKnownByAncestors() throws IOException {
+    public void repositoryDependencyIsKnownByAncestors() throws IOException {
         List<String> found = check(new RepositoryInControllerRule(), Map.of(
                 "Users", """
                         package demo;
@@ -257,7 +257,7 @@ class TypeAwareRulesTest {
     }
 
     @Test
-    void exceptionArgumentOfLogIsKnownByType() throws IOException {
+    public void exceptionArgumentOfLogIsKnownByType() throws IOException {
         List<String> found = check(new LogPlaceholderMismatchRule(), Map.of("Sample", """
                 package demo;
 
@@ -273,7 +273,7 @@ class TypeAwareRulesTest {
     }
 
     @Test
-    void jdbcWriteInLoopIsKnownByType() throws IOException {
+    public void jdbcWriteInLoopIsKnownByType() throws IOException {
         List<String> found = check(new MissingBatchProcessingRule(), Map.of(
                 "Counter", """
                         package demo;

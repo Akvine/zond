@@ -2,11 +2,11 @@ package ru.akvine.zond.rules.flow;
 
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
-
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.Set;
 
@@ -49,8 +49,7 @@ public final class FlowState {
      *
      * @param names переменные в выражении: после их изменения факт теряет силу
      */
-    public record Fact(FlowValue value, Set<String> names) {
-    }
+    public record Fact(FlowValue value, Set<String> names) {}
 
     /**
      * Связь: "если variable равна null (либо не равна), то target имеет значение value". Условием может быть
@@ -116,19 +115,24 @@ public final class FlowState {
 
     // Учитываем только состояние своего объекта. Номера параметров и узлы вызывающего
     // не должны попасть в сводку вызываемого метода.
-    void copyFieldFacts(MethodDeclaration target, Map<String, FlowValue> fields, Map<String, Fact> observations) {
+    public void copyFieldFacts(
+            MethodDeclaration target, Map<String, FlowValue> fields, Map<String, Fact> observations) {
         values.forEach((name, value) -> {
-            if (!name.startsWith(THIS) || value.isNotNull() && value.origin() instanceof VariableDeclarator) return;
+            if (!name.startsWith(THIS) || value.isNotNull() && value.origin() instanceof VariableDeclarator) {
+                return;
+            }
             if (value.numeric() ? value.isBounded() : value.isNull() || value.isNotNull()) {
                 fields.put(name, CallContext.plain(value));
             }
         });
         facts.forEach((expression, fact) -> {
-            boolean fieldsOnly = !fact.names().isEmpty() && fact.names().stream().allMatch(name -> {
-                String bare = name.startsWith(THIS) ? name.substring(THIS.length()) : name;
-                return !values.containsKey(bare) && values.containsKey(THIS + bare)
-                        && target.getParameterByName(bare).isEmpty();
-            });
+            boolean fieldsOnly = !fact.names().isEmpty()
+                    && fact.names().stream().allMatch(name -> {
+                        String bare = name.startsWith(THIS) ? name.substring(THIS.length()) : name;
+                        return !values.containsKey(bare)
+                                && values.containsKey(THIS + bare)
+                                && target.getParameterByName(bare).isEmpty();
+                    });
             if (fieldsOnly) {
                 observations.put(expression, new Fact(CallContext.plain(fact.value()), Set.copyOf(fact.names())));
             }
@@ -142,7 +146,9 @@ public final class FlowState {
         return values.get(name);
     }
 
-    void selectAlternatives() { alternatives = alternatives.restrict(values); }
+    public void selectAlternatives() {
+        alternatives = alternatives.restrict(values);
+    }
 
     public boolean has(String name) {
         return values.containsKey(name);
@@ -152,17 +158,29 @@ public final class FlowState {
         return values.keySet();
     }
 
-    boolean propagateBounds() {
-        if (!paths.propagate(values)) return false;
-        if (linear.rows().isEmpty() && residues.isEmpty()) return true;
-        for (int pass=0; pass<2; pass++) {
-            if (!linear.reduce(this)) return false;
-            for (var item : residues.entrySet()) {
-                var current = values.get(item.getKey());
-                if (current==null || !current.numeric()) continue;
-                var range = item.getValue().intersect(current.range());
-                if (range==null) return false;
-                if (!current.range().equals(range)) refine(item.getKey(),current.withRange(range));
+    public boolean propagateBounds() {
+        if (!paths.propagate(values)) {
+            return false;
+        }
+        if (linear.rows().isEmpty() && residues.isEmpty()) {
+            return true;
+        }
+        for (int pass = 0; pass < 2; pass++) {
+            if (!linear.reduce(this)) {
+                return false;
+            }
+            for (Entry<String, Congruence> item : residues.entrySet()) {
+                FlowValue current = values.get(item.getKey());
+                if (current == null || !current.numeric()) {
+                    continue;
+                }
+                IntegralRange range = item.getValue().intersect(current.range());
+                if (range == null) {
+                    return false;
+                }
+                if (!current.range().equals(range)) {
+                    refine(item.getKey(), current.withRange(range));
+                }
             }
         }
         return true;
@@ -180,9 +198,11 @@ public final class FlowState {
         residues.remove(name);
         alternatives = alternatives.forget(name);
         heap.detach(name);
-        correlations.removeIf(correlation -> correlation.variable().equals(name) || correlation.names().contains(name));
+        correlations.removeIf(correlation ->
+                correlation.variable().equals(name) || correlation.names().contains(name));
         facts.values().removeIf(fact -> fact.names().contains(name));
-        implications.removeIf(implication -> implication.variable().equals(name) || implication.target().equals(name));
+        implications.removeIf(implication ->
+                implication.variable().equals(name) || implication.target().equals(name));
         removeObservations(name);
         if (name.startsWith(THIS)) {
             removeObservations(name.substring(THIS.length()));
@@ -204,7 +224,8 @@ public final class FlowState {
         }
         // Стало известно, истинно ли выражение (errors.isEmpty()): применяем все, что из этого следует
         for (Implication implication : implications) {
-            if (implication.variable().equals(FACT + expression) && implication.whenNull() == value.isConstant(1)
+            if (implication.variable().equals(FACT + expression)
+                    && implication.whenNull() == value.isConstant(1)
                     && values.containsKey(implication.target())) {
                 values.put(implication.target(), implication.value());
             }
@@ -222,10 +243,12 @@ public final class FlowState {
         heap.invalidate(key);
     }
 
-    void forgetObservations(String name) {
+    public void forgetObservations(String name) {
         for (String alias : heap.aliases(name, false)) {
             removeObservations(alias);
-            if (alias.startsWith(THIS)) removeObservations(alias.substring(THIS.length()));
+            if (alias.startsWith(THIS)) {
+                removeObservations(alias.substring(THIS.length()));
+            }
         }
     }
 
@@ -252,8 +275,10 @@ public final class FlowState {
         }
         // Стало известно, null переменная или нет: применяем все, что из этого следует для других
         for (Implication implication : implications) {
-            if (implication.variable().equals(name) && implication.whenNull() == value.isNull()
-                    && values.containsKey(implication.target()) && !isDefinite(values.get(implication.target()))) {
+            if (implication.variable().equals(name)
+                    && implication.whenNull() == value.isNull()
+                    && values.containsKey(implication.target())
+                    && !isDefinite(values.get(implication.target()))) {
                 values.put(implication.target(), implication.value());
             }
         }
@@ -268,7 +293,8 @@ public final class FlowState {
      */
     public void applyCondition(String condition, boolean truth) {
         for (Correlation correlation : correlations) {
-            if (correlation.truth() == truth && correlation.condition().equals(condition)
+            if (correlation.truth() == truth
+                    && correlation.condition().equals(condition)
                     && values.containsKey(correlation.variable())) {
                 values.put(correlation.variable(), correlation.value());
             }
@@ -289,8 +315,11 @@ public final class FlowState {
                 continue;
             }
             String type = primitiveTypes.get(name);
-            FlowValue forgotten = type == null ? FlowValue.unknown() : FloatingValue.supports(type)
-                    ? FlowValue.floating(FloatingValue.unknown(type)) : FlowValue.number(IntegralRange.type(type));
+            FlowValue forgotten = type == null
+                    ? FlowValue.unknown()
+                    : FloatingValue.supports(type)
+                            ? FlowValue.floating(FloatingValue.unknown(type))
+                            : FlowValue.number(IntegralRange.type(type));
             assign(name, keepNull && value.isNullish() ? value.join(forgotten) : forgotten);
         }
     }
@@ -300,17 +329,24 @@ public final class FlowState {
      */
     public boolean sameAs(FlowState other) {
         // Известное о выражениях тоже часть состояния: без него условие в теле цикла вычислится иначе
-        if (!values.keySet().equals(other.values.keySet()) || !facts.equals(other.facts)
-                || !paths.sameAs(other.paths) || !heap.sameAs(other.heap) || !smt.equals(other.smt)
-                || !linear.equals(other.linear) || !residues.equals(other.residues)
+        if (!values.keySet().equals(other.values.keySet())
+                || !facts.equals(other.facts)
+                || !paths.sameAs(other.paths)
+                || !heap.sameAs(other.heap)
+                || !smt.equals(other.smt)
+                || !linear.equals(other.linear)
+                || !residues.equals(other.residues)
                 || !versions.sameAs(other.versions)) {
             return false;
         }
         for (Map.Entry<String, FlowValue> entry : values.entrySet()) {
             FlowValue mine = entry.getValue();
             FlowValue theirs = other.values.get(entry.getKey());
-            boolean isSame = mine.nullness() == theirs.nullness() && Objects.equals(mine.range(), theirs.range())
-                    && Objects.equals(mine.fp(), theirs.fp()) && mine.length() == theirs.length() && mine.param() == theirs.param();
+            boolean isSame = mine.nullness() == theirs.nullness()
+                    && Objects.equals(mine.range(), theirs.range())
+                    && Objects.equals(mine.fp(), theirs.fp())
+                    && mine.length() == theirs.length()
+                    && mine.param() == theirs.param();
             if (!isSame) {
                 return false;
             }
@@ -322,7 +358,8 @@ public final class FlowState {
      * Состояние в начале цикла после очередного прохода: слияние прежнего с новым. Граница числа, которая
      * сдвинулась, сразу отодвигается до предела - иначе счетчик цикла рос бы по единице без конца
      */
-    public FlowState widenedBy(FlowState next, Map<String, String> primitiveTypes, java.util.NavigableSet<Long> thresholds) {
+    public FlowState widenedBy(
+            FlowState next, Map<String, String> primitiveTypes, java.util.NavigableSet<Long> thresholds) {
         FlowState joined = join(copy(), next).copy();
         joined.alternatives = Alternatives.EMPTY;
         joined.heap.widen(heap);
@@ -334,13 +371,17 @@ public final class FlowState {
                 IntegralRange widened = before.range().widen(after.range());
                 if (!thresholds.isEmpty() && !widened.equals(after.range())) {
                     Long low = thresholds.floor(after.min()), high = thresholds.ceiling(after.max());
-                    widened = IntegralRange.of(low==null ? widened.min() : Math.max(low,widened.min()),
-                            high==null ? widened.max() : Math.min(high,widened.max()),widened.wide());
+                    widened = IntegralRange.of(
+                            low == null ? widened.min() : Math.max(low, widened.min()),
+                            high == null ? widened.max() : Math.min(high, widened.max()),
+                            widened.wide());
                 }
                 String type = primitiveTypes.get(entry.getKey());
                 if (type != null && !widened.equals(after.range())) {
                     IntegralRange withinType = widened.intersect(IntegralRange.type(type));
-                    if (withinType != null) widened = withinType;
+                    if (withinType != null) {
+                        widened = withinType;
+                    }
                 }
                 if (!widened.equals(after.range())) {
                     joined.paths.forget(entry.getKey());
@@ -353,17 +394,23 @@ public final class FlowState {
         return joined;
     }
 
-    void narrowLoop(FlowState initial,FlowState back) {
-        for (var pair : values.entrySet()) {
+    public void narrowLoop(FlowState initial, FlowState back) {
+        for (Entry<String, FlowValue> pair : values.entrySet()) {
             String name = pair.getKey();
-            var start = initial.get(name);
-            var end = back.get(name);
-            var current = pair.getValue();
-            if (start==null || end==null || !current.numeric() || !start.numeric() || !end.numeric()) continue;
-            var combined = start.join(end);
-            if (!combined.numeric()) continue;
-            var range = current.range().intersect(combined.range());
-            if (range!=null && !range.equals(current.range())) pair.setValue(current.withRange(range));
+            FlowValue start = initial.get(name);
+            FlowValue end = back.get(name);
+            FlowValue current = pair.getValue();
+            if (start == null || end == null || !current.numeric() || !start.numeric() || !end.numeric()) {
+                continue;
+            }
+            FlowValue combined = start.join(end);
+            if (!combined.numeric()) {
+                continue;
+            }
+            IntegralRange range = current.range().intersect(combined.range());
+            if (range != null && !range.equals(current.range())) {
+                pair.setValue(current.withRange(range));
+            }
         }
     }
 
@@ -393,18 +440,29 @@ public final class FlowState {
             second.correlations.stream()
                     .filter(correlation::isSameLink)
                     .findFirst()
-                    .ifPresent(other -> joined.keep(correlation.equals(other) ? correlation : new Correlation(
-                            correlation.variable(), correlation.condition(), correlation.truth(),
-                            correlation.value().join(other.value()), correlation.names())));
+                    .ifPresent(other -> joined.keep(
+                            correlation.equals(other)
+                                    ? correlation
+                                    : new Correlation(
+                                            correlation.variable(),
+                                            correlation.condition(),
+                                            correlation.truth(),
+                                            correlation.value().join(other.value()),
+                                            correlation.names())));
         }
         for (Implication implication : first.implications) {
             // То же следствие на обоих путях остается следствием, даже если значение описано по-разному
             second.implications.stream()
                     .filter(implication::isSameLink)
                     .findFirst()
-                    .ifPresent(other -> joined.implications.add(implication.equals(other) ? implication : new Implication(
-                            implication.variable(), implication.whenNull(), implication.target(),
-                            implication.value().join(other.value()))));
+                    .ifPresent(other -> joined.implications.add(
+                            implication.equals(other)
+                                    ? implication
+                                    : new Implication(
+                                            implication.variable(),
+                                            implication.whenNull(),
+                                            implication.target(),
+                                            implication.value().join(other.value()))));
         }
         keepSettled(first, second, joined);
         keepSettled(second, first, joined);
@@ -417,7 +475,9 @@ public final class FlowState {
         joined.versions.join(first.versions, second.versions);
         joined.linear = first.linear.join(second.linear);
         first.residues.forEach((key, a) -> {
-            if (second.residues.containsKey(key)) a.join(second.residues.get(key)).store(key, joined);
+            if (second.residues.containsKey(key)) {
+                a.join(second.residues.get(key)).store(key, joined);
+            }
         });
         joined.alternatives = Alternatives.merge(first, second);
         return joined;
@@ -431,8 +491,12 @@ public final class FlowState {
             String flag = entry.getKey();
             FlowValue here = entry.getValue();
             FlowValue there = set.values.get(flag);
-            boolean isFlag = (here.isConstant(0) || here.isConstant(1)) && there != null && there.numeric()
-                    && there.min() >= 0 && there.max() <= 1 && !there.isConstant(here.min());
+            boolean isFlag = (here.isConstant(0) || here.isConstant(1))
+                    && there != null
+                    && there.numeric()
+                    && there.min() >= 0
+                    && there.max() <= 1
+                    && !there.isConstant(here.min());
             if (!isFlag) {
                 continue;
             }
@@ -456,15 +520,20 @@ public final class FlowState {
                 continue;
             }
             if (!there.isNullish()) {
-                joined.keep(new Correlation(correlation.variable(), correlation.condition(),
-                        correlation.truth(), correlation.value().join(there), correlation.names()));
+                joined.keep(new Correlation(
+                        correlation.variable(),
+                        correlation.condition(),
+                        correlation.truth(),
+                        correlation.value().join(there),
+                        correlation.names()));
             } else if (isFlagOpposite(correlation, other)) {
                 joined.keep(correlation);
             }
         }
         for (Implication implication : source.implications) {
             FlowValue target = other.values.get(implication.target());
-            if (target == null || other.implications.stream().anyMatch(implication::isSameLink)
+            if (target == null
+                    || other.implications.stream().anyMatch(implication::isSameLink)
                     || joined.implications.size() >= MAX_IMPLICATIONS) {
                 continue;
             }
@@ -475,7 +544,10 @@ public final class FlowState {
             if (subject != null && subject != implication.whenNull()) {
                 joined.imply(implication);
             } else if (expected != null && expected.equals(definiteNull(target))) {
-                joined.imply(new Implication(implication.variable(), implication.whenNull(), implication.target(),
+                joined.imply(new Implication(
+                        implication.variable(),
+                        implication.whenNull(),
+                        implication.target(),
                         implication.value().join(target)));
             }
         }
@@ -489,8 +561,7 @@ public final class FlowState {
     // Условие связи - флаг, и на этом пути он имеет обратное значение: связь здесь ни к чему не обязывает
     private static boolean isFlagOpposite(Correlation correlation, FlowState state) {
         FlowValue flag = state.values.get(correlation.condition());
-        return flag != null && (flag.isConstant(0) || flag.isConstant(1))
-                && flag.isConstant(1) != correlation.truth();
+        return flag != null && (flag.isConstant(0) || flag.isConstant(1)) && flag.isConstant(1) != correlation.truth();
     }
 
     private static Boolean definiteSubject(FlowValue value) {
@@ -512,8 +583,13 @@ public final class FlowState {
         Set<String> expressions = new java.util.HashSet<>(first.facts.keySet());
         expressions.addAll(second.facts.keySet());
         for (String expression : expressions) {
-            relate(FACT + expression, definiteTruth(first.fact(expression)), definiteTruth(second.fact(expression)),
-                    first, second, joined);
+            relate(
+                    FACT + expression,
+                    definiteTruth(first.fact(expression)),
+                    definiteTruth(second.fact(expression)),
+                    first,
+                    second,
+                    joined);
         }
     }
 
@@ -583,8 +659,8 @@ public final class FlowState {
     private void imply(Implication implication) {
         // Прежнее следствие для той же пары и того же случая заменяется новым. Но точное следствие (значение
         // null либо не null), верное на обоих путях, не уступает догадке "может быть null", собранной из их слияния
-        boolean isWeaker = !isDefinite(implication.value()) && implications.stream()
-                .anyMatch(known -> known.isSameLink(implication) && isDefinite(known.value()));
+        boolean isWeaker = !isDefinite(implication.value())
+                && implications.stream().anyMatch(known -> known.isSameLink(implication) && isDefinite(known.value()));
         if (isWeaker) {
             return;
         }

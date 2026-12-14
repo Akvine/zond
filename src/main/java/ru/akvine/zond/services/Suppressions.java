@@ -1,18 +1,17 @@
 package ru.akvine.zond.services;
 
-import ru.akvine.zond.models.Violation;
-
+import java.io.BufferedReader;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import ru.akvine.zond.models.Violation;
 
 /**
  * Подавление находок комментариями в проверяемом коде:
@@ -30,7 +29,7 @@ class Suppressions {
             Pattern.compile("(?://|/\\*|^\\s*\\*|#|--|<!--).*?zond:ignore(-file)?\\b(.*)$");
 
     // jr:40 либо имя правила: MagicNumberRule
-    private static final Pattern RULE_ID = Pattern.compile("[A-Za-z]+:\\d+|Check\\w+Rule");
+    private static final Pattern RULE_ID = Pattern.compile("\\b(?:[A-Za-z]+:\\d+|[A-Z]\\w*Rule)\\b");
 
     // Строка, на которой нет ничего, кроме комментария
     private static final Pattern COMMENT_ONLY_LINE = Pattern.compile("^\\s*(//|/\\*|\\*|#|--|<!--).*");
@@ -42,12 +41,11 @@ class Suppressions {
      * @param wholeFile правила, подавленные во всем файле
      * @param byLine    правила, подавленные на отдельных строках
      */
-    private record FileSuppressions(Set<String> wholeFile, Map<Integer, Set<String>> byLine) {
-    }
+    private record FileSuppressions(Set<String> wholeFile, Map<Integer, Set<String>> byLine) {}
 
     private final Map<Path, FileSuppressions> cache = new HashMap<>();
 
-    boolean isSuppressed(Violation violation) {
+    public boolean isSuppressed(Violation violation) {
         FileSuppressions suppressions = cache.computeIfAbsent(violation.file(), this::read);
         return matches(suppressions.wholeFile(), violation)
                 || matches(suppressions.byLine().getOrDefault(violation.line(), Set.of()), violation);
@@ -56,40 +54,40 @@ class Suppressions {
     private boolean matches(Set<String> rules, Violation violation) {
         return rules.contains(ALL_RULES)
                 || rules.contains(violation.ruleCode())
-                || rules.contains(violation.ruleName());
+                || rules.contains(violation.ruleName())
+                || (!rules.isEmpty() && rules.contains("Check" + violation.ruleName()));
     }
 
     private FileSuppressions read(Path file) {
         Set<String> wholeFile = new HashSet<>();
         Map<Integer, Set<String>> byLine = new HashMap<>();
 
-        List<String> lines;
-        try {
-            lines = Files.readAllLines(file, StandardCharsets.UTF_8);
+        try (BufferedReader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+            int number = 0;
+            String line;
+            while ((line = reader.readLine()) != null) {
+                number++;
+                if (!line.contains("zond:ignore")) {
+                    continue;
+                }
+                Matcher directive = DIRECTIVE.matcher(line);
+                if (!directive.find()) {
+                    continue;
+                }
+                Set<String> rules = parseRules(directive.group(2));
+                if (directive.group(1) != null) {
+                    wholeFile.addAll(rules);
+                    continue;
+                }
+                // Отдельный комментарий относится и к следующей строке.
+                byLine.computeIfAbsent(number, key -> new HashSet<>()).addAll(rules);
+                if (COMMENT_ONLY_LINE.matcher(line).matches()) {
+                    byLine.computeIfAbsent(number + 1, key -> new HashSet<>()).addAll(rules);
+                }
+            }
         } catch (IOException | RuntimeException exception) {
-            // Файл не прочитался - значит, подавлений в нем нет
-            return new FileSuppressions(wholeFile, byLine);
-        }
-
-        for (int index = 0; index < lines.size(); index++) {
-            String line = lines.get(index);
-            Matcher directive = DIRECTIVE.matcher(line);
-            if (!directive.find()) {
-                continue;
-            }
-
-            Set<String> rules = parseRules(directive.group(2));
-            if (directive.group(1) != null) {
-                wholeFile.addAll(rules);
-                continue;
-            }
-
-            // Комментарий в конце строки относится к ней самой, комментарий на отдельной строке - к следующей
-            int number = index + 1;
-            byLine.computeIfAbsent(number, key -> new HashSet<>()).addAll(rules);
-            if (COMMENT_ONLY_LINE.matcher(line).matches()) {
-                byLine.computeIfAbsent(number + 1, key -> new HashSet<>()).addAll(rules);
-            }
+            // При неполном чтении не применяем даже уже найденные директивы.
+            return new FileSuppressions(Set.of(), Map.of());
         }
         return new FileSuppressions(wholeFile, byLine);
     }

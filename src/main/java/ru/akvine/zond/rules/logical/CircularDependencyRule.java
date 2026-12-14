@@ -79,7 +79,7 @@ public class CircularDependencyRule extends AbstractRule implements ProjectRule,
         Map<String, Bean> beans = new TreeMap<>();
         Map<TypeDeclaration<?>, Set<String>> implementations = new IdentityHashMap<>();
         for (SourceFile sourceFile : sourceFiles) {
-            for (ClassOrInterfaceDeclaration type : sourceFile.findAll(ClassOrInterfaceDeclaration.class)) {
+            for (ClassOrInterfaceDeclaration type : sourceFile.nodesOf(ClassOrInterfaceDeclaration.class)) {
                 if (!SpringBeans.isBean(type)) {
                     continue;
                 }

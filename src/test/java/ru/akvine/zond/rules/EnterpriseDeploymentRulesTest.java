@@ -16,7 +16,7 @@ import static ru.akvine.zond.rules.EnterpriseSamples.verify;
 
 class EnterpriseDeploymentRulesTest {
     @Test
-    void databaseConnectionBudgetExceeded() {
+    public void databaseConnectionBudgetExceeded() {
         verify(new DatabaseConnectionBudgetExceededRule(), """
                 @@application.properties
                 spring.datasource.hikari.maximum-pool-size=20
@@ -65,7 +65,7 @@ class EnterpriseDeploymentRulesTest {
     }
 
     @Test
-    void jvmHeapExceedsContainerMemory() {
+    public void jvmHeapExceedsContainerMemory() {
         verify(new JvmHeapExceedsContainerMemoryRule(), """
                 @@deploy.yaml
                 apiVersion: apps/v1
@@ -108,7 +108,7 @@ class EnterpriseDeploymentRulesTest {
     }
 
     @Test
-    void shutdownTimeoutMismatch() {
+    public void shutdownTimeoutMismatch() {
         verify(new ShutdownTimeoutMismatchRule(), """
                 @@application.properties
                 spring.lifecycle.timeout-per-shutdown-phase=60s
@@ -155,7 +155,7 @@ class EnterpriseDeploymentRulesTest {
     }
 
     @Test
-    void httpTimeoutChainMismatch() {
+    public void httpTimeoutChainMismatch() {
         verify(new HttpTimeoutChainMismatchRule(), """
                 @@application.properties
                 spring.mvc.async.request-timeout=3s
@@ -168,7 +168,7 @@ class EnterpriseDeploymentRulesTest {
     }
 
     @Test
-    void retryBudgetExceeded() {
+    public void retryBudgetExceeded() {
         verify(new RetryBudgetExceededRule(), """
                 @@application.properties
                 resilience4j.retry.instances.orders.max-attempts=3
@@ -183,7 +183,7 @@ class EnterpriseDeploymentRulesTest {
     }
 
     @Test
-    void scheduledJobOverlap() {
+    public void scheduledJobOverlap() {
         verify(new ScheduledJobOverlapRule(), """
                 class S { @Async @Scheduled(fixedRate=1000) public void run(){ Thread.sleep(2000); } }
                 """, """
@@ -192,7 +192,7 @@ class EnterpriseDeploymentRulesTest {
     }
 
     @Test
-    void kafkaConcurrencyExceedsPartitions() {
+    public void kafkaConcurrencyExceedsPartitions() {
         verify(new KafkaConcurrencyExceedsPartitionsRule(), """
                 class S { NewTopic topic(){return TopicBuilder.name("orders").partitions(3).build();} @KafkaListener(topics="orders",concurrency="4") void read(Order order){} }
                 """, """
@@ -201,7 +201,7 @@ class EnterpriseDeploymentRulesTest {
     }
 
     @Test
-    void migrationEntityLengthMismatch() {
+    public void migrationEntityLengthMismatch() {
         verify(new MigrationEntityLengthMismatchRule(), """
                 @Entity class Book { @Id Long id; String title; }
                 class Input { @Size(max=80) String title; }
@@ -218,7 +218,7 @@ class EnterpriseDeploymentRulesTest {
     }
 
     @Test
-    void databaseTimezoneMismatch() {
+    public void databaseTimezoneMismatch() {
         verify(new DatabaseTimezoneMismatchRule(), """
                 @@application.properties
                 spring.jpa.properties.hibernate.jdbc.time_zone=UTC
@@ -231,7 +231,7 @@ class EnterpriseDeploymentRulesTest {
     }
 
     @Test
-    void profileSpecificBeanMissing() {
+    public void profileSpecificBeanMissing() {
         verify(new ProfileSpecificBeanMissingRule(), """
                 interface Gateway {}
                 @Profile("dev") @Service class LocalGateway implements Gateway {}

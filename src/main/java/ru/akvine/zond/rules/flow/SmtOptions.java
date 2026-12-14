@@ -8,8 +8,13 @@ public record SmtOptions(boolean enabled, int timeoutMs, int maxQueriesPerMethod
     public static final SmtOptions DEFAULT = new SmtOptions(true, 100, 30, true, true, true);
 
     public SmtOptions {
-        if (timeoutMs < 1) throw new IllegalArgumentException("zond.smt.timeout-ms должен быть положительным");
-        if (maxQueriesPerMethod < 0) throw new IllegalArgumentException("zond.smt.max-queries-per-method не может быть отрицательным");
+        if (timeoutMs < 1) {
+            throw new IllegalArgumentException("zond.smt.timeout-ms должен быть положительным");
+        }
+        if (maxQueriesPerMethod < 0) {
+            throw new IllegalArgumentException(
+                    "zond.smt.max-queries-per-method не может быть отрицательным");
+        }
     }
 
     public static SmtOptions from(Environment env) {

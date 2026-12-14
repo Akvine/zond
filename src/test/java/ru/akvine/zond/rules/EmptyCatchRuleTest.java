@@ -9,7 +9,7 @@ class EmptyCatchRuleTest {
     private final EmptyCatchRule rule = new EmptyCatchRule();
 
     @Test
-    void findsOnlyUnexplainedEmptyCatch() {
+    public void findsOnlyUnexplainedEmptyCatch() {
         assertThat(RuleTests.lines(rule, """
                 class Sample {
                     void run() {

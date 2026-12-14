@@ -81,7 +81,7 @@ public class ListGetFirstWithoutCheckRule extends AbstractRule {
 
     @Override
     public List<Violation> check(SourceFile sourceFile) {
-        List<Violation> violations = new ArrayList<>(sourceFile.findAll(MethodCallExpr.class).stream()
+        List<Violation> violations = new ArrayList<>(sourceFile.nodesOf(MethodCallExpr.class).stream()
                 .filter(call -> GET.equals(call.getNameAsString()) && call.getArguments().size() == 1)
                 .filter(call -> call.getArgument(0).isIntegerLiteralExpr()
                         && FIRST_INDEX.equals(call.getArgument(0).asIntegerLiteralExpr().getValue()))
@@ -94,7 +94,7 @@ public class ListGetFirstWithoutCheckRule extends AbstractRule {
                         "'" + call + "' без проверки на пустоту: на пустом списке будет IndexOutOfBoundsException;"
                                 + " проверьте isEmpty() либо используйте stream().findFirst()"))
                 .toList());
-        sourceFile.findAll(ArrayAccessExpr.class).stream()
+        sourceFile.nodesOf(ArrayAccessExpr.class).stream()
                 .filter(this::isFirstIndex)
                 .filter(this::isUncheckedCallResult)
                 .filter(access -> !TestClasses.isInside(access) && !CodeContexts.isCaught(access, CAUGHT))

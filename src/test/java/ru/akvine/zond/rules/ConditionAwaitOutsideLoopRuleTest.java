@@ -9,7 +9,7 @@ class ConditionAwaitOutsideLoopRuleTest {
     private final ConditionAwaitOutsideLoopRule rule = new ConditionAwaitOutsideLoopRule();
 
     @Test
-    void findsConditionAwaitOutsideLoop() {
+    public void findsConditionAwaitOutsideLoop() {
         assertThat(RuleTests.lines(rule, """
                 class Sample {
                     private final Lock lock = new ReentrantLock();

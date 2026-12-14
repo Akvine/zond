@@ -16,7 +16,7 @@ class DateTimeFormatterLocaleRuleTest {
     private final DateTimeFormatterLocaleRule rule = new DateTimeFormatterLocaleRule();
 
     @Test
-    void findsMissingAndMismatchedLocale() {
+    public void findsMissingAndMismatchedLocale() {
         List<Violation> violations = rule.check(parse("""
                 class Formats {
                     DateTimeFormatter noLocale = DateTimeFormatter.ofPattern("d MMMM yyyy");
@@ -35,7 +35,7 @@ class DateTimeFormatterLocaleRuleTest {
     }
 
     @Test
-    void ignoresValidCode() {
+    public void ignoresValidCode() {
         List<Violation> violations = rule.check(parse("""
                 class Formats {
                     DateTimeFormatter numeric = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm");

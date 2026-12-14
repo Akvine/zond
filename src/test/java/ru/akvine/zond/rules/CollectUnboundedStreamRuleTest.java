@@ -12,7 +12,7 @@ class CollectUnboundedStreamRuleTest {
     private final CollectUnboundedStreamRule rule = new CollectUnboundedStreamRule();
 
     @Test
-    void findsUnboundedStreamsCollectedIntoMemory() {
+    public void findsUnboundedStreamsCollectedIntoMemory() {
         List<Violation> violations = RuleTests.check(rule, """
                 class Sample {
                     void run(List<String> list, Path path, BufferedReader reader) throws IOException {

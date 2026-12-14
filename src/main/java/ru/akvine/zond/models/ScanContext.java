@@ -20,4 +20,17 @@ public record ScanContext(Path root, List<SourceFile> sources, List<ConfigFile> 
     public ScanContext(Path root, List<SourceFile> sources, List<ConfigFile> configFiles, List<TextFile> textFiles) {
         this(root, sources, configFiles, textFiles, textFiles);
     }
+
+    /** Только локальные правила могут пропустить неизменённые исходники и конфигурации. */
+    public ScanContext forLocalRules(ScanOptions options) {
+        if (!options.changedOnly()) {
+            return this;
+        }
+        return new ScanContext(
+                root,
+                sources.stream().filter(file -> options.isChanged(file.path())).toList(),
+                configFiles.stream().filter(file -> options.isChanged(file.path())).toList(),
+                textFiles,
+                folderFiles);
+    }
 }

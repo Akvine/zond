@@ -24,7 +24,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class FileMemoryRulesTest {
 
     @Test
-    void fileWrittenIntoByteArrayStreamOverDataIsReported() {
+    public void fileWrittenIntoByteArrayStreamOverDataIsReported() {
         String code = """
                 class CsvGenerator {
                     byte[] generate(Table table) throws IOException {
@@ -70,7 +70,7 @@ class FileMemoryRulesTest {
     }
 
     @Test
-    void smallBuffersAndRealOutputStreamsAreNotReported() {
+    public void smallBuffersAndRealOutputStreamsAreNotReported() {
         String code = """
                 class Codec {
                     byte[] mask(byte[] data) {
@@ -117,7 +117,7 @@ class FileMemoryRulesTest {
     }
 
     @Test
-    void textFileBuiltInStringAndConvertedToBytesIsReported() {
+    public void textFileBuiltInStringAndConvertedToBytesIsReported() {
         String code = """
                 class SqlGenerator {
                     byte[] generate(Table table) {
@@ -176,7 +176,7 @@ class FileMemoryRulesTest {
     }
 
     @Test
-    void fileSentInResponseAsByteArrayIsReported() {
+    public void fileSentInResponseAsByteArrayIsReported() {
         String controller = """
                 @RestController
                 class ReportController {
@@ -241,7 +241,7 @@ class FileMemoryRulesTest {
     }
 
     @Test
-    void wholeFileInMessageBodyIsReported() {
+    public void wholeFileInMessageBodyIsReported() {
         String code = """
                 class ReplySender {
                     Message fileReply(byte[] file, String name) {
@@ -276,7 +276,7 @@ class FileMemoryRulesTest {
     }
 
     @Test
-    void readingWholeFileIntoMemoryIsReported() {
+    public void readingWholeFileIntoMemoryIsReported() {
         String code = """
                 class ImportService {
                     void importFile(Path uploaded) throws IOException {
@@ -352,7 +352,7 @@ class FileMemoryRulesTest {
     }
 
     @Test
-    void wholeFileReadInCommandLineToolIsOnlySuspicion() {
+    public void wholeFileReadInCommandLineToolIsOnlySuspicion() {
         String code = """
                 class ReportReader {
                     List<String> read(Path reportFile) throws IOException {
@@ -367,7 +367,7 @@ class FileMemoryRulesTest {
     }
 
     @Test
-    void remoteResponseReadIntoByteArrayIsReported() {
+    public void remoteResponseReadIntoByteArrayIsReported() {
         String code = """
                 class FileClient {
                     byte[] download(String url) {
@@ -412,7 +412,7 @@ class FileMemoryRulesTest {
     }
 
     @Test
-    void fileContentStoredInEntityFieldIsReported() {
+    public void fileContentStoredInEntityFieldIsReported() {
         String code = """
                 @Entity
                 class Document {
@@ -451,7 +451,7 @@ class FileMemoryRulesTest {
     }
 
     @Test
-    void filesKeptInBeanFieldOrCacheAreReported() {
+    public void filesKeptInBeanFieldOrCacheAreReported() {
         String code = """
                 @Service
                 class ReportStore {
@@ -498,7 +498,7 @@ class FileMemoryRulesTest {
     }
 
     @Test
-    void deleteOnExitInServiceCodeIsReported() {
+    public void deleteOnExitInServiceCodeIsReported() {
         String code = """
                 class TempFiles {
                     File create() throws IOException {

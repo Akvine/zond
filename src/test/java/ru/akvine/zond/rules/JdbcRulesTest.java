@@ -30,7 +30,7 @@ class JdbcRulesTest {
             """;
 
     @Test
-    void statementInsteadOfPrepared() {
+    public void statementInsteadOfPrepared() {
         assertThat(RuleTests.lines(new StatementInsteadOfPreparedRule(), """
                 @RestController
                 class Sample {
@@ -62,17 +62,17 @@ class JdbcRulesTest {
     }
 
     @Test
-    void deleteWithoutWhere() {
+    public void deleteWithoutWhere() {
         assertThat(RuleTests.lines(new DeleteWithoutWhereRule(), QUERIES)).containsExactly(2, 5);
     }
 
     @Test
-    void updateWithoutWhere() {
+    public void updateWithoutWhere() {
         assertThat(RuleTests.lines(new UpdateWithoutWhereRule(), QUERIES)).containsExactly(6, 11);
     }
 
     @Test
-    void missingBatchProcessing() {
+    public void missingBatchProcessing() {
         assertThat(RuleTests.lines(new MissingBatchProcessingRule(), """
                 class Sample {
                     void run(List<Order> orders, PreparedStatement statement) throws SQLException {
@@ -90,7 +90,7 @@ class JdbcRulesTest {
     }
 
     @Test
-    void manualResourceClose() {
+    public void manualResourceClose() {
         assertThat(RuleTests.lines(new ManualResourceCloseRule(), """
                 class Sample {
                     void run() throws IOException {

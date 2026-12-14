@@ -63,7 +63,7 @@ public class ExecutorTasksLostOnShutdownRule extends AbstractContextRule {
         }
         List<Violation> violations = new ArrayList<>();
         for (SourceFile sourceFile : context.sources()) {
-            for (VariableDeclarator variable : sourceFile.findAll(VariableDeclarator.class)) {
+            for (VariableDeclarator variable : sourceFile.nodesOf(VariableDeclarator.class)) {
                 Optional<ObjectCreationExpr> creation = variable.getInitializer()
                         .map(Nodes::unwrap)
                         .filter(Expression::isObjectCreationExpr)

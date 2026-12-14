@@ -51,7 +51,7 @@ public class StaticSimpleDateFormatRule implements Rule {
     @Override
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
-        for (FieldDeclaration field : sourceFile.findAll(FieldDeclaration.class)) {
+        for (FieldDeclaration field : sourceFile.nodesOf(FieldDeclaration.class)) {
             if (!field.isStatic()) {
                 continue;
             }

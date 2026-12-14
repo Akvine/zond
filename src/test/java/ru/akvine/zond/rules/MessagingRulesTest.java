@@ -48,7 +48,7 @@ class MessagingRulesTest {
     Path dir;
 
     @Test
-    void listenerMustNotSwallowEverything() {
+    public void listenerMustNotSwallowEverything() {
         List<Integer> lines = RuleTests.lines(new ListenerSwallowsExceptionRule(), """
                 class Listeners {
                     @RabbitListener(queues = "orders")
@@ -118,7 +118,7 @@ class MessagingRulesTest {
     }
 
     @Test
-    void rabbitListenerNeedsDeadLetterOrRetryLimit() {
+    public void rabbitListenerNeedsDeadLetterOrRetryLimit() {
         ProjectFixture unprotected = new ProjectFixture(dir.resolve("plain")).source("OrderListener.java", RABBIT_LISTENER);
         // Слушатель, который сам глушит исключения, до брокера ошибку не доводит - в счет не идет
         assertThat(unprotected.lines(new ListenerWithoutDeadLetterRule())).containsExactly("OrderListener.java:2");
@@ -158,7 +158,7 @@ class MessagingRulesTest {
     }
 
     @Test
-    void kafkaListenerNeedsDeadLetterTopic() {
+    public void kafkaListenerNeedsDeadLetterTopic() {
         ProjectFixture unprotected = new ProjectFixture(dir.resolve("plain")).source("PaymentListener.java", KAFKA_LISTENER);
         assertThat(unprotected.lines(new ListenerWithoutDeadLetterRule())).containsExactly("PaymentListener.java:2");
         assertThat(unprotected.check(new ListenerWithoutDeadLetterRule()).get(0).message()).contains("DeadLetterPublishingRecoverer");
@@ -182,7 +182,7 @@ class MessagingRulesTest {
     }
 
     @Test
-    void messageMustNotLeaveBeforeCommit() {
+    public void messageMustNotLeaveBeforeCommit() {
         String service = """
                 class OrderService {
                     @Transactional
@@ -234,7 +234,7 @@ class MessagingRulesTest {
     }
 
     @Test
-    void kafkaSendResultMustBeChecked() {
+    public void kafkaSendResultMustBeChecked() {
         String sender = """
                 class Sender {
                     void fire(String message) {
@@ -273,7 +273,7 @@ class MessagingRulesTest {
     }
 
     @Test
-    void manualAcknowledgmentMustCoverEveryOutcome() {
+    public void manualAcknowledgmentMustCoverEveryOutcome() {
         List<Integer> lines = RuleTests.lines(new ManualAckMisuseRule(), """
                 class Listeners {
                     @KafkaListener(topics = "a")
@@ -342,7 +342,7 @@ class MessagingRulesTest {
     }
 
     @Test
-    void listenerThatInsertsNeedsDuplicateProtection() {
+    public void listenerThatInsertsNeedsDuplicateProtection() {
         ProjectFixture project = new ProjectFixture(dir)
                 .source("PaymentListener.java", """
                         class PaymentListener {

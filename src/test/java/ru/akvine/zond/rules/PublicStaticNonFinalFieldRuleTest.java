@@ -9,7 +9,7 @@ class PublicStaticNonFinalFieldRuleTest {
     private final PublicStaticNonFinalFieldRule rule = new PublicStaticNonFinalFieldRule();
 
     @Test
-    void findsPublicStaticFieldsWithoutFinal() {
+    public void findsPublicStaticFieldsWithoutFinal() {
         assertThat(RuleTests.lines(rule, """
                 class Sample {
                     public static int counter;

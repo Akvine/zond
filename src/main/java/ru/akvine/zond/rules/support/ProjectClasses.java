@@ -80,16 +80,16 @@ public final class ProjectClasses {
     private static ProjectClasses collect(List<SourceFile> sourceFiles) {
         ProjectClasses classes = new ProjectClasses();
         for (SourceFile sourceFile : sourceFiles) {
-            for (ClassOrInterfaceDeclaration type : sourceFile.findAll(ClassOrInterfaceDeclaration.class)) {
+            for (ClassOrInterfaceDeclaration type : sourceFile.nodesOf(ClassOrInterfaceDeclaration.class)) {
                 classes.bySimpleName.computeIfAbsent(type.getNameAsString(), name -> new ArrayList<>()).add(type);
                 classes.files.put(type, sourceFile);
                 classes.register(type, sourceFile);
             }
-            for (RecordDeclaration type : sourceFile.findAll(RecordDeclaration.class)) {
+            for (RecordDeclaration type : sourceFile.nodesOf(RecordDeclaration.class)) {
                 classes.otherTypeNames.add(type.getNameAsString());
                 classes.register(type, sourceFile);
             }
-            for (EnumDeclaration type : sourceFile.findAll(EnumDeclaration.class)) {
+            for (EnumDeclaration type : sourceFile.nodesOf(EnumDeclaration.class)) {
                 classes.otherTypeNames.add(type.getNameAsString());
                 classes.register(type, sourceFile);
             }

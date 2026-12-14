@@ -20,7 +20,7 @@ class FolderPickerTest {
     Path dir;
 
     @BeforeEach
-    void setUp() throws IOException {
+    public void setUp() throws IOException {
         // В списке: 1 - переход наверх, 2 - alpha, 3 - beta; скрытая папка и файл не показываются
         Files.createDirectories(dir.resolve("alpha/inner"));
         Files.createDirectories(dir.resolve("beta"));
@@ -29,45 +29,45 @@ class FolderPickerTest {
     }
 
     @Test
-    void zeroSelectsShownFolder() {
+    public void zeroSelectsShownFolder() {
         assertThat(pick(false, "0")).contains(dir);
     }
 
     @Test
-    void numberOpensSubfolder() {
+    public void numberOpensSubfolder() {
         assertThat(pick(false, "3", "0")).contains(dir.resolve("beta"));
         assertThat(pick(false, "2", "2", "0")).contains(dir.resolve("alpha/inner"));
     }
 
     @Test
-    void firstItemGoesUp() {
+    public void firstItemGoesUp() {
         assertThat(pick(false, "2", "1", "0")).contains(dir);
     }
 
     @Test
-    void typedPathIsSelectedAtOnce() {
+    public void typedPathIsSelectedAtOnce() {
         assertThat(pick(false, "alpha/inner")).contains(dir.resolve("alpha/inner"));
         assertThat(pick(false, "\"" + dir.resolve("beta") + "\"")).contains(dir.resolve("beta"));
         assertThat(pick(false, "Main.java")).contains(dir.resolve("Main.java"));
     }
 
     @Test
-    void wrongAnswerIsAskedAgain() {
+    public void wrongAnswerIsAskedAgain() {
         assertThat(pick(false, "99", "missing", "0")).contains(dir);
     }
 
     @Test
-    void missingFolderIsAllowedOnlyForNewOnes() {
+    public void missingFolderIsAllowedOnlyForNewOnes() {
         assertThat(pick(true, "reports")).contains(dir.resolve("reports"));
     }
 
     @Test
-    void emptyLineCancels() {
+    public void emptyLineCancels() {
         assertThat(pick(false, "")).isEmpty();
     }
 
     @Test
-    void endOfInputIsReported() {
+    public void endOfInputIsReported() {
         assertThatThrownBy(() -> pick(false)).isInstanceOf(InputClosedException.class);
     }
 

@@ -2,24 +2,24 @@ package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
+import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
-import com.github.javaparser.ast.body.FieldDeclaration;
+import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
-import lombok.experimental.UtilityClass;
-import ru.akvine.zond.loaders.ProjectDeclarations;
-
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
+import lombok.experimental.UtilityClass;
+import ru.akvine.zond.loaders.ProjectDeclarations;
 
 /**
  * Выполняется ли код в транзакции: по аннотации метода, по обратному вызову {@code TransactionTemplate},
@@ -29,8 +29,8 @@ import java.util.regex.Pattern;
 public class TransactionScopes {
     private static final int CALLER_DEPTH = 4;
 
-    private static final Set<String> TEMPLATE_TYPES = Set.of(
-            "TransactionTemplate", "TransactionOperations", "TransactionalOperator");
+    private static final Set<String> TEMPLATE_TYPES =
+            Set.of("TransactionTemplate", "TransactionOperations", "TransactionalOperator");
     private static final Pattern TEMPLATE_NAME =
             Pattern.compile(".*(transaction|tx)(template|operations|operator)$", Pattern.CASE_INSENSITIVE);
     private static final Set<String> TEMPLATE_METHODS = Set.of("execute", "executeWithoutResult");
@@ -44,8 +44,8 @@ public class TransactionScopes {
     private static final Set<String> CONTAINER_MANAGED = Set.of("Stateless", "Stateful", "MessageDriven");
 
     private static final String SET_AUTO_COMMIT = "setAutoCommit";
-    private static final Set<String> MANUAL_START = Set.of(
-            "getTransaction", "beginTransaction", "createTransaction", "commit");
+    private static final Set<String> MANUAL_START =
+            Set.of("getTransaction", "beginTransaction", "createTransaction", "commit");
     private static final String BEGIN = "begin";
     private static final Pattern TRANSACTION_NAME = Pattern.compile(".*(transaction|tx)$", Pattern.CASE_INSENSITIVE);
 
@@ -58,7 +58,9 @@ public class TransactionScopes {
         Node current = node.getParentNode().orElse(null);
         while (current != null) {
             boolean isCallbackBody = child instanceof LambdaExpr || child instanceof ObjectCreationExpr;
-            if (isCallbackBody && current instanceof MethodCallExpr call && isCallback(call)
+            if (isCallbackBody
+                    && current instanceof MethodCallExpr call
+                    && isCallback(call)
                     && call.getArguments().contains(child)) {
                 return Optional.of(call);
             }
@@ -73,7 +75,7 @@ public class TransactionScopes {
      * setAutoCommit(false), getTransaction(...) или commit()
      */
     public boolean isTransactional(MethodDeclaration method) {
-        var tx = TransactionalAnnotations.transactionOf(method);
+        Optional<AnnotationExpr> tx = TransactionalAnnotations.transactionOf(method);
         if (tx.isPresent() && !TransactionalAnnotations.supportsOnly(tx.get())) {
             return true;
         }
@@ -97,35 +99,50 @@ public class TransactionScopes {
         if (CodeContexts.isDeferred(node)) {
             return false;
         }
-        return Nodes.enclosingCallable(node).filter(MethodDeclaration.class::isInstance)
+        return Nodes.enclosingCallable(node)
+                .filter(MethodDeclaration.class::isInstance)
                 .map(MethodDeclaration.class::cast)
-                .filter(method -> opensTransaction(method, graph) || isAlwaysInTransaction(method, graph, CALLER_DEPTH,
-                        Collections.newSetFromMap(new IdentityHashMap<>())))
+                .filter(method -> opensTransaction(method, graph)
+                        || isAlwaysInTransaction(
+                                method, graph, CALLER_DEPTH, Collections.newSetFromMap(new IdentityHashMap<>())))
                 .isPresent();
     }
 
     private boolean opensTransaction(MethodDeclaration method, CallGraph graph) {
-        if (!isTransactional(method)) return false;
-        if (TransactionalAnnotations.transactionOf(method).isEmpty()) return true;
-        if (method.isPrivate() || method.isStatic()) return hasManualTransaction(method);
+        if (!isTransactional(method)) {
+            return false;
+        }
+        if (TransactionalAnnotations.transactionOf(method).isEmpty()) {
+            return true;
+        }
+        if (method.isPrivate() || method.isStatic()) {
+            return hasManualTransaction(method);
+        }
         return graph.callsTo(method).stream().allMatch(call -> throughProxy(call.site(), method))
                 || hasManualTransaction(method);
     }
 
     public boolean isAsync(MethodDeclaration method) {
-        if (Annotations.has(method, "Async")) return true;
-        if (!method.isPublic() || !(method.getParentNode().orElse(null) instanceof TypeDeclaration<?> owner))
+        if (Annotations.has(method, "Async")) {
+            return true;
+        }
+        if (!method.isPublic() || !(method.getParentNode().orElse(null) instanceof TypeDeclaration<?> owner)) {
             return false;
-        if (Annotations.has(owner, "Async")) return true;
-        return ProjectDeclarations.of(method).ancestors(owner).stream().anyMatch(type ->
-                Annotations.has(type, "Async") || type.getMethodsByName(method.getNameAsString()).stream()
-                        .anyMatch(m -> Annotations.has(m, "Async") && MethodSignatures.overrides(method,m)));
+        }
+        if (Annotations.has(owner, "Async")) {
+            return true;
+        }
+        return ProjectDeclarations.of(method).ancestors(owner).stream()
+                .anyMatch(type -> Annotations.has(type, "Async")
+                        || type.getMethodsByName(method.getNameAsString()).stream()
+                                .anyMatch(m -> Annotations.has(m, "Async") && MethodSignatures.overrides(method, m)));
     }
 
     // Локальная ссылка на this сохраняет способ вызова. Внедрённая ссылка на прокси отличается.
     public boolean selfCall(MethodCallExpr site) {
         Expression scope = receiver(site);
-        return scope == null || scope.isThisExpr() && scope.asThisExpr().getTypeName().isEmpty();
+        return scope == null
+                || scope.isThisExpr() && scope.asThisExpr().getTypeName().isEmpty();
     }
 
     // Учитываем цепочку локальных ссылок и final-поля. При перезаписи происхождение неизвестно.
@@ -133,11 +150,20 @@ public class TransactionScopes {
         Expression scope = site.getScope().map(Nodes::unwrap).orElse(null);
         for (int i = 0; i < 6 && scope != null && (scope.isNameExpr() || scope.isFieldAccessExpr()); i++) {
             if (!(LocalTypes.findDeclaration(scope).orElse(null) instanceof VariableDeclarator v)
-                    || v.getInitializer().isEmpty()) break;
+                    || v.getInitializer().isEmpty()) {
+                break;
+            }
             if (v.getParentNode().orElse(null) instanceof FieldDeclaration f) {
-                if (!f.isFinal() || scope.isFieldAccessExpr() && !scope.asFieldAccessExpr().getScope().isThisExpr()) break;
-            } else if (Nodes.enclosingCallable(site).stream().flatMap(m -> m.findAll(AssignExpr.class).stream())
-                    .anyMatch(a -> LocalTypes.findDeclaration(a.getTarget()).orElse(null) == v)) break;
+                if (!f.isFinal()
+                        || scope.isFieldAccessExpr()
+                                && !scope.asFieldAccessExpr().getScope().isThisExpr()) {
+                    break;
+                }
+            } else if (Nodes.enclosingCallable(site).stream()
+                    .flatMap(m -> m.findAll(AssignExpr.class).stream())
+                    .anyMatch(a -> LocalTypes.findDeclaration(a.getTarget()).orElse(null) == v)) {
+                break;
+            }
             scope = Nodes.unwrap(v.getInitializer().get());
         }
         return scope;
@@ -145,21 +171,33 @@ public class TransactionScopes {
 
     // Вызов своего метода обходит Spring-прокси: даже @Async и REQUIRES_NEW при нем не срабатывают.
     public boolean throughProxy(MethodCallExpr site, MethodDeclaration target) {
-        if (target.isPrivate() || target.isStatic()) return false;
+        if (target.isPrivate() || target.isStatic()) {
+            return false;
+        }
         Expression scope = receiver(site);
-        if (scope == null || scope.isThisExpr() || scope.isSuperExpr() || scope.isObjectCreationExpr()) return false;
-        // Вызов через конкретный класс требует переопределяемого метода. Интерфейс допускает JDK-прокси.
+        if (scope == null || scope.isThisExpr() || scope.isSuperExpr() || scope.isObjectCreationExpr()) {
+            return false;
+        }
+        // Вызов через конкретный класс требует переопределяемого метода. Интерфейс допускает
+        // JDK-прокси.
         if (target.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration owner
                 && (target.isFinal() || owner.isFinal())
-                && LocalTypes.typeOf(scope).filter(owner.getNameAsString()::equals).isPresent()) return false;
+                && LocalTypes.typeOf(scope)
+                        .filter(owner.getNameAsString()::equals)
+                        .isPresent()) {
+            return false;
+        }
         return true;
     }
 
     /** NESTED оставляет то же соединение и ставит точку сохранения в текущей транзакции. */
     public boolean leavesTransaction(MethodCallExpr site, MethodDeclaration target) {
-        return throughProxy(site, target) && (isAsync(target) || TransactionalAnnotations.findEffective(target)
-                .flatMap(TransactionalAnnotations::findOwnBehaviorPropagation)
-                .filter(mode -> !"NESTED".equals(mode)).isPresent());
+        return throughProxy(site, target)
+                && (isAsync(target)
+                        || TransactionalAnnotations.findEffective(target)
+                                .flatMap(TransactionalAnnotations::findOwnBehaviorPropagation)
+                                .filter(mode -> !"NESTED".equals(mode))
+                                .isPresent());
     }
 
     // transactionTemplate.execute(status -> ...), new TransactionTemplate(manager).executeWithoutResult(...)
@@ -168,12 +206,14 @@ public class TransactionScopes {
         if (CALLBACK_METHOD.matcher(name).matches()) {
             return true;
         }
-        return TEMPLATE_METHODS.contains(name) && call.getScope().filter(TransactionScopes::isTemplate).isPresent();
+        return TEMPLATE_METHODS.contains(name)
+                && call.getScope().filter(TransactionScopes::isTemplate).isPresent();
     }
 
     private boolean isTemplate(Expression scope) {
-        return LocalTypes.isAnyOf(scope, TEMPLATE_TYPES,
-                () -> TEMPLATE_NAME.matcher(MethodCalls.receiverName(scope)).matches());
+        return LocalTypes.isAnyOf(scope, TEMPLATE_TYPES, () -> TEMPLATE_NAME
+                .matcher(MethodCalls.receiverName(scope))
+                .matches());
     }
 
     private boolean hasManualTransaction(MethodDeclaration method) {
@@ -188,16 +228,20 @@ public class TransactionScopes {
             if (MANUAL_START.contains(name)) {
                 return true;
             }
-            if (SET_AUTO_COMMIT.equals(name) && call.getArguments().size() == 1
+            if (SET_AUTO_COMMIT.equals(name)
+                    && call.getArguments().size() == 1
                     && call.getArgument(0).isBooleanLiteralExpr()
                     && !call.getArgument(0).asBooleanLiteralExpr().getValue()) {
                 return true;
             }
             // transaction.begin(), em.getTransaction().begin()
-            if (BEGIN.equals(name) && call.getScope()
-                    .filter(scope -> TRANSACTION_NAME.matcher(MethodCalls.receiverName(scope)).matches()
-                            || MANUAL_START.contains(MethodCalls.receiverName(scope)))
-                    .isPresent()) {
+            if (BEGIN.equals(name)
+                    && call.getScope()
+                            .filter(scope -> TRANSACTION_NAME
+                                            .matcher(MethodCalls.receiverName(scope))
+                                            .matches()
+                                    || MANUAL_START.contains(MethodCalls.receiverName(scope)))
+                            .isPresent()) {
                 return true;
             }
         }
@@ -209,8 +253,8 @@ public class TransactionScopes {
      *
      * @return true, если каждая цепочка вызовов метода проходит через транзакцию
      */
-    private boolean isAlwaysInTransaction(MethodDeclaration method, CallGraph graph, int depth,
-                                          Set<MethodDeclaration> seen) {
+    private boolean isAlwaysInTransaction(
+            MethodDeclaration method, CallGraph graph, int depth, Set<MethodDeclaration> seen) {
         List<CallGraph.Call> callers = graph.callsTo(method);
         // Метод без вызовов в проекте вызывает кто-то снаружи; замкнутая цепочка транзакцию не открывает
         if (callers.isEmpty() || depth == 0 || !seen.add(method)) {
@@ -225,8 +269,9 @@ public class TransactionScopes {
                 if (callback.isPresent()) {
                     return !CodeContexts.isDeferred(call.site(), callback.get());
                 }
-                return !CodeContexts.isDeferred(call.site()) && (opensTransaction(call.caller(), graph)
-                        || isAlwaysInTransaction(call.caller(), graph, depth - 1, seen));
+                return !CodeContexts.isDeferred(call.site())
+                        && (opensTransaction(call.caller(), graph)
+                                || isAlwaysInTransaction(call.caller(), graph, depth - 1, seen));
             });
         } finally {
             // Две ветки могут иметь общего вызывающего. Рекурсия замыкается только внутри текущего пути.

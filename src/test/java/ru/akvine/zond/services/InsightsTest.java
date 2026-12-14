@@ -1,16 +1,19 @@
 package ru.akvine.zond.services;
 
+import static org.assertj.core.api.Assertions.*;
+import static org.springframework.test.util.ReflectionTestUtils.setField;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+
 import ru.akvine.zond.config.RuleSettings;
 import ru.akvine.zond.loaders.*;
 import ru.akvine.zond.models.*;
+import ru.akvine.zond.models.ScanInsights.Detail;
 import ru.akvine.zond.rules.logical.DivisionByZeroRule;
+
 import java.nio.file.*;
 import java.util.*;
-
-import static org.assertj.core.api.Assertions.*;
-import static org.springframework.test.util.ReflectionTestUtils.setField;
 
 class InsightsTest {
     @TempDir Path temp;
@@ -23,7 +26,7 @@ class InsightsTest {
             """;
 
     private Scanner scanner() {
-        var scan = new Scanner(new FileSystemSourceLoader(), new FileSystemConfigLoader(),
+        Scanner scan = new Scanner(new FileSystemSourceLoader(), new FileSystemConfigLoader(),
                 new FileSystemTextFileLoader(),List.of(new DivisionByZeroRule()),(n,total,r) -> {},RuleSettings.empty());
         setField(scan,"insights",true);
         setField(scan,"cacheDir",temp.resolve("cache").toString());
@@ -31,28 +34,28 @@ class InsightsTest {
     }
 
     @Test
-    void compareAndReuseWithTransitiveInvalidation() throws Exception {
+    public void compareAndReuseWithTransitiveInvalidation() throws Exception {
         Path root = Files.createDirectory(temp.resolve("src"));
         Path source = Files.writeString(root.resolve("Sample.java"),CODE);
         Path snapshot = temp.resolve("initial.txt");
-        var first = scanner();
+        Scanner first = scanner();
         setField(first,"saveBaseline",snapshot.toString());
-        var result = first.scan(root);
+        ScanResult result = first.scan(root);
         assertThat(result.violations()).hasSize(1);
         assertThat(Files.readString(snapshot)).doesNotContain("return ");
-        var original = result.insights().details().values().iterator().next();
+        Detail original = result.insights().details().values().iterator().next();
         assertThat(original.suggestion()).isNotBlank();
         Files.writeString(source,"\n\n" + CODE);
-        var second = scanner();
+        Scanner second = scanner();
         setField(second,"baseline",snapshot.toString());
-        var next = second.scan(root);
+        ScanResult next = second.scan(root);
         assertThat(next.insights().summary()).anyMatch(s -> s.matches("Повторно использовано сводок · [1-9][0-9]*"));
         assertThat(next.insights().details().values()).singleElement().satisfies(d -> {
             assertThat(d.fingerprint()).isEqualTo(original.fingerprint());
             assertThat(d.state()).isEqualTo("unchanged");
         });
         Files.writeString(source,CODE.replace("return 2;", "return 3;"));
-        var changed = second.scan(root);
+        ScanResult changed = second.scan(root);
         assertThat(changed.violations()).isEmpty();
         assertThat(changed.insights().absent()).hasSize(1);
         Files.writeString(source,CODE.replace("int divide","int renamed"));
@@ -60,13 +63,13 @@ class InsightsTest {
     }
 
     @Test
-    void persistentSmtProofIncludesPathAndDomain() throws Exception {
+    public void persistentSmtProofIncludesPathAndDomain() throws Exception {
         Path root=Files.createDirectory(temp.resolve("src"));
         String program="class Sample { int run(int x,int y){ if(x*y==17)return 1/(x*y-17);return 0;} }";
-        var source=Files.writeString(root.resolve("Sample.java"),program);
-        var first=scanner().scan(root);
+        Path source=Files.writeString(root.resolve("Sample.java"),program);
+        ScanResult first=scanner().scan(root);
         assertThat(first.violations()).hasSize(1);
-        var repeated=scanner().scan(root);
+        ScanResult repeated=scanner().scan(root);
         assertThat(repeated.violations()).extracting(Violation::message).isEqualTo(
                 first.violations().stream().map(Violation::message).toList());
         assertThat(repeated.insights().summary()).anyMatch(s -> s.contains("доказательств SMT"));
@@ -75,11 +78,11 @@ class InsightsTest {
     }
 
     @Test
-    void onlyUnchangedCleanSyntaxIsReusable() throws Exception {
+    public void onlyUnchangedCleanSyntaxIsReusable() throws Exception {
         Path root = Files.createDirectory(temp.resolve("src"));
         Path source = Files.writeString(root.resolve("Sample.java"),CODE);
         java.util.function.Supplier<Scanner> create = () -> {
-            var scan = new Scanner(new FileSystemSourceLoader(), new FileSystemConfigLoader(),
+            Scanner scan = new Scanner(new FileSystemSourceLoader(), new FileSystemConfigLoader(),
                     new FileSystemTextFileLoader(),List.of(new ru.akvine.zond.rules.codesmell.TodoCommentRule()),
                     (n,total,r) -> {},RuleSettings.empty());
             setField(scan,"insights",true);
@@ -94,17 +97,17 @@ class InsightsTest {
     }
 
     @Test
-    void incompleteScanAndInvalidSnapshot() throws Exception {
+    public void incompleteScanAndInvalidSnapshot() throws Exception {
         Path root = Files.createDirectory(temp.resolve("src"));
         Path source = Files.writeString(root.resolve("Sample.java"),CODE);
         Path snapshot = temp.resolve("baseline.txt");
-        var scan = scanner();
+        Scanner scan = scanner();
         setField(scan,"saveBaseline",snapshot.toString());
         scan.scan(root);
         String old = Files.readString(snapshot);
         setField(scan,"baseline",snapshot.toString());
         Files.writeString(source,"class Sample {}");
-        var partial = scan.scan(root,ScanOptions.defaults().withChangedFiles(Set.of(source)));
+        ScanResult partial = scan.scan(root,ScanOptions.defaults().withChangedFiles(Set.of(source)));
         assertThat(partial.insights().absent()).isEmpty();
         assertThat(partial.insights().summary()).anyMatch(s -> s.contains("Неполная проверка"));
         assertThat(Files.readString(snapshot)).isEqualTo(old);

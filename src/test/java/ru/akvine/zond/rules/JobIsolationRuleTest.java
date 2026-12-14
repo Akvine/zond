@@ -78,7 +78,7 @@ class JobIsolationRuleTest {
     }
 
     @Test
-    void remoteCallPerRecordWithoutIsolationIsFound() {
+    public void remoteCallPerRecordWithoutIsolationIsFound() {
         List<Violation> violations = check(job("""
                 List<Advert> adverts = advertRepository.findByStatus("RUNNING");
                 for (Advert advert : adverts) {
@@ -105,7 +105,7 @@ class JobIsolationRuleTest {
     }
 
     @Test
-    void loopInMethodCalledByJobIsFound() {
+    public void loopInMethodCalledByJobIsFound() {
         List<Violation> violations = check("""
                 public class AdvertJob {
                     private final AdvertProcessor processor;
@@ -139,7 +139,7 @@ class JobIsolationRuleTest {
     }
 
     @Test
-    void isolatedOrAbsorbedFailureIsFine() {
+    public void isolatedOrAbsorbedFailureIsFine() {
         // Обработка одной записи в try-catch
         assertThat(check(job("""
                 for (Advert advert : advertRepository.findByStatus("RUNNING")) {
@@ -167,7 +167,7 @@ class JobIsolationRuleTest {
     }
 
     @Test
-    void transactionOrOtherSourceIsNotJudged() {
+    public void transactionOrOtherSourceIsNotJudged() {
         // Перебирают не записи из базы
         assertThat(check(job("""
                 for (Advert advert : cached) {
@@ -207,7 +207,7 @@ class JobIsolationRuleTest {
     }
 
     @Test
-    void orderedQueueIsOnlySuspicion() {
+    public void orderedQueueIsOnlySuspicion() {
         // Очередь читают по порядку: остановиться на первой ошибке могли намеренно
         List<Violation> byName = check(job("""
                 for (Advert advert : advertRepository.findByStatusOrderByIdAsc("NEW")) {

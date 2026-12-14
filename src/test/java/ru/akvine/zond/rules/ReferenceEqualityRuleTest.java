@@ -12,7 +12,7 @@ class ReferenceEqualityRuleTest {
     private final ReferenceEqualityRule rule = new ReferenceEqualityRule();
 
     @Test
-    void findsStringsAndWrappersComparedByReference() {
+    public void findsStringsAndWrappersComparedByReference() {
         List<Violation> violations = RuleTests.check(rule, """
                 class Sample {
                     private Integer cached;

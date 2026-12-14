@@ -64,7 +64,7 @@ public class StopWatchStoppedTwiceRule extends AbstractRule {
         if (!usesStrictStopwatch(sourceFile)) {
             return violations;
         }
-        for (ClassOrInterfaceDeclaration type : sourceFile.findAll(ClassOrInterfaceDeclaration.class)) {
+        for (ClassOrInterfaceDeclaration type : sourceFile.nodesOf(ClassOrInterfaceDeclaration.class)) {
             List<MethodCallExpr> stops = new ArrayList<>();
             for (TryStmt statement : type.findAll(TryStmt.class)) {
                 boolean own = statement.findAncestor(ClassOrInterfaceDeclaration.class).filter(owner -> owner == type)

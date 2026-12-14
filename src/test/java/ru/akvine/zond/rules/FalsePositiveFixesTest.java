@@ -47,7 +47,7 @@ class FalsePositiveFixesTest {
     Path dir;
 
     @Test
-    void propertyValueContinuedOnNextLinesIsOneProperty() throws IOException {
+    public void propertyValueContinuedOnNextLinesIsOneProperty() throws IOException {
         write("application.properties", """
                 app.list=first\\
                   ,second.key\\
@@ -65,7 +65,7 @@ class FalsePositiveFixesTest {
     }
 
     @Test
-    void unusedPropertyIsReportedOnceAndLibrarySectionsAreSuspicion() throws IOException {
+    public void unusedPropertyIsReportedOnceAndLibrarySectionsAreSuspicion() throws IOException {
         write("src/main/resources/application.properties", """
                 app.used=1
                 app.unused=2
@@ -106,7 +106,7 @@ class FalsePositiveFixesTest {
     }
 
     @Test
-    void templatePlaceholderIsNotSecret() {
+    public void templatePlaceholderIsNotSecret() {
         ConfigFile config = new ConfigFile(Path.of("application.properties"), List.of(
                 new ConfigProperty("app.client-secret", "{{ .Values.app.clientSecret }}", 1),
                 new ConfigProperty("app.api.token", "@api.token@", 2),
@@ -117,7 +117,7 @@ class FalsePositiveFixesTest {
     }
 
     @Test
-    void fieldsOfUiControllersAreFilledByFramework() {
+    public void fieldsOfUiControllersAreFilledByFramework() {
         assertThat(RuleTests.lines(new FieldInjectionRule(), """
                 @UiController("tdm_Plan.edit")
                 @UiDescriptor("plan-edit.xml")
@@ -140,7 +140,7 @@ class FalsePositiveFixesTest {
     }
 
     @Test
-    void collectionWithSetterIsAlreadyOpen() {
+    public void collectionWithSetterIsAlreadyOpen() {
         assertThat(RuleTests.lines(new InternalCollectionExposureRule(), """
                 class TaskResultDto {
                     private List<String> steps;
@@ -153,7 +153,7 @@ class FalsePositiveFixesTest {
     }
 
     @Test
-    void optionalPagingAndErrorPathAreNotPerElementQueries() {
+    public void optionalPagingAndErrorPathAreNotPerElementQueries() {
         assertThat(RuleTests.lines(new RepositoryCallInLoopRule(), """
                 class Reports {
                     List<String> names(Long clientId, List<Long> ids) {
@@ -186,7 +186,7 @@ class FalsePositiveFixesTest {
     }
 
     @Test
-    void exceptionKeptInLogOrRethrownIsNotLost() {
+    public void exceptionKeptInLogOrRethrownIsNotLost() {
         String code = """
                 class Client {
                     String call(String url) throws InterruptedException {
@@ -231,7 +231,7 @@ class FalsePositiveFixesTest {
     }
 
     @Test
-    void onlyTextCanForgeLogLines() {
+    public void onlyTextCanForgeLogLines() {
         List<Violation> violations = RuleTests.check(new LogInjectionRule(), """
                 @RestController
                 class Orders {
@@ -252,7 +252,7 @@ class FalsePositiveFixesTest {
     }
 
     @Test
-    void serviceGetByIdIsNotJpaReference() {
+    public void serviceGetByIdIsNotJpaReference() {
         assertThat(RuleTests.lines(new ReferenceOutsideTransactionRule(), """
                 class Profiles {
                     void change(Long id) {
@@ -266,7 +266,7 @@ class FalsePositiveFixesTest {
     }
 
     @Test
-    void keysThatCannotRepeatNeedNoMergeFunction() {
+    public void keysThatCannotRepeatNeedNoMergeFunction() {
         List<Violation> violations = RuleTests.check(new ToMapWithoutMergeRule(), """
                 class Sample {
                     void run(Map<String, List<String>> source, List<Order> orders) {
@@ -284,7 +284,7 @@ class FalsePositiveFixesTest {
     }
 
     @Test
-    void backfillOfNewColumnNeedsNoWhere() throws IOException {
+    public void backfillOfNewColumnNeedsNoWhere() throws IOException {
         write("db/migration/V2__region.sql", """
                 alter table orders add region varchar(10);
                 update orders set region = 'RU';
@@ -302,7 +302,7 @@ class FalsePositiveFixesTest {
     }
 
     @Test
-    void amountNextToPriceIsQuantity() {
+    public void amountNextToPriceIsQuantity() {
         assertThat(RuleTests.lines(new MoneyInFloatingPointRule(), """
                 class Item {
                     private Long price;
@@ -316,7 +316,7 @@ class FalsePositiveFixesTest {
     }
 
     @Test
-    void rawTypeMustComeFromJdk() {
+    public void rawTypeMustComeFromJdk() {
         assertThat(RuleTests.lines(new RawTypeRule(), """
                 import java.util.Map;
                 import org.springframework.amqp.core.*;
@@ -335,7 +335,7 @@ class FalsePositiveFixesTest {
     }
 
     @Test
-    void cleanupInFinallyMayCatchEverything() {
+    public void cleanupInFinallyMayCatchEverything() {
         assertThat(RuleTests.lines(new BroadCatchRule(), """
                 class Locks {
                     void run(Lock lock) {
@@ -359,7 +359,7 @@ class FalsePositiveFixesTest {
     }
 
     @Test
-    void clampedValueFitsInt() {
+    public void clampedValueFitsInt() {
         assertThat(RuleTests.lines(new NarrowingCastRule(), """
                 class Sizes {
                     int size(long count, int limit) {
@@ -371,7 +371,7 @@ class FalsePositiveFixesTest {
     }
 
     @Test
-    void nestedValidationMattersOnlyWhereValidatorGoes() {
+    public void nestedValidationMattersOnlyWhereValidatorGoes() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("Api.java", """
                 @RestController
@@ -402,7 +402,7 @@ class FalsePositiveFixesTest {
     }
 
     @Test
-    void repeatedMessagesAreNotDuplicatedConstants() {
+    public void repeatedMessagesAreNotDuplicatedConstants() {
         assertThat(RuleTests.lines(new DuplicateStringLiteralRule(), """
                 class Validator {
                     void first(Object request) {
@@ -427,7 +427,7 @@ class FalsePositiveFixesTest {
     }
 
     @Test
-    void numberNextToUnitIsNamedByIt() {
+    public void numberNextToUnitIsNamedByIt() {
         assertThat(RuleTests.lines(new MagicNumberRule(), """
                 class Timeouts {
                     void run() throws Exception {

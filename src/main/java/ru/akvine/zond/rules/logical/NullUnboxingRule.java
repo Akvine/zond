@@ -67,7 +67,7 @@ public class NullUnboxingRule extends AbstractRule {
     public List<Violation> check(SourceFile sourceFile) {
         // Об одной переменной в одном методе сообщаем один раз
         Set<Node> reported = new HashSet<>();
-        return sourceFile.findAll(NameExpr.class).stream()
+        return sourceFile.nodesOf(NameExpr.class).stream()
                 .filter(this::isUsedAsCondition)
                 .filter(name -> isNullableBoolean(name) && !TestClasses.isInside(name) && !isAssignedNonNull(name))
                 .filter(name -> !isDefaultedWhenNull(name))

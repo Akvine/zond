@@ -10,7 +10,7 @@ class PathExclusionsTest {
     private static final Path ROOT = Path.of("project");
 
     @Test
-    void nameExcludesDirectoryAtAnyDepth() {
+    public void nameExcludesDirectoryAtAnyDepth() {
         PathExclusions exclusions = PathExclusions.parse("generated");
 
         assertThat(matches(exclusions, "src/generated/Order.java")).isTrue();
@@ -22,7 +22,7 @@ class PathExclusionsTest {
     }
 
     @Test
-    void pathExcludesSubtree() {
+    public void pathExcludesSubtree() {
         PathExclusions exclusions = PathExclusions.parse("src/main/java/legacy/, .\\src\\old");
 
         assertThat(matches(exclusions, "src/main/java/legacy/Order.java")).isTrue();
@@ -32,7 +32,7 @@ class PathExclusionsTest {
     }
 
     @Test
-    void wildcardWithoutDirectoriesMatchesFileName() {
+    public void wildcardWithoutDirectoriesMatchesFileName() {
         PathExclusions exclusions = PathExclusions.parse("*Dto.java; Q?.java");
 
         assertThat(matches(exclusions, "src/main/java/OrderDto.java")).isTrue();
@@ -43,7 +43,7 @@ class PathExclusionsTest {
     }
 
     @Test
-    void doubleStarCrossesDirectories() {
+    public void doubleStarCrossesDirectories() {
         PathExclusions exclusions = PathExclusions.parse("**/generated/**, src/*/resources/*.java");
 
         assertThat(matches(exclusions, "a/b/generated/c/Order.java")).isTrue();
@@ -55,13 +55,13 @@ class PathExclusionsTest {
     }
 
     @Test
-    void emptyExclusionsMatchNothing() {
+    public void emptyExclusionsMatchNothing() {
         assertThat(PathExclusions.parse(" , ;").isEmpty()).isTrue();
         assertThat(matches(PathExclusions.none(), "src/Order.java")).isFalse();
     }
 
     @Test
-    void specialCharactersInPatternAreLiteral() {
+    public void specialCharactersInPatternAreLiteral() {
         PathExclusions exclusions = PathExclusions.parse("*.g.java");
 
         assertThat(matches(exclusions, "src/Order.g.java")).isTrue();

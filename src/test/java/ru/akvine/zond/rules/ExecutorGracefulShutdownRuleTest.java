@@ -17,7 +17,7 @@ class ExecutorGracefulShutdownRuleTest {
     private final ExecutorGracefulShutdownRule rule = new ExecutorGracefulShutdownRule();
 
     @Test
-    void gracefulShutdownIsNotReported() {
+    public void gracefulShutdownIsNotReported() {
         assertThat(RuleTests.lines(rule, """
                 class Worker {
                     private final ExecutorService executor = Executors.newFixedThreadPool(4);
@@ -55,7 +55,7 @@ class ExecutorGracefulShutdownRuleTest {
     }
 
     @Test
-    void shutdownOfBeanPoolMustWaitForTasks() {
+    public void shutdownOfBeanPoolMustWaitForTasks() {
         List<Violation> violations = RuleTests.check(rule, """
                 class Worker {
                     private final ExecutorService executor = Executors.newFixedThreadPool(4);
@@ -85,7 +85,7 @@ class ExecutorGracefulShutdownRuleTest {
     }
 
     @Test
-    void waitMustEndWithForcedStop() {
+    public void waitMustEndWithForcedStop() {
         List<Violation> violations = RuleTests.check(rule, """
                 class Worker {
                     private final ExecutorService executor = Executors.newFixedThreadPool(4);
@@ -123,7 +123,7 @@ class ExecutorGracefulShutdownRuleTest {
     }
 
     @Test
-    void interruptRestoredElsewhereIsNotRepeated() {
+    public void interruptRestoredElsewhereIsNotRepeated() {
         List<Violation> violations = RuleTests.check(rule, """
                 class Worker {
                     private final ExecutorService executor = Executors.newFixedThreadPool(4);
@@ -145,7 +145,7 @@ class ExecutorGracefulShutdownRuleTest {
     }
 
     @Test
-    void localPoolIsJudgedByItsOwnMethod() {
+    public void localPoolIsJudgedByItsOwnMethod() {
         List<Violation> violations = RuleTests.check(rule, """
                 class Importer {
                     void fireAndForget(List<Runnable> tasks) {

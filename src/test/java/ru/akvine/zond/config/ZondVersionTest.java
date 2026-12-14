@@ -17,14 +17,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ZondVersionTest {
 
     @Test
-    void versionComesFromBuild() {
+    public void versionComesFromBuild() {
         // Тесты запускает Gradle, поэтому файл с версией из build.gradle уже собран
         assertThat(ZondVersion.current()).matches("\\d+\\.\\d+\\.\\d+(-[A-Za-z0-9.]+)?");
         assertThat(ZondVersion.title()).isEqualTo("Zond " + ZondVersion.current());
     }
 
     @Test
-    void reportsSayWhichVersionMadeThem(@TempDir Path dir) throws IOException {
+    public void reportsSayWhichVersionMadeThem(@TempDir Path dir) throws IOException {
         ScanResult result = new ScanResult(dir, 1, 1, 0, List.of(), 0, false, List.of());
         String version = ZondVersion.current();
 

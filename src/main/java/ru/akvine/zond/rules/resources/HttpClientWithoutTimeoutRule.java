@@ -79,7 +79,7 @@ public class HttpClientWithoutTimeoutRule extends AbstractRule {
         boolean timeoutsNearby = setsTimeouts(sourceFile);
 
         List<Violation> violations = new ArrayList<>();
-        for (Expression expression : sourceFile.findAll(Expression.class)) {
+        for (Expression expression : sourceFile.nodesOf(Expression.class)) {
             if (timeoutsNearby) {
                 if (expression.isObjectCreationExpr() && describeClient(expression).isPresent()
                         && isKeptAsCreated(expression.asObjectCreationExpr(), sourceFile)) {
@@ -135,10 +135,10 @@ public class HttpClientWithoutTimeoutRule extends AbstractRule {
         }
         String name = ((VariableDeclarator) holder.get()).getNameAsString();
         List<Expression> usages = new ArrayList<>();
-        sourceFile.findAll(NameExpr.class).stream()
+        sourceFile.nodesOf(NameExpr.class).stream()
                 .filter(usage -> usage.getNameAsString().equals(name))
                 .forEach(usages::add);
-        sourceFile.findAll(FieldAccessExpr.class).stream()
+        sourceFile.nodesOf(FieldAccessExpr.class).stream()
                 .filter(usage -> usage.getNameAsString().equals(name) && usage.getScope().isThisExpr())
                 .forEach(usages::add);
         boolean called = false;
@@ -247,15 +247,15 @@ public class HttpClientWithoutTimeoutRule extends AbstractRule {
     }
 
     private boolean setsTimeouts(SourceFile sourceFile) {
-        boolean byCall = sourceFile.findAll(MethodCallExpr.class).stream()
+        boolean byCall = sourceFile.nodesOf(MethodCallExpr.class).stream()
                 .map(MethodCallExpr::getNameAsString)
                 .anyMatch(this::isTimeoutSetter);
-        boolean byReference = sourceFile.findAll(MethodReferenceExpr.class).stream()
+        boolean byReference = sourceFile.nodesOf(MethodReferenceExpr.class).stream()
                 .map(MethodReferenceExpr::getIdentifier)
                 .anyMatch(this::isTimeoutSetter);
-        boolean byType = sourceFile.findAll(ClassOrInterfaceType.class).stream()
+        boolean byType = sourceFile.nodesOf(ClassOrInterfaceType.class).stream()
                 .anyMatch(type -> TIMEOUT_TYPES.contains(type.getNameAsString()))
-                || sourceFile.findAll(NameExpr.class).stream()
+                || sourceFile.nodesOf(NameExpr.class).stream()
                 .anyMatch(name -> TIMEOUT_TYPES.contains(name.getNameAsString()));
         return byCall || byReference || byType;
     }

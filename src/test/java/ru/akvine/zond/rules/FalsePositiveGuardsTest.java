@@ -18,7 +18,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class FalsePositiveGuardsTest {
 
     @Test
-    void optionalIsCheckedThroughDerivedValue() {
+    public void optionalIsCheckedThroughDerivedValue() {
         assertThat(RuleTests.lines(new OptionalMisuseRule(), """
                 class Finder {
                     String city(Optional<User> user) {
@@ -40,7 +40,7 @@ class FalsePositiveGuardsTest {
     }
 
     @Test
-    void searchResultIsCheckedByFlagFilterOrLeftOperand() {
+    public void searchResultIsCheckedByFlagFilterOrLeftOperand() {
         assertThat(RuleTests.lines(new IndexOutOfBoundsRule(), """
                 class Parser {
                     String conditions(String predicate) {
@@ -68,7 +68,7 @@ class FalsePositiveGuardsTest {
     }
 
     @Test
-    void numberIsValidatedBeforeParsing() {
+    public void numberIsValidatedBeforeParsing() {
         assertThat(RuleTests.lines(new UnhandledNumberFormatRule(), """
                 class Settings {
                     private static final Pattern NUMBER = Pattern.compile("\\\\d+");
@@ -98,7 +98,7 @@ class FalsePositiveGuardsTest {
     }
 
     @Test
-    void sameStringIsReportedOncePerStatement() {
+    public void sameStringIsReportedOncePerStatement() {
         assertThat(RuleTests.lines(new IndexWithoutLengthCheckRule(), """
                 class Names {
                     String capitalize(String name) {
@@ -116,7 +116,7 @@ class FalsePositiveGuardsTest {
     }
 
     @Test
-    void nameOfMethodIsNeverNull() {
+    public void nameOfMethodIsNeverNull() {
         assertThat(RuleTests.lines(new EqualsOnPossibleNullRule(), """
                 class Handler {
                     Object invoke(Method method, Order order) {
@@ -130,7 +130,7 @@ class FalsePositiveGuardsTest {
     }
 
     @Test
-    void valueComparedWithIntBoundFitsInt() {
+    public void valueComparedWithIntBoundFitsInt() {
         assertThat(RuleTests.lines(new NarrowingCastRule(), """
                 class Sizes {
                     int length(long length, int maxSize) {
@@ -144,7 +144,7 @@ class FalsePositiveGuardsTest {
     }
 
     @Test
-    void elementByNumberIsNotRequestParameter() {
+    public void elementByNumberIsNotRequestParameter() {
         assertThat(RuleTests.lines(new NullableDereferenceRule(), """
                 class Handlers {
                     String type(MethodDeclaration method, int index) {

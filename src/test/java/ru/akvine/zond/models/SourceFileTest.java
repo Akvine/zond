@@ -12,6 +12,7 @@ import java.nio.file.Path;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Узлы файла по типам запоминаются: ответ обязан совпадать с обходом дерева заново
@@ -37,7 +38,7 @@ class SourceFileTest {
             """;
 
     @Test
-    void findsSameNodesAsTreeWalk() {
+    public void findsSameNodesAsTreeWalk() {
         CompilationUnit unit = StaticJavaParser.parse(CODE);
         SourceFile file = new SourceFile(Path.of("Sample.java"), unit);
 
@@ -50,7 +51,7 @@ class SourceFileTest {
     }
 
     @Test
-    void returnsListThatCallerMayChange() {
+    public void returnsListThatCallerMayChange() {
         SourceFile file = new SourceFile(Path.of("Sample.java"), StaticJavaParser.parse(CODE));
 
         List<MethodDeclaration> methods = file.findAll(MethodDeclaration.class);
@@ -62,7 +63,17 @@ class SourceFileTest {
     }
 
     @Test
-    void filtersNodesByCondition() {
+    public void cachedNodesAreSharedButCopiesAreIndependent() {
+        SourceFile file = new SourceFile(Path.of("Sample.java"), StaticJavaParser.parse(CODE));
+        List<MethodDeclaration> index = file.nodesOf(MethodDeclaration.class);
+        assertThat(file.nodesOf(MethodDeclaration.class)).isSameAs(index);
+        assertThatThrownBy(index::clear).isInstanceOf(UnsupportedOperationException.class);
+        file.findAll(MethodDeclaration.class).clear();
+        assertThat(index).hasSize(3);
+    }
+
+    @Test
+    public void filtersNodesByCondition() {
         CompilationUnit unit = StaticJavaParser.parse(CODE);
         SourceFile file = new SourceFile(Path.of("Sample.java"), unit);
 
@@ -73,7 +84,7 @@ class SourceFileTest {
     }
 
     @Test
-    void printsTextOnce() {
+    public void printsTextOnce() {
         CompilationUnit unit = StaticJavaParser.parse(CODE);
         SourceFile file = new SourceFile(Path.of("Sample.java"), unit);
 

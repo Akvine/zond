@@ -1,7 +1,14 @@
 package ru.akvine.zond.rules;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
+import static ru.akvine.zond.rules.flow.FlowAnalysis.Kind.*;
+
 import com.github.javaparser.ast.body.MethodDeclaration;
+
 import org.junit.jupiter.api.Test;
+
+import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.rules.flow.FlowAnalysis;
 import ru.akvine.zond.rules.flow.FlowAnalysis.Kind;
 import ru.akvine.zond.rules.flow.FlowInterpreter;
@@ -14,18 +21,15 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static ru.akvine.zond.rules.flow.FlowAnalysis.Kind.*;
-
 class AdvancedPrecisionTest {
     private List<Integer> lines(Kind kind, String code) {
-        var sources = RuleTests.project(Map.of("Sample.java", "import java.util.*; class Sample {\n" + code + "}"));
+        List<SourceFile> sources = RuleTests.project(Map.of("Sample.java", "import java.util.*; class Sample {\n" + code + "}"));
         return FlowAnalysis.of(sources, new SmtOptions(true, 2000, 30, true, true, true)).findings(Set.of(kind)).stream()
                 .map(f -> f.finding().node().getBegin().orElseThrow().line - 1).sorted().toList();
     }
 
     @Test
-    void transfersPredicatesArgumentsAndSsaVersions() {
+    public void transfersPredicatesArgumentsAndSsaVersions() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 private static int sum(int x, int y) { int copy = x; x++; copy += y; return copy; }
                 private static boolean ten(int x, int y) { return x + y == 10; }
@@ -39,7 +43,7 @@ class AdvancedPrecisionTest {
     }
 
     @Test
-    void arrayCellsFollowAliasesAndRememberStoredVersions() {
+    public void arrayCellsFollowAliasesAndRememberStoredVersions() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 int symbolic(int x) { int[] a = {x, x}; return 1 / (a[0] - x); }
                 int alias() { int[] a = {1, 2}; int[] b = a; b[1] = 0; return 5 / a[1]; }
@@ -52,7 +56,7 @@ class AdvancedPrecisionTest {
     }
 
     @Test
-    void distinctInstancesAndLinkedFields() {
+    public void distinctInstancesAndLinkedFields() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 static final class Box { int value; Box next; int get() { return value; } }
                 int bad() { Box b = new Box(); Box c = new Box(); b.value=0; c.value=1; return 1 / b.get(); }
@@ -64,7 +68,7 @@ class AdvancedPrecisionTest {
     }
 
     @Test
-    void constructorAndMethodEffectsFollowReceiver() {
+    public void constructorAndMethodEffectsFollowReceiver() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 static final class Box {
                     int n; Box(int n) { this.n=n; } void change(int n) { this.n=n; } int read() { return n; }
@@ -77,7 +81,7 @@ class AdvancedPrecisionTest {
     }
 
     @Test
-    void propagatesTypedExceptionalExitsThroughCalls() {
+    public void propagatesTypedExceptionalExitsThroughCalls() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 private static void guard(int n) { if (n == 0) throw new IllegalArgumentException(); }
                 private static void outer(int n) { guard(n); }
@@ -97,7 +101,7 @@ class AdvancedPrecisionTest {
     }
 
     @Test
-    void inductionRespectsStrideBreakAndOverflow() {
+    public void inductionRespectsStrideBreakAndOverflow() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 int up() { int i=0; for (;i<10;i+=3) {} return 1 / (i-12); }
                 int down() { int i=11; while(i>=2) { i-=3; } return 1 / (i+1); }
@@ -109,7 +113,7 @@ class AdvancedPrecisionTest {
     }
 
     @Test
-    void distinguishesFloatingArithmeticFromIntegralDivision() {
+    public void distinguishesFloatingArithmeticFromIntegralDivision() {
         String code = """
                 double nan() { return 0d / 0.0; }
                 double inf(double n) { double z = -0d; return n / z; }
@@ -126,7 +130,7 @@ class AdvancedPrecisionTest {
     }
 
     @Test
-    void passesFloatingValuesThroughCallsAndPreservesSignedZero() {
+    public void passesFloatingValuesThroughCallsAndPreservesSignedZero() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 private static double reciprocal(double x) { return 1d / x; }
                 int negative() { return reciprocal(-0.0) < 0 ? 1 / (int) Double.NaN : 1; }
@@ -137,7 +141,7 @@ class AdvancedPrecisionTest {
     }
 
     @Test
-    void projectsExpressionsAndHeapContentsIntoCallee() {
+    public void projectsExpressionsAndHeapContentsIntoCallee() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 private static int div(int n) { return 100 / (n - 10); }
                 private static int read(int[] data, int n) { return 1 / (data[0] - n); }
@@ -149,7 +153,7 @@ class AdvancedPrecisionTest {
     }
 
     @Test
-    void preservesAliasesAndCyclesAcrossArguments() {
+    public void preservesAliasesAndCyclesAcrossArguments() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 static final class Box { Box next; int n; }
                 private static int linked(Box b) { return 1 / b.next.n; }
@@ -163,8 +167,8 @@ class AdvancedPrecisionTest {
     }
 
     @Test
-    void preservesCheckedNullableGetterWithoutBody() {
-        var source = RuleTests.project(Map.of("Sample.java", """
+    public void preservesCheckedNullableGetterWithoutBody() {
+        SourceFile source = RuleTests.project(Map.of("Sample.java", """
                 class Sample {
                     int test(Provider p, Provider q) {
                         int size = p.getValue() != null ? p.getValue().length() : 0;
@@ -172,9 +176,9 @@ class AdvancedPrecisionTest {
                     }
                 }
                 """)).getFirst();
-        var method = source.findAll(MethodDeclaration.class).getFirst();
-        var getter = FlowSummary.unknown().withReturned(FlowValue.maybeNull("@Nullable", method));
-        var flow = new FlowInterpreter(call -> call.getNameAsString().equals("getValue")
+        MethodDeclaration method = source.nodesOf(MethodDeclaration.class).getFirst();
+        FlowSummary getter = FlowSummary.unknown().withReturned(FlowValue.maybeNull("@Nullable", method));
+        FlowInterpreter flow = new FlowInterpreter(call -> call.getNameAsString().equals("getValue")
                 ? Optional.of(getter) : Optional.empty(), true);
         flow.run(method, Map.of());
         assertThat(flow.findings()).filteredOn(f -> f.kind() == POSSIBLE_NULL_DEREFERENCE)
@@ -182,7 +186,7 @@ class AdvancedPrecisionTest {
     }
 
     @Test
-    void joinsSsaVersionsAndGuardsPartialOperations() {
+    public void joinsSsaVersionsAndGuardsPartialOperations() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 private static int shift(int x) { int r; if (x > 0) r=x+1; else r=x-1; return r; }
                 private static int guarded(int x) { return x == 0 ? 1 : 10 / x; }
@@ -195,7 +199,7 @@ class AdvancedPrecisionTest {
     }
 
     @Test
-    void provesCongruenceInsideLoop() {
+    public void provesCongruenceInsideLoop() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 int even() { int r=0; for(int i=0;i<100;i+=2) r += 1 / (i%2); return r; }
                 int odd() { int r=0; for(int i=1;i<100;i+=2) r += 1 / (i%2); return r; }
@@ -203,7 +207,7 @@ class AdvancedPrecisionTest {
     }
 
     @Test
-    void arrayReferenceContentsAndInBoundsIndexRanges() {
+    public void arrayReferenceContentsAndInBoundsIndexRanges() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 static final class Box { int value; }
                 int range(int i) { int[] a={0,0,1}; if (i<0 || i>=2) return 1; return 10/a[i]; }
@@ -219,7 +223,7 @@ class AdvancedPrecisionTest {
     }
 
     @Test
-    void separatesFinallyAndReceiverUpdatesOnExceptionalPath() {
+    public void separatesFinallyAndReceiverUpdatesOnExceptionalPath() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 static final class Box {
                     int n;
@@ -243,7 +247,7 @@ class AdvancedPrecisionTest {
     }
 
     @Test
-    void honorsDestinationTypeForArrayAndFieldConversions() {
+    public void honorsDestinationTypeForArrayAndFieldConversions() {
         String code = """
                 static final class Box { double n; volatile int v; }
                 double init() { double[] a={0}; return 1/a[0]; }
@@ -256,7 +260,7 @@ class AdvancedPrecisionTest {
     }
 
     @Test
-    void symbolicGetterAndArrayReadResolveAtCallSite() {
+    public void symbolicGetterAndArrayReadResolveAtCallSite() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 static final class Box { int n; int current() { return n; } }
                 private static int first(int[] a) { return a[0]; }
@@ -270,7 +274,7 @@ class AdvancedPrecisionTest {
     }
 
     @Test
-    void projectsArrayLengthIntoCallee() {
+    public void projectsArrayLengthIntoCallee() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 private static int read(int[] a, int x) { return 1/(a.length + x - 10); }
                 int bad(int[] values, int n) { if (values.length + n == 10) return read(values,n); return 0; }

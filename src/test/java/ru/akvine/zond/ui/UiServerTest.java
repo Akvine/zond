@@ -65,7 +65,7 @@ class UiServerTest {
     private int port;
 
     @BeforeEach
-    void setUp() throws IOException {
+    public void setUp() throws IOException {
         Files.writeString(dir.resolve("Bad.java"), """
                 class Bad {
                     @Transactional
@@ -94,12 +94,12 @@ class UiServerTest {
     }
 
     @AfterEach
-    void tearDown() {
+    public void tearDown() {
         server.stop();
     }
 
     @Test
-    void pageOpensOnlyWithSessionKey() throws Exception {
+    public void pageOpensOnlyWithSessionKey() throws Exception {
         HttpResponse<String> page = getWithoutKey("/?token=" + server.token());
 
         assertThat(page.statusCode()).isEqualTo(OK);
@@ -113,7 +113,7 @@ class UiServerTest {
 
     // Чужое имя узла при верном ключе - признак подмены адреса: по такому запросу страница не отдается
     @Test
-    void requestWithForeignHostIsRefused() throws IOException {
+    public void requestWithForeignHostIsRefused() throws IOException {
         String request = "GET /?token=" + server.token() + " HTTP/1.1\r\n"
                 + "Host: zond.example\r\nConnection: close\r\n\r\n";
 
@@ -129,7 +129,7 @@ class UiServerTest {
     }
 
     @Test
-    void stateCarriesPathAndSettingsOfTheSession() throws Exception {
+    public void stateCarriesPathAndSettingsOfTheSession() throws Exception {
         session.setMinLevel(ErrorLevel.MAJOR);
         session.setThreads(4);
         session.getDisabledRules().add("jr:40");
@@ -146,7 +146,7 @@ class UiServerTest {
     }
 
     @Test
-    void foldersAreListedForBrowsing() throws Exception {
+    public void foldersAreListedForBrowsing() throws Exception {
         Files.createDirectory(dir.resolve("service"));
         Files.createDirectory(dir.resolve(".git"));
 
@@ -162,7 +162,7 @@ class UiServerTest {
     }
 
     @Test
-    void scanIsShownAsReportAndDownloadedInEveryFormat() throws Exception {
+    public void scanIsShownAsReportAndDownloadedInEveryFormat() throws Exception {
         assertThat(post("/api/scan", Map.of("path", dir.toString())).statusCode()).isEqualTo(OK);
         String status = waitForScan();
 
@@ -184,14 +184,14 @@ class UiServerTest {
     }
 
     @Test
-    void reportIsAbsentBeforeTheFirstScan() throws Exception {
+    public void reportIsAbsentBeforeTheFirstScan() throws Exception {
         assertThat(get("/report").statusCode()).isEqualTo(NOT_FOUND);
         assertThat(get("/api/export?format=md").statusCode()).isEqualTo(NOT_FOUND);
         assertThat(get("/api/status").body()).contains("\"running\":false", "\"result\":null");
     }
 
     @Test
-    void formChangesSettingsOfTheSession() throws Exception {
+    public void formChangesSettingsOfTheSession() throws Exception {
         HttpResponse<String> reply = post("/api/scan", Map.of(
                 "path", dir.toString(),
                 "minLevel", "MAJOR",
@@ -217,7 +217,7 @@ class UiServerTest {
     }
 
     @Test
-    void excludedPathsAreNotScanned() throws Exception {
+    public void excludedPathsAreNotScanned() throws Exception {
         Files.createDirectory(dir.resolve("generated"));
         Files.copy(dir.resolve("Bad.java"), dir.resolve("generated").resolve("Bad.java"));
 
@@ -233,7 +233,7 @@ class UiServerTest {
 
     // Ошибка в любом поле отменяет запуск целиком: настройки не меняются наполовину
     @Test
-    void mistakeInTheFormStartsNothingAndChangesNothing() throws Exception {
+    public void mistakeInTheFormStartsNothingAndChangesNothing() throws Exception {
         HttpResponse<String> unknownRule = post("/api/scan", Map.of(
                 "path", dir.toString(), "minLevel", "CRITICAL", "onlyRules", "jr:99999"));
         HttpResponse<String> wrongThreads = post("/api/scan", Map.of(
@@ -258,7 +258,7 @@ class UiServerTest {
     }
 
     @Test
-    void rulesAreListedWithTheirState() throws Exception {
+    public void rulesAreListedWithTheirState() throws Exception {
         session.getDisabledRules().add(rule.code());
 
         String rules = get("/api/rules").body();
@@ -268,7 +268,7 @@ class UiServerTest {
     }
 
     @Test
-    void stopRequestReleasesTheWaitingApplication() throws Exception {
+    public void stopRequestReleasesTheWaitingApplication() throws Exception {
         CompletableFuture<Void> waiting = CompletableFuture.runAsync(server::awaitStop);
 
         HttpResponse<String> reply = post("/api/stop", Map.of());
@@ -279,7 +279,7 @@ class UiServerTest {
     }
 
     @Test
-    void portIsCheckedBeforeThePageOpens() {
+    public void portIsCheckedBeforeThePageOpens() {
         assertThat(UiServer.parsePort("")).isEqualTo(UiServer.DEFAULT_PORT);
         assertThat(UiServer.parsePort(" 0 ")).isZero();
         assertThat(UiServer.parsePort("9000")).isEqualTo(9000);

@@ -25,15 +25,49 @@ public class BulkUpdateWithoutVersionRule extends EnterpriseRule {
 
     @Override
     protected void inspect(Review scan) {
-        scan.methods().filter(m -> Annotations.has(m, "Modifying")).forEach(m -> {
-            String query = Queries.find(m).filter(q -> !Queries.isNative(q)).flatMap(Queries::text).orElse("");
-            PersistenceFacts.entity(scan, m).filter(e -> query.matches("(?is)\\s*update\\s+" +
-                    Pattern.quote(e.getNameAsString()) + "\\s+.*")).ifPresent(e -> e.getFields().stream()
-                    .filter(f -> Annotations.has(f, "Version")).forEach(f -> {
-                        String version = f.getVariable(0).getNameAsString();
-                        if (!Pattern.compile("(?i)\\b" + Pattern.quote(version) + "\\b").matcher(query).find())
-                            scan.report(m, "Проверьте условие и обновление поля " + version);
-                    }));
-        });
+        scan.methods()
+                .filter(m -> Annotations.has(m, "Modifying"))
+                .forEach(
+                        m -> {
+                            String query =
+                                    Queries.find(m)
+                                            .filter(q -> !Queries.isNative(q))
+                                            .flatMap(Queries::text)
+                                            .orElse("");
+                            PersistenceFacts.entity(scan, m)
+                                    .filter(
+                                            e ->
+                                                    query.matches(
+                                                            "(?is)\\s*update\\s+"
+                                                                    + Pattern.quote(
+                                                                            e.getNameAsString())
+                                                                    + "\\s+.*"))
+                                    .ifPresent(
+                                            e ->
+                                                    e.getFields().stream()
+                                                            .filter(
+                                                                    f ->
+                                                                            Annotations.has(
+                                                                                    f, "Version"))
+                                                            .forEach(
+                                                                    f -> {
+                                                                        String version =
+                                                                                f.getVariable(0)
+                                                                                        .getNameAsString();
+                                                                        if (!Pattern.compile(
+                                                                                        "(?i)\\b"
+                                                                                                + Pattern
+                                                                                                        .quote(
+                                                                                                                version)
+                                                                                                + "\\b")
+                                                                                .matcher(query)
+                                                                                .find()) {
+                                                                            scan.report(
+                                                                                    m,
+                                                                                    "Проверьте условие и обновление поля "
+                                                                                            + version);
+                                                                        }
+                                                                    }));
+                        });
     }
 }

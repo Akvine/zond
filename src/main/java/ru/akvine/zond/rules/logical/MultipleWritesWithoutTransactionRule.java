@@ -67,7 +67,7 @@ public class MultipleWritesWithoutTransactionRule extends AbstractRule implement
                 ProjectWords.hasAny(sourceFiles, MONGO_TRANSACTION_MANAGERS));
         List<Violation> violations = new ArrayList<>();
         for (SourceFile sourceFile : sourceFiles) {
-            for (ClassOrInterfaceDeclaration type : sourceFile.findAll(ClassOrInterfaceDeclaration.class)) {
+            for (ClassOrInterfaceDeclaration type : sourceFile.nodesOf(ClassOrInterfaceDeclaration.class)) {
                 if (!SpringBeans.isBean(type) || TestClasses.isInside(type)) {
                     continue;
                 }

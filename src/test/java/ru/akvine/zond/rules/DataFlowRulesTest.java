@@ -682,7 +682,7 @@ class DataFlowRulesTest {
     private List<SourceFile> sources;
 
     @BeforeEach
-    void setUp() throws IOException {
+    public void setUp() throws IOException {
         files.put("Sample", SAMPLE);
         files.put("Repository", REPOSITORY);
         files.put("Service", SERVICE);
@@ -698,47 +698,47 @@ class DataFlowRulesTest {
     }
 
     @Test
-    void alwaysNullDereference() {
+    public void alwaysNullDereference() {
         assertThat(found(new AlwaysNullDereferenceRule())).isEqualTo(marked("@NULL"));
     }
 
     @Test
-    void possibleNullDereference() {
+    public void possibleNullDereference() {
         assertThat(found(new PossibleNullDereferenceRule())).isEqualTo(marked("@MAYBE"));
     }
 
     @Test
-    void nullArgument() {
+    public void nullArgument() {
         assertThat(found(new NullArgumentRule())).isEqualTo(marked("@ARG"));
     }
 
     @Test
-    void constantCondition() {
+    public void constantCondition() {
         assertThat(found(new ConstantConditionRule())).isEqualTo(marked("@CONST"));
     }
 
     @Test
-    void unreachableCode() {
+    public void unreachableCode() {
         assertThat(found(new UnreachableCodeRule())).isEqualTo(marked("@DEAD"));
     }
 
     @Test
-    void divisionByZero() {
+    public void divisionByZero() {
         assertThat(found(new DivisionByZeroRule())).isEqualTo(marked("@ZERO"));
     }
 
     @Test
-    void emptyOptionalAccess() {
+    public void emptyOptionalAccess() {
         assertThat(found(new EmptyOptionalAccessRule())).isEqualTo(marked("@OPT"));
     }
 
     @Test
-    void indexOutOfBounds() {
+    public void indexOutOfBounds() {
         assertThat(found(new IndexOutOfBoundsRule())).isEqualTo(marked("@INDEX"));
     }
 
     @Test
-    void messagesExplainWhereValueComesFrom() {
+    public void messagesExplainWhereValueComesFrom() {
         assertThat(new PossibleNullDereferenceRule().checkProject(sources)).extracting(Violation::message)
                 .anyMatch(message -> message.contains("метод 'find' может вернуть null"))
                 .anyMatch(message -> message.contains("переменной присвоен null на строке"))

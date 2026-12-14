@@ -20,7 +20,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class JavaExtraRulesTest {
 
     @Test
-    void unhandledNumberFormat() {
+    public void unhandledNumberFormat() {
         assertThat(RuleTests.lines(new UnhandledNumberFormatRule(), """
                 class Sample {
                     int run(String value) {
@@ -44,7 +44,7 @@ class JavaExtraRulesTest {
     }
 
     @Test
-    void swallowedInterrupt() {
+    public void swallowedInterrupt() {
         assertThat(RuleTests.lines(new SwallowedInterruptRule(), """
                 class Sample {
                     void run() {
@@ -69,7 +69,7 @@ class JavaExtraRulesTest {
     }
 
     @Test
-    void synchronizedOnBadLock() {
+    public void synchronizedOnBadLock() {
         assertThat(RuleTests.lines(new SynchronizedOnBadLockRule(), """
                 class Sample {
                     private Object mutableLock = new Object();
@@ -88,7 +88,7 @@ class JavaExtraRulesTest {
     }
 
     @Test
-    void volatileNonAtomic() {
+    public void volatileNonAtomic() {
         assertThat(RuleTests.lines(new VolatileNonAtomicRule(), """
                 class Sample {
                     private volatile int counter;
@@ -110,7 +110,7 @@ class JavaExtraRulesTest {
     }
 
     @Test
-    void datePattern() {
+    public void datePattern() {
         assertThat(RuleTests.lines(new DatePatternRule(), """
                 class Sample {
                     DateTimeFormatter a = DateTimeFormatter.ofPattern("YYYY-MM-dd");
@@ -127,7 +127,7 @@ class JavaExtraRulesTest {
     }
 
     @Test
-    void optionalAsFieldOrParameter() {
+    public void optionalAsFieldOrParameter() {
         assertThat(RuleTests.lines(new OptionalAsFieldOrParameterRule(), """
                 class Sample {
                     private Optional<String> name;
@@ -142,7 +142,7 @@ class JavaExtraRulesTest {
     }
 
     @Test
-    void optionalOrElseCall() {
+    public void optionalOrElseCall() {
         assertThat(RuleTests.lines(new OptionalOrElseCallRule(), """
                 class Sample {
                     void run(Optional<User> user) {
@@ -160,7 +160,7 @@ class JavaExtraRulesTest {
     }
 
     @Test
-    void optionalOfNullable() {
+    public void optionalOfNullable() {
         assertThat(RuleTests.lines(new OptionalOfNullableRule(), """
                 class Sample {
                     void run(Map<String, User> map, String key) {
@@ -177,7 +177,7 @@ class JavaExtraRulesTest {
     }
 
     @Test
-    void arrayMethods() {
+    public void arrayMethods() {
         assertThat(RuleTests.lines(new ArrayMethodsRule(), """
                 class Sample {
                     private byte[] data;
@@ -193,7 +193,7 @@ class JavaExtraRulesTest {
     }
 
     @Test
-    void arraysAsListPrimitive() {
+    public void arraysAsListPrimitive() {
         assertThat(RuleTests.lines(new ArraysAsListPrimitiveRule(), """
                 class Sample {
                     void run(int[] numbers, String[] names, Integer[] boxed) {

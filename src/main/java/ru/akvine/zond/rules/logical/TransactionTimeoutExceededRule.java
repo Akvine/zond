@@ -22,14 +22,40 @@ public class TransactionTimeoutExceededRule extends EnterpriseRule {
 
     @Override
     protected void inspect(Review scan) {
-        scan.methods().forEach(m -> TransactionalAnnotations.transactionOf(m).ifPresent(a -> {
-            long limit = positive(member(a, "timeout"));
-            if (limit <= 0) return;
-            long sleep = TransactionFacts.sleepTime(m);
-            long retry = scan.graph().callsFrom(m).stream().mapToLong(TransactionFacts::retryWait).max().orElse(0);
-            if (retry <= Long.MAX_VALUE - sleep && (sleep + retry) / 1000 >= limit)
-                scan.report(a, "Ожидание " + sleep + " мс" + (retry > 0 ? " и паузы повторов до " + retry + " мс" : "")
-                        + " при лимите " + limit + " с");
-        }));
+        scan.methods()
+                .forEach(
+                        m ->
+                                TransactionalAnnotations.transactionOf(m)
+                                        .ifPresent(
+                                                a -> {
+                                                    long limit = positive(member(a, "timeout"));
+                                                    if (limit <= 0) {
+                                                        return;
+                                                    }
+                                                    long sleep = TransactionFacts.sleepTime(m);
+                                                    long retry =
+                                                            scan.graph().callsFrom(m).stream()
+                                                                    .mapToLong(
+                                                                            TransactionFacts
+                                                                                    ::retryWait)
+                                                                    .max()
+                                                                    .orElse(0);
+                                                    if (retry <= Long.MAX_VALUE - sleep
+                                                            && (sleep + retry) / 1000 >= limit) {
+                                                        scan.report(
+                                                                a,
+                                                                "Ожидание "
+                                                                        + sleep
+                                                                        + " мс"
+                                                                        + (retry > 0
+                                                                                ? " и паузы повторов до "
+                                                                                        + retry
+                                                                                        + " мс"
+                                                                                : "")
+                                                                        + " при лимите "
+                                                                        + limit
+                                                                        + " с");
+                                                    }
+                                                }));
     }
 }

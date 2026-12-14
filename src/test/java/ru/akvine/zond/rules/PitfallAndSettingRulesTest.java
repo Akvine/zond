@@ -25,7 +25,7 @@ class PitfallAndSettingRulesTest {
     Path dir;
 
     @Test
-    void randomCastBeforeMultiplicationIsAlwaysZero() {
+    public void randomCastBeforeMultiplicationIsAlwaysZero() {
         RandomTruncatedToZeroRule rule = new RandomTruncatedToZeroRule();
         List<Violation> violations = RuleTests.check(rule, """
                 class Dice {
@@ -46,7 +46,7 @@ class PitfallAndSettingRulesTest {
     }
 
     @Test
-    void compareToResultIsSignNotOne() {
+    public void compareToResultIsSignNotOne() {
         List<Violation> violations = RuleTests.check(new CompareToEqualsOneRule(), """
                 class Sorter {
                     boolean a(String x, String y) { return x.compareTo(y) == 1; }
@@ -70,7 +70,7 @@ class PitfallAndSettingRulesTest {
     }
 
     @Test
-    void settingsThatHideErrorsAreReported() {
+    public void settingsThatHideErrorsAreReported() {
         ErrorMaskingSettingRule rule = new ErrorMaskingSettingRule();
         ProjectFixture project = new ProjectFixture(dir)
                 .write("src/main/resources/application.properties", """
@@ -105,7 +105,7 @@ class PitfallAndSettingRulesTest {
     }
 
     @Test
-    void rabbitAcknowledgeModeNoneLosesMessages() {
+    public void rabbitAcknowledgeModeNoneLosesMessages() {
         RabbitAcknowledgeModeNoneRule rule = new RabbitAcknowledgeModeNoneRule();
         ProjectFixture project = new ProjectFixture(dir.resolve("none"))
                 .write("src/main/resources/application.yml", """

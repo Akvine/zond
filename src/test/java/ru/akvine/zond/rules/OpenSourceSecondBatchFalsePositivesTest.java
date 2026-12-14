@@ -33,7 +33,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class OpenSourceSecondBatchFalsePositivesTest {
 
     @Test
-    void setterOfDependencyAndWriteUnderLock() {
+    public void setterOfDependencyAndWriteUnderLock() {
         String code = """
                 @Service
                 class PatService {
@@ -82,7 +82,7 @@ class OpenSourceSecondBatchFalsePositivesTest {
     }
 
     @Test
-    void collectionChangedUnderExplicitLock() {
+    public void collectionChangedUnderExplicitLock() {
         String code = """
                 @Component
                 class Registry {
@@ -105,7 +105,7 @@ class OpenSourceSecondBatchFalsePositivesTest {
     }
 
     @Test
-    void localTimeOnlyForTextIsSuspicion() {
+    public void localTimeOnlyForTextIsSuspicion() {
         String text = """
                 class Reports {
                     String title() {
@@ -143,7 +143,7 @@ class OpenSourceSecondBatchFalsePositivesTest {
     }
 
     @Test
-    void lookupByNameFailed() {
+    public void lookupByNameFailed() {
         String code = """
                 class Handlers {
                     Method find(Class<?> type, String name) {
@@ -174,7 +174,7 @@ class OpenSourceSecondBatchFalsePositivesTest {
     }
 
     @Test
-    void actionOnCodeRepositoryIsNotDataAccess() {
+    public void actionOnCodeRepositoryIsNotDataAccess() {
         String code = """
                 class Builds {
                     private OrderRepository orderRepository;
@@ -195,7 +195,7 @@ class OpenSourceSecondBatchFalsePositivesTest {
     }
 
     @Test
-    void reactiveStreamAndSmallDictionary() {
+    public void reactiveStreamAndSmallDictionary() {
         String code = """
                 class Posts {
                     private PostRepository postRepository;
@@ -224,7 +224,7 @@ class OpenSourceSecondBatchFalsePositivesTest {
     }
 
     @Test
-    void lockFieldThatIsNeverReplaced() {
+    public void lockFieldThatIsNeverReplaced() {
         String code = """
                 class Blocks {
                     private Map<String, Long> cache = new HashMap<>();
@@ -255,7 +255,7 @@ class OpenSourceSecondBatchFalsePositivesTest {
     }
 
     @Test
-    void thisGivenToOwnHelperOrOwnMethod() {
+    public void thisGivenToOwnHelperOrOwnMethod() {
         String code = """
                 class Breaker extends Filter {
                     private final PropertyChangeSupport changes;
@@ -285,7 +285,7 @@ class OpenSourceSecondBatchFalsePositivesTest {
     }
 
     @Test
-    void ownEmptinessCheckOfTheSameList() {
+    public void ownEmptinessCheckOfTheSameList() {
         String code = """
                 class Container {
                     private List<String> references = new ArrayList<>();
@@ -313,7 +313,7 @@ class OpenSourceSecondBatchFalsePositivesTest {
     }
 
     @Test
-    void sameReferenceIsOnlyShortcut() {
+    public void sameReferenceIsOnlyShortcut() {
         String code = """
                 class Texts {
                     private Long id;
@@ -347,7 +347,7 @@ class OpenSourceSecondBatchFalsePositivesTest {
     }
 
     @Test
-    void seedDataAtStartupIsSuspicion() {
+    public void seedDataAtStartupIsSuspicion() {
         String code = """
                 @Component
                 class DataInitializer implements CommandLineRunner {
@@ -372,7 +372,7 @@ class OpenSourceSecondBatchFalsePositivesTest {
     }
 
     @Test
-    void waitingWrapperHasNoTimeoutByContract() {
+    public void waitingWrapperHasNoTimeoutByContract() {
         String code = """
                 class FutureProxy<V> implements Future<V> {
                     private final Future<V> future;
@@ -394,7 +394,7 @@ class OpenSourceSecondBatchFalsePositivesTest {
     }
 
     @Test
-    void searchResultComparedWithNamedConstantOrCheckedEarlier() {
+    public void searchResultComparedWithNamedConstantOrCheckedEarlier() {
         String code = """
                 class Texts {
                     static String before(String str, String find) {
@@ -432,7 +432,7 @@ class OpenSourceSecondBatchFalsePositivesTest {
     }
 
     @Test
-    void executorThatGetsItsOnlyTaskAtStartup() {
+    public void executorThatGetsItsOnlyTaskAtStartup() {
         String code = """
                 @Component
                 class ConfigWatcher {
@@ -453,7 +453,7 @@ class OpenSourceSecondBatchFalsePositivesTest {
     }
 
     @Test
-    void lazyValueSetInStartupCallback() {
+    public void lazyValueSetInStartupCallback() {
         String code = """
                 @Component
                 class RestartEndpoint implements ApplicationListener<ApplicationStartedEvent> {
@@ -478,7 +478,7 @@ class OpenSourceSecondBatchFalsePositivesTest {
     }
 
     @Test
-    void listBuiltFromVarargs() {
+    public void listBuiltFromVarargs() {
         String code = """
                 class Beans {
                     Map<String, Object> copy(List<Property> properties, String... ignored) {

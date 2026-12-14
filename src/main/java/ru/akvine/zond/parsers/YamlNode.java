@@ -24,15 +24,15 @@ public final class YamlNode {
         this.items = items;
     }
 
-    static YamlNode scalar(int line, String text) {
+    public static YamlNode scalar(int line, String text) {
         return new YamlNode(line, text, Map.of(), List.of());
     }
 
-    static YamlNode map(int line, Map<String, YamlNode> entries) {
+    public static YamlNode map(int line, Map<String, YamlNode> entries) {
         return new YamlNode(line, null, new LinkedHashMap<>(entries), List.of());
     }
 
-    static YamlNode list(int line, List<YamlNode> items) {
+    public static YamlNode list(int line, List<YamlNode> items) {
         return new YamlNode(line, null, Map.of(), List.copyOf(items));
     }
 

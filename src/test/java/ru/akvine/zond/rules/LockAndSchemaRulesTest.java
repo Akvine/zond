@@ -71,7 +71,7 @@ class LockAndSchemaRulesTest {
     Path dir;
 
     @Test
-    void lockMustOutliveTransaction() {
+    public void lockMustOutliveTransaction() {
         List<Integer> lines = RuleTests.lines(new LockReleasedBeforeCommitRule(), """
                 class TeamService {
                     @Transactional
@@ -158,7 +158,7 @@ class LockAndSchemaRulesTest {
     }
 
     @Test
-    void transactionOnClassCountsToo() {
+    public void transactionOnClassCountsToo() {
         List<Integer> lines = RuleTests.lines(new LockReleasedBeforeCommitRule(), """
                 @Service
                 @Transactional
@@ -183,7 +183,7 @@ class LockAndSchemaRulesTest {
     }
 
     @Test
-    void schemaRemembersIndexesAndTheirColumnOrder() {
+    public void schemaRemembersIndexesAndTheirColumnOrder() {
         ProjectFixture project = new ProjectFixture(dir).write("db/migration/V1__init.sql", """
                 create table orders (
                     id bigint primary key, number varchar(20), customer_id bigint, status varchar(10),
@@ -219,7 +219,7 @@ class LockAndSchemaRulesTest {
     }
 
     @Test
-    void derivedQueryNameIsParsedIntoConditions() {
+    public void derivedQueryNameIsParsedIntoConditions() {
         DerivedQueries.Query query = DerivedQueries.parse("findFirstByEmailIgnoreCaseAndAgeGreaterThanOrderByNameDesc")
                 .orElseThrow();
         assertThat(query.action()).isEqualTo("find");
@@ -246,7 +246,7 @@ class LockAndSchemaRulesTest {
     }
 
     @Test
-    void queryByColumnNeedsIndex() {
+    public void queryByColumnNeedsIndex() {
         QueryWithoutIndexRule rule = new QueryWithoutIndexRule();
         ProjectFixture project = new ProjectFixture(dir.resolve("plain"))
                 .source("Client.java", CLIENT)
@@ -276,7 +276,7 @@ class LockAndSchemaRulesTest {
     }
 
     @Test
-    void fieldTypeMustSuitColumnType() {
+    public void fieldTypeMustSuitColumnType() {
         ProjectFixture project = new ProjectFixture(dir)
                 .source("Payment.java", """
                         @Entity

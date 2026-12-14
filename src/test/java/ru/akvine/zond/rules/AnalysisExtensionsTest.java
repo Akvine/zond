@@ -14,7 +14,7 @@ import static ru.akvine.zond.rules.RuleTests.lines;
 
 class AnalysisExtensionsTest {
     @Test
-    void exactDecimals() {
+    public void exactDecimals() {
         String code = """
                 import java.math.*;
                 class Money {
@@ -37,7 +37,7 @@ class AnalysisExtensionsTest {
     }
 
     @Test
-    void concreteDates() {
+    public void concreteDates() {
         assertThat(lines(new ReversedTimeIntervalRule(),"""
                 class A {
                     void dates(LocalDate unknown) {
@@ -57,7 +57,7 @@ class AnalysisExtensionsTest {
     }
 
     @Test
-    void contextFlowsAgainstSignalDirection() {
+    public void contextFlowsAgainstSignalDirection() {
         assertThat(lines(new MissingReactorContextRule(),"""
                 class A { void run() {
                     Mono.deferContextual(c -> c.get("key")).contextWrite(c -> c.delete("key"));
@@ -70,7 +70,7 @@ class AnalysisExtensionsTest {
     }
 
     @Test
-    void deliveryOrderAndDeduplication() {
+    public void deliveryOrderAndDeduplication() {
         String code = """
                 class A {
                     Billing billing;
@@ -87,7 +87,7 @@ class AnalysisExtensionsTest {
     }
 
     @Test
-    void eventCycleCrossesHelperAndStopsAtAsyncBoundary() {
+    public void eventCycleCrossesHelperAndStopsAtAsyncBoundary() {
         String code = """
                 @Component class Events {
                     ApplicationEventPublisher publisher;
@@ -96,14 +96,14 @@ class AnalysisExtensionsTest {
                     @EventListener void second(Two e) { publisher.publishEvent(new One()); }
                 }
                 """;
-        var rule = new RecursiveSpringEventRule();
+        RecursiveSpringEventRule rule = new RecursiveSpringEventRule();
         assertThat(lines(rule,code)).hasSize(1);
         assertThat(lines(rule,code.replace("void second","@Async void second"))).isEmpty();
         assertThat(lines(rule,code.replace("new One","new Three"))).isEmpty();
     }
 
     @Test
-    void independentManagerAndExplicitRollback() {
+    public void independentManagerAndExplicitRollback() {
         String code = """
                 @Service class Inner {
                     EntityManager em;
@@ -122,7 +122,7 @@ class AnalysisExtensionsTest {
     }
 
     @Test
-    void waitGraphsRespectTimeoutsAndCapacity() {
+    public void waitGraphsRespectTimeoutsAndCapacity() {
         String code = """
                 class Worker {
                     ExecutorService a = Executors.newSingleThreadExecutor();
@@ -142,7 +142,7 @@ class AnalysisExtensionsTest {
     }
 
     @Test
-    void threeLocks() {
+    public void threeLocks() {
         String code = """
                 class A {
                     final Object a=new Object(), b=new Object(), c=new Object();
@@ -156,22 +156,22 @@ class AnalysisExtensionsTest {
     }
 
     @Test
-    void pinningDependsOnDeploymentRuntime() {
+    public void pinningDependsOnDeploymentRuntime() {
         String code = """
                 class A {
                     void go(){ Thread.startVirtualThread(() -> run()); }
                     void run(){ synchronized(this) { Thread.sleep(1000); } }
                 }
                 """;
-        var rule = new VirtualThreadPitfallRule();
-        var context = new ScanContext(Path.of("."),RuleTests.project(Map.of("A.java",code)),List.of(),List.of());
+        VirtualThreadPitfallRule rule = new VirtualThreadPitfallRule();
+        ScanContext context = new ScanContext(Path.of("."),RuleTests.project(Map.of("A.java",code)),List.of(),List.of());
         assertThat(rule.checkContext(context)).hasSize(1);
         ReflectionTestUtils.setField(rule,"targetJava",24);
         assertThat(rule.checkContext(context)).isEmpty();
     }
 
     @Test
-    void entityGraphsAcrossRepositoryAndService() {
+    public void entityGraphsAcrossRepositoryAndService() {
         String code = """
                 @Entity @NamedEntityGraph(name="products",attributeNodes=@NamedAttributeNode("items"))
                 class Order { @OneToMany List<Item> items; @OneToMany List<Audit> logs; }
@@ -192,17 +192,17 @@ class AnalysisExtensionsTest {
                     int bad2(){ return store.search().getItems().size(); }
                 }
                 """;
-        var sources = RuleTests.project(Map.of("Order.java",code));
-        var settings = new ConfigFile(Path.of("application.properties"),
+        List<SourceFile> sources = RuleTests.project(Map.of("Order.java",code));
+        ConfigFile settings = new ConfigFile(Path.of("application.properties"),
                 List.of(new ConfigProperty("spring.jpa.open-in-view", "false", 1)), Set.of());
-        var rule = new ClosedHibernateSessionRule();
+        ClosedHibernateSessionRule rule = new ClosedHibernateSessionRule();
         assertThat(rule.checkContext(new ScanContext(Path.of("."),sources,List.of(settings),List.of())))
                 .extracting(Violation::line).containsExactlyInAnyOrder(15,17);
         assertThat(lines(rule,code)).isEmpty();
     }
 
     @Test
-    void validatedBodyAndValidationGroups() {
+    public void validatedBodyAndValidationGroups() {
         String code = """
                 class Payload { @Min(0) @Max(0) int n; @Max(value=0,groups=Group.class) @Min(0) int m; }
                 @RestController class Endpoint {

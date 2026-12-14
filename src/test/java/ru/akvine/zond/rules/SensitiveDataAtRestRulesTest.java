@@ -22,7 +22,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class SensitiveDataAtRestRulesTest {
 
     @Test
-    void fullCardNumberAndVerificationCodeInEntityAreFound() {
+    public void fullCardNumberAndVerificationCodeInEntityAreFound() {
         List<Violation> violations = RuleTests.check(new CardDataInClearRule(), """
                 @Entity
                 @Table(name = "CARD")
@@ -46,7 +46,7 @@ class SensitiveDataAtRestRulesTest {
     }
 
     @Test
-    void cardNumberOfUnknownFormIsOnlySuspicion() {
+    public void cardNumberOfUnknownFormIsOnlySuspicion() {
         // Поля с маской рядом нет, слова full в имени нет: в поле может лежать и маска, и токен
         List<Violation> violations = RuleTests.check(new CardDataInClearRule(), """
                 @Entity
@@ -62,7 +62,7 @@ class SensitiveDataAtRestRulesTest {
     }
 
     @Test
-    void protectedOrNotStoredCardDataIsFine() {
+    public void protectedOrNotStoredCardDataIsFine() {
         assertThat(RuleTests.check(new CardDataInClearRule(), """
                 @Entity
                 public class CardEntity {
@@ -116,7 +116,7 @@ class SensitiveDataAtRestRulesTest {
     }
 
     @Test
-    void privateKeyInProjectFolderIsFound(@TempDir Path project) throws IOException {
+    public void privateKeyInProjectFolderIsFound(@TempDir Path project) throws IOException {
         write(project, ".gitignore", "target/\nlocal/\n".getBytes());
         write(project, "app/src/main/resources/server.jks", jks(1));
         write(project, "app/src/main/resources/client.p12", pkcs12(2));
@@ -141,7 +141,7 @@ class SensitiveDataAtRestRulesTest {
     }
 
     @Test
-    void keyOfTestOrOutsideRepositoryIsOnlySuspicion(@TempDir Path projects) throws IOException {
+    public void keyOfTestOrOutsideRepositoryIsOnlySuspicion(@TempDir Path projects) throws IOException {
         Path repository = projects.resolve("repository");
         write(repository, ".gitignore", "target/\n".getBytes());
         write(repository, "src/main/resources/localhost-selfsigned.jks", jks(1));
@@ -155,7 +155,7 @@ class SensitiveDataAtRestRulesTest {
     }
 
     @Test
-    void keyOfSamplesIsOnlySuspicion(@TempDir Path projects) throws IOException {
+    public void keyOfSamplesIsOnlySuspicion(@TempDir Path projects) throws IOException {
         // Хранилище с примерами: ключи в нем показательные
         Path samples = projects.resolve("payments-samples");
         write(samples, ".gitignore", "target/\n".getBytes());

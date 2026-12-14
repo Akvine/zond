@@ -46,14 +46,14 @@ public class ConfigNames {
                         .ifPresent(value -> addConfigNames(value, names));
             }
             // System.setProperty("spring.config.name", "thingsboard")
-            for (MethodCallExpr call : source.findAll(MethodCallExpr.class)) {
+            for (MethodCallExpr call : source.nodesOf(MethodCallExpr.class)) {
                 if (SET_PROPERTY.equals(call.getNameAsString()) && call.getArguments().size() == 2
                         && StringLiterals.textOf(call.getArgument(0)).filter(CONFIG_NAME_KEY::equals).isPresent()) {
                     textOf(call.getArgument(1), MAX_DEPTH).ifPresent(value -> addConfigNames(value, names));
                 }
             }
             // @PropertySource("classpath:recaptcha.properties")
-            for (AnnotationExpr annotation : source.findAll(AnnotationExpr.class)) {
+            for (AnnotationExpr annotation : source.nodesOf(AnnotationExpr.class)) {
                 if (PROPERTY_SOURCES.contains(annotation.getName().getIdentifier())) {
                     annotation.findAll(StringLiteralExpr.class).stream()
                             .map(StringLiteralExpr::asString)

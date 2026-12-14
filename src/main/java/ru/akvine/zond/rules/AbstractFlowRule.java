@@ -10,21 +10,22 @@ import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.stmt.BlockStmt;
 import com.github.javaparser.ast.stmt.IfStmt;
 import com.github.javaparser.ast.stmt.Statement;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.core.env.Environment;
-import ru.akvine.zond.enums.Confidence;
-import ru.akvine.zond.models.SourceFile;
-import ru.akvine.zond.models.Violation;
-import ru.akvine.zond.rules.flow.FlowAnalysis;
-import ru.akvine.zond.rules.flow.SmtOptions;
-import ru.akvine.zond.rules.support.Nodes;
-import ru.akvine.zond.rules.support.ErrorPath;
-
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.env.Environment;
+import ru.akvine.zond.enums.Confidence;
+import ru.akvine.zond.models.AnalysisRun;
+import ru.akvine.zond.models.SourceFile;
+import ru.akvine.zond.models.Violation;
+import ru.akvine.zond.rules.flow.FlowAnalysis;
+import ru.akvine.zond.rules.flow.FlowAnalysis.Finding;
+import ru.akvine.zond.rules.flow.SmtOptions;
+import ru.akvine.zond.rules.support.ErrorPath;
+import ru.akvine.zond.rules.support.Nodes;
 
 /**
  * Правило, которое берет находки из анализа потока данных. Сам анализ один на все такие правила
@@ -34,7 +35,7 @@ public abstract class AbstractFlowRule extends AbstractRule implements ProjectRu
     private SmtOptions smt = SmtOptions.DEFAULT;
 
     @Autowired
-    void configureSmt(Environment environment) {
+    public void configureSmt(Environment environment) {
         smt = SmtOptions.from(environment);
     }
 
@@ -43,24 +44,29 @@ public abstract class AbstractFlowRule extends AbstractRule implements ProjectRu
      */
     private static final String DECLARED_NOT_NULL = "параметр помечен @NonNull";
     // 'jar' может быть null (значение проверено на null на строке 12)
-    private static final Pattern CHECKED_ELSEWHERE = Pattern.compile(
-            "^'([\\w.]+)' может быть null \\(значение проверено на null на строке (\\d+)\\)");
+    private static final Pattern CHECKED_ELSEWHERE =
+            Pattern.compile("^'([\\w.]+)' может быть null \\(значение проверено на null на строке (\\d+)\\)");
 
     // 'protocol' может быть null (задано как null на строке 91)
-    private static final Pattern ASSIGNED_NULL = Pattern.compile(
-            "^'(\\w+)' может быть null \\(задано как null на строке (\\d+)\\)");
+    private static final Pattern ASSIGNED_NULL =
+            Pattern.compile("^'(\\w+)' может быть null \\(задано как null на строке (\\d+)\\)");
 
     protected abstract Set<FlowAnalysis.Kind> kinds();
 
     public static Set<FlowAnalysis.Kind> requestedBy(List<Rule> rules) {
-        return rules.stream().filter(AbstractFlowRule.class::isInstance).map(AbstractFlowRule.class::cast)
-                .flatMap(rule -> rule.kinds().stream()).collect(java.util.stream.Collectors.toUnmodifiableSet());
+        return rules.stream()
+                .filter(AbstractFlowRule.class::isInstance)
+                .map(AbstractFlowRule.class::cast)
+                .flatMap(rule -> rule.kinds().stream())
+                .collect(java.util.stream.Collectors.toUnmodifiableSet());
     }
 
     // Значение, вычисленное по всем путям, - факт; "на одном из путей" - только вероятность
     private static final Set<FlowAnalysis.Kind> CERTAIN = Set.of(
-            FlowAnalysis.Kind.NULL_DEREFERENCE, FlowAnalysis.Kind.CONSTANT_CONDITION,
-            FlowAnalysis.Kind.UNREACHABLE_CODE, FlowAnalysis.Kind.DIVISION_BY_ZERO,
+            FlowAnalysis.Kind.NULL_DEREFERENCE,
+            FlowAnalysis.Kind.CONSTANT_CONDITION,
+            FlowAnalysis.Kind.UNREACHABLE_CODE,
+            FlowAnalysis.Kind.DIVISION_BY_ZERO,
             FlowAnalysis.Kind.NON_FINITE_ARITHMETIC,
             FlowAnalysis.Kind.EMPTY_OPTIONAL);
 
@@ -82,12 +88,19 @@ public abstract class AbstractFlowRule extends AbstractRule implements ProjectRu
                 .map(located -> {
                     FlowAnalysis.Finding finding = located.finding();
                     Violation violation = violation(located.file(), finding.node(), finding.message());
-                    var root = finding;
-                    while (root.cause() != null) root = root.cause();
-                    var run = ru.akvine.zond.models.AnalysisRun.of(finding.node());
-                    if (run.isPresent()) run.get().cause(violation, root.origin() != null ? root.origin() : root.node());
-                    if (paths != null) violation = violation.withSteps(paths.flow(finding));
-                    // Аннотация - обещание тех, кто вызывает метод, а не гарантия: защитную проверку такого
+                    Finding root = finding;
+                    while (root.cause() != null) {
+                        root = root.cause();
+                    }
+                    Optional<AnalysisRun> run = ru.akvine.zond.models.AnalysisRun.of(finding.node());
+                    if (run.isPresent()) {
+                        run.get().cause(violation, root.origin() != null ? root.origin() : root.node());
+                    }
+                    if (paths != null) {
+                        violation = violation.withSteps(paths.flow(finding));
+                    }
+                    // Аннотация - обещание тех, кто вызывает метод, а не гарантия: защитную
+                    // проверку такого
                     // параметра оставляют намеренно
                     if (finding.kind() == FlowAnalysis.Kind.CONSTANT_CONDITION
                             && finding.message().contains(DECLARED_NOT_NULL)) {
@@ -118,7 +131,9 @@ public abstract class AbstractFlowRule extends AbstractRule implements ProjectRu
         Node use = finding.node();
         return Nodes.enclosingCallable(use).stream()
                 .flatMap(callable -> callable.findAll(BinaryExpr.class).stream())
-                .filter(check -> check.getBegin().filter(position -> position.line == line).isPresent()
+                .filter(check -> check.getBegin()
+                                .filter(position -> position.line == line)
+                                .isPresent()
                         && check.toString().contains(checked))
                 .map(check -> check.findAncestor(VariableDeclarator.class))
                 .flatMap(Optional::stream)
@@ -146,9 +161,12 @@ public abstract class AbstractFlowRule extends AbstractRule implements ProjectRu
             return false;
         }
         for (ConditionalExpr choice : callable.get().findAll(ConditionalExpr.class)) {
-            boolean here = choice.getBegin().filter(position -> position.line == line).isPresent();
+            boolean here =
+                    choice.getBegin().filter(position -> position.line == line).isPresent();
             boolean nullOtherwise = Nodes.unwrap(choice.getElseExpr()).isNullLiteralExpr();
-            if (here && nullOtherwise && isValueOf(choice, name)
+            if (here
+                    && nullOtherwise
+                    && isValueOf(choice, name)
                     && isUnderCondition(use, Nodes.unwrap(choice.getCondition()).toString())) {
                 return true;
             }
@@ -165,7 +183,8 @@ public abstract class AbstractFlowRule extends AbstractRule implements ProjectRu
         if (holder instanceof VariableDeclarator variable) {
             return variable.getNameAsString().equals(name);
         }
-        return holder instanceof AssignExpr assign && assign.getTarget().toString().equals(name);
+        return holder instanceof AssignExpr assign
+                && assign.getTarget().toString().equals(name);
     }
 
     // Обращение стоит в ветке if (условие) { ... }, в "условие ? ... : ..." либо справа от "условие && ..."
@@ -173,16 +192,20 @@ public abstract class AbstractFlowRule extends AbstractRule implements ProjectRu
         Node current = use;
         Node parent = use.getParentNode().orElse(null);
         while (parent != null) {
-            if (parent instanceof IfStmt check && current == check.getThenStmt()
+            if (parent instanceof IfStmt check
+                    && current == check.getThenStmt()
                     && Nodes.unwrap(check.getCondition()).toString().equals(condition)) {
                 return true;
             }
-            if (parent instanceof ConditionalExpr choice && current == choice.getThenExpr()
+            if (parent instanceof ConditionalExpr choice
+                    && current == choice.getThenExpr()
                     && Nodes.unwrap(choice.getCondition()).toString().equals(condition)) {
                 return true;
             }
-            if (parent instanceof BinaryExpr both && both.getOperator() == BinaryExpr.Operator.AND
-                    && current == both.getRight() && Nodes.unwrap(both.getLeft()).toString().equals(condition)) {
+            if (parent instanceof BinaryExpr both
+                    && both.getOperator() == BinaryExpr.Operator.AND
+                    && current == both.getRight()
+                    && Nodes.unwrap(both.getLeft()).toString().equals(condition)) {
                 return true;
             }
             current = parent;
@@ -196,7 +219,8 @@ public abstract class AbstractFlowRule extends AbstractRule implements ProjectRu
         Node current = use;
         Node parent = use.getParentNode().orElse(null);
         while (parent != null) {
-            if (parent instanceof IfStmt condition && current != condition.getCondition()
+            if (parent instanceof IfStmt condition
+                    && current != condition.getCondition()
                     && mentions(condition.getCondition(), guard)) {
                 return true;
             }
@@ -214,9 +238,16 @@ public abstract class AbstractFlowRule extends AbstractRule implements ProjectRu
             if (statement == current) {
                 return false;
             }
-            if (statement instanceof IfStmt check && mentions(check.getCondition(), guard)
-                    && check.getThenStmt().findFirst(Statement.class, exit -> exit.isReturnStmt() || exit.isThrowStmt()
-                    || exit.isContinueStmt() || exit.isBreakStmt()).isPresent()) {
+            if (statement instanceof IfStmt check
+                    && mentions(check.getCondition(), guard)
+                    && check.getThenStmt()
+                            .findFirst(
+                                    Statement.class,
+                                    exit -> exit.isReturnStmt()
+                                            || exit.isThrowStmt()
+                                            || exit.isContinueStmt()
+                                            || exit.isBreakStmt())
+                            .isPresent()) {
                 return true;
             }
         }
@@ -224,6 +255,8 @@ public abstract class AbstractFlowRule extends AbstractRule implements ProjectRu
     }
 
     private boolean mentions(Node condition, String variable) {
-        return condition.findFirst(NameExpr.class, name -> name.getNameAsString().equals(variable)).isPresent();
+        return condition
+                .findFirst(NameExpr.class, name -> name.getNameAsString().equals(variable))
+                .isPresent();
     }
 }

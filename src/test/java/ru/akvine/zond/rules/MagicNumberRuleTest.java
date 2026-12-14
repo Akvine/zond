@@ -9,7 +9,7 @@ class MagicNumberRuleTest {
     private final MagicNumberRule rule = new MagicNumberRule();
 
     @Test
-    void findsUnnamedNumbersInExpressions() {
+    public void findsUnnamedNumbersInExpressions() {
         assertThat(RuleTests.lines(rule, """
                 class Sample {
                     private static final int LIMIT = 100;
@@ -33,7 +33,7 @@ class MagicNumberRuleTest {
     }
 
     @Test
-    void ignoresAnnotationDefaultsRadixAndShiftDistance() {
+    public void ignoresAnnotationDefaultsRadixAndShiftDistance() {
         assertThat(RuleTests.lines(rule, """
                 @interface RateLimiter {
                     int time() default 60;
@@ -51,7 +51,7 @@ class MagicNumberRuleTest {
     }
 
     @Test
-    void ignoresTestClasses() {
+    public void ignoresTestClasses() {
         assertThat(RuleTests.lines(rule, """
                 class SampleTest {
                     @Test

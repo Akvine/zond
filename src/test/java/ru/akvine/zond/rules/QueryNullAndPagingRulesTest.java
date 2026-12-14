@@ -89,7 +89,7 @@ class QueryNullAndPagingRulesTest {
     Path dir;
 
     @Test
-    void nullInColumnSilentlyDropsRows() {
+    public void nullInColumnSilentlyDropsRows() {
         NullableColumnInQueryRule rule = new NullableColumnInQueryRule();
         List<Violation> violations = new ProjectFixture(dir)
                 .source("Product.java", PRODUCT)
@@ -121,7 +121,7 @@ class QueryNullAndPagingRulesTest {
     }
 
     @Test
-    void migrationsDecideWhetherColumnIsNullable() {
+    public void migrationsDecideWhetherColumnIsNullable() {
         NullableColumnInQueryRule rule = new NullableColumnInQueryRule();
         List<Violation> violations = new ProjectFixture(dir)
                 .source("Product.java", PRODUCT)
@@ -154,7 +154,7 @@ class QueryNullAndPagingRulesTest {
     }
 
     @Test
-    void offsetPaginationIsOnlyAdvice() {
+    public void offsetPaginationIsOnlyAdvice() {
         OffsetPaginationRule rule = new OffsetPaginationRule();
         List<Violation> violations = RuleTests.check(rule, """
                 @RestController

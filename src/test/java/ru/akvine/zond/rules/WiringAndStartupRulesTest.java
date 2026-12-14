@@ -58,7 +58,7 @@ class WiringAndStartupRulesTest {
     }
 
     @Test
-    void qualifierWhoseBeanExistsOnlyUnderProfileIsFound() {
+    public void qualifierWhoseBeanExistsOnlyUnderProfileIsFound() {
         List<Violation> violations = RuleTests.checkProject(new QualifierWithoutBeanRule(), market("""
                 @Service
                 @Profile("!local")
@@ -72,7 +72,7 @@ class WiringAndStartupRulesTest {
     }
 
     @Test
-    void qualifierWithBeanForEveryProfileIsFine() {
+    public void qualifierWithBeanForEveryProfileIsFine() {
         // Квалификатор есть у обоих бинов: профили дополняют друг друга
         assertThat(RuleTests.checkProject(new QualifierWithoutBeanRule(), market("""
                 @Service
@@ -90,7 +90,7 @@ class WiringAndStartupRulesTest {
     }
 
     @Test
-    void qualifierIsNotJudgedWhenBeanIsUnknownOrInjectionIsConditional() {
+    public void qualifierIsNotJudgedWhenBeanIsUnknownOrInjectionIsConditional() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("Consumers.java", """
                 @Service
@@ -144,7 +144,7 @@ class WiringAndStartupRulesTest {
     }
 
     @Test
-    void beanInjectedByClassButDeclaredByInterfaceIsFound() {
+    public void beanInjectedByClassButDeclaredByInterfaceIsFound() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("TelegramBotConfig.java", """
                 @Configuration
@@ -197,7 +197,7 @@ class WiringAndStartupRulesTest {
     }
 
     @Test
-    void beanInjectedIntoConsumerCreatedByBeanMethodIsNotJudged() {
+    public void beanInjectedIntoConsumerCreatedByBeanMethodIsNotJudged() {
         // Получателя создает @Bean-метод, объявленный ниже: к этому времени нужный бин уже есть
         Map<String, String> files = new LinkedHashMap<>();
         files.put("OssAutoConfiguration.java", """
@@ -225,7 +225,7 @@ class WiringAndStartupRulesTest {
     }
 
     @Test
-    void beanDeclaredByItsOwnClassOrComponentIsFine() {
+    public void beanDeclaredByItsOwnClassOrComponentIsFine() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("BotConfig.java", """
                 @Configuration
@@ -285,7 +285,7 @@ class WiringAndStartupRulesTest {
             """;
 
     @Test
-    void switchValueWithoutBeanIsFound(@TempDir Path projects) {
+    public void switchValueWithoutBeanIsFound(@TempDir Path projects) {
         List<Violation> violations = new ProjectFixture(projects.resolve("webhook"))
                 .source("MaxBotConfig.java", BOT_CONFIG)
                 .write("src/main/resources/application.properties", """
@@ -302,7 +302,7 @@ class WiringAndStartupRulesTest {
     }
 
     @Test
-    void switchValueWithMeaningOfItsOwnIsNotJudged(@TempDir Path projects) {
+    public void switchValueWithMeaningOfItsOwnIsNotJudged(@TempDir Path projects) {
         String properties = "max.bot.type=webhook\n";
         // Значение читает и сам код: что он делает с "лишним" значением, по условиям не видно
         assertThat(new ProjectFixture(projects.resolve("read"))
@@ -356,7 +356,7 @@ class WiringAndStartupRulesTest {
     }
 
     @Test
-    void knownOffOrPlaceholderSwitchValueIsFine(@TempDir Path projects) {
+    public void knownOffOrPlaceholderSwitchValueIsFine(@TempDir Path projects) {
         for (String value : List.of("longpooling", "DUMMY", "", "none", "${MAX_BOT_TYPE}", "${MAX_BOT_TYPE:dummy}")) {
             assertThat(new ProjectFixture(projects.resolve("ok" + Math.abs(value.hashCode())))
                     .source("MaxBotConfig.java", BOT_CONFIG)
@@ -376,7 +376,7 @@ class WiringAndStartupRulesTest {
     }
 
     @Test
-    void settingThatRefersToIgnoredFileIsFound(@TempDir Path projects) {
+    public void settingThatRefersToIgnoredFileIsFound(@TempDir Path projects) {
         List<Violation> violations = new ProjectFixture(projects.resolve("ignored"))
                 .write(".gitignore", "target/\n/src/main/resources/logging/logback-spring-local.xml\n*.pfx\n")
                 .write("src/main/resources/logging/logback-spring-local.xml", "<configuration/>\n")
@@ -396,7 +396,7 @@ class WiringAndStartupRulesTest {
     }
 
     @Test
-    void settingThatRefersToMissingLoggingConfigIsFound(@TempDir Path projects) {
+    public void settingThatRefersToMissingLoggingConfigIsFound(@TempDir Path projects) {
         assertThat(new ProjectFixture(projects.resolve("missing"))
                 .write(".gitignore", "target/\n")
                 .write("src/main/resources/logging/logback-spring.xml", "<configuration/>\n")
@@ -409,7 +409,7 @@ class WiringAndStartupRulesTest {
     }
 
     @Test
-    void fileThatMayComeFromElsewhereIsNotCalledMissing(@TempDir Path projects) {
+    public void fileThatMayComeFromElsewhereIsNotCalledMissing(@TempDir Path projects) {
         ConfigRefersToUntrackedFileRule rule = new ConfigRefersToUntrackedFileRule();
         // Настройки лежат рядом с собранным приложением, а не в его ресурсах
         assertThat(new ProjectFixture(projects.resolve("deploy"))
@@ -445,7 +445,7 @@ class WiringAndStartupRulesTest {
     }
 
     @Test
-    void imageWithOlderJavaThanBuildIsFound(@TempDir Path projects) {
+    public void imageWithOlderJavaThanBuildIsFound(@TempDir Path projects) {
         List<Violation> violations = new ProjectFixture(projects.resolve("old"))
                 .write("pom.xml", pom(21))
                 .write("Dockerfile", """
@@ -472,7 +472,7 @@ class WiringAndStartupRulesTest {
     }
 
     @Test
-    void imageWithSameNewerOrUnknownJavaIsFine(@TempDir Path projects) {
+    public void imageWithSameNewerOrUnknownJavaIsFine(@TempDir Path projects) {
         for (String image : List.of("eclipse-temurin:21-jre", "amazoncorretto:25", "gcr.io/distroless/java21-debian12",
                 "openjdk:${JAVA_VERSION}", "alpine:3.19", "registry.local/base/app-runtime:11", "openjdk")) {
             assertThat(new ProjectFixture(projects.resolve("ok" + Math.abs(image.hashCode())))

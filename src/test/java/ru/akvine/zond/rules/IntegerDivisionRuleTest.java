@@ -9,7 +9,7 @@ class IntegerDivisionRuleTest {
     private final IntegerDivisionRule rule = new IntegerDivisionRule();
 
     @Test
-    void findsIntegerDivisionStoredAsFloatingPoint() {
+    public void findsIntegerDivisionStoredAsFloatingPoint() {
         assertThat(RuleTests.lines(rule, """
                 class Sample {
                     private double ratio;

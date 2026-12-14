@@ -26,14 +26,46 @@ public class RedisNonAtomicExpirationRule extends EnterpriseRule {
 
     @Override
     protected void inspect(Review scan) {
-        scan.calls("set").filter(c -> c.getArguments().size() == 2).forEach(set -> {
-            if (!(set.getScope().orElse(null) instanceof MethodCallExpr ops) || !named(ops, "opsForValue")
-                    || !REDIS.contains(receiverType(ops))) return;
-            method(set).filter(m -> inside(m).noneMatch(c -> named(c, "multi", "exec") && receiver(c).equals(receiver(ops))))
-                    .stream().flatMap(Evidence::inside).filter(c -> named(c, "expire", "expireAt") && before(set, c)
-                            && receiver(c).equals(receiver(ops)) && !c.getArguments().isEmpty()
-                            && same(set.getArgument(0), c.getArgument(0)))
-                    .findFirst().ifPresent(c -> scan.report(set, "При сбое до expire останется бессрочный ключ. Передайте срок в set"));
-        });
+        scan.calls("set")
+                .filter(c -> c.getArguments().size() == 2)
+                .forEach(
+                        set -> {
+                            if (!(set.getScope().orElse(null) instanceof MethodCallExpr ops)
+                                    || !named(ops, "opsForValue")
+                                    || !REDIS.contains(receiverType(ops))) {
+                                return;
+                            }
+                            method(set)
+                                    .filter(
+                                            m ->
+                                                    inside(m)
+                                                            .noneMatch(
+                                                                    c ->
+                                                                            named(
+                                                                                            c,
+                                                                                            "multi",
+                                                                                            "exec")
+                                                                                    && receiver(c)
+                                                                                            .equals(
+                                                                                                    receiver(
+                                                                                                            ops))))
+                                    .stream()
+                                    .flatMap(Evidence::inside)
+                                    .filter(
+                                            c ->
+                                                    named(c, "expire", "expireAt")
+                                                            && before(set, c)
+                                                            && receiver(c).equals(receiver(ops))
+                                                            && !c.getArguments().isEmpty()
+                                                            && same(
+                                                                    set.getArgument(0),
+                                                                    c.getArgument(0)))
+                                    .findFirst()
+                                    .ifPresent(
+                                            c ->
+                                                    scan.report(
+                                                            set,
+                                                            "При сбое до expire останется бессрочный ключ. Передайте срок в set"));
+                        });
     }
 }

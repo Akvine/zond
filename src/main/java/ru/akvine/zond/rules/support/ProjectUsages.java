@@ -193,12 +193,12 @@ public final class ProjectUsages {
                 sampleUnits.add(source.unit());
             }
             moduleOf.put(source.unit(), moduleOf(source.path()));
-            for (Node node : source.findAll(Node.class)) {
+            for (Node node : source.nodesOf(Node.class)) {
                 index(node);
             }
         }
         for (SourceFile source : sources) {
-            for (Node node : source.findAll(Node.class)) {
+            for (Node node : source.nodesOf(Node.class)) {
                 collectCalls(node, graph);
             }
         }
@@ -219,7 +219,7 @@ public final class ProjectUsages {
                 .filter(type -> Annotations.has(type, SPRING_BOOT_APPLICATION))
                 .forEach(type -> type.findCompilationUnit().map(moduleOf::get).ifPresent(springBootModules::add));
         dynamicBeanLookup = sources.stream()
-                .flatMap(source -> source.findAll(MethodCallExpr.class).stream())
+                .flatMap(source -> source.nodesOf(MethodCallExpr.class).stream())
                 .anyMatch(call -> GET_BEAN.equals(call.getNameAsString()) && !call.getArguments().isEmpty()
                         && !call.getArgument(0).isClassExpr() && !call.getArgument(0).isStringLiteralExpr()
                         && !isInTests(call));
@@ -514,12 +514,14 @@ public final class ProjectUsages {
                 .filter(type -> type.findAncestor(TypeDeclaration.class).filter(this::isUsedOnlyByTests).isEmpty())
                 .toList();
         // Кто из таких классов на кого ссылается
+        Set<TypeDeclaration<?>> testOnlyIndex = identitySet();
+        testOnlyIndex.addAll(testOnly);
         Map<TypeDeclaration<?>, Set<TypeDeclaration<?>>> uses = new IdentityHashMap<>();
         Set<TypeDeclaration<?>> used = identitySet();
         for (TypeDeclaration<?> type : testOnly) {
             for (Node reference : referencesTo(type)) {
                 Optional<TypeDeclaration<?>> user = isInTests(reference) ? Optional.empty() : outermostType(reference);
-                if (user.isPresent() && user.get() != type && testOnly.contains(user.get())) {
+                if (user.isPresent() && user.get() != type && testOnlyIndex.contains(user.get())) {
                     uses.computeIfAbsent(user.get(), key -> identitySet()).add(type);
                     used.add(type);
                 }

@@ -77,7 +77,7 @@ public class MoneyInFloatingPointRule extends AbstractRule implements ProjectRul
 
     private List<Violation> check(SourceFile sourceFile, boolean moneyProject) {
         List<Violation> violations = new ArrayList<>();
-        for (FieldDeclaration field : sourceFile.findAll(FieldDeclaration.class)) {
+        for (FieldDeclaration field : sourceFile.nodesOf(FieldDeclaration.class)) {
             if (isApiDocumentation(field)) {
                 continue;
             }
@@ -101,7 +101,7 @@ public class MoneyInFloatingPointRule extends AbstractRule implements ProjectRul
     // В файле есть что-то еще про деньги: цена, валюта, платеж, BigDecimal. По проекту BigDecimal не считаем:
     // им пользуются и для обычной точной арифметики
     private boolean hasMoneyContext(SourceFile sourceFile, boolean withBigDecimal) {
-        return sourceFile.findAll(SimpleName.class).stream()
+        return sourceFile.nodesOf(SimpleName.class).stream()
                 .map(SimpleName::getIdentifier)
                 .anyMatch(name -> MONEY_TYPES.contains(name) && (withBigDecimal || !BIG_DECIMAL.equals(name))
                         || Arrays.stream(WORD_BOUNDARY.split(name))

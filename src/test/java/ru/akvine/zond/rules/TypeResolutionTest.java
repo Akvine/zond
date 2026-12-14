@@ -36,7 +36,7 @@ class TypeResolutionTest {
     Path dir;
 
     @Test
-    void resolvesTypesDeclaredInOtherFiles() throws IOException {
+    public void resolvesTypesDeclaredInOtherFiles() throws IOException {
         List<SourceFile> sources = load(Map.of(
                 "Account", """
                         package demo;
@@ -78,7 +78,7 @@ class TypeResolutionTest {
     }
 
     @Test
-    void classNameIsNotValue() throws IOException {
+    public void classNameIsNotValue() throws IOException {
         List<SourceFile> sources = load(Map.of("Sample", """
                 package demo;
 
@@ -96,7 +96,7 @@ class TypeResolutionTest {
     }
 
     @Test
-    void takesTypeOfLombokGetterFromField() throws IOException {
+    public void takesTypeOfLombokGetterFromField() throws IOException {
         List<SourceFile> sources = load(Map.of(
                 "User", """
                         package demo;
@@ -133,7 +133,7 @@ class TypeResolutionTest {
     }
 
     @Test
-    void resolvesLibraryTypesOnlyWithClasspath() throws IOException, URISyntaxException {
+    public void resolvesLibraryTypesOnlyWithClasspath() throws IOException, URISyntaxException {
         Map<String, String> files = Map.of("Sample", """
                 package demo;
 
@@ -152,7 +152,7 @@ class TypeResolutionTest {
     }
 
     @Test
-    void knowsRepositoryByTypeNotByName() throws IOException {
+    public void knowsRepositoryByTypeNotByName() throws IOException {
         List<SourceFile> sources = load(Map.of(
                 "Users", """
                         package demo;
@@ -196,7 +196,7 @@ class TypeResolutionTest {
     }
 
     @Test
-    void ownTypeNamedRepositoryWithoutStorageIsNotDatabase() throws IOException {
+    public void ownTypeNamedRepositoryWithoutStorageIsNotDatabase() throws IOException {
         List<SourceFile> sources = load(Map.of(
                 "Repository", """
                         package demo;
@@ -245,7 +245,7 @@ class TypeResolutionTest {
     }
 
     @Test
-    void storageIsKnownByImplementation() throws IOException {
+    public void storageIsKnownByImplementation() throws IOException {
         List<SourceFile> sources = load(Map.of(
                 "AdministrationDAO", """
                         package demo;
@@ -328,7 +328,7 @@ class TypeResolutionTest {
     }
 
     @Test
-    void knowsLoggerByType() throws IOException {
+    public void knowsLoggerByType() throws IOException {
         List<SourceFile> sources = load(Map.of("Sample", """
                 package demo;
 
@@ -353,7 +353,7 @@ class TypeResolutionTest {
     }
 
     @Test
-    void ownClassIsNotLibraryClassWithSameName() throws IOException {
+    public void ownClassIsNotLibraryClassWithSameName() throws IOException {
         List<SourceFile> sources = load(Map.of(
                 "Files", """
                         package demo;
@@ -381,7 +381,7 @@ class TypeResolutionTest {
     }
 
     @Test
-    void rulesSeeTypesFromOtherFiles() throws IOException {
+    public void rulesSeeTypesFromOtherFiles() throws IOException {
         List<SourceFile> sources = load(Map.of(
                 "Holder", """
                         package demo;
@@ -412,7 +412,7 @@ class TypeResolutionTest {
     }
 
     @Test
-    void solverReusesLoadedTrees() throws IOException {
+    public void solverReusesLoadedTrees() throws IOException {
         List<SourceFile> sources = load(Map.of(
                 "Storage", """
                         package demo;

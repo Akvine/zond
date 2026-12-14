@@ -20,7 +20,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class StreamAndCollectorRulesTest {
 
     @Test
-    void streamWithoutTerminalOperationDoesNothing() {
+    public void streamWithoutTerminalOperationDoesNothing() {
         StreamWithoutTerminalRule rule = new StreamWithoutTerminalRule();
         List<Violation> violations = RuleTests.check(rule, """
                 class Sample {
@@ -50,7 +50,7 @@ class StreamAndCollectorRulesTest {
     }
 
     @Test
-    void selectorInPlaceOfComparatorGivesWrongResult() {
+    public void selectorInPlaceOfComparatorGivesWrongResult() {
         ReducerAsComparatorRule rule = new ReducerAsComparatorRule();
         List<Violation> violations = RuleTests.check(rule, """
                 class Sample {
@@ -78,7 +78,7 @@ class StreamAndCollectorRulesTest {
     }
 
     @Test
-    void collectorsRejectNull() {
+    public void collectorsRejectNull() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("Order.java", """
                 class Order {
@@ -129,7 +129,7 @@ class StreamAndCollectorRulesTest {
     }
 
     @Test
-    void primitiveAggregateOfEmptyStreamHasNoValue() {
+    public void primitiveAggregateOfEmptyStreamHasNoValue() {
         List<Violation> violations = RuleTests.check(new OptionalMisuseRule(), """
                 class Sample {
                     int run(List<Order> orders) {

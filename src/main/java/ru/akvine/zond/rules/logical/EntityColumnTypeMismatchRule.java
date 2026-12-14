@@ -39,7 +39,7 @@ public class EntityColumnTypeMismatchRule extends AbstractContextRule {
 
         private final String title;
 
-        Family(String title) {
+        private Family(String title) {
             this.title = title;
         }
     }
@@ -145,8 +145,8 @@ public class EntityColumnTypeMismatchRule extends AbstractContextRule {
         ProjectClasses classes = ProjectClasses.of(context.sources());
         Known known = new Known(new HashSet<>(), new HashSet<>());
         for (SourceFile sourceFile : context.sources()) {
-            sourceFile.findAll(EnumDeclaration.class).forEach(found -> known.enums().add(found.getNameAsString()));
-            sourceFile.findAll(ClassOrInterfaceDeclaration.class)
+            sourceFile.nodesOf(EnumDeclaration.class).forEach(found -> known.enums().add(found.getNameAsString()));
+            sourceFile.nodesOf(ClassOrInterfaceDeclaration.class)
                     .forEach(type -> known.converted().addAll(convertedBy(type)));
         }
         for (SourceFile sourceFile : context.sources()) {

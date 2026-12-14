@@ -12,7 +12,7 @@ class UnusedCodeRuleTest {
     private final UnusedCodeRule rule = new UnusedCodeRule();
 
     @Test
-    void findsUnusedImportsFieldsMethodsAndParameters() {
+    public void findsUnusedImportsFieldsMethodsAndParameters() {
         List<Violation> violations = RuleTests.check(rule, """
                 package sample;
 
@@ -62,7 +62,7 @@ class UnusedCodeRuleTest {
     }
 
     @Test
-    void countsMethodReferenceAsUsage() {
+    public void countsMethodReferenceAsUsage() {
         assertThat(RuleTests.lines(rule, """
                 class Sample {
                     private static final Set<String> NAMES = Set.of("a");
@@ -79,7 +79,7 @@ class UnusedCodeRuleTest {
     }
 
     @Test
-    void ignoresFieldsOfLombokClasses() {
+    public void ignoresFieldsOfLombokClasses() {
         assertThat(RuleTests.lines(rule, """
                 @Getter
                 class Sample {

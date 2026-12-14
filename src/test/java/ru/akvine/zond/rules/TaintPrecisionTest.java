@@ -85,14 +85,14 @@ class TaintPrecisionTest {
             """;
 
     @Test
-    void tracesValuesAndUnderstandsChecks() {
+    public void tracesValuesAndUnderstandsChecks() {
         List<Violation> violations = RuleTests.check(new SqlConcatenationRule(), CODE);
 
         assertThat(violations).extracting(Violation::line).containsExactlyElementsOf(marked());
     }
 
     @Test
-    void explainsThePath() {
+    public void explainsThePath() {
         assertThat(RuleTests.check(new SqlConcatenationRule(), CODE)).extracting(Violation::message)
                 // Конструктор Order кладет параметр comment в поле text, а читается оно геттером getComment()
                 .anyMatch(message -> message.contains("через Order.text") || message.contains("через Order.comment"))

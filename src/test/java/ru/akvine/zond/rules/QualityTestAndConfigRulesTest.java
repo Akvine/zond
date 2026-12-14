@@ -32,7 +32,7 @@ class QualityTestAndConfigRulesTest {
     Path dir;
 
     @Test
-    void configRules() throws IOException {
+    public void configRules() throws IOException {
         Files.writeString(dir.resolve("application.properties"), """
                 spring.jpa.show-sql=true
                 logging.level.root=DEBUG
@@ -52,7 +52,7 @@ class QualityTestAndConfigRulesTest {
     }
 
     @Test
-    void configWithLimitsAndProfileFromEnvironment() throws IOException {
+    public void configWithLimitsAndProfileFromEnvironment() throws IOException {
         Files.writeString(dir.resolve("application.properties"), """
                 spring.profiles.active=${SPRING_PROFILE:prod}
                 spring.datasource.url=jdbc:postgresql://db/app
@@ -65,7 +65,7 @@ class QualityTestAndConfigRulesTest {
     }
 
     @Test
-    void nullInsteadOfEmptyCollection() {
+    public void nullInsteadOfEmptyCollection() {
         assertThat(RuleTests.lines(new NullInsteadOfEmptyCollectionRule(), """
                 class Sample {
                     List<String> names(boolean any) {
@@ -85,7 +85,7 @@ class QualityTestAndConfigRulesTest {
     }
 
     @Test
-    void equalsOnPossibleNull() {
+    public void equalsOnPossibleNull() {
         assertThat(RuleTests.lines(new EqualsOnPossibleNullRule(), """
                 class Sample {
                     boolean run(String status, Order order) {
@@ -102,7 +102,7 @@ class QualityTestAndConfigRulesTest {
     }
 
     @Test
-    void nestedTernary() {
+    public void nestedTernary() {
         assertThat(RuleTests.lines(new NestedTernaryRule(), """
                 class Sample {
                     void run(int x) {
@@ -114,7 +114,7 @@ class QualityTestAndConfigRulesTest {
     }
 
     @Test
-    void booleanLiteralComparison() {
+    public void booleanLiteralComparison() {
         assertThat(RuleTests.lines(new BooleanLiteralComparisonRule(), """
                 class Sample {
                     void run(boolean flag) {
@@ -127,7 +127,7 @@ class QualityTestAndConfigRulesTest {
     }
 
     @Test
-    void constantInterface() {
+    public void constantInterface() {
         assertThat(RuleTests.lines(new ConstantInterfaceRule(), """
                 interface Codes {
                     String A = "a";
@@ -143,7 +143,7 @@ class QualityTestAndConfigRulesTest {
     }
 
     @Test
-    void utilityClassConstructor() {
+    public void utilityClassConstructor() {
         assertThat(RuleTests.lines(new UtilityClassConstructorRule(), """
                 class TextUtils {
                     static String trim(String value) { return value.trim(); }
@@ -166,7 +166,7 @@ class QualityTestAndConfigRulesTest {
     }
 
     @Test
-    void currentTimeMillisForDuration() {
+    public void currentTimeMillisForDuration() {
         assertThat(RuleTests.lines(new CurrentTimeMillisForDurationRule(), """
                 class Sample {
                     void run() {
@@ -181,7 +181,7 @@ class QualityTestAndConfigRulesTest {
     }
 
     @Test
-    void unusedMock() {
+    public void unusedMock() {
         assertThat(RuleTests.lines(new UnusedMockRule(), """
                 class OrdersTest {
                     @Mock
@@ -203,7 +203,7 @@ class QualityTestAndConfigRulesTest {
     }
 
     @Test
-    void springBootTestWithoutContext() {
+    public void springBootTestWithoutContext() {
         assertThat(RuleTests.lines(new SpringBootTestWithoutContextRule(), """
                 @SpringBootTest
                 class MathTest {
@@ -226,7 +226,7 @@ class QualityTestAndConfigRulesTest {
     }
 
     @Test
-    void constantAssertion() {
+    public void constantAssertion() {
         assertThat(RuleTests.lines(new ConstantAssertionRule(), """
                 class SampleTest {
                     @Test

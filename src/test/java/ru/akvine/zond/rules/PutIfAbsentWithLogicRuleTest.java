@@ -9,7 +9,7 @@ class PutIfAbsentWithLogicRuleTest {
     private final PutIfAbsentWithLogicRule rule = new PutIfAbsentWithLogicRule();
 
     @Test
-    void findsLogicBranchingOnPutIfAbsent() {
+    public void findsLogicBranchingOnPutIfAbsent() {
         assertThat(RuleTests.lines(rule, """
                 class Sample {
                     private final Map<String, Session> sessions = new ConcurrentHashMap<>();

@@ -44,7 +44,7 @@ public class AssertionOnlyInCatchRule extends AbstractRule {
     @Override
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
-        for (MethodDeclaration method : sourceFile.findAll(MethodDeclaration.class)) {
+        for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
             boolean isTest = TestClasses.annotationNames(method).stream().anyMatch(TEST_ANNOTATIONS::contains);
             boolean failsWithoutException = method.findAll(MethodCallExpr.class).stream()
                     .anyMatch(this::alwaysFails);

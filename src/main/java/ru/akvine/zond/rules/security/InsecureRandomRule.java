@@ -77,7 +77,7 @@ public class InsecureRandomRule extends AbstractRule implements ProjectRule {
         // Сам метод о назначении значения не говорит - о нем говорит место, где его вызывают
         Map<String, Set<String>> wrappers = new HashMap<>();
         for (SourceFile sourceFile : sourceFiles) {
-            for (MethodDeclaration method : sourceFile.findAll(MethodDeclaration.class)) {
+            for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
                 boolean returnsRandom = method.findAll(ReturnStmt.class).stream()
                         .map(ReturnStmt::getExpression)
                         .flatMap(Optional::stream)
@@ -93,7 +93,7 @@ public class InsecureRandomRule extends AbstractRule implements ProjectRule {
 
         List<Violation> violations = new ArrayList<>();
         for (SourceFile sourceFile : sourceFiles) {
-            for (Expression expression : sourceFile.findAll(Expression.class)) {
+            for (Expression expression : sourceFile.nodesOf(Expression.class)) {
                 boolean wrapped = isWrapperCall(expression, wrappers);
                 if (!wrapped && !isPredictableRandom(expression)) {
                     continue;

@@ -7,7 +7,7 @@ import ru.akvine.zond.rules.logical.*;
 import static ru.akvine.zond.rules.EnterpriseSamples.verify;
 
 class ProtocolAnalysisTest {
-    @Test void constructorCallsHelper() {
+    @Test public void constructorCallsHelper() {
         String code = """
                 @Service class S {
                     @Autowired Client client;
@@ -18,7 +18,7 @@ class ProtocolAnalysisTest {
         verify(new BeanDependencyBeforeInjectionRule(), code, code.replace("S() { init(); }","@PostConstruct void start() { init(); }"));
     }
 
-    @Test void explicitAdviceOrder() {
+    @Test public void explicitAdviceOrder() {
         String code = """
                 @Configuration @EnableRetry(order=20) @EnableTransactionManagement(order=10) class Config {}
                 @Service class Store {
@@ -29,7 +29,7 @@ class ProtocolAnalysisTest {
         verify(new RetryAdviceInsideTransactionRule(), code, code.replace("order=10","order=30"));
     }
 
-    @Test void circularProperty() {
+    @Test public void circularProperty() {
         String code = """
                 @Component class S { @Value("${service.url}") String url; }
                 @@application.properties
@@ -39,7 +39,7 @@ class ProtocolAnalysisTest {
         verify(new CircularPropertyReferenceRule(), code, code.replace("gateway.url=${service.url}", "gateway.url=localhost"));
     }
 
-    @Test void transactionAcrossMethodBoundary() {
+    @Test public void transactionAcrossMethodBoundary() {
         String code = """
                 class S {
                     void finish(EntityTransaction t) { t.commit(); }
@@ -58,7 +58,7 @@ class ProtocolAnalysisTest {
         verify(new InvalidTransactionTransitionRule(), chained, chained.replace("tx.commit();",""));
     }
 
-    @Test void stateAndParameterGuards() {
+    @Test public void stateAndParameterGuards() {
         String code = """
                 class S {
                     void save(EntityTransaction tx,boolean active) {
@@ -81,7 +81,7 @@ class ProtocolAnalysisTest {
         verify(new WorkerThreadLocalLeakRule(), local, local.replace("!enabled","enabled"));
     }
 
-    @Test void managedAlias() {
+    @Test public void managedAlias() {
         String code = """
                 @Entity class Customer { String name; void setName(String name) {this.name=name;} }
                 @Service class S {
@@ -97,7 +97,7 @@ class ProtocolAnalysisTest {
         verify(new DiscardedManagedChangeRule(), code, code.replace("em.detach(c)", "em.flush(); em.detach(c)"));
     }
 
-    @Test void deferredQuery() {
+    @Test public void deferredQuery() {
         String code = """
                 @Entity class Customer { String name; }
                 @Service class S {
@@ -117,7 +117,7 @@ class ProtocolAnalysisTest {
                 code.replace(".getResultList()",".setFlushMode(FlushModeType.AUTO).getResultList()"));
     }
 
-    @Test void migrationHistory() {
+    @Test public void migrationHistory() {
         String code = """
                 interface Orders { @Query(value="select o.price from orders o", nativeQuery=true) Object all(); }
                 @@src/main/resources/db/migration/V1__init.sql
@@ -129,7 +129,7 @@ class ProtocolAnalysisTest {
         verify(new UnknownSqlColumnRule(), code.replace("o.price","o.typo"), code);
     }
 
-    @Test void demand() {
+    @Test public void demand() {
         String code = "class S { void f(Subscription s) { s.request(-1L); } }";
         verify(new InvalidReactiveDemandRule(), code, code.replace("-1L","1L"));
         verify(new InvalidReactiveDemandRule(),code.replace("-1L","Integer.MAX_VALUE+1"),
@@ -139,7 +139,7 @@ class ProtocolAnalysisTest {
         verify(new InvalidReactiveDemandRule(),code,code.replace("s.request(-1L)","long n=0; n++; s.request(n)"));
     }
 
-    @Test void rollback() {
+    @Test public void rollback() {
         String code = """
                 @Service class S {
                     RestTemplate client;
@@ -155,7 +155,7 @@ class ProtocolAnalysisTest {
         verify(new RemoteEffectAfterRollbackRule(),guarded,guarded.replace("if(active) throw","if(!active) throw"));
     }
 
-    @Test void kafkaOffset() {
+    @Test public void kafkaOffset() {
         String code = """
                 class S { @KafkaListener(topics="in") void handle(KafkaConsumer consumer) {
                     consumer.commitSync();
@@ -166,7 +166,7 @@ class ProtocolAnalysisTest {
                 code.replace("consumer.commitSync();","").replace("debit();","debit(); consumer.commitSync();"));
     }
 
-    @Test void cacheAfterRollbackOnly() {
+    @Test public void cacheAfterRollbackOnly() {
         String code = """
                 @Service class S {
                     @CachePut("items") @Transactional public int save() {
@@ -178,7 +178,7 @@ class ProtocolAnalysisTest {
         verify(new CachePutOnRollbackRule(), code, code.replace("return 1;", "throw new IllegalStateException();"));
     }
 
-    @Test void clientServerContract() {
+    @Test public void clientServerContract() {
         String code = """
                 @FeignClient("orders") interface Client {
                     @GetMapping("/orders/{id}") String get(@PathVariable("id") int id);
@@ -190,7 +190,7 @@ class ProtocolAnalysisTest {
         verify(new RestClientContractMismatchRule(), code, code.replace("@RequestParam(\"lang\")","@RequestParam(value=\"lang\",required=false)"));
     }
 
-    @Test void nestedMapping() {
+    @Test public void nestedMapping() {
         String code = """
                 @Data class User { Address address; }
                 @Data class Address { String city; }
@@ -200,14 +200,14 @@ class ProtocolAnalysisTest {
         verify(new InvalidMappingPathRule(), code, code.replace("town","city"));
     }
 
-    @Test void standardPreconditions() {
+    @Test public void standardPreconditions() {
         String code = "class S { void f() { Objects.checkFromIndexSize(1,2147483647,2147483647); } }";
         verify(new InvalidLibraryArgumentRule(), code, code.replace("(1,","(0,"));
         String date = "class T { Object d() { return LocalDate.of(2025,2,29); } }";
         verify(new InvalidLibraryArgumentRule(), date, date.replace("2025","2024"));
     }
 
-    @Test void lockOrderThroughHelper() {
+    @Test public void lockOrderThroughHelper() {
         String code = """
                 class S {
                     final Object a=new Object(), b=new Object();
@@ -221,7 +221,7 @@ class ProtocolAnalysisTest {
                 .replace("void two()", "synchronized void two()"));
     }
 
-    @Test void workerWaitsForMonitorHeldByCaller() {
+    @Test public void workerWaitsForMonitorHeldByCaller() {
         String code = """
                 class S {
                     final Object monitor = new Object();
@@ -236,7 +236,7 @@ class ProtocolAnalysisTest {
         verify(new CrossMethodLockCycleRule(), code, code.replace("f.get();","f.get(10,TimeUnit.SECONDS);"));
     }
 
-    @Test void workerCleanup() {
+    @Test public void workerCleanup() {
         String code = """
                 class S {
                     ThreadLocal<String> local = new ThreadLocal<>();
@@ -253,7 +253,7 @@ class ProtocolAnalysisTest {
         verify(new WorkerThreadLocalLeakRule(), helper, helper.replace("if (skip) return;",""));
     }
 
-    @Test void subtaskJoin() {
+    @Test public void subtaskJoin() {
         String code = """
                 class S { Object run(boolean wait) throws Exception {
                     try (var scope = new StructuredTaskScope<>()) {
@@ -266,7 +266,7 @@ class ProtocolAnalysisTest {
         verify(new PrematureSubtaskResultRule(), code, code.replace("if (wait) ",""));
     }
 
-    @Test void casResult() {
+    @Test public void casResult() {
         String code = """
                 class S { AtomicInteger a; void inc() {
                     int old=a.get();
@@ -276,7 +276,7 @@ class ProtocolAnalysisTest {
         verify(new IgnoredCompareAndSetRule(), code, code.replace("a.compareAndSet", "boolean success=a.compareAndSet"));
     }
 
-    @Test void splitMapOperation() {
+    @Test public void splitMapOperation() {
         String code = """
                 class S { ConcurrentMap<String,String> map; void save(String k) {
                     String before=map.get(k);
@@ -286,7 +286,7 @@ class ProtocolAnalysisTest {
         verify(new SplitConcurrentMapActionRule(), code, code.replace("map.put(", "map.putIfAbsent("));
     }
 
-    @Test void abaBetweenReadAndCas() {
+    @Test public void abaBetweenReadAndCas() {
         String code = """
                 class S { AtomicReference<Object> ref; boolean update(ExecutorService pool,Object next) {
                     Object old = ref.get();

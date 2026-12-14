@@ -24,9 +24,14 @@ public class MultipleBagFetchRule extends EnterpriseRule {
 
     @Override
     protected void inspect(Review scan) {
-        scan.methods().filter(m -> Annotations.has(m, "Query")).forEach(m -> {
-            Set<String> fields = PersistenceFacts.fetched(scan, m, true);
-            if (fields.size() > 1) scan.report(m, "Связи " + fields + " стоит загрузить раздельно");
-        });
+        scan.methods()
+                .filter(m -> Annotations.has(m, "Query"))
+                .forEach(
+                        m -> {
+                            Set<String> fields = PersistenceFacts.fetched(scan, m, true);
+                            if (fields.size() > 1) {
+                                scan.report(m, "Связи " + fields + " стоит загрузить раздельно");
+                            }
+                        });
     }
 }

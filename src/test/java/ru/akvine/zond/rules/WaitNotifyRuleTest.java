@@ -9,7 +9,7 @@ class WaitNotifyRuleTest {
     private final WaitNotifyRule rule = new WaitNotifyRule();
 
     @Test
-    void findsWaitOutsideLoopAndNotify() {
+    public void findsWaitOutsideLoopAndNotify() {
         assertThat(RuleTests.lines(rule, """
                 class Sample {
                     synchronized void bad() throws InterruptedException {

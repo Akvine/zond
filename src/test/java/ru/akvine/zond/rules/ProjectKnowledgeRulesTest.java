@@ -51,7 +51,7 @@ class ProjectKnowledgeRulesTest {
     private final ConfigFile tests = config("src/test/resources/application.properties", "app.only-in-tests");
 
     @Test
-    void valueWithoutDefaultIsFineWhenPropertyIsInMainFile() {
+    public void valueWithoutDefaultIsFineWhenPropertyIsInMainFile() {
         List<Violation> violations = new ValueWithoutDefaultRule()
                 .checkContext(context("Settings.java", SETTINGS, main, local, dev, tests));
 
@@ -64,7 +64,7 @@ class ProjectKnowledgeRulesTest {
     }
 
     @Test
-    void testCodeSeesTestSettings() {
+    public void testCodeSeesTestSettings() {
         List<Violation> violations = new ValueWithoutDefaultRule().checkContext(context("SettingsTest.java", """
                 @SpringBootTest
                 class SettingsTest {
@@ -79,7 +79,7 @@ class ProjectKnowledgeRulesTest {
     }
 
     @Test
-    void valueWithoutDefaultIsReportedWhenSettingsAreNotScanned() {
+    public void valueWithoutDefaultIsReportedWhenSettingsAreNotScanned() {
         // Файлы настроек в проверку не попали - задано свойство или нет, неизвестно
         List<Violation> violations = new ValueWithoutDefaultRule().checkContext(context("Settings.java", SETTINGS));
 
@@ -88,7 +88,7 @@ class ProjectKnowledgeRulesTest {
     }
 
     @Test
-    void missingPropertyIsFoundInBothAnnotationForms() {
+    public void missingPropertyIsFoundInBothAnnotationForms() {
         List<Violation> violations = new MissingConfigPropertyRule()
                 .checkContext(context("Settings.java", SETTINGS, main, local, dev, tests));
 
@@ -97,7 +97,7 @@ class ProjectKnowledgeRulesTest {
     }
 
     @Test
-    void collectionsAreCheckedInClassesThatReallyReceiveRequests() {
+    public void collectionsAreCheckedInClassesThatReallyReceiveRequests() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("OrderController.java", """
                 @RestController
@@ -168,7 +168,7 @@ class ProjectKnowledgeRulesTest {
     }
 
     @Test
-    void classesWithSameNameAreToldApartByImports() {
+    public void classesWithSameNameAreToldApartByImports() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("api/ClientController.java", """
                 package shop.api;
@@ -199,7 +199,7 @@ class ProjectKnowledgeRulesTest {
     }
 
     @Test
-    void withoutHandlersRequestClassesAreGuessedByName() {
+    public void withoutHandlersRequestClassesAreGuessedByName() {
         // Контроллеров в проверке нет: остается судить по имени, и уверенность ниже
         List<Violation> violations = RuleTests.check(new UnboundedRequestCollectionRule(), """
                 class GenerateRequest {

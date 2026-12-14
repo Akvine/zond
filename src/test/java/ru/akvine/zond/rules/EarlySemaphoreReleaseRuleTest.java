@@ -13,7 +13,7 @@ class EarlySemaphoreReleaseRuleTest {
     private final EarlySemaphoreReleaseRule rule = new EarlySemaphoreReleaseRule();
 
     @Test
-    void findsReleaseBeforeWorkIsFinished() {
+    public void findsReleaseBeforeWorkIsFinished() {
         List<Violation> violations = RuleTests.check(rule, """
                 class Sample {
                     private final Semaphore semaphore = new Semaphore(1);

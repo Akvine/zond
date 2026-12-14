@@ -25,19 +25,82 @@ public class InverseSideModificationRule extends EnterpriseRule {
 
     @Override
     protected void inspect(Review scan) {
-        scan.calls("add").filter(c -> c.getArguments().size() == 1).forEach(add -> {
-            if (!(add.getScope().orElse(null) instanceof MethodCallExpr getter)
-                    || !getter.getNameAsString().startsWith("get") || getter.getNameAsString().length() <= 3) return;
-            String field = java.beans.Introspector.decapitalize(getter.getNameAsString().substring(3));
-            Expression child = add.getArgument(0);
-            if (LocalTypes.findInitializer(child).filter(i -> i instanceof ObjectCreationExpr o && o.getArguments().isEmpty()).isEmpty()) return;
-            scan.classes().find(receiverType(getter)).flatMap(e -> e.getFieldByName(field))
-                    .map(f -> annotation(f, "OneToMany", "mappedBy")).filter(p -> !p.isBlank()).ifPresent(p ->
-                    method(add).filter(m -> inside(m).noneMatch(c -> c.getScope().filter(s -> same(s, child)).isPresent()
-                            && c.getNameAsString().equalsIgnoreCase("set" + p)
-                            || c != add && c.getArguments().stream().anyMatch(arg -> same(arg, child))))
-                            .filter(m -> m.findFirst(AssignExpr.class, a -> a.getTarget().toString().equals(child + "." + p)).isEmpty())
-                            .ifPresent(m -> scan.report(add, "Связью владеет поле " + child + "." + p)));
-        });
+        scan.calls("add")
+                .filter(c -> c.getArguments().size() == 1)
+                .forEach(
+                        add -> {
+                            if (!(add.getScope().orElse(null) instanceof MethodCallExpr getter)
+                                    || !getter.getNameAsString().startsWith("get")
+                                    || getter.getNameAsString().length() <= 3) {
+                                return;
+                            }
+                            String field =
+                                    java.beans.Introspector.decapitalize(
+                                            getter.getNameAsString().substring(3));
+                            Expression child = add.getArgument(0);
+                            if (LocalTypes.findInitializer(child)
+                                    .filter(
+                                            i ->
+                                                    i instanceof ObjectCreationExpr o
+                                                            && o.getArguments().isEmpty())
+                                    .isEmpty()) {
+                                return;
+                            }
+                            scan.classes()
+                                    .find(receiverType(getter))
+                                    .flatMap(e -> e.getFieldByName(field))
+                                    .map(f -> annotation(f, "OneToMany", "mappedBy"))
+                                    .filter(p -> !p.isBlank())
+                                    .ifPresent(
+                                            p ->
+                                                    method(add)
+                                                            .filter(
+                                                                    m ->
+                                                                            inside(m)
+                                                                                    .noneMatch(
+                                                                                            c ->
+                                                                                                    c.getScope()
+                                                                                                                            .filter(
+                                                                                                                                    s ->
+                                                                                                                                            same(
+                                                                                                                                                    s,
+                                                                                                                                                    child))
+                                                                                                                            .isPresent()
+                                                                                                                    && c.getNameAsString()
+                                                                                                                            .equalsIgnoreCase(
+                                                                                                                                    "set"
+                                                                                                                                            + p)
+                                                                                                            || c
+                                                                                                                            != add
+                                                                                                                    && c
+                                                                                                                            .getArguments()
+                                                                                                                            .stream()
+                                                                                                                            .anyMatch(
+                                                                                                                                    arg ->
+                                                                                                                                            same(
+                                                                                                                                                    arg,
+                                                                                                                                                    child))))
+                                                            .filter(
+                                                                    m ->
+                                                                            m.findFirst(
+                                                                                            AssignExpr
+                                                                                                    .class,
+                                                                                            a ->
+                                                                                                    a.getTarget()
+                                                                                                            .toString()
+                                                                                                            .equals(
+                                                                                                                    child
+                                                                                                                            + "."
+                                                                                                                            + p))
+                                                                                    .isEmpty())
+                                                            .ifPresent(
+                                                                    m ->
+                                                                            scan.report(
+                                                                                    add,
+                                                                                    "Связью владеет поле "
+                                                                                            + child
+                                                                                            + "."
+                                                                                            + p)));
+                        });
     }
 }

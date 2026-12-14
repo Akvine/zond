@@ -22,7 +22,7 @@ class TaintSourcesTest {
     private final SqlConcatenationRule rule = new SqlConcatenationRule();
 
     @Test
-    void messageFromQueueIsExternalData() {
+    public void messageFromQueueIsExternalData() {
         List<Violation> violations = RuleTests.check(rule, """
                 class Listener {
                     @KafkaListener(topics = "orders")
@@ -40,7 +40,7 @@ class TaintSourcesTest {
     }
 
     @Test
-    void uploadedFileAndExternalResponseAreExternalData() {
+    public void uploadedFileAndExternalResponseAreExternalData() {
         List<Violation> violations = RuleTests.check(rule, """
                 @RestController
                 class Import {
@@ -64,7 +64,7 @@ class TaintSourcesTest {
     }
 
     @Test
-    void valueIsTracedThroughObjectProperty() {
+    public void valueIsTracedThroughObjectProperty() {
         List<Violation> violations = RuleTests.checkProject(rule, Map.of(
                 "OrderController.java", """
                         @RestController
@@ -99,7 +99,7 @@ class TaintSourcesTest {
     }
 
     @Test
-    void propertyWrittenInSameMethodIsWhatIsRead() {
+    public void propertyWrittenInSameMethodIsWhatIsRead() {
         List<Violation> violations = RuleTests.checkProject(rule, Map.of(
                 "OrderController.java", """
                         @RestController
@@ -134,7 +134,7 @@ class TaintSourcesTest {
     }
 
     @Test
-    void parameterSummaryDependsOnSink() {
+    public void parameterSummaryDependsOnSink() {
         List<SourceFile> sources = List.of(
                 RuleTests.parse(Path.of("Controller.java"), """
                         @RestController
@@ -161,7 +161,7 @@ class TaintSourcesTest {
     }
 
     @Test
-    void propertyOfJdkObjectDoesNotCarryDataBetweenMethods() {
+    public void propertyOfJdkObjectDoesNotCarryDataBetweenMethods() {
         List<Violation> violations = RuleTests.checkProject(rule, Map.of(
                 "WorkerController.java", """
                         @RestController
@@ -186,7 +186,7 @@ class TaintSourcesTest {
     }
 
     @Test
-    void checkedOrConvertedValueIsSafe() {
+    public void checkedOrConvertedValueIsSafe() {
         List<Violation> violations = RuleTests.check(rule, """
                 @RestController
                 class Search {
@@ -215,7 +215,7 @@ class TaintSourcesTest {
     }
 
     @Test
-    void findingWithoutSourceIsOnlySuspicion() {
+    public void findingWithoutSourceIsOnlySuspicion() {
         List<Violation> violations = RuleTests.check(new CommandInjectionRule(), """
                 @RestController
                 class Tools {

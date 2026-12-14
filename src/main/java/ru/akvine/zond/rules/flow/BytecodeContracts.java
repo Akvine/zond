@@ -1,135 +1,206 @@
 package ru.akvine.zond.rules.flow;
 
-import com.github.javaparser.ast.DataKey;
-import com.github.javaparser.ast.expr.MethodCallExpr;
-import com.github.javaparser.ast.expr.BinaryExpr.Operator;
-import com.github.javaparser.symbolsolver.javassistmodel.JavassistMethodDeclaration;
-import org.springframework.asm.*;
+import static org.springframework.asm.Opcodes.*;
 
+import com.github.javaparser.ast.DataKey;
+import com.github.javaparser.ast.expr.BinaryExpr.Operator;
+import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.symbolsolver.javassistmodel.JavassistMethodDeclaration;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
+import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
-
-import static org.springframework.asm.Opcodes.*;
+import org.springframework.asm.*;
+import ru.akvine.zond.rules.support.Types;
 
 /** Читает тела по фактически разрешённому дескриптору. Зависимости не загружаются в JVM. */
 public final class BytecodeContracts {
     public static final DataKey<BytecodeContracts> KEY = new DataKey<>() {};
-    private final List<Path> jars;
-    private final Map<MethodCallExpr,List<Instruction>> sites = new IdentityHashMap<>();
+    private final Function<String, Optional<Path>> libraryForClass;
+    private final Map<MethodCallExpr, List<Instruction>> sites = new IdentityHashMap<>();
     private final Map<String, Map<String, List<Instruction>>> classes = new ConcurrentHashMap<>();
-    private final Map<String,Annotations> annotations = new ConcurrentHashMap<>();
-    private final Map<MethodCallExpr,Annotations> resolved = new IdentityHashMap<>();
+    private final Map<String, Annotations> annotations = new ConcurrentHashMap<>();
+    private final Map<MethodCallExpr, Annotations> resolved = new IdentityHashMap<>();
 
-    enum Read { NONE, FIELD, ABSTRACT_GETTER }
-    record Annotations(boolean nullable, boolean required, Set<Integer> nonNull, Read read) {
-        static final Annotations EMPTY = new Annotations(false,false,Set.of(),Read.NONE);
+    public enum Read {
+        NONE,
+        FIELD,
+        ABSTRACT_GETTER
+    }
+
+    public record Annotations(boolean nullable, boolean required, Set<Integer> nonNull, Read read) {
+        static final Annotations EMPTY = new Annotations(false, false, Set.of(), Read.NONE);
     }
 
     private static final class Metadata extends MethodVisitor {
         private final Set<Integer> nonNull = new HashSet<>();
-        private final Map<String,Annotations> destination;
+        private final Map<String, Annotations> destination;
         private final String key;
         private final boolean abstractGetter;
         private boolean nullable, required;
-        Metadata(MethodVisitor body, String key, Map<String,Annotations> destination,boolean abstractGetter) {
-            super(ASM9,body);
+
+        public Metadata(MethodVisitor body, String key, Map<String, Annotations> destination, boolean abstractGetter) {
+            super(ASM9, body);
             this.key = key;
             this.destination = destination;
-            this.abstractGetter=abstractGetter;
+            this.abstractGetter = abstractGetter;
         }
+
         private AnnotationVisitor annotation(String descriptor, int index) {
             String name = Type.getType(descriptor).getClassName();
-            name = name.substring(name.lastIndexOf('.')+1);
-            if (Set.of("NotNull","NonNull","Nonnull","NotBlank","NotEmpty").contains(name)) {
-                if (index < 0) required = true;
-                else nonNull.add(index);
-            } else if (index < 0 && Set.of("Nullable","CheckForNull").contains(name)) nullable = true;
+            name = name.substring(name.lastIndexOf('.') + 1);
+            if (Set.of("NotNull", "NonNull", "Nonnull", "NotBlank", "NotEmpty").contains(name)) {
+                if (index < 0) {
+                    required = true;
+                } else {
+                    nonNull.add(index);
+                }
+            } else if (index < 0 && Set.of("Nullable", "CheckForNull").contains(name)) {
+                nullable = true;
+            }
             return null;
         }
-        @Override public AnnotationVisitor visitAnnotation(String desc, boolean visible) {
-            return annotation(desc,-1);
+
+        @Override
+        public AnnotationVisitor visitAnnotation(String desc, boolean visible) {
+            return annotation(desc, -1);
         }
-        @Override public AnnotationVisitor visitParameterAnnotation(int param, String desc, boolean visible) {
-            return annotation(desc,param);
+
+        @Override
+        public AnnotationVisitor visitParameterAnnotation(int param, String desc, boolean visible) {
+            return annotation(desc, param);
         }
-        @Override public AnnotationVisitor visitTypeAnnotation(int ref, TypePath path, String desc, boolean visible) {
-            if (path != null && path.getLength() != 0) return null;
+
+        @Override
+        public AnnotationVisitor visitTypeAnnotation(int ref, TypePath path, String desc, boolean visible) {
+            if (path != null && path.getLength() != 0) {
+                return null;
+            }
             TypeReference type = new TypeReference(ref);
             return switch (type.getSort()) {
-                case TypeReference.METHOD_RETURN -> annotation(desc,-1);
-                case TypeReference.METHOD_FORMAL_PARAMETER -> annotation(desc,type.getFormalParameterIndex());
+                case TypeReference.METHOD_RETURN -> annotation(desc, -1);
+                case TypeReference.METHOD_FORMAL_PARAMETER -> annotation(desc, type.getFormalParameterIndex());
                 default -> null;
             };
         }
-        @Override public void visitEnd() {
+
+        @Override
+        public void visitEnd() {
             super.visitEnd();
-            if (nullable || required || !nonNull.isEmpty())
-                destination.put(key,new Annotations(nullable, required && !nullable, Set.copyOf(nonNull),
-                        mv instanceof Code code && code.readsField() ? Read.FIELD
-                                : abstractGetter ? Read.ABSTRACT_GETTER : Read.NONE));
+            if (nullable || required || !nonNull.isEmpty()) {
+                destination.put(
+                        key,
+                        new Annotations(
+                                nullable,
+                                required && !nullable,
+                                Set.copyOf(nonNull),
+                                mv instanceof Code code && code.readsField()
+                                        ? Read.FIELD
+                                        : abstractGetter ? Read.ABSTRACT_GETTER : Read.NONE));
+            }
         }
     }
 
-    Annotations annotations(MethodCallExpr call) {
+    public Annotations annotations(MethodCallExpr call) {
         synchronized (sites) {
             sites.computeIfAbsent(call, this::resolve);
-            return resolved.getOrDefault(call,Annotations.EMPTY);
+            return resolved.getOrDefault(call, Annotations.EMPTY);
         }
     }
 
-    public BytecodeContracts(List<Path> jars) { this.jars = List.copyOf(jars); }
+    public BytecodeContracts(List<Path> jars) {
+        List<Path> classpath = List.copyOf(jars);
+        this.libraryForClass = name -> locate(classpath, name.replace('.', '/') + ".class");
+    }
+
+    public BytecodeContracts(Function<String, Optional<Path>> libraryForClass) {
+        this.libraryForClass = libraryForClass;
+    }
 
     private record Instruction(int opcode, int operand) {}
+
     private record Item(FlowValue value, SmtFormula.Term term) {}
 
-    private Optional<Path> locate(String classFile) {
+    private static Optional<Path> locate(List<Path> jars, String classFile) {
         for (Path jar : jars) {
-            try (var file = new JarFile(jar.toFile(), false)) {
-                if (file.getJarEntry(classFile) != null) return Optional.of(jar);
-            } catch (IOException ignored) { }
+            try (JarFile file = new JarFile(jar.toFile(), false)) {
+                if (file.getJarEntry(classFile) != null) {
+                    return Optional.of(jar);
+                }
+            } catch (IOException ignored) {
+            }
         }
         return Optional.empty();
     }
 
     private Map<String, List<Instruction>> parse(String classFile) {
-        var path = locate(classFile);
-        if (path.isEmpty()) return Map.of();
-        try (var jar = new JarFile(path.get().toFile(), false)) {
-            var entry = jar.getJarEntry(classFile);
-            if (jar.isMultiRelease() || entry == null || entry.getSize() < 0 || entry.getSize() > 2_000_000) return Map.of();
-            var reader = new ClassReader(jar.getInputStream(entry));
+        String qualifiedName = classFile.substring(0, classFile.length() - ".class".length()).replace('/', '.');
+        Optional<Path> path = libraryForClass.apply(qualifiedName);
+        if (path.isEmpty()) {
+            return Map.of();
+        }
+        try (JarFile jar = new JarFile(path.get().toFile(), false)) {
+            JarEntry entry = jar.getJarEntry(classFile);
+            if (jar.isMultiRelease() || entry == null || entry.getSize() < 0 || entry.getSize() > 2_000_000) {
+                return Map.of();
+            }
+            ClassReader reader = new ClassReader(jar.getInputStream(entry));
             Map<String, List<Instruction>> result = new HashMap<>();
-            reader.accept(new ClassVisitor(ASM9) {
-                private final Set<String> fields=new HashSet<>();
+            reader.accept(
+                    new ClassVisitor(ASM9) {
+                        private final Set<String> fields = new HashSet<>();
 
-                @Override public FieldVisitor visitField(int access, String name, String descriptor,
-                                                        String signature, Object value) {
-                    if ((access & (ACC_STATIC | ACC_VOLATILE))==0)
-                        fields.add(reader.getClassName()+"."+name+descriptor);
-                    return null;
-                }
+                        @Override
+                        public FieldVisitor visitField(
+                                int access, String name, String descriptor, String signature, Object value) {
+                            if ((access & (ACC_STATIC | ACC_VOLATILE)) == 0) {
+                                fields.add(reader.getClassName() + "." + name + descriptor);
+                            }
+                            return null;
+                        }
 
-                @Override public MethodVisitor visitMethod(int access, String name, String descriptor,
-                                                           String signature, String[] exceptions) {
-                    if ((access & (ACC_BRIDGE | ACC_SYNTHETIC)) != 0) return null;
-                    boolean simple = (access & (ACC_ABSTRACT | ACC_NATIVE)) == 0
-                            && ((access & (ACC_STATIC | ACC_FINAL | ACC_PRIVATE)) != 0 || (reader.getAccess() & ACC_FINAL) != 0);
-                    Type[] parameters = Type.getArgumentTypes(descriptor);
-                    for (var p : parameters) if (p.getSize() != 1) simple = false;
-                    boolean getter=parameters.length==0 && (access & (ACC_ABSTRACT|ACC_NATIVE|ACC_STATIC))==0
-                            && !fields.isEmpty() && (descriptor.startsWith("()L") || descriptor.startsWith("()["));
-                    var body = simple || getter ? new Code(simple ? result : null, name + descriptor,
-                            (access & ACC_STATIC) != 0 ? 0 : 1, getter ? fields : Set.of()) : null;
-                    boolean abstractGetter=(access & ACC_ABSTRACT)!=0 && parameters.length==0 && name.length()>3
-                            && name.startsWith("get") && Character.isUpperCase(name.charAt(3));
-                    return new Metadata(body, classFile + "#" + name + descriptor, annotations,abstractGetter);
-                }
-            }, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+                        @Override
+                        public MethodVisitor visitMethod(
+                                int access, String name, String descriptor, String signature, String[] exceptions) {
+                            if ((access & (ACC_BRIDGE | ACC_SYNTHETIC)) != 0) {
+                                return null;
+                            }
+                            boolean simple = (access & (ACC_ABSTRACT | ACC_NATIVE)) == 0
+                                    && ((access & (ACC_STATIC | ACC_FINAL | ACC_PRIVATE)) != 0
+                                            || (reader.getAccess() & ACC_FINAL) != 0);
+                            Type[] parameters = Type.getArgumentTypes(descriptor);
+                            for (Type p : parameters) {
+                                if (p.getSize() != 1) {
+                                    simple = false;
+                                }
+                            }
+                            boolean getter = parameters.length == 0
+                                    && (access & (ACC_ABSTRACT | ACC_NATIVE | ACC_STATIC)) == 0
+                                    && !fields.isEmpty()
+                                    && (descriptor.startsWith("()L") || descriptor.startsWith("()["));
+                            BytecodeContracts.Code body = simple || getter
+                                    ? new Code(
+                                            simple ? result : null,
+                                            name + descriptor,
+                                            (access & ACC_STATIC) != 0 ? 0 : 1,
+                                            getter ? fields : Set.of())
+                                    : null;
+                            boolean abstractGetter = (access & ACC_ABSTRACT) != 0
+                                    && parameters.length == 0
+                                    && name.length() > 3
+                                    && name.startsWith("get")
+                                    && Character.isUpperCase(name.charAt(3));
+                            return new Metadata(body, classFile + "#" + name + descriptor, annotations, abstractGetter);
+                        }
+                    },
+                    ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
             return Map.copyOf(result);
-        } catch (RuntimeException | IOException ignored) { return Map.of(); }
+        } catch (RuntimeException | IOException ignored) {
+            return Map.of();
+        }
     }
 
     private static final class Code extends MethodVisitor {
@@ -140,7 +211,7 @@ public final class BytecodeContracts {
         private final List<Instruction> instructions = new ArrayList<>();
         private boolean valid = true;
 
-        Code(Map<String, List<Instruction>> output, String key, int offset, Set<String> fields) {
+        public Code(Map<String, List<Instruction>> output, String key, int offset, Set<String> fields) {
             super(ASM9);
             this.output = output;
             this.key = key;
@@ -149,100 +220,198 @@ public final class BytecodeContracts {
         }
         // Разрешаем перенос проверки null только для точной последовательности this.field.
         // Вызовы с изменением состояния, ветвлениями или чтением volatile сюда не попадают.
-        boolean readsField() {
-            return valid && instructions.size()==3 && instructions.get(0).opcode==ALOAD
-                    && instructions.get(0).operand==-1 && instructions.get(1).opcode==GETFIELD
-                    && instructions.get(2).opcode==ARETURN;
+        public boolean readsField() {
+            return valid
+                    && instructions.size() == 3
+                    && instructions.get(0).opcode == ALOAD
+                    && instructions.get(0).operand == -1
+                    && instructions.get(1).opcode == GETFIELD
+                    && instructions.get(2).opcode == ARETURN;
         }
+
         private void emit(int op, int operand) {
-            if (instructions.size() >= 24) valid = false;
-            if (valid) instructions.add(new Instruction(op, operand));
+            if (instructions.size() >= 24) {
+                valid = false;
+            }
+            if (valid) {
+                instructions.add(new Instruction(op, operand));
+            }
         }
-        @Override public void visitVarInsn(int op, int slot) {
-            if (op==ALOAD && slot==0 && !fields.isEmpty()) emit(ALOAD, -1);
-            else if ((op == ILOAD || op == ALOAD) && slot >= offset) emit(op, slot - offset);
-            else valid = false;
+
+        @Override
+        public void visitVarInsn(int op, int slot) {
+            if (op == ALOAD && slot == 0 && !fields.isEmpty()) {
+                emit(ALOAD, -1);
+            } else if ((op == ILOAD || op == ALOAD) && slot >= offset) {
+                emit(op, slot - offset);
+            } else {
+                valid = false;
+            }
         }
-        @Override public void visitInsn(int op) {
-            if (op >= ICONST_M1 && op <= ICONST_5) emit(BIPUSH, op - ICONST_0);
-            else if (op == IADD || op == ISUB || op == IMUL || op == ACONST_NULL || op == IRETURN || op == ARETURN)
+
+        @Override
+        public void visitInsn(int op) {
+            if (op >= ICONST_M1 && op <= ICONST_5) {
+                emit(BIPUSH, op - ICONST_0);
+            } else if (op == IADD || op == ISUB || op == IMUL || op == ACONST_NULL || op == IRETURN || op == ARETURN) {
                 emit(op, 0);
-            else valid = false;
+            } else {
+                valid = false;
+            }
         }
-        @Override public void visitIntInsn(int op, int value) {
-            if (op == BIPUSH || op == SIPUSH) emit(BIPUSH, value);
-            else valid = false;
+
+        @Override
+        public void visitIntInsn(int op, int value) {
+            if (op == BIPUSH || op == SIPUSH) {
+                emit(BIPUSH, value);
+            } else {
+                valid = false;
+            }
         }
-        @Override public void visitLdcInsn(Object value) {
-            if (value instanceof Integer n) emit(BIPUSH, n);
-            else valid = false;
+
+        @Override
+        public void visitLdcInsn(Object value) {
+            if (value instanceof Integer n) {
+                emit(BIPUSH, n);
+            } else {
+                valid = false;
+            }
         }
-        @Override public void visitJumpInsn(int op, Label target) { valid = false; }
-        @Override public void visitTypeInsn(int op, String type) { valid = false; }
-        @Override public void visitFieldInsn(int op, String owner, String name, String desc) {
-            if (op==GETFIELD && fields.contains(owner+"."+name+desc)) emit(op,0);
-            else valid=false;
+
+        @Override
+        public void visitJumpInsn(int op, Label target) {
+            valid = false;
         }
-        @Override public void visitMethodInsn(int op, String owner, String name, String desc, boolean itf) { valid = false; }
-        @Override public void visitInvokeDynamicInsn(String n, String d, Handle h, Object... args) { valid = false; }
-        @Override public void visitIincInsn(int index, int increment) { valid = false; }
-        @Override public void visitMultiANewArrayInsn(String descriptor, int dimensions) { valid = false; }
-        @Override public void visitTableSwitchInsn(int min, int max, Label def, Label... labels) { valid = false; }
-        @Override public void visitLookupSwitchInsn(Label def, int[] keys, Label[] labels) { valid = false; }
-        @Override public void visitTryCatchBlock(Label start, Label end, Label handler, String type) { valid = false; }
-        @Override public void visitEnd() {
-            if (valid && output!=null && !instructions.isEmpty() && instructions.stream()
-                    .noneMatch(i -> i.opcode==GETFIELD || i.opcode==ALOAD && i.operand<0))
+
+        @Override
+        public void visitTypeInsn(int op, String type) {
+            valid = false;
+        }
+
+        @Override
+        public void visitFieldInsn(int op, String owner, String name, String desc) {
+            if (op == GETFIELD && fields.contains(owner + "." + name + desc)) {
+                emit(op, 0);
+            } else {
+                valid = false;
+            }
+        }
+
+        @Override
+        public void visitMethodInsn(int op, String owner, String name, String desc, boolean itf) {
+            valid = false;
+        }
+
+        @Override
+        public void visitInvokeDynamicInsn(String n, String d, Handle h, Object... args) {
+            valid = false;
+        }
+
+        @Override
+        public void visitIincInsn(int index, int increment) {
+            valid = false;
+        }
+
+        @Override
+        public void visitMultiANewArrayInsn(String descriptor, int dimensions) {
+            valid = false;
+        }
+
+        @Override
+        public void visitTableSwitchInsn(int min, int max, Label def, Label... labels) {
+            valid = false;
+        }
+
+        @Override
+        public void visitLookupSwitchInsn(Label def, int[] keys, Label[] labels) {
+            valid = false;
+        }
+
+        @Override
+        public void visitTryCatchBlock(Label start, Label end, Label handler, String type) {
+            valid = false;
+        }
+
+        @Override
+        public void visitEnd() {
+            if (valid
+                    && output != null
+                    && !instructions.isEmpty()
+                    && instructions.stream()
+                            .noneMatch(i -> i.opcode == GETFIELD || i.opcode == ALOAD && i.operand < 0)) {
                 output.put(key, List.copyOf(instructions));
+            }
         }
     }
 
     private List<Instruction> resolve(MethodCallExpr call) {
         try {
-            if (!(call.resolve() instanceof JavassistMethodDeclaration target)
-                    || target.getNumberOfParams()!=call.getArguments().size()) return List.of();
+            if (!(Types.bytecodeMethod(call).orElse(null) instanceof JavassistMethodDeclaration target)
+                    || target.getNumberOfParams() != call.getArguments().size()) {
+                return List.of();
+            }
             String file = target.declaringType().getQualifiedName().replace('.', '/') + ".class";
-            String key = target.getName()+target.toDescriptor();
-            var methods = classes.computeIfAbsent(file, this::parse);
-            resolved.put(call,annotations.getOrDefault(file+"#"+key,Annotations.EMPTY));
-            return methods.getOrDefault(key,List.of());
+            String key = target.getName() + target.toDescriptor();
+            Map<String, List<BytecodeContracts.Instruction>> methods = classes.computeIfAbsent(file, this::parse);
+            resolved.put(call, annotations.getOrDefault(file + "#" + key, Annotations.EMPTY));
+            return methods.getOrDefault(key, List.of());
         } catch (RuntimeException ignored) {
             return List.of();
         }
     }
 
-    FlowValue evaluate(MethodCallExpr call, List<FlowValue> args, SmtFormula formulas, Map<String, String> types) {
+    public FlowValue evaluate(
+            MethodCallExpr call, List<FlowValue> args, SmtFormula formulas, Map<String, String> types) {
         try {
             List<Instruction> code;
             synchronized (sites) {
                 code = sites.computeIfAbsent(call, this::resolve);
             }
-            if (code.isEmpty()) return null;
-            var stack = new ArrayDeque<Item>();
+            if (code.isEmpty()) {
+                return null;
+            }
+            ArrayDeque<BytecodeContracts.Item> stack = new ArrayDeque<Item>();
             for (Instruction insn : code) {
                 int n = insn.operand;
                 switch (insn.opcode) {
                     case ILOAD, ALOAD -> {
-                        if (n >= args.size()) return null;
+                        if (n >= args.size()) {
+                            return null;
+                        }
                         stack.push(new Item(args.get(n), formulas.read(call.getArgument(n), types)));
                     }
-                    case BIPUSH -> stack.push(new Item(FlowValue.number(n,n), new SmtFormula.Literal(n, false)));
-                    case ACONST_NULL -> stack.push(new Item(FlowValue.nullValue("метод из JAR возвращает null", call), null));
+                    case BIPUSH -> stack.push(new Item(FlowValue.number(n, n), new SmtFormula.Literal(n, false)));
+                    case ACONST_NULL -> stack.push(
+                            new Item(FlowValue.nullValue("метод из JAR возвращает null", call), null));
                     case IADD, ISUB, IMUL -> {
                         Item b = stack.pop(), a = stack.pop();
-                        if (!a.value.numeric() || !b.value.numeric()) return null;
-                        Operator op = insn.opcode == IADD ? Operator.PLUS : insn.opcode == ISUB ? Operator.MINUS : Operator.MULTIPLY;
-                        stack.push(new Item(FlowValue.number(a.value.range().arithmetic(op, b.value.range())),
-                                a.term == null || b.term == null ? null : new SmtFormula.Operation(a.term, op, b.term)));
+                        if (!a.value.numeric() || !b.value.numeric()) {
+                            return null;
+                        }
+                        Operator op = insn.opcode == IADD
+                                ? Operator.PLUS
+                                : insn.opcode == ISUB ? Operator.MINUS : Operator.MULTIPLY;
+                        stack.push(new Item(
+                                FlowValue.number(a.value.range().arithmetic(op, b.value.range())),
+                                a.term == null || b.term == null
+                                        ? null
+                                        : new SmtFormula.Operation(a.term, op, b.term)));
                     }
                     case IRETURN, ARETURN -> {
-                        if (stack.size() != 1 || insn != code.getLast()) return null;
+                        if (stack.size() != 1 || insn != code.getLast()) {
+                            return null;
+                        }
                         Item result = stack.pop();
-                        if (result.term != null && insn.opcode == IRETURN && call.getArguments().stream()
-                                .allMatch(a -> a.isNameExpr() || a.isLiteralExpr())) formulas.known.put(call, result.term);
+                        if (result.term != null
+                                && insn.opcode == IRETURN
+                                && call.getArguments().stream().allMatch(a -> a.isNameExpr() || a.isLiteralExpr())) {
+                            formulas.known.put(call, result.term);
+                        }
                         return result.value;
                     }
-                    default -> { return null; }
+                    default -> {
+                        return null;
+                    }
                 }
             }
         } catch (RuntimeException ignored) {

@@ -22,7 +22,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class TlsChecksRulesTest {
 
     @Test
-    void trustManagerThatSwallowsRejectionIsFound() {
+    public void trustManagerThatSwallowsRejectionIsFound() {
         List<Violation> violations = RuleTests.check(new TrustAllSslRule(), """
                 class FallbackTrustManager implements X509TrustManager {
                     private final X509TrustManager own;
@@ -58,7 +58,7 @@ class TlsChecksRulesTest {
     }
 
     @Test
-    void trustManagerThatLetsRejectionOutIsFine() {
+    public void trustManagerThatLetsRejectionOutIsFine() {
         assertThat(RuleTests.check(new TrustAllSslRule(), """
                 class FallbackTrustManager implements X509TrustManager {
                     private final X509TrustManager own;
@@ -107,7 +107,7 @@ class TlsChecksRulesTest {
     }
 
     @Test
-    void hostnameVerifierThatAcceptsAnyHostIsFoundInAllForms() {
+    public void hostnameVerifierThatAcceptsAnyHostIsFoundInAllForms() {
         assertThat(RuleTests.lines(new TrustAllSslRule(), """
                 class BotConfig {
                     private static final HostnameVerifier ANY_HOST = (host, session) -> true;
@@ -135,7 +135,7 @@ class TlsChecksRulesTest {
     }
 
     @Test
-    void realHostnameCheckIsFine() {
+    public void realHostnameCheckIsFine() {
         assertThat(RuleTests.lines(new TrustAllSslRule(), """
                 class Verifiers {
                     private static final HostnameVerifier DEFAULT = HttpsURLConnection.getDefaultHostnameVerifier();
@@ -177,7 +177,7 @@ class TlsChecksRulesTest {
             """;
 
     @Test
-    void checkSwitchedOffByConstructorArgumentIsFoundWhereObjectIsCreated(@TempDir Path project) {
+    public void checkSwitchedOffByConstructorArgumentIsFoundWhereObjectIsCreated(@TempDir Path project) {
         List<Violation> violations = new ProjectFixture(project)
                 .source("SecureConnections.java", CONNECTIONS)
                 .source("Clients.java", """
@@ -204,7 +204,7 @@ class TlsChecksRulesTest {
                 .contains("new SecureConnections(...) с verifyHostname=false", "SecureConnections.java:10");
     }
     @Test
-    void codeFromCommonsLangGeneratorIsFound() {
+    public void codeFromCommonsLangGeneratorIsFound() {
         List<Violation> violations = RuleTests.check(new InsecureRandomRule(), """
                 import org.apache.commons.lang.RandomStringUtils;
                 class AuthCodeService {
@@ -230,7 +230,7 @@ class TlsChecksRulesTest {
     }
 
     @Test
-    void codeFromOwnWrapperIsFoundWhereItIsUsed() {
+    public void codeFromOwnWrapperIsFoundWhereItIsUsed() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("Codes.java", """
                 import org.apache.commons.lang.RandomStringUtils;
@@ -261,7 +261,7 @@ class TlsChecksRulesTest {
     }
 
     @Test
-    void secureOrUnknownCommonsGeneratorIsNotCalledPredictableForSure() {
+    public void secureOrUnknownCommonsGeneratorIsNotCalledPredictableForSure() {
         List<Violation> violations = RuleTests.check(new InsecureRandomRule(), """
                 import org.apache.commons.lang3.RandomStringUtils;
                 class Invites {

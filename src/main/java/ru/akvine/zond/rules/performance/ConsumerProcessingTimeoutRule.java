@@ -26,12 +26,30 @@ public class ConsumerProcessingTimeoutRule extends EnterpriseRule {
     protected void inspect(Review scan) {
         long count = scan.setting("spring.kafka.consumer.max-poll-records").map(Evidence::positive).orElse(-1L);
         long limit = scan.setting("spring.kafka.consumer.properties.max.poll.interval.ms").map(Evidence::millis).orElse(-1L);
-        if (limit < 1 || count < 1) return;
+        if (limit < 1 || count < 1) {
+            return;
+        }
         boolean batch = scan.setting("spring.kafka.listener.type").filter("batch"::equalsIgnoreCase).isPresent();
-        scan.methods().filter(Messaging::isKafkaListener).filter(m -> !TransactionScopes.isAsync(m)).forEach(m -> {
-            long time = TransactionFacts.sleepTime(m);
-            long multiplier = batch || "true".equals(annotation(m, "KafkaListener", "batch")) ? 1 : count;
-            if (time > limit / multiplier) scan.report(m, multiplier + " × " + time + " мс при лимите " + limit + " мс");
-        });
+        scan.methods()
+                .filter(Messaging::isKafkaListener)
+                .filter(m -> !TransactionScopes.isAsync(m))
+                .forEach(
+                        m -> {
+                            long time = TransactionFacts.sleepTime(m);
+                            long multiplier =
+                                    batch || "true".equals(annotation(m, "KafkaListener", "batch"))
+                                            ? 1
+                                            : count;
+                            if (time > limit / multiplier) {
+                                scan.report(
+                                        m,
+                                        multiplier
+                                                + " × "
+                                                + time
+                                                + " мс при лимите "
+                                                + limit
+                                                + " мс");
+                            }
+                        });
     }
 }

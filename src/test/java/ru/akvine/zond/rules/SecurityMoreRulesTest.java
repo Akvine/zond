@@ -21,7 +21,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class SecurityMoreRulesTest {
 
     @Test
-    void weakCipher() {
+    public void weakCipher() {
         assertThat(RuleTests.lines(new WeakCipherRule(), """
                 class Sample {
                     void run(byte[] key) throws Exception {
@@ -37,7 +37,7 @@ class SecurityMoreRulesTest {
     }
 
     @Test
-    void xxe() {
+    public void xxe() {
         XxeRule rule = new XxeRule();
 
         assertThat(RuleTests.lines(rule, """
@@ -59,7 +59,7 @@ class SecurityMoreRulesTest {
     }
 
     @Test
-    void pathTraversal() {
+    public void pathTraversal() {
         assertThat(RuleTests.lines(new PathTraversalRule(), """
                 class Controller {
                     byte[] download(@RequestParam String name, MultipartFile upload) throws IOException {
@@ -84,7 +84,7 @@ class SecurityMoreRulesTest {
 
     // Источник называют по первому из параметров, дошедших до результата, - одинаково при каждом запуске
     @Test
-    void pathTraversalNamesTheFirstSource() {
+    public void pathTraversalNamesTheFirstSource() {
         List<Violation> violations = RuleTests.check(new PathTraversalRule(), """
                 @RestController
                 class ReportController {
@@ -102,7 +102,7 @@ class SecurityMoreRulesTest {
     }
 
     @Test
-    void openRedirect() {
+    public void openRedirect() {
         assertThat(RuleTests.lines(new OpenRedirectRule(), """
                 class Controller {
                     String login(@RequestParam String returnUrl, HttpServletResponse response, Long id) throws IOException {
@@ -119,7 +119,7 @@ class SecurityMoreRulesTest {
     }
 
     @Test
-    void exceptionMessageToClient() {
+    public void exceptionMessageToClient() {
         assertThat(RuleTests.lines(new ExceptionMessageToClientRule(), """
                 class Handler {
                     @ExceptionHandler(Exception.class)
@@ -136,7 +136,7 @@ class SecurityMoreRulesTest {
     }
 
     @Test
-    void secretInToString() {
+    public void secretInToString() {
         assertThat(RuleTests.lines(new SecretInToStringRule(), """
                 @Data
                 class User {
@@ -156,7 +156,7 @@ class SecurityMoreRulesTest {
     }
 
     @Test
-    void sensitiveDataLogging() {
+    public void sensitiveDataLogging() {
         assertThat(RuleTests.lines(new SensitiveDataLoggingRule(), """
                 class Sample {
                     void run(String password, User user, String name) {
@@ -170,7 +170,7 @@ class SecurityMoreRulesTest {
     }
 
     @Test
-    void zipSlip() {
+    public void zipSlip() {
         assertThat(RuleTests.lines(new ZipSlipRule(), """
                 class Sample {
                     void unzip(ZipInputStream zip, Path target) throws IOException {

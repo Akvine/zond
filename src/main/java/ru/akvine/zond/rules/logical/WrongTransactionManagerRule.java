@@ -32,7 +32,9 @@ public class WrongTransactionManagerRule extends EnterpriseRule {
         for (ClassOrInterfaceDeclaration config : scan.classes().all()) {
             String manager = annotation(config, "EnableJpaRepositories", "transactionManagerRef");
             String pkg = annotation(config, "EnableJpaRepositories", "basePackages");
-            if (manager.isBlank() || !PACKAGE_NAME.matcher(pkg).matches()) continue;
+            if (manager.isBlank() || !PACKAGE_NAME.matcher(pkg).matches()) {
+                continue;
+            }
             scan.methods().filter(m -> !TransactionFacts.manager(m).isBlank()
                     && !TransactionFacts.manager(m).equals(manager)).flatMap(Evidence::inside)
                     .filter(Evidence::writes).filter(c -> !CodeContexts.isDeferred(c))

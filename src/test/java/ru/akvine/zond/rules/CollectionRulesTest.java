@@ -16,7 +16,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class CollectionRulesTest {
 
     @Test
-    void listGetFirstWithoutCheck() {
+    public void listGetFirstWithoutCheck() {
         assertThat(RuleTests.lines(new ListGetFirstWithoutCheckRule(), """
                 class Sample {
                     String first(List<String> names, List<String> checked, Map<Integer, String> map) {
@@ -35,7 +35,7 @@ class CollectionRulesTest {
     }
 
     @Test
-    void listFilledJustAboveIsNotEmpty() {
+    public void listFilledJustAboveIsNotEmpty() {
         assertThat(RuleTests.lines(new ListGetFirstWithoutCheckRule(), """
                 class Sample {
                     String added(List<String> names, String name) {
@@ -73,7 +73,7 @@ class CollectionRulesTest {
     }
 
     @Test
-    void groupOfGroupingByIsNotEmpty() {
+    public void groupOfGroupingByIsNotEmpty() {
         // Группа появляется в карте вместе с первым элементом; у partitioningBy обе части есть всегда, и пустые тоже
         assertThat(RuleTests.lines(new ListGetFirstWithoutCheckRule(), """
                 class Sample {
@@ -101,7 +101,7 @@ class CollectionRulesTest {
     }
 
     @Test
-    void iteratorNextWithoutHasNext() {
+    public void iteratorNextWithoutHasNext() {
         assertThat(RuleTests.lines(new IteratorNextWithoutHasNextRule(), """
                 class Sample {
                     String run(Iterator<String> iterator, Iterator<String> checked, List<String> items,
@@ -121,7 +121,7 @@ class CollectionRulesTest {
     }
 
     @Test
-    void fixedSizeListModification() {
+    public void fixedSizeListModification() {
         assertThat(RuleTests.lines(new FixedSizeListModificationRule(), """
                 class Sample {
                     private final List<String> fixed = Arrays.asList("a", "b");
@@ -142,7 +142,7 @@ class CollectionRulesTest {
     }
 
     @Test
-    void immutableCollectionModification() {
+    public void immutableCollectionModification() {
         assertThat(RuleTests.lines(new ImmutableCollectionModificationRule(), """
                 class Sample {
                     private final Map<String, String> settings = Map.of("a", "b");
@@ -164,7 +164,7 @@ class CollectionRulesTest {
     }
 
     @Test
-    void linkedListGetInLoop() {
+    public void linkedListGetInLoop() {
         assertThat(RuleTests.lines(new LinkedListGetInLoopRule(), """
                 class Sample {
                     void run(LinkedList<String> linked, ArrayList<String> array) {
@@ -181,7 +181,7 @@ class CollectionRulesTest {
     }
 
     @Test
-    void listContainsInLoop() {
+    public void listContainsInLoop() {
         assertThat(RuleTests.lines(new ListContainsInLoopRule(), """
                 class Sample {
                     void run(List<String> names, Set<String> unique, List<String> items) {

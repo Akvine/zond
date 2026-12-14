@@ -30,7 +30,7 @@ class SourceRootTypeSolverTest {
     private TypeSolver solver;
 
     @BeforeEach
-    void setUp() throws IOException {
+    public void setUp() throws IOException {
         write("src/main/java/demo/Account.java", """
                 package demo;
 
@@ -79,31 +79,31 @@ class SourceRootTypeSolverTest {
     }
 
     @Test
-    void findsClassByFilePath() {
+    public void findsClassByFilePath() {
         assertThat(solve("demo.Account")).contains("demo.Account");
         assertThat(solve("demo.billing.Invoice")).contains("demo.billing.Invoice");
         assertThat(solve("other.Report")).contains("other.Report");
     }
 
     @Test
-    void findsNestedClasses() {
+    public void findsNestedClasses() {
         assertThat(solve("demo.Account.Entry")).contains("demo.Account.Entry");
         assertThat(solve("demo.Account.Entry.Line")).contains("demo.Account.Entry.Line");
     }
 
     @Test
-    void findsClassDeclaredInFileWithOtherName() {
+    public void findsClassDeclaredInFileWithOtherName() {
         assertThat(solve("demo.Circle")).contains("demo.Circle");
     }
 
     @Test
-    void parsesFileThatLoaderSkipped() {
+    public void parsesFileThatLoaderSkipped() {
         assertThat(sources).noneMatch(source -> source.path().endsWith("Hidden.java"));
         assertThat(solve("demo.Hidden")).contains("demo.Hidden");
     }
 
     @Test
-    void unknownNamesStayUnsolved() {
+    public void unknownNamesStayUnsolved() {
         assertThat(solve("demo.Missing")).isEmpty();
         assertThat(solve("demo.Account.Missing")).isEmpty();
         assertThat(solve("missing.Account")).isEmpty();
@@ -113,7 +113,7 @@ class SourceRootTypeSolverTest {
     }
 
     @Test
-    void reusesLoadedTrees() {
+    public void reusesLoadedTrees() {
         CompilationUnit loaded = sources.stream()
                 .filter(source -> source.path().endsWith("Account.java"))
                 .map(SourceFile::unit)

@@ -25,7 +25,7 @@ class CorrelatedValuesFalsePositivesTest {
     Path dir;
 
     @Test
-    void tailIsSetTogetherWithHead() {
+    public void tailIsSetTogetherWithHead() {
         String code = """
                 class Lists {
                     static class Node {
@@ -69,7 +69,7 @@ class CorrelatedValuesFalsePositivesTest {
     }
 
     @Test
-    void valueIsSetTogetherWithName() {
+    public void valueIsSetTogetherWithName() {
         String code = """
                 import java.io.BufferedReader;
                 import java.io.IOException;
@@ -138,7 +138,7 @@ class CorrelatedValuesFalsePositivesTest {
     }
 
     @Test
-    void flagIsComputedOnlyWhereVariableIsSet() {
+    public void flagIsComputedOnlyWhereVariableIsSet() {
         String code = """
                 import java.util.List;
                 class Variant {
@@ -175,7 +175,7 @@ class CorrelatedValuesFalsePositivesTest {
     }
 
     @Test
-    void flagSwitchedTogetherWithBuffer() {
+    public void flagSwitchedTogetherWithBuffer() {
         String code = """
                 import java.util.ArrayList;
                 import java.util.List;
@@ -235,7 +235,7 @@ class CorrelatedValuesFalsePositivesTest {
     }
 
     @Test
-    void valueCreatedAtTryStartUnderSameCondition() {
+    public void valueCreatedAtTryStartUnderSameCondition() {
         String code = """
                 class Profiler {
                     private boolean measured;
@@ -274,7 +274,7 @@ class CorrelatedValuesFalsePositivesTest {
     }
 
     @Test
-    void ownAssertionWithConditionInArgument() {
+    public void ownAssertionWithConditionInArgument() {
         String code = """
                 class Controller {
                     void create(String appId, NamespaceDto dto) {
@@ -305,7 +305,7 @@ class CorrelatedValuesFalsePositivesTest {
     }
 
     @Test
-    void jacksonReportAlwaysThrows() {
+    public void jacksonReportAlwaysThrows() {
         String code = """
                 class AnyDeserializer {
                     String type(JsonNode root, DeserializationContext ctxt) throws Exception {
@@ -329,7 +329,7 @@ class CorrelatedValuesFalsePositivesTest {
     }
 
     @Test
-    void sameCallChainWasCheckedAbove() throws IOException {
+    public void sameCallChainWasCheckedAbove() throws IOException {
         String code = """
                 package audit;
                 import java.util.List;
@@ -370,7 +370,7 @@ class CorrelatedValuesFalsePositivesTest {
     }
 
     @Test
-    void nullPointerIsCaughtOnPurpose() {
+    public void nullPointerIsCaughtOnPurpose() {
         String code = """
                 import java.util.List;
                 class Header {
@@ -395,7 +395,7 @@ class CorrelatedValuesFalsePositivesTest {
     }
 
     @Test
-    void ownEmptinessCheckThroughOtherMethods() {
+    public void ownEmptinessCheckThroughOtherMethods() {
         String code = """
                 import java.lang.reflect.Array;
                 import java.util.Arrays;

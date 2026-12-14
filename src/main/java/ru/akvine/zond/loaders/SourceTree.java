@@ -50,7 +50,7 @@ final class SourceTree {
     private final Map<Path, Optional<CompilationUnit>> units = new ConcurrentHashMap<>();
     private final Map<Path, List<CompilationUnit>> directoryUnits = new ConcurrentHashMap<>();
 
-    SourceTree(List<SourceFile> loaded, ParserConfiguration configuration) {
+    public SourceTree(List<SourceFile> loaded, ParserConfiguration configuration) {
         parser = new JavaParser(configuration);
         // Второе дерево того же файла заняло бы столько же памяти, сколько первое
         for (SourceFile source : loaded) {
@@ -62,7 +62,7 @@ final class SourceTree {
      * @return каталоги root, root/names[0], ... root/names[0]/.../names[n-2] - те из них, что есть на диске подряд,
      * начиная с самого root. Отсутствующий каталог обрывает список: в нем не может быть и вложенных
      */
-    List<Path> directories(Path root, String[] names) {
+    public List<Path> directories(Path root, String[] names) {
         List<Path> directories = new ArrayList<>();
         Path current = root;
         while (true) {
@@ -85,7 +85,7 @@ final class SourceTree {
     /**
      * @return файл directory/name.java, если он есть; directory должен существовать
      */
-    Optional<Path> javaFile(Path directory, String name) {
+    public Optional<Path> javaFile(Path directory, String name) {
         return resolve(directory, name + JAVA_EXTENSION)
                 .filter(file -> listing(directory).filter(listing -> listing.javaFiles().contains(file)).isPresent());
     }
@@ -93,7 +93,7 @@ final class SourceTree {
     /**
      * @return разобранные файлы .java каталога в том порядке, в котором их отдает файловая система
      */
-    List<CompilationUnit> units(Path directory) {
+    public List<CompilationUnit> units(Path directory) {
         return directoryUnits.computeIfAbsent(directory, key -> {
             List<CompilationUnit> found = new ArrayList<>();
             for (Path file : listing(key).map(Listing::javaFiles).orElse(Set.of())) {
@@ -106,7 +106,7 @@ final class SourceTree {
     /**
      * @return дерево файла; пусто, если разобрать его не удалось
      */
-    Optional<CompilationUnit> unit(Path file) {
+    public Optional<CompilationUnit> unit(Path file) {
         return units.computeIfAbsent(file, this::parse);
     }
 

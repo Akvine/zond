@@ -31,7 +31,7 @@ class RuntimeFailureRulesTest {
     }
 
     @Test
-    void castToClassThatValueCanNeverBeIsFound() {
+    public void castToClassThatValueCanNeverBeIsFound() {
         List<Violation> violations = RuleTests.checkProject(new ImpossibleCastRule(), bots("""
                 @Service
                 @RequiredArgsConstructor
@@ -65,7 +65,7 @@ class RuntimeFailureRulesTest {
     }
 
     @Test
-    void castToSameClassAncestorOrDescendantIsFine() {
+    public void castToSameClassAncestorOrDescendantIsFine() {
         assertThat(RuleTests.checkProject(new ImpossibleCastRule(), bots("""
                 @Service
                 public class Client {
@@ -93,7 +93,7 @@ class RuntimeFailureRulesTest {
     }
 
     @Test
-    void castOfValueThatIsNotFullyKnownIsNotJudged() {
+    public void castOfValueThatIsNotFullyKnownIsNotJudged() {
         assertThat(RuleTests.checkProject(new ImpossibleCastRule(), bots("""
                 @Service
                 public class Client {
@@ -150,7 +150,7 @@ class RuntimeFailureRulesTest {
     }
 
     @Test
-    void castInPlainClassIsOnlySuspicion() {
+    public void castInPlainClassIsOnlySuspicion() {
         List<Violation> violations = RuleTests.checkProject(new ImpossibleCastRule(), bots("""
                 public class Client {
                     private TelegramBot bot = new TelegramDevBot();
@@ -164,7 +164,7 @@ class RuntimeFailureRulesTest {
     }
 
     @Test
-    void castIsNotJudgedWhenNameBelongsToLibraryClass() {
+    public void castIsNotJudgedWhenNameBelongsToLibraryClass() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("Message.java", "package ru.shop.model;\npublic class Message {\n}\n");
         files.put("Letter.java", "package ru.shop.model;\npublic class Letter {\n}\n");
@@ -198,7 +198,7 @@ class RuntimeFailureRulesTest {
     private static final String SPRING = "import org.springframework.util.StopWatch;\n";
 
     @Test
-    void stopwatchStoppedInTryAndInFinallyIsFound() {
+    public void stopwatchStoppedInTryAndInFinallyIsFound() {
         List<Violation> violations = RuleTests.check(new StopWatchStoppedTwiceRule(), SPRING + """
                 public class Benchmark {
                     private final Stopwatch total = Stopwatch.createUnstarted();
@@ -235,7 +235,7 @@ class RuntimeFailureRulesTest {
     }
 
     @Test
-    void stopwatchStoppedOnceOrRestartedIsFine() {
+    public void stopwatchStoppedOnceOrRestartedIsFine() {
         StopWatchStoppedTwiceRule rule = new StopWatchStoppedTwiceRule();
         // Останавливают только в finally
         assertThat(RuleTests.check(rule, timed(SPRING, """
@@ -295,7 +295,7 @@ class RuntimeFailureRulesTest {
     }
 
     @Test
-    void stopwatchOfUnknownLibraryIsNotJudged() {
+    public void stopwatchOfUnknownLibraryIsNotJudged() {
         String body = """
                 try {
                     Object result = action.get();

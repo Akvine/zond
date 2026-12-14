@@ -18,7 +18,7 @@ class ScanProgressHubTest {
 
     // За ходом проверки следят и консоль, и страница в браузере: каждое событие должны получить оба
     @Test
-    void everyListenerHearsEveryEvent() {
+    public void everyListenerHearsEveryEvent() {
         List<String> heard = new ArrayList<>();
         ScanProgressHub hub = new ScanProgressHub(
                 List.of(new Recorder("консоль", heard), new Recorder("страница", heard)));
@@ -34,7 +34,7 @@ class ScanProgressHubTest {
     }
 
     @Test
-    void pageProgressFollowsTheScan() {
+    public void pageProgressFollowsTheScan() {
         UiScanProgress progress = new UiScanProgress();
         ScanProgressHub hub = new ScanProgressHub(List.of(progress));
 

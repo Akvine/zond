@@ -29,7 +29,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class InterproceduralPrecisionTest {
 
     @Test
-    void nullOnlyForStateTheCallerHasChecked() {
+    public void nullOnlyForStateTheCallerHasChecked() {
         String code = """
                 class Itinerary {
                     private List<String> legs = new ArrayList<>();
@@ -57,7 +57,7 @@ class InterproceduralPrecisionTest {
     }
 
     @Test
-    void nullOnlyForFieldTheCallerHasChecked() {
+    public void nullOnlyForFieldTheCallerHasChecked() {
         String code = """
                 class Holder {
                     private String cached;
@@ -92,7 +92,7 @@ class InterproceduralPrecisionTest {
     }
 
     @Test
-    void nullOnlyForOtherArguments() {
+    public void nullOnlyForOtherArguments() {
         String code = """
                 class Page {
                     private List<String> data;
@@ -119,7 +119,7 @@ class InterproceduralPrecisionTest {
     }
 
     @Test
-    void fieldsOfAnotherObjectAreNotTransferred() {
+    public void fieldsOfAnotherObjectAreNotTransferred() {
         String code = """
                 class Outer {
                     private String name;
@@ -144,7 +144,7 @@ class InterproceduralPrecisionTest {
     }
 
     @Test
-    void lazyInitReachedOnlyFromMain() {
+    public void lazyInitReachedOnlyFromMain() {
         Map<String, String> files = Map.of(
                 "src/main/java/app/Tool.java", """
                         package app;
@@ -190,7 +190,7 @@ class InterproceduralPrecisionTest {
     }
 
     @Test
-    void lazyInitInLibraryCodeStaysAsIs() {
+    public void lazyInitInLibraryCodeStaysAsIs() {
         String code = """
                 public class Fonts {
                     private static Font systemFont;
@@ -210,7 +210,7 @@ class InterproceduralPrecisionTest {
     }
 
     @Test
-    void beanStateWrittenOnlyByManagementOperation() {
+    public void beanStateWrittenOnlyByManagementOperation() {
         Map<String, String> files = Map.of(
                 "src/main/java/app/Storage.java", """
                         package app;
@@ -266,7 +266,7 @@ class InterproceduralPrecisionTest {
     }
 
     @Test
-    void transactionStartedSeveralCallsAbove() {
+    public void transactionStartedSeveralCallsAbove() {
         String code = """
                 @Service
                 class OrderFacade {
@@ -311,7 +311,7 @@ class InterproceduralPrecisionTest {
     }
 
     @Test
-    void expectedExceptionsAndOptionalOf() {
+    public void expectedExceptionsAndOptionalOf() {
         String emptyCatch = """
                 class Finder {
                     User find(EntityManager manager, String name) {
@@ -359,7 +359,7 @@ class InterproceduralPrecisionTest {
     }
 
     @Test
-    void dataOnEntityWithoutRelations() {
+    public void dataOnEntityWithoutRelations() {
         String code = """
                 @Data
                 @Entity

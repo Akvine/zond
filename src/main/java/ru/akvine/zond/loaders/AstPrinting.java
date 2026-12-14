@@ -29,7 +29,7 @@ class AstPrinting {
     /**
      * Вызывается сразу после разбора, пока с файлом работает один поток
      */
-    void prepare(CompilationUnit unit) {
+    public void prepare(CompilationUnit unit) {
         // Тот же символ, который JavaParser вписал бы сам: как в файле, а если по файлу его не понять
         // (одна строка, смесь разных концов строк) - принятый в системе
         LineSeparator separator = unit.getLineEndingStyleOrDefault(LineSeparator.SYSTEM);

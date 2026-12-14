@@ -29,7 +29,7 @@ public class JpaEntities {
             Set.of("OneToMany", "ManyToOne", "OneToOne", "ManyToMany", "ElementCollection");
 
     public List<ClassOrInterfaceDeclaration> findEntities(SourceFile sourceFile) {
-        return sourceFile.findAll(ClassOrInterfaceDeclaration.class).stream()
+        return sourceFile.nodesOf(ClassOrInterfaceDeclaration.class).stream()
                 .filter(type -> !type.isInterface() && Annotations.has(type, ENTITY))
                 .toList();
     }

@@ -83,7 +83,7 @@ public class MethodCalls {
     }
 
     // В отсутствие решателя не угадываем между приведениями типов, автобоксингом и неизвестными аргументами.
-    static Optional<MethodDeclaration> selectOverload(MethodCallExpr call, List<MethodDeclaration> candidates) {
+    public static Optional<MethodDeclaration> selectOverload(MethodCallExpr call, List<MethodDeclaration> candidates) {
         if (candidates.size() <= 1) {
             return candidates.stream().findFirst();
         }
@@ -107,7 +107,7 @@ public class MethodCalls {
     }
 
     // Решатель может разобрать тот же файл второй раз. На одной строке бывает несколько объявлений.
-    static Optional<String> location(MethodDeclaration method) {
+    public static Optional<String> location(MethodDeclaration method) {
         return method.findCompilationUnit().flatMap(unit -> {
             String file = unit.getStorage().map(CompilationUnit.Storage::getPath)
                     .map(path -> path.toAbsolutePath().normalize().toString())

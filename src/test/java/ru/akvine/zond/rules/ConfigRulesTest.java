@@ -29,7 +29,7 @@ class ConfigRulesTest {
     private List<ConfigFile> configFiles;
 
     @BeforeEach
-    void setUp() throws IOException {
+    public void setUp() throws IOException {
         Files.writeString(dir.resolve("application.properties"), """
                 spring.datasource.url=jdbc:postgresql://localhost/app
                 spring.datasource.password=s3cret
@@ -64,7 +64,7 @@ class ConfigRulesTest {
     }
 
     @Test
-    void loadsOnlySpringConfigFiles() {
+    public void loadsOnlySpringConfigFiles() {
         assertThat(configFiles).extracting(file -> file.path().getFileName().toString())
                 .containsExactly("application-dev.properties", "application.properties", "application.yml");
         assertThat(configFiles.get(2).find("spring.jpa.hibernate.ddl-auto"))
@@ -75,12 +75,12 @@ class ConfigRulesTest {
     }
 
     @Test
-    void ddlAuto() {
+    public void ddlAuto() {
         assertThat(check(new DdlAutoRule())).containsExactly("application.properties:3", "application.yml:5");
     }
 
     @Test
-    void openInView() {
+    public void openInView() {
         // В .properties свойство не задано (по умолчанию включено), в .yml включено явно. Кода в проверке нет -
         // о JPA судим по настройкам
         List<String> lines = new OpenInViewRule().checkContext(new ScanContext(dir, List.of(), configFiles, List.of())).stream()
@@ -90,7 +90,7 @@ class ConfigRulesTest {
     }
 
     @Test
-    void openInViewNeedsJpaInCode(@TempDir Path projects) {
+    public void openInViewNeedsJpaInCode(@TempDir Path projects) {
         String config = "spring.datasource.url=jdbc:postgresql://localhost/app\n";
         assertThat(new ProjectFixture(projects.resolve("jpa"))
                 .source("Order.java", "import jakarta.persistence.Entity;\n@Entity\nclass Order {}")
@@ -104,18 +104,18 @@ class ConfigRulesTest {
     }
 
     @Test
-    void actuatorExposure() {
+    public void actuatorExposure() {
         assertThat(check(new ActuatorExposureRule()))
                 .containsExactly("application.properties:4", "application.yml:12");
     }
 
     @Test
-    void stacktraceExposure() {
+    public void stacktraceExposure() {
         assertThat(check(new StacktraceExposureRule())).containsExactly("application.properties:5");
     }
 
     @Test
-    void secretInConfig() {
+    public void secretInConfig() {
         assertThat(check(new SecretInConfigRule())).containsExactly("application.properties:2", "application.yml:7");
     }
 

@@ -1,27 +1,30 @@
 package ru.akvine.zond.rules;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
+import static ru.akvine.zond.rules.flow.FlowAnalysis.Kind.*;
+
 import org.junit.jupiter.api.Test;
+
+import ru.akvine.zond.models.SourceFile;
+import ru.akvine.zond.rules.concurrency.LockOrderInversionRule;
 import ru.akvine.zond.rules.flow.FlowAnalysis;
 import ru.akvine.zond.rules.flow.FlowAnalysis.Kind;
-import ru.akvine.zond.rules.concurrency.LockOrderInversionRule;
 import ru.akvine.zond.rules.resources.UnclosedResourceRule;
 
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static ru.akvine.zond.rules.flow.FlowAnalysis.Kind.*;
-
 class PrecisionStagesTest {
     private List<Integer> lines(Kind kind, String code) {
-        var sources = RuleTests.project(Map.of("Sample.java", "import java.util.*; class Sample {\n" + code + "}"));
+        List<SourceFile> sources = RuleTests.project(Map.of("Sample.java", "import java.util.*; class Sample {\n" + code + "}"));
         return FlowAnalysis.of(sources).findings(Set.of(kind)).stream()
                 .map(f -> f.finding().node().getBegin().orElseThrow().line - 1).sorted().toList();
     }
 
     @Test
-    void newObjectResolvesPolymorphicCall() {
+    public void newObjectResolvesPolymorphicCall() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 interface Policy { int adjust(int n); }
                 static class A implements Policy { public int adjust(int n) { return n - 5; } }
@@ -33,7 +36,7 @@ class PrecisionStagesTest {
     }
 
     @Test
-    void aliasPointsAtTheObjectUntilReassigned() {
+    public void aliasPointsAtTheObjectUntilReassigned() {
         assertThat(lines(NULL_DEREFERENCE, """
                 static class Box { String name; }
                 int bad() { Box b = new Box(); Box a = b; a.name = null; return b.name.length(); }
@@ -44,7 +47,7 @@ class PrecisionStagesTest {
     }
 
     @Test
-    void predicatesTransferBoundsInBothDirections() {
+    public void predicatesTransferBoundsInBothDirections() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 boolean zero(int n) { return n == 0; }
                 int safe(int n) { if (zero(n)) return 0; return 12 / n; }
@@ -55,7 +58,7 @@ class PrecisionStagesTest {
     }
 
     @Test
-    void objectEffectsAndPureReads() {
+    public void objectEffectsAndPureReads() {
         assertThat(lines(NULL_DEREFERENCE, """
                 static class Box { String name; }
                 void erase(Box arg) { Box alias = arg; alias.name = null; }
@@ -66,7 +69,7 @@ class PrecisionStagesTest {
     }
 
     @Test
-    void linearExpressionsUseSafeIntegerBounds() {
+    public void linearExpressionsUseSafeIntegerBounds() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 int plus(int n) { if (n >= 1 && n <= 100 && n + 1 == 5) return 7 / (n - 4); return 0; }
                 int times(int n) { if (n > -8 && n < 8 && 12 - 2*n == 4) return 7 / (n - 4); return 0; }
@@ -75,7 +78,7 @@ class PrecisionStagesTest {
     }
 
     @Test
-    void preciseCollectionSizesAndAliases() {
+    public void preciseCollectionSizesAndAliases() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 int run() {
                     var items = new ArrayList<Integer>();
@@ -92,7 +95,7 @@ class PrecisionStagesTest {
     }
 
     @Test
-    void stringAlternativesAndKnownDelimiter() {
+    public void stringAlternativesAndKnownDelimiter() {
         assertThat(lines(INDEX_OUT_OF_BOUNDS, """
                 void run() {
                     for (String x : Set.of("a.A", "b.B")) log(x.substring(0,x.lastIndexOf('.')));
@@ -103,7 +106,7 @@ class PrecisionStagesTest {
     }
 
     @Test
-    void streamsOptionalsAndAsynchronousValues() {
+    public void streamsOptionalsAndAsynchronousValues() {
         assertThat(lines(EMPTY_OPTIONAL, """
                 Object x() { return Optional.ofNullable((String)null).get(); }
                 Object y() { return List.of(1,2).stream().filter(n -> n > 3).findFirst().get(); }
@@ -118,7 +121,7 @@ class PrecisionStagesTest {
     }
 
     @Test
-    void versionedExpressionsOnlyUseReachingDefinitions() {
+    public void versionedExpressionsOnlyUseReachingDefinitions() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 int bad(int n) { if (n<0 || n>100) return 0; int k=n+1; if(k==5) return 1/(n-4); return 0; }
                 int changed(int n) { if(n<0 || n>100) return 0; int k=n+1; n++; if(k==5) return 1/(n-4); return 0; }
@@ -128,7 +131,7 @@ class PrecisionStagesTest {
     }
 
     @Test
-    void transfersThroughThrowCatchFinallyAndBreak() {
+    public void transfersThroughThrowCatchFinallyAndBreak() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 int caught() { int d=1; try { d=0; throw new IllegalArgumentException(); }
                     catch (IllegalArgumentException | IllegalStateException e) { return 1/d; } }
@@ -141,7 +144,7 @@ class PrecisionStagesTest {
     }
 
     @Test
-    void springInjectionResolvesQualifiedPrimaryAndAmbiguousImplementations() {
+    public void springInjectionResolvesQualifiedPrimaryAndAmbiguousImplementations() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 interface Policy { int divisor(); }
                 @Service("zero") static class First implements Policy { public int divisor() { return 0; } }
@@ -160,7 +163,7 @@ class PrecisionStagesTest {
     }
 
     @Test
-    void validationNeedsAnActiveProxyAndDefaultGroup() {
+    public void validationNeedsAnActiveProxyAndDefaultGroup() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 @Validated @Service static class Api {
                     public int validated(@Min(4) @Max(4) int n) { return 1/(n-4); }
@@ -173,7 +176,7 @@ class PrecisionStagesTest {
     }
 
     @Test
-    void entityGraphIsSpecificToRelationAndSelfInvocationBypassesProxy() {
+    public void entityGraphIsSpecificToRelationAndSelfInvocationBypassesProxy() {
         assertThat(RuleTests.lines(new ru.akvine.zond.rules.logical.LazyAccessOutsideTransactionRule(), """
                 @Entity class Job { @OneToMany List<Task> tasks; @OneToMany List<Event> events; }
                 interface JobRepository extends JpaRepository<Job,Long> {
@@ -194,7 +197,7 @@ class PrecisionStagesTest {
     }
 
     @Test
-    void resourceOwnershipFollowsAliasesBranchesAndContracts() {
+    public void resourceOwnershipFollowsAliasesBranchesAndContracts() {
         assertThat(RuleTests.lines(new UnclosedResourceRule(), """
                 class IO {
                     @MustBeClosed InputStream open() { return external.open(); }
@@ -217,7 +220,7 @@ class PrecisionStagesTest {
     }
 
     @Test
-    void locksRespectBranchesAndSynchronousHelpers() {
+    public void locksRespectBranchesAndSynchronousHelpers() {
         assertThat(RuleTests.lines(new LockOrderInversionRule(), """
                 class Locks {
                     final Object a = new Object(), b = new Object();
@@ -234,7 +237,7 @@ class PrecisionStagesTest {
     }
 
     @Test
-    void contextCarriesConcreteReceiverAndReturnedAlias() {
+    public void contextCarriesConcreteReceiverAndReturnedAlias() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 interface Policy { int adjust(int n); }
                 static class A implements Policy { public int adjust(int n) { return n - 5; } }
@@ -249,7 +252,7 @@ class PrecisionStagesTest {
     }
 
     @Test
-    void noInventedOrderForSetsOrLengthForVarargsArrays() {
+    public void noInventedOrderForSetsOrLengthForVarargsArrays() {
         String code = """
                 int unordered() { return 1 / Set.of(0, 1).stream().findFirst().get(); }
                 int array(Integer[] data) { return List.of(data).get(2); }
@@ -260,7 +263,7 @@ class PrecisionStagesTest {
     }
 
     @Test
-    void exceptionalStateIsSeparateFromNormalContinuation() {
+    public void exceptionalStateIsSeparateFromNormalContinuation() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 int run() { int d=1; try { service.call(); d=0; } finally { service.cleanup(); } return 5/d; }
                 int noReturn() { int d=0; try { throw new IllegalStateException(); }
@@ -269,7 +272,7 @@ class PrecisionStagesTest {
     }
 
     @Test
-    void generatedBuilderCarriesOnlyExplicitProperties() {
+    public void generatedBuilderCarriesOnlyExplicitProperties() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 @Builder @Getter static class Settings { int count; }
                 int bad() { Settings s = Settings.builder().count(0).build(); return 1 / s.getCount(); }
@@ -280,7 +283,7 @@ class PrecisionStagesTest {
     }
 
     @Test
-    void resourceContractsOnAbstractDeclarations() {
+    public void resourceContractsOnAbstractDeclarations() {
         assertThat(RuleTests.lines(new UnclosedResourceRule(), """
                 interface Store {
                     @MustBeClosed Reader open();
@@ -298,7 +301,7 @@ class PrecisionStagesTest {
     }
 
     @Test
-    void reentrantLocksNeedMatchingReleases() {
+    public void reentrantLocksNeedMatchingReleases() {
         assertThat(RuleTests.lines(new LockOrderInversionRule(), """
                 class Locks {
                     ReentrantLock a, b;
@@ -315,7 +318,7 @@ class PrecisionStagesTest {
     }
 
     @Test
-    void callbackMayWriteFieldsBeforeTheNextStatement() {
+    public void callbackMayWriteFieldsBeforeTheNextStatement() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 int divisor;
                 int change(int n) { divisor = 1; return n; }
@@ -327,7 +330,7 @@ class PrecisionStagesTest {
     }
 
     @Test
-    void fieldWriteUsesTheActualValueOfAnotherArgument() {
+    public void fieldWriteUsesTheActualValueOfAnotherArgument() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 static class Box { Integer value; }
                 void set(Box box, Integer value) { box.value = value; }

@@ -15,7 +15,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class FlowCheckRulesTest {
 
     @Test
-    void nullableDereference() {
+    public void nullableDereference() {
         assertThat(RuleTests.lines(new NullableDereferenceRule(), """
                 class Sample {
                     void run(Map<String, Handler> handlers, String key, Optional<User> user) {
@@ -43,7 +43,7 @@ class FlowCheckRulesTest {
     }
 
     @Test
-    void nullUnboxing() {
+    public void nullUnboxing() {
         assertThat(RuleTests.lines(new NullUnboxingRule(), """
                 class Sample {
                     void run(Boolean active, boolean plain, Boolean checked) {
@@ -57,7 +57,7 @@ class FlowCheckRulesTest {
     }
 
     @Test
-    void nullUnboxingOfContainerElement() {
+    public void nullUnboxingOfContainerElement() {
         // Значение, которое Optional или Mono отдает в лямбду, не бывает null; записанный тип Boolean - может
         assertThat(RuleTests.lines(new NullUnboxingRule(), """
                 class Sample {
@@ -75,7 +75,7 @@ class FlowCheckRulesTest {
     }
 
     @Test
-    void castWithoutInstanceof() {
+    public void castWithoutInstanceof() {
         assertThat(RuleTests.lines(new CastWithoutInstanceofRule(), """
                 class Sample {
                     void run(Object value, Object other) {
@@ -94,7 +94,7 @@ class FlowCheckRulesTest {
     }
 
     @Test
-    void indexWithoutLengthCheck() {
+    public void indexWithoutLengthCheck() {
         assertThat(RuleTests.lines(new IndexWithoutLengthCheckRule(), """
                 class Sample {
                     void run(String text, String line) {
@@ -114,7 +114,7 @@ class FlowCheckRulesTest {
     }
 
     @Test
-    void divisionBySize() {
+    public void divisionBySize() {
         assertThat(RuleTests.lines(new DivisionBySizeRule(), """
                 class Sample {
                     double average(List<Integer> items, int total) {

@@ -18,7 +18,7 @@ class ReportFiles {
     /**
      * @throws UncheckedIOException если файл не удалось записать
      */
-    void write(Path reportFile, String content, ScanResult result) {
+    public void write(Path reportFile, String content, ScanResult result) {
         try {
             Path parent = reportFile.toAbsolutePath().getParent();
             if (parent != null) {
@@ -36,7 +36,7 @@ class ReportFiles {
      * @return путь от корня сканирования через прямую косую черту: он короче и не зависит от того,
      * где лежит проект и в какой системе его проверяли
      */
-    String relativize(Path root, Path file) {
+    public String relativize(Path root, Path file) {
         Path absoluteRoot = root.toAbsolutePath().normalize();
         Path absoluteFile = file.toAbsolutePath().normalize();
         boolean inside = absoluteFile.startsWith(absoluteRoot) && !absoluteFile.equals(absoluteRoot);

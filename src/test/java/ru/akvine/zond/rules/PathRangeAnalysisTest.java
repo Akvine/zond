@@ -1,6 +1,12 @@
 package ru.akvine.zond.rules;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
+import static ru.akvine.zond.rules.flow.FlowAnalysis.Kind.*;
+
 import org.junit.jupiter.api.Test;
+
+import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.rules.flow.FlowAnalysis;
 import ru.akvine.zond.rules.flow.FlowAnalysis.Kind;
 
@@ -8,18 +14,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static ru.akvine.zond.rules.flow.FlowAnalysis.Kind.*;
-
 class PathRangeAnalysisTest {
     private List<Integer> lines(Kind kind, String code) {
-        var sources = RuleTests.project(Map.of("Sample.java", "class Sample {\n" + code + "}"));
+        List<SourceFile> sources = RuleTests.project(Map.of("Sample.java", "class Sample {\n" + code + "}"));
         return FlowAnalysis.of(sources).findings(Set.of(kind)).stream()
                 .map(f -> f.finding().node().getBegin().orElseThrow().line - 1).sorted().toList();
     }
 
     @Test
-    void zeroRemovedInsideAnInterval() {
+    public void zeroRemovedInsideAnInterval() {
         assertThat(lines(CONSTANT_CONDITION, """
                 boolean check(int x) {
                     if (x == 0) return false;
@@ -29,7 +32,7 @@ class PathRangeAnalysisTest {
     }
 
     @Test
-    void disjunctionPreservesTheGap() {
+    public void disjunctionPreservesTheGap() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 int run(int x) {
                     if (x < -3 || x > 3) {
@@ -41,7 +44,7 @@ class PathRangeAnalysisTest {
     }
 
     @Test
-    void selectByFlagAfterJoin() {
+    public void selectByFlagAfterJoin() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 int run(boolean special) {
                     int d;
@@ -53,7 +56,7 @@ class PathRangeAnalysisTest {
     }
 
     @Test
-    void flagPreservesCompoundRangeGuard() {
+    public void flagPreservesCompoundRangeGuard() {
         assertThat(lines(INDEX_OUT_OF_BOUNDS, """
                 int run(int i) {
                     int[] a = new int[4];
@@ -66,7 +69,7 @@ class PathRangeAnalysisTest {
     }
 
     @Test
-    void ternaryAndAssignmentRespectFlagPolarity() {
+    public void ternaryAndAssignmentRespectFlagPolarity() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 int run(boolean positive) {
                     int a = positive ? 3 : 0;
@@ -79,7 +82,7 @@ class PathRangeAnalysisTest {
     }
 
     @Test
-    void numericDiscriminatorRecoversNullness() {
+    public void numericDiscriminatorRecoversNullness() {
         assertThat(lines(NULL_DEREFERENCE, """
                 void run(boolean bad) {
                     String value;
@@ -93,7 +96,7 @@ class PathRangeAnalysisTest {
     }
 
     @Test
-    void changedDiscriminatorOrValueInvalidatesImplication() {
+    public void changedDiscriminatorOrValueInvalidatesImplication() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 int run(boolean a, boolean b, int n) {
                     int d = a ? 0 : 1;
@@ -108,7 +111,7 @@ class PathRangeAnalysisTest {
     }
 
     @Test
-    void transitiveComparisonAndEquality() {
+    public void transitiveComparisonAndEquality() {
         assertThat(lines(CONSTANT_CONDITION, """
                 boolean run(int x, int y, int z) {
                     if (x >= y || y > z) return false;
@@ -124,7 +127,7 @@ class PathRangeAnalysisTest {
     }
 
     @Test
-    void noRelationAfterWriteOrUnrelatedBranch() {
+    public void noRelationAfterWriteOrUnrelatedBranch() {
         assertThat(lines(CONSTANT_CONDITION, """
                 boolean run(int x, int y, int z, boolean flag) {
                     if (flag && x < y) log();
@@ -135,7 +138,7 @@ class PathRangeAnalysisTest {
     }
 
     @Test
-    void switchWithAlternativesAndFallThrough() {
+    public void switchWithAlternativesAndFallThrough() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 int run(int n) {
                     switch (n) {
@@ -150,7 +153,7 @@ class PathRangeAnalysisTest {
     }
 
     @Test
-    void switchExpressionSkipsImpossibleArmsAndReturnsRange() {
+    public void switchExpressionSkipsImpossibleArmsAndReturnsRange() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 int run(int x) {
                     if (x < 1 || x > 2) return 0;
@@ -161,7 +164,7 @@ class PathRangeAnalysisTest {
     }
 
     @Test
-    void longIsNotConfinedToInt() {
+    public void longIsNotConfinedToInt() {
         assertThat(lines(CONSTANT_CONDITION, """
                 boolean wide(long n) { return n > 2147483647; }
                 boolean small(byte n) { return n > 127; }
@@ -171,7 +174,7 @@ class PathRangeAnalysisTest {
     }
 
     @Test
-    void exactIntegerOverflowAndNarrowingFollowJava() {
+    public void exactIntegerOverflowAndNarrowingFollowJava() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 int a() { int x = 2147483647; return 3 / (x + 1 - Integer.MIN_VALUE); }
                 long b() { long x = 9223372036854775807L; return 3 / (x + 1 - Long.MIN_VALUE); }
@@ -182,7 +185,7 @@ class PathRangeAnalysisTest {
     }
 
     @Test
-    void incrementMayWrapAndWideningMustNotInventAnInvariant() {
+    public void incrementMayWrapAndWideningMustNotInventAnInvariant() {
         assertThat(lines(CONSTANT_CONDITION, """
                 boolean run(int x) {
                     if (x < 0) return false;
@@ -193,7 +196,7 @@ class PathRangeAnalysisTest {
     }
 
     @Test
-    void divideAndRemainderUseBothOperandRanges() {
+    public void divideAndRemainderUseBothOperandRanges() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 int quotient(int d) { if (d < 8 || d > 12) return 1; return 4 / (7 / d); }
                 int remainder() { return 42 / (-12 % 4); }
@@ -202,7 +205,7 @@ class PathRangeAnalysisTest {
     }
 
     @Test
-    void mathBoundsAndMasks() {
+    public void mathBoundsAndMasks() {
         assertThat(lines(CONSTANT_CONDITION, """
                 boolean clamp(int n) { return Math.min(20, Math.max(0, n)) > 20; }
                 boolean modulo(int n) { return Math.floorMod(n, 5) < 0; }
@@ -212,7 +215,7 @@ class PathRangeAnalysisTest {
     }
 
     @Test
-    void indexEqualToOrBeyondDynamicLength() {
+    public void indexEqualToOrBeyondDynamicLength() {
         assertThat(lines(INDEX_OUT_OF_BOUNDS, """
                 int run(int[] data, int i) {
                     if (i >= data.length) return data[i];
@@ -223,7 +226,7 @@ class PathRangeAnalysisTest {
     }
 
     @Test
-    void indexInvariantInvalidatedAfterArrayReplacement() {
+    public void indexInvariantInvalidatedAfterArrayReplacement() {
         assertThat(lines(INDEX_OUT_OF_BOUNDS, """
                 int run(int[] data, int[] other, int i) {
                     if (i < data.length) return 0;
@@ -234,7 +237,7 @@ class PathRangeAnalysisTest {
     }
 
     @Test
-    void longLimitsDoNotOverflowDuringRefinement() {
+    public void longLimitsDoNotOverflowDuringRefinement() {
         assertThat(lines(CONSTANT_CONDITION, """
                 boolean smaller(long x) { return x < Long.MIN_VALUE; }
                 boolean bigger(long x) { return Long.MAX_VALUE < x; }
@@ -243,7 +246,7 @@ class PathRangeAnalysisTest {
     }
 
     @Test
-    void noAssumptionsForFloatingPointOrUnknownCalls() {
+    public void noAssumptionsForFloatingPointOrUnknownCalls() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 double run(double x) { return x / 0; }
                 double other() { return 1 / (double) 0; }
@@ -252,7 +255,7 @@ class PathRangeAnalysisTest {
     }
 
     @Test
-    void dynamicLengthThroughSavedComparisonAndCopy() {
+    public void dynamicLengthThroughSavedComparisonAndCopy() {
         assertThat(lines(INDEX_OUT_OF_BOUNDS, """
                 int run(int[] data, int i) {
                     int limit = data.length;
@@ -265,7 +268,7 @@ class PathRangeAnalysisTest {
     }
 
     @Test
-    void savedComparisonInvalidatedOnEitherWrite() {
+    public void savedComparisonInvalidatedOnEitherWrite() {
         assertThat(lines(INDEX_OUT_OF_BOUNDS, """
                 int run(int[] data, int[] other, int i, int j) {
                     boolean outside = i >= data.length;
@@ -280,7 +283,7 @@ class PathRangeAnalysisTest {
     }
 
     @Test
-    void orderedVariablesPropagateNewBounds() {
+    public void orderedVariablesPropagateNewBounds() {
         assertThat(lines(CONSTANT_CONDITION, """
                 boolean run(int a, int b, int c) {
                     if (a >= b || b >= c) return false;
@@ -291,7 +294,7 @@ class PathRangeAnalysisTest {
     }
 
     @Test
-    void switchBlocksAndDefaultInTheMiddle() {
+    public void switchBlocksAndDefaultInTheMiddle() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 int run(int x) {
                     int d = switch (x) {
@@ -305,7 +308,7 @@ class PathRangeAnalysisTest {
     }
 
     @Test
-    void sideEffectsDoNotCreateRelationsWithOldOperands() {
+    public void sideEffectsDoNotCreateRelationsWithOldOperands() {
         assertThat(lines(CONSTANT_CONDITION, """
                 boolean run(int i, int j) {
                     if (i == j++) return i == j;
@@ -315,7 +318,7 @@ class PathRangeAnalysisTest {
     }
 
     @Test
-    void typedAssignmentsAndMethodResultsPreserveWidth() {
+    public void typedAssignmentsAndMethodResultsPreserveWidth() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 long wide() { return 2147483647; }
                 long call() { return 2 / (wide() + 1 - 2147483648L); }
@@ -326,7 +329,7 @@ class PathRangeAnalysisTest {
     }
 
     @Test
-    void loopsDoNotKeepFirstIterationOnly() {
+    public void loopsDoNotKeepFirstIterationOnly() {
         assertThat(lines(INDEX_OUT_OF_BOUNDS, """
                 int run(int[] a, int n) {
                     int sum = 0;
@@ -339,7 +342,7 @@ class PathRangeAnalysisTest {
     }
 
     @Test
-    void repeatedOrderingRestoresValuesInBothDirections() {
+    public void repeatedOrderingRestoresValuesInBothDirections() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 int run(int x, int y) {
                     int d;
@@ -359,7 +362,7 @@ class PathRangeAnalysisTest {
     }
 
     @Test
-    void multipleCaseJoinsKeepEarlierAlternatives() {
+    public void multipleCaseJoinsKeepEarlierAlternatives() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 int run(int code) {
                     int d;
@@ -375,7 +378,7 @@ class PathRangeAnalysisTest {
     }
 
     @Test
-    void inferredLocalTypesAndLoopWidening() {
+    public void inferredLocalTypesAndLoopWidening() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 int fromByte() { var x = (byte) 127; ++x; return 1 / (x + 128); }
                 long fromLong() { var x = 2147483647L; x++; return 1 / (x - 2147483648L); }
@@ -390,7 +393,7 @@ class PathRangeAnalysisTest {
     }
 
     @Test
-    void upperBoundOnLengthProvesInvalidConstantIndex() {
+    public void upperBoundOnLengthProvesInvalidConstantIndex() {
         assertThat(lines(INDEX_OUT_OF_BOUNDS, """
                 int a(int[] data) {
                     if (data.length < 2) return data[1];

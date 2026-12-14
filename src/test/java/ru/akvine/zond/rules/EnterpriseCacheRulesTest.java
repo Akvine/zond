@@ -13,7 +13,7 @@ import static ru.akvine.zond.rules.EnterpriseSamples.verify;
 
 class EnterpriseCacheRulesTest {
     @Test
-    void cacheKeyCollision() {
+    public void cacheKeyCollision() {
         verify(new CacheKeyCollisionRule(), """
                 class S { @Cacheable("users") public User user(Long id){return repo.get(id);} @Cacheable("users") public Item item(Long id){return items.get(id);} }
                 """, """
@@ -22,7 +22,7 @@ class EnterpriseCacheRulesTest {
     }
 
     @Test
-    void cacheKeyMissingTenant() {
+    public void cacheKeyMissingTenant() {
         verify(new CacheKeyMissingTenantRule(), """
                 class S { @Cacheable(value="prices",key="#id") public Price price(Long id,String tenantId){ return repo.find(id,tenantId); } }
                 """, """
@@ -31,7 +31,7 @@ class EnterpriseCacheRulesTest {
     }
 
     @Test
-    void cacheKeyMissingParameter() {
+    public void cacheKeyMissingParameter() {
         verify(new CacheKeyMissingParameterRule(), """
                 class S { @Cacheable(value="prices",key="#id") public Price price(Long id,String currency){ return repo.find(id,currency); } }
                 """, """
@@ -40,7 +40,7 @@ class EnterpriseCacheRulesTest {
     }
 
     @Test
-    void cacheEvictKeyMismatch() {
+    public void cacheEvictKeyMismatch() {
         verify(new CacheEvictKeyMismatchRule(), """
                 class S { @Cacheable("users") public User user(Long id){return repo.get(id);} @CacheEvict(value="users",key="'other'") public void update(Long id){} }
                 """, """
@@ -49,7 +49,7 @@ class EnterpriseCacheRulesTest {
     }
 
     @Test
-    void cacheStampedeRisk() {
+    public void cacheStampedeRisk() {
         verify(new CacheStampedeRiskRule(), """
                 class S { RestTemplate rest; @Cacheable(value="prices") public Price get(Long id){return rest.getForObject(url,Price.class);} }
                 """, """
@@ -58,7 +58,7 @@ class EnterpriseCacheRulesTest {
     }
 
     @Test
-    void redisKeysInProduction() {
+    public void redisKeysInProduction() {
         verify(new RedisKeysInProductionRule(), """
                 class S { StringRedisTemplate redis; void run(){redis.keys("order:*");} }
                 """, """
@@ -67,7 +67,7 @@ class EnterpriseCacheRulesTest {
     }
 
     @Test
-    void redisNonAtomicExpiration() {
+    public void redisNonAtomicExpiration() {
         verify(new RedisNonAtomicExpirationRule(), """
                 class S { RedisTemplate redis; void run(String key){ redis.opsForValue().set(key,value); redis.expire(key,ttl); } }
                 """, """

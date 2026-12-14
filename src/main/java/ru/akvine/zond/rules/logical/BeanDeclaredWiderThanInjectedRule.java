@@ -59,7 +59,7 @@ public class BeanDeclaredWiderThanInjectedRule extends AbstractRule implements P
         ProjectClasses classes = ProjectClasses.of(sourceFiles);
         List<MethodDeclaration> beanMethods = new ArrayList<>();
         for (SourceFile sourceFile : sourceFiles) {
-            sourceFile.findAll(MethodDeclaration.class).stream()
+            sourceFile.nodesOf(MethodDeclaration.class).stream()
                     .filter(method -> Annotations.has(method, BEAN) && !TestClasses.isInside(method))
                     .forEach(beanMethods::add);
         }

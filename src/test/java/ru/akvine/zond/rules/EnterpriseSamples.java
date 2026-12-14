@@ -11,7 +11,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 final class EnterpriseSamples {
     private EnterpriseSamples() {}
 
-    static void verify(EnterpriseRule rule, String bad, String good) {
+    public static void verify(EnterpriseRule rule, String bad, String good) {
         assertThat(rule.checkContext(sample(bad))).singleElement().satisfies(v -> {
             assertThat(v.ruleCode()).isEqualTo(rule.code());
             assertThat(v.line()).isPositive();
@@ -21,7 +21,7 @@ final class EnterpriseSamples {
         assertThat(rule.checkContext(sample(good))).as("корректный вариант").isEmpty();
     }
 
-    static ScanContext sample(String text) {
+    public static ScanContext sample(String text) {
         Map<String, String> javaFiles = new LinkedHashMap<>();
         List<ConfigFile> config = new ArrayList<>();
         List<TextFile> extra = new ArrayList<>();
@@ -30,7 +30,9 @@ final class EnterpriseSamples {
             int boundary = part.indexOf('\n');
             String name = part.substring(0, boundary);
             String content = part.substring(boundary + 1);
-            if (content.isBlank()) continue;
+            if (content.isBlank()) {
+                continue;
+            }
             Path path = Path.of(name);
             if (name.endsWith(".java")) {
                 javaFiles.put(name, content);

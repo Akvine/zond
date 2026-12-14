@@ -4,6 +4,7 @@ import com.github.javaparser.StaticJavaParser;
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.comments.Comment;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -11,10 +12,23 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * После разбора дерево не держит лексемы файла, а строки узлов и комментарии остаются на месте
  */
-class TokenDropTest {
+public class TokenDropTest {
 
     @Test
-    void treeKeepsLinesAndCommentsWithoutTokens() {
+    public void orphanCommentsLoseTheirTokensAndKeepTheirPositions() {
+        CompilationUnit unit = StaticJavaParser.parse("class Empty {\n    /* unattached */\n}");
+        Comment comment = unit.getType(0).getOrphanComments().getFirst();
+        assertThat(comment.getTokenRange()).isPresent();
+
+        FileSystemSourceLoader.dropTokens(unit);
+
+        assertThat(comment.getTokenRange()).isEmpty();
+        assertThat(comment.getBegin().orElseThrow().line).isEqualTo(2);
+        assertThat(comment.getContent().trim()).isEqualTo("unattached");
+    }
+
+    @Test
+    public void treeKeepsLinesAndCommentsWithoutTokens() {
         CompilationUnit unit = StaticJavaParser.parse("""
                 // Лицензия
                 class Sample {

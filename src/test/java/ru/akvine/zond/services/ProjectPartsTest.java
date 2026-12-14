@@ -34,7 +34,7 @@ class ProjectPartsTest {
             "<dependency><groupId>shop</groupId><artifactId>%s</artifactId></dependency>";
 
     @Test
-    void projectWithoutBuildFilesIsNotSplit(@TempDir Path root) throws IOException {
+    public void projectWithoutBuildFilesIsNotSplit(@TempDir Path root) throws IOException {
         write(root, "first/src/Product.java", "package first; class Product {}");
         write(root, "second/src/Product.java", "package second; class Product {}");
 
@@ -45,7 +45,7 @@ class ProjectPartsTest {
     }
 
     @Test
-    void independentModulesAreSeparateParts(@TempDir Path root) throws IOException {
+    public void independentModulesAreSeparateParts(@TempDir Path root) throws IOException {
         // Общий родительский pom.xml модули не связывает: так собирают и наборы независимых примеров
         write(root, "pom.xml", "<project><artifactId>parent</artifactId></project>");
         write(root, "orders/pom.xml", POM.formatted("orders", ""));
@@ -62,7 +62,7 @@ class ProjectPartsTest {
     }
 
     @Test
-    void modulesLinkedByImportStayTogether(@TempDir Path root) throws IOException {
+    public void modulesLinkedByImportStayTogether(@TempDir Path root) throws IOException {
         write(root, "api/build.gradle", "plugins { id 'java' }");
         write(root, "api/src/main/java/shop/api/Order.java", "package shop.api; public class Order {}");
         write(root, "app/build.gradle", "plugins { id 'java' }");
@@ -79,7 +79,7 @@ class ProjectPartsTest {
     }
 
     @Test
-    void modulesLinkedBySamePackageClassStayTogether(@TempDir Path root) throws IOException {
+    public void modulesLinkedBySamePackageClassStayTogether(@TempDir Path root) throws IOException {
         // Класс того же пакета из другого модуля используется без импорта
         write(root, "core/build.gradle", "");
         write(root, "core/src/main/java/shop/Money.java", "package shop; public class Money {}");
@@ -91,7 +91,7 @@ class ProjectPartsTest {
     }
 
     @Test
-    void modulesLinkedByBuildFileStayTogether(@TempDir Path root) throws IOException {
+    public void modulesLinkedByBuildFileStayTogether(@TempDir Path root) throws IOException {
         // Кода, который ссылался бы на другой модуль, нет: связь видна только в файле сборки
         write(root, "pom.xml", "<project><artifactId>parent</artifactId></project>");
         write(root, "app/pom.xml", POM.formatted("app", DEPENDENCY.formatted("migrations")));
@@ -114,7 +114,7 @@ class ProjectPartsTest {
     }
 
     @Test
-    void filesOfParentWithoutCodeAreSharedByPartsBelow(@TempDir Path root) throws IOException {
+    public void filesOfParentWithoutCodeAreSharedByPartsBelow(@TempDir Path root) throws IOException {
         // Схема базы лежит в корне, а под ним два независимых проекта: чьи в ней таблицы, по каталогам не понять
         write(root, "pom.xml", "<project><artifactId>parent</artifactId></project>");
         write(root, "scripts/schema.sql", "create table product (id bigint);");
@@ -134,7 +134,7 @@ class ProjectPartsTest {
     }
 
     @Test
-    void absenceInSharedFileMustBeConfirmedByEveryPart(@TempDir Path root) throws IOException {
+    public void absenceInSharedFileMustBeConfirmedByEveryPart(@TempDir Path root) throws IOException {
         write(root, "pom.xml", "<project><artifactId>parent</artifactId></project>");
         write(root, "config/application.yml", "portal.title: Shop");
         write(root, "shop/pom.xml", POM.formatted("shop", ""));
@@ -158,7 +158,7 @@ class ProjectPartsTest {
     }
 
     @Test
-    void moduleOfAnotherPartIsStillOwnModule(@TempDir Path root) throws IOException {
+    public void moduleOfAnotherPartIsStillOwnModule(@TempDir Path root) throws IOException {
         // Общий pom.xml объявляет версии своих модулей; одна из частей проекта самого модуля не содержит
         write(root, "pom.xml", """
                 <project>
@@ -196,7 +196,7 @@ class ProjectPartsTest {
     }
 
     @Test
-    void gradleProjectDependencyLinksModules(@TempDir Path root) throws IOException {
+    public void gradleProjectDependencyLinksModules(@TempDir Path root) throws IOException {
         write(root, "settings.gradle", "include 'app', 'libs:common'");
         write(root, "app/build.gradle", "dependencies { implementation project(':libs:common') }");
         write(root, "app/src/main/java/app/App.java", "package app; class App {}");

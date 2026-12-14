@@ -9,7 +9,7 @@ class BigDecimalMisuseRuleTest {
     private final BigDecimalMisuseRule rule = new BigDecimalMisuseRule();
 
     @Test
-    void findsDoubleConstructorAndEquals() {
+    public void findsDoubleConstructorAndEquals() {
         assertThat(RuleTests.lines(rule, """
                 class Sample {
                     boolean run(BigDecimal amount, BigDecimal other, double rate, String text) {

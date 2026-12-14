@@ -34,15 +34,35 @@ public class KafkaConcurrencyExceedsPartitionsRule extends EnterpriseRule {
                 .forEach(c -> counts.merge(literal(c.getScope().get().asMethodCallExpr().getArgument(0)),
                         positive(literal(c.getArgument(0))), (a, b) -> a.equals(b) ? a : -1L));
         long replicas = CapacityFacts.replicas(scan);
-        if (replicas < 1) return;
-        scan.methods().filter(Messaging::isKafkaListener).forEach(m -> {
-            String topic = annotation(m, "KafkaListener", "topics");
-            long partitions = counts.getOrDefault(topic, -1L);
-            String own = annotation(m, "KafkaListener", "concurrency");
-            long workers = positive(own.isEmpty() ? scan.setting("spring.kafka.listener.concurrency").orElse("") : own);
-            if (partitions > 0 && workers > partitions / replicas)
-                scan.report(m, "Число партиций топика " + topic + " — " + partitions
-                        + ", число потребителей — " + replicas + " × " + workers);
-        });
+        if (replicas < 1) {
+            return;
+        }
+        scan.methods()
+                .filter(Messaging::isKafkaListener)
+                .forEach(
+                        m -> {
+                            String topic = annotation(m, "KafkaListener", "topics");
+                            long partitions = counts.getOrDefault(topic, -1L);
+                            String own = annotation(m, "KafkaListener", "concurrency");
+                            long workers =
+                                    positive(
+                                            own.isEmpty()
+                                                    ? scan.setting(
+                                                                    "spring.kafka.listener.concurrency")
+                                                            .orElse("")
+                                                    : own);
+                            if (partitions > 0 && workers > partitions / replicas) {
+                                scan.report(
+                                        m,
+                                        "Число партиций топика "
+                                                + topic
+                                                + " — "
+                                                + partitions
+                                                + ", число потребителей — "
+                                                + replicas
+                                                + " × "
+                                                + workers);
+                            }
+                        });
     }
 }

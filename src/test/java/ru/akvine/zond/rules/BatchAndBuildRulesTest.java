@@ -30,7 +30,7 @@ class BatchAndBuildRulesTest {
     }
 
     @Test
-    void batchOfWhichOnlyFirstElementIsProcessedIsFound() {
+    public void batchOfWhichOnlyFirstElementIsProcessedIsFound() {
         List<Violation> violations = firstOnly("""
                 public class Bot {
                     public Response onUpdateReceived(Update[] updates) {
@@ -66,7 +66,7 @@ class BatchAndBuildRulesTest {
     }
 
     @Test
-    void batchThatIsIteratedPassedOnOrPickedFromByDesignIsFine() {
+    public void batchThatIsIteratedPassedOnOrPickedFromByDesignIsFine() {
         assertThat(firstOnly("""
                 public class Bot {
                     public void handleAll(List<Update> updates) {
@@ -119,7 +119,7 @@ class BatchAndBuildRulesTest {
     }
 
     @Test
-    void batchAlwaysBuiltFromOneElementIsFine() {
+    public void batchAlwaysBuiltFromOneElementIsFine() {
         assertThat(firstOnly("""
                 public class Bot {
                     public void onUpdate(Update update) {
@@ -169,7 +169,7 @@ class BatchAndBuildRulesTest {
                     + dependency("org.mybatis.spring.boot", "mybatis-spring-boot-starter", "3.0.4");
 
     @Test
-    void libraryForAnotherBootGenerationIsFound(@TempDir Path projects) {
+    public void libraryForAnotherBootGenerationIsFound(@TempDir Path projects) {
         LibraryForAnotherBootGenerationRule rule = new LibraryForAnotherBootGenerationRule();
         List<Violation> violations = new ProjectFixture(projects.resolve("boot3"))
                 .write("pom.xml", pom("3.3.1", OLD_LIBRARIES))
@@ -188,7 +188,7 @@ class BatchAndBuildRulesTest {
     }
 
     @Test
-    void libraryOfMatchingGenerationIsFine(@TempDir Path projects) {
+    public void libraryOfMatchingGenerationIsFine(@TempDir Path projects) {
         LibraryForAnotherBootGenerationRule rule = new LibraryForAnotherBootGenerationRule();
         assertThat(new ProjectFixture(projects.resolve("boot3"))
                 .write("pom.xml", pom("3.3.1", NEW_LIBRARIES))
@@ -216,7 +216,7 @@ class BatchAndBuildRulesTest {
     }
 
     @Test
-    void springBootBranchWithoutSupportIsFound(@TempDir Path projects) {
+    public void springBootBranchWithoutSupportIsFound(@TempDir Path projects) {
         List<Violation> violations = new ProjectFixture(projects.resolve("old"))
                 .write("pom.xml", pom("3.3.1", ""))
                 .check(ruleAt(2026, 11));
@@ -233,7 +233,7 @@ class BatchAndBuildRulesTest {
     }
 
     @Test
-    void supportedOrUnknownSpringBootBranchIsFine(@TempDir Path projects) {
+    public void supportedOrUnknownSpringBootBranchIsFine(@TempDir Path projects) {
         // В последний месяц поддержки сообщать рано
         assertThat(new ProjectFixture(projects.resolve("last-month"))
                 .write("pom.xml", pom("3.3.1", ""))

@@ -392,7 +392,7 @@ class UiPage {
     /**
      * @param token ключ сеанса из букв и цифр: с ним страница обращается к серверу
      */
-    String render(String token) {
+    public String render(String token) {
         return "<!doctype html>\n<html lang=\"ru\">\n<head>\n<meta charset=\"utf-8\">\n"
                 + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
                 + "<title>Zond</title>\n"

@@ -14,7 +14,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class StreamUsageRulesTest {
 
     @Test
-    void streamCountForExistence() {
+    public void streamCountForExistence() {
         assertThat(RuleTests.lines(new StreamCountForExistenceRule(), """
                 class Sample {
                     boolean run(List<String> items) {
@@ -31,7 +31,7 @@ class StreamUsageRulesTest {
     }
 
     @Test
-    void findFirstIsPresent() {
+    public void findFirstIsPresent() {
         assertThat(RuleTests.lines(new FindFirstIsPresentRule(), """
                 class Sample {
                     boolean run(List<String> items) {
@@ -47,7 +47,7 @@ class StreamUsageRulesTest {
     }
 
     @Test
-    void sortedFindFirst() {
+    public void sortedFindFirst() {
         assertThat(RuleTests.lines(new SortedFindFirstRule(), """
                 class Sample {
                     void run(List<Integer> items) {
@@ -62,7 +62,7 @@ class StreamUsageRulesTest {
     }
 
     @Test
-    void streamInLoop() {
+    public void streamInLoop() {
         assertThat(RuleTests.lines(new StreamInLoopRule(), """
                 class Sample {
                     void run(List<Order> orders, List<Item> items) {

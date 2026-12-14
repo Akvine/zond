@@ -20,7 +20,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class SyntaxRulesTest {
 
     @Test
-    void emptyStatement() {
+    public void emptyStatement() {
         assertThat(RuleTests.lines(new EmptyStatementRule(), """
                 class Sample {
                     void run(boolean ready, List<String> items) {
@@ -39,7 +39,7 @@ class SyntaxRulesTest {
     }
 
     @Test
-    void assignmentInCondition() {
+    public void assignmentInCondition() {
         assertThat(RuleTests.lines(new AssignmentInConditionRule(), """
                 class Sample {
                     void run(boolean flag, BufferedReader reader) throws Exception {
@@ -60,7 +60,7 @@ class SyntaxRulesTest {
     }
 
     @Test
-    void switchFallThrough() {
+    public void switchFallThrough() {
         assertThat(RuleTests.lines(new SwitchFallThroughRule(), """
                 class Sample {
                     void run(int code) {
@@ -90,7 +90,7 @@ class SyntaxRulesTest {
     }
 
     @Test
-    void misleadingIndentation() {
+    public void misleadingIndentation() {
         assertThat(RuleTests.lines(new MisleadingIndentationRule(), """
                 class Sample {
                     void run(boolean ready) {
@@ -110,7 +110,7 @@ class SyntaxRulesTest {
     }
 
     @Test
-    void deadCode() {
+    public void deadCode() {
         assertThat(RuleTests.lines(new DeadCodeRule(), """
                 class Sample {
                     int run(boolean ready) {
@@ -136,7 +136,7 @@ class SyntaxRulesTest {
     }
 
     @Test
-    void switchWithoutDefault() {
+    public void switchWithoutDefault() {
         assertThat(RuleTests.lines(new SwitchWithoutDefaultRule(), """
                 class Sample {
                     int run(int code, Status status) {
@@ -158,7 +158,7 @@ class SyntaxRulesTest {
     }
 
     @Test
-    void fileNameMismatch() {
+    public void fileNameMismatch() {
         FileNameMismatchRule rule = new FileNameMismatchRule();
 
         assertThat(RuleTests.lines(rule, """
@@ -176,7 +176,7 @@ class SyntaxRulesTest {
     }
 
     @Test
-    void packageMismatch() {
+    public void packageMismatch() {
         PackageMismatchRule rule = new PackageMismatchRule();
         Path path = Path.of("src", "main", "java", "com", "example", "app", "Sample.java");
 

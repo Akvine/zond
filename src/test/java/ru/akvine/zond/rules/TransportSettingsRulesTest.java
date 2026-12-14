@@ -29,7 +29,7 @@ class TransportSettingsRulesTest {
     }
 
     @Test
-    void settingThatSwitchesCertificateCheckOffIsFound(@TempDir Path project) {
+    public void settingThatSwitchesCertificateCheckOffIsFound(@TempDir Path project) {
         List<Violation> violations = check(new TlsCheckDisabledInConfigRule(), new ProjectFixture(project)
                 .write("src/main/resources/application.properties", """
                         billing.client.trust-all=true
@@ -49,7 +49,7 @@ class TransportSettingsRulesTest {
     }
 
     @Test
-    void checkSwitchedOffOnlyForDeveloperIsNotCertain(@TempDir Path project) {
+    public void checkSwitchedOffOnlyForDeveloperIsNotCertain(@TempDir Path project) {
         ProjectFixture fixture = new ProjectFixture(project)
                 .write(".gitignore", "/src/main/resources/application-*.properties\n")
                 .write("src/main/resources/application-dev.yml", "billing:\n  client:\n    trust-all: true\n")
@@ -64,7 +64,7 @@ class TransportSettingsRulesTest {
     }
 
     @Test
-    void checkOfConnectionWithoutTlsIsNotReported(@TempDir Path project) {
+    public void checkOfConnectionWithoutTlsIsNotReported(@TempDir Path project) {
         // У клиента cache шифрование выключено целиком: сверять нечего. У клиента search оно включено
         List<Violation> violations = check(new TlsCheckDisabledInConfigRule(), new ProjectFixture(project)
                 .write("src/main/resources/application.properties", """
@@ -79,7 +79,7 @@ class TransportSettingsRulesTest {
     }
 
     @Test
-    void kafkaWithPasswordButWithoutEncryptionIsFound(@TempDir Path project) {
+    public void kafkaWithPasswordButWithoutEncryptionIsFound(@TempDir Path project) {
         List<Violation> violations = check(new KafkaSaslOverPlaintextRule(), new ProjectFixture(project)
                 .write("src/main/resources/application.properties", """
                         spring.kafka.properties.security.protocol=SASL_PLAINTEXT

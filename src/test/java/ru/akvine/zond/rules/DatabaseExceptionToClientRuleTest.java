@@ -16,7 +16,7 @@ class DatabaseExceptionToClientRuleTest {
     private final DatabaseExceptionToClientRule rule = new DatabaseExceptionToClientRule();
 
     @Test
-    void handlerMustNotExposeDatabaseError() {
+    public void handlerMustNotExposeDatabaseError() {
         List<Violation> violations = RuleTests.check(rule, """
                 @RestControllerAdvice
                 class Errors {
@@ -50,7 +50,7 @@ class DatabaseExceptionToClientRuleTest {
     }
 
     @Test
-    void loggedOrCheckedDetailsStayInside() {
+    public void loggedOrCheckedDetailsStayInside() {
         assertThat(RuleTests.lines(rule, """
                 import jakarta.validation.ConstraintViolationException;
 
@@ -86,7 +86,7 @@ class DatabaseExceptionToClientRuleTest {
     }
 
     @Test
-    void hibernateConstraintViolationIsDatabaseError() {
+    public void hibernateConstraintViolationIsDatabaseError() {
         assertThat(RuleTests.lines(rule, """
                 import org.hibernate.exception.ConstraintViolationException;
 
@@ -101,7 +101,7 @@ class DatabaseExceptionToClientRuleTest {
     }
 
     @Test
-    void controllerCatchMustNotReturnDatabaseError() {
+    public void controllerCatchMustNotReturnDatabaseError() {
         List<Violation> violations = RuleTests.check(rule, """
                 @RestController
                 class OrderController {
@@ -150,7 +150,7 @@ class DatabaseExceptionToClientRuleTest {
     }
 
     @Test
-    void broadHandlerIsLeftToGeneralRule() {
+    public void broadHandlerIsLeftToGeneralRule() {
         String code = """
                 @RestControllerAdvice
                 class Errors {
@@ -167,7 +167,7 @@ class DatabaseExceptionToClientRuleTest {
     }
 
     @Test
-    void jaxRsMapperIsHandlerToo() {
+    public void jaxRsMapperIsHandlerToo() {
         assertThat(RuleTests.lines(rule, """
                 class DatabaseErrorMapper implements ExceptionMapper<SQLException> {
                     @Override

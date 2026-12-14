@@ -17,7 +17,7 @@ class StaticSimpleDateFormatRuleTest {
     private final StaticSimpleDateFormatRule rule = new StaticSimpleDateFormatRule();
 
     @Test
-    void findsOnlyStaticSimpleDateFormatFields() {
+    public void findsOnlyStaticSimpleDateFormatFields() {
         List<Violation> violations = rule.check(parse("""
                 class Dates {
                     private static final SimpleDateFormat FORMAT = new SimpleDateFormat("yyyy");

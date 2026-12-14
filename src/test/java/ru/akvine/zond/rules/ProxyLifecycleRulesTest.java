@@ -53,7 +53,7 @@ class ProxyLifecycleRulesTest {
             """;
 
     @Test
-    void initMethodCannotRelyOnProxy() {
+    public void initMethodCannotRelyOnProxy() {
         List<Violation> violations = RuleTests.check(new ProxyCallInInitMethodRule(), CATALOG_CACHE);
 
         // Не считаются: вызов другого бина, своего метода без аннотаций и вызов через self вне инициализации
@@ -69,7 +69,7 @@ class ProxyLifecycleRulesTest {
     }
 
     @Test
-    void directCallFromInitMethodIsLeftToSelfInvocationRules() {
+    public void directCallFromInitMethodIsLeftToSelfInvocationRules() {
         String code = """
                 @Service
                 class Warmer {
@@ -92,7 +92,7 @@ class ProxyLifecycleRulesTest {
     }
 
     @Test
-    void initMethodIsRecognizedByInterfaceAndClassAnnotation() {
+    public void initMethodIsRecognizedByInterfaceAndClassAnnotation() {
         List<Violation> violations = RuleTests.check(new ProxyCallInInitMethodRule(), """
                 @Service
                 @Transactional
@@ -153,7 +153,7 @@ class ProxyLifecycleRulesTest {
     }
 
     @Test
-    void finalMethodOfProxiedBeanRunsOnEmptyProxy() {
+    public void finalMethodOfProxiedBeanRunsOnEmptyProxy() {
         String code = """
                 @Service
                 class OrderService {

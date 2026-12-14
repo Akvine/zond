@@ -1,25 +1,29 @@
 package ru.akvine.zond.rules;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
+import static ru.akvine.zond.rules.flow.FlowAnalysis.Kind.*;
+
 import org.junit.jupiter.api.Test;
+
+import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.rules.flow.FlowAnalysis;
 import ru.akvine.zond.rules.flow.FlowAnalysis.Kind;
+import ru.akvine.zond.rules.flow.FlowAnalysis.Located;
 
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static ru.akvine.zond.rules.flow.FlowAnalysis.Kind.*;
-
 class ContextSensitiveAnalysisTest {
     private List<Integer> lines(Kind kind, String code) {
-        var sources = RuleTests.project(Map.of("Sample.java", "class Sample {\n" + code + "}"));
+        List<SourceFile> sources = RuleTests.project(Map.of("Sample.java", "class Sample {\n" + code + "}"));
         return FlowAnalysis.of(sources).findings(Set.of(kind)).stream()
                 .map(f -> f.finding().node().getBegin().orElseThrow().line - 1).sorted().toList();
     }
 
     @Test
-    void separatesCallsAndReusesSameInput() {
+    public void separatesCallsAndReusesSameInput() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 int offset(int n) { return n - 3; }
                 int ok() { return 12 / offset(4); }
@@ -30,7 +34,7 @@ class ContextSensitiveAnalysisTest {
     }
 
     @Test
-    void returnUsesRangeIncludingHoles() {
+    public void returnUsesRangeIncludingHoles() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 int choose(int n) { return n == 0 ? 1 : 0; }
                 int run(int n) {
@@ -48,7 +52,7 @@ class ContextSensitiveAnalysisTest {
     }
 
     @Test
-    void relationBetweenActualsIsTranslatedToParameters() {
+    public void relationBetweenActualsIsTranslatedToParameters() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 int diff(int a, int b) { return a - b; }
                 int same(int x) { return 1 / diff(x, x); }
@@ -59,7 +63,7 @@ class ContextSensitiveAnalysisTest {
     }
 
     @Test
-    void preservesParameterWidthAndDoesNotInventIntegerDivision() {
+    public void preservesParameterWidthAndDoesNotInventIntegerDivision() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 long plus(long v) { return v + 1; }
                 double quotient(double v) { return v / 0; }
@@ -69,7 +73,7 @@ class ContextSensitiveAnalysisTest {
     }
 
     @Test
-    void booleanResultPrunesOnlyTheInfeasiblePath() {
+    public void booleanResultPrunesOnlyTheInfeasiblePath() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 boolean allowed(int n) { return n > 0; }
                 int run(int n) {
@@ -81,7 +85,7 @@ class ContextSensitiveAnalysisTest {
     }
 
     @Test
-    void definiteAndPossibleNullAreSeparated() {
+    public void definiteAndPossibleNullAreSeparated() {
         String code = """
                 String find(boolean active) { return active ? "yes" : null; }
                 int safe() { return find(true).length(); }
@@ -93,7 +97,7 @@ class ContextSensitiveAnalysisTest {
     }
 
     @Test
-    void nullPassedThroughIdentityAndGuard() {
+    public void nullPassedThroughIdentityAndGuard() {
         assertThat(lines(NULL_DEREFERENCE, """
                 String echo(String x) { return x; }
                 String normalize(String x) { if (x == null) return null; return x.trim(); }
@@ -104,7 +108,7 @@ class ContextSensitiveAnalysisTest {
     }
 
     @Test
-    void conditionalNullArgumentAtCallSiteOnly() {
+    public void conditionalNullArgumentAtCallSiteOnly() {
         assertThat(lines(NULL_ARGUMENT, """
                 int read(boolean use, String text) { return use ? text.length() : 0; }
                 int safe() { return read(false, null); }
@@ -114,7 +118,7 @@ class ContextSensitiveAnalysisTest {
     }
 
     @Test
-    void conditionalThrowChangesReachability() {
+    public void conditionalThrowChangesReachability() {
         assertThat(lines(UNREACHABLE_CODE, """
                 void require(boolean valid) { if (!valid) throw new IllegalArgumentException(); }
                 int bad() { require(false); return 1; }
@@ -124,7 +128,7 @@ class ContextSensitiveAnalysisTest {
     }
 
     @Test
-    void differentArrayLengthsAndReturnValues() {
+    public void differentArrayLengthsAndReturnValues() {
         assertThat(lines(INDEX_OUT_OF_BOUNDS, """
                 int[] create(int count) { return new int[count]; }
                 int read(int[] values, int index) { return values[index]; }
@@ -136,8 +140,8 @@ class ContextSensitiveAnalysisTest {
     }
 
     @Test
-    void diagnosticsFollowCrossFileChainToFaultyCaller() {
-        var sources = RuleTests.project(Map.of(
+    public void diagnosticsFollowCrossFileChainToFaultyCaller() {
+        List<SourceFile> sources = RuleTests.project(Map.of(
                 "Controller.java", """
                         class Controller {
                             Service service;
@@ -148,7 +152,7 @@ class ContextSensitiveAnalysisTest {
                 "Service.java", "class Service { int get(int n) { return Bridge.load(n - 7); } }",
                 "Bridge.java", "class Bridge { static int load(int d) { return Repo.fetch(d); } }",
                 "Repo.java", "class Repo { static int fetch(int d) { return 42 / d; } }"));
-        var issues = FlowAnalysis.of(sources).findings(Set.of(DIVISION_BY_ZERO));
+        List<Located> issues = FlowAnalysis.of(sources).findings(Set.of(DIVISION_BY_ZERO));
         assertThat(issues).singleElement().satisfies(issue -> {
             assertThat(issue.file().path().getFileName().toString()).isEqualTo("Controller.java");
             assertThat(issue.finding().node().getBegin().orElseThrow().line).isEqualTo(4);
@@ -157,7 +161,7 @@ class ContextSensitiveAnalysisTest {
     }
 
     @Test
-    void onlyTransferFieldFactsForSameReceiver() {
+    public void onlyTransferFieldFactsForSameReceiver() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 int mode;
                 int divisor() { return mode; }
@@ -168,7 +172,7 @@ class ContextSensitiveAnalysisTest {
     }
 
     @Test
-    void optionalStateFollowsParameter() {
+    public void optionalStateFollowsParameter() {
         assertThat(lines(EMPTY_OPTIONAL, """
                 String read(java.util.Optional<String> opt) { return opt.get(); }
                 String run() {
@@ -181,7 +185,7 @@ class ContextSensitiveAnalysisTest {
     }
 
     @Test
-    void ordinaryBodyErrorsAreNotRepeatedAtEveryCall() {
+    public void ordinaryBodyErrorsAreNotRepeatedAtEveryCall() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 int buggy(int n) { return n / 0; }
                 int first() { return buggy(2); }
@@ -190,7 +194,7 @@ class ContextSensitiveAnalysisTest {
     }
 
     @Test
-    void ambiguousDispatchAndVarargsStayConservative() {
+    public void ambiguousDispatchAndVarargsStayConservative() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 interface Policy { int adjust(int value); }
                 static class A implements Policy { public int adjust(int n) { return n - 1; } }
@@ -202,7 +206,7 @@ class ContextSensitiveAnalysisTest {
     }
 
     @Test
-    void recursionAndRepeatedCallsDoNotPoisonOtherContexts() {
+    public void recursionAndRepeatedCallsDoNotPoisonOtherContexts() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 int first(int n) { return n == 0 ? 0 : second(n); }
                 int second(int n) { return first(n); }
@@ -213,7 +217,7 @@ class ContextSensitiveAnalysisTest {
     }
 
     @Test
-    void annotationsTakePrecedence() {
+    public void annotationsTakePrecedence() {
         String code = """
                 @Nullable String value(int n) { return n == 0 ? null : "OK"; }
                 int use() { return value(1).length(); }
@@ -223,7 +227,7 @@ class ContextSensitiveAnalysisTest {
     }
 
     @Test
-    void validationRefinesOnlyUnmodifiedArgumentsOnNormalExit() {
+    public void validationRefinesOnlyUnmodifiedArgumentsOnNormalExit() {
         assertThat(lines(CONSTANT_CONDITION, """
                 void validate(int n, boolean strict) {
                     if (strict && n <= 0) throw new IllegalArgumentException();
@@ -238,7 +242,7 @@ class ContextSensitiveAnalysisTest {
     }
 
     @Test
-    void normalExitRespectsRangeHolesAcrossWrappers() {
+    public void normalExitRespectsRangeHolesAcrossWrappers() {
         assertThat(lines(CONSTANT_CONDITION, """
                 void ensure(int value) { if (value == 0) throw new IllegalArgumentException(); }
                 void wrapper(int v) { ensure(v); }
@@ -247,7 +251,7 @@ class ContextSensitiveAnalysisTest {
     }
 
     @Test
-    void laterArgumentCannotRefineAnOverwrittenVariable() {
+    public void laterArgumentCannotRefineAnOverwrittenVariable() {
         assertThat(lines(NULL_DEREFERENCE, """
                 void consume(String a, String b) { a.length(); }
                 int run(String s) { consume(s, s = null); return s.length(); }
@@ -255,7 +259,7 @@ class ContextSensitiveAnalysisTest {
     }
 
     @Test
-    void failingBranchDoesNotStopSuccessfulReturn() {
+    public void failingBranchDoesNotStopSuccessfulReturn() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 int require(boolean valid) { if (!valid) throw new IllegalArgumentException(); return 1; }
                 int run(boolean select) {
@@ -266,7 +270,7 @@ class ContextSensitiveAnalysisTest {
     }
 
     @Test
-    void cacheDistinguishesCollectionsAndInvalidatesAfterChange() {
+    public void cacheDistinguishesCollectionsAndInvalidatesAfterChange() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 int divisor(java.util.List<String> values) { return values.isEmpty() ? 0 : 1; }
                 int run(java.util.List<String> values) {
@@ -283,7 +287,7 @@ class ContextSensitiveAnalysisTest {
     }
 
     @Test
-    void returnValuePropagatesThroughFourCalls() {
+    public void returnValuePropagatesThroughFourCalls() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 int a(int n) { return b(n); }
                 int b(int n) { return c(n); }
@@ -295,7 +299,7 @@ class ContextSensitiveAnalysisTest {
     }
 
     @Test
-    void arrayLengthRelationCrossesMethodBoundary() {
+    public void arrayLengthRelationCrossesMethodBoundary() {
         assertThat(lines(INDEX_OUT_OF_BOUNDS, """
                 int read(int[] data, int index) { return data[index]; }
                 int run(int[] values, int n) {
@@ -307,7 +311,7 @@ class ContextSensitiveAnalysisTest {
     }
 
     @Test
-    void optionalFactoryAsArgument() {
+    public void optionalFactoryAsArgument() {
         assertThat(lines(EMPTY_OPTIONAL, """
                 String read(java.util.Optional<String> opt) { return opt.get(); }
                 String ok() { return read(java.util.Optional.of("x")); }
@@ -316,7 +320,7 @@ class ContextSensitiveAnalysisTest {
     }
 
     @Test
-    void sameSiteInDifferentCallersDoesNotShareValues() {
+    public void sameSiteInDifferentCallersDoesNotShareValues() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 int subtract(int n) { return n - 5; }
                 int wrapper(int n) { return subtract(n); }
@@ -327,7 +331,7 @@ class ContextSensitiveAnalysisTest {
     }
 
     @Test
-    void methodBudgetFallsBackWithoutReusingAnUnrelatedCase() {
+    public void methodBudgetFallsBackWithoutReusingAnUnrelatedCase() {
         StringBuilder code = new StringBuilder("int id(int n) { return n; }\n");
         for (int i = 0; i < 50; i++) {
             code.append("int run").append(i).append("() { return 7 / id(").append(i).append("); }\n");
@@ -337,7 +341,7 @@ class ContextSensitiveAnalysisTest {
     }
 
     @Test
-    void callbackBodyIsNotExecutedAsPartOfCallingMethod() {
+    public void callbackBodyIsNotExecutedAsPartOfCallingMethod() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 Runnable later(int divisor) { return () -> log(1 / divisor); }
                 void prepare() { later(0); }
@@ -345,8 +349,8 @@ class ContextSensitiveAnalysisTest {
     }
 
     @Test
-    void confidenceReflectsUnknownFlag() {
-        var sources = RuleTests.project(Map.of("Sample.java", """
+    public void confidenceReflectsUnknownFlag() {
+        List<SourceFile> sources = RuleTests.project(Map.of("Sample.java", """
                 class Sample {
                     int read(boolean use, String text) { return use ? text.length() : 0; }
                     int unknown(boolean use) { return read(use, null); }
@@ -359,7 +363,7 @@ class ContextSensitiveAnalysisTest {
     }
 
     @Test
-    void sameObjectFieldFactsDoNotSurviveReplacement() {
+    public void sameObjectFieldFactsDoNotSurviveReplacement() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 int[] data;
                 int length() { return data.length; }
@@ -373,7 +377,7 @@ class ContextSensitiveAnalysisTest {
     }
 
     @Test
-    void overloadsWithEqualNamesAndArityHaveIndependentSummaries() {
+    public void overloadsWithEqualNamesAndArityHaveIndependentSummaries() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 private int adjust(int value) { return value - 1; }
                 private int adjust(String value) { return 1; }
@@ -383,7 +387,7 @@ class ContextSensitiveAnalysisTest {
     }
 
     @Test
-    void constructorWithThisCanChangeFieldsAndInvalidateComparisons() {
+    public void constructorWithThisCanChangeFieldsAndInvalidateComparisons() {
         assertThat(lines(CONSTANT_CONDITION, """
                 int version;
                 static class Update { Update(Sample s) { s.version++; } }
@@ -396,7 +400,7 @@ class ContextSensitiveAnalysisTest {
     }
 
     @Test
-    void argumentMutationIsIndependentOfTheCalleesOwnFields() {
+    public void argumentMutationIsIndependentOfTheCalleesOwnFields() {
         assertThat(lines(DIVISION_BY_ZERO, """
                 int mode;
                 static void change(Sample s) { s.mode = 1; }

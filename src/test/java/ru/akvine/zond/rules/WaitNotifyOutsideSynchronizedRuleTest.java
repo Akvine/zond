@@ -15,7 +15,7 @@ class WaitNotifyOutsideSynchronizedRuleTest {
     private final WaitNotifyOutsideSynchronizedRule rule = new WaitNotifyOutsideSynchronizedRule();
 
     @Test
-    void monitorMustBeHeld() {
+    public void monitorMustBeHeld() {
         List<Violation> violations = RuleTests.check(rule, """
                 class Mailbox {
                     private final Object lock = new Object();
@@ -56,7 +56,7 @@ class WaitNotifyOutsideSynchronizedRuleTest {
     }
 
     @Test
-    void heldMonitorIsNotReported() {
+    public void heldMonitorIsNotReported() {
         assertThat(RuleTests.lines(rule, """
                 class Mailbox {
                     private final Object lock = new Object();

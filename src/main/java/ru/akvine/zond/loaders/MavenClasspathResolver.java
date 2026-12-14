@@ -77,7 +77,7 @@ public class MavenClasspathResolver {
 
     private record Dependency(String group, String artifact, String version, String scope, String type, boolean optional) {
 
-        String key() {
+        public String key() {
             return group + ":" + artifact;
         }
     }

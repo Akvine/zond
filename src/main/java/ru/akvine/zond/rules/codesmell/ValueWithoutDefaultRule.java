@@ -48,7 +48,7 @@ public class ValueWithoutDefaultRule extends AbstractContextRule {
         List<Violation> violations = new ArrayList<>();
         GitIgnore ignore = GitIgnore.of(context.root());
         for (SourceFile sourceFile : context.sources()) {
-            for (AnnotationExpr annotation : sourceFile.findAll(AnnotationExpr.class)) {
+            for (AnnotationExpr annotation : sourceFile.nodesOf(AnnotationExpr.class)) {
                 if (!ValuePlaceholders.isValue(annotation)) {
                     continue;
                 }

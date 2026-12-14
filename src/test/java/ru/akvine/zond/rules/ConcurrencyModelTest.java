@@ -10,7 +10,7 @@ class ConcurrencyModelTest {
     private final Rule split = new SplitAtomicUpdateRule();
     private final Rule publish = new UnsafeTaskPublicationRule();
 
-    @Test void sharedPredicateAndConditionalBarrier() {
+    @Test public void sharedPredicateAndConditionalBarrier() {
         String source = """
                 class Runner {
                     int n;
@@ -27,7 +27,7 @@ class ConcurrencyModelTest {
                 .containsExactly(5);
     }
 
-    @Test void atomicFlagPublicationModes() {
+    @Test public void atomicFlagPublicationModes() {
         String source = """
                 class Runner {
                     int n; final AtomicBoolean ready=new AtomicBoolean();
@@ -45,7 +45,7 @@ class ConcurrencyModelTest {
                 .containsExactly(5);
     }
 
-    @Test void structuredScopeJoinsChildren() {
+    @Test public void structuredScopeJoinsChildren() {
         String source = """
                 class Runner {
                     int n;
@@ -61,7 +61,7 @@ class ConcurrencyModelTest {
         assertThat(RuleTests.lines(race,source.replace("use(n);","scope.join(); use(n);"))).isEmpty();
     }
 
-    @Test void freshObjectsArePrivateUnlessCaptured() {
+    @Test public void freshObjectsArePrivateUnlessCaptured() {
         String source = """
                 class Runner {
                     class Box { int n; }
@@ -77,7 +77,7 @@ class ConcurrencyModelTest {
                 .containsExactly(3);
     }
 
-    @Test void repeatedWorkerAllocatesFreshResourceInFactory() {
+    @Test public void repeatedWorkerAllocatesFreshResourceInFactory() {
         String source = """
                 class Scope implements AutoCloseable {
                     long bytes;
@@ -101,7 +101,7 @@ class ConcurrencyModelTest {
         assertThat(RuleTests.lines(race,source.replace("return value;", "return shared;"))).containsExactly(3);
     }
 
-    @Test void rejectedSubmissionAndItsFallbackCannotBothRun() {
+    @Test public void rejectedSubmissionAndItsFallbackCannotBothRun() {
         String source = """
                 class Runner {
                     int count;
@@ -119,7 +119,7 @@ class ConcurrencyModelTest {
     }
 
     @Test
-    void nestedHelpersTransferObjectsAndDoNotOrderReassignedFutures() {
+    public void nestedHelpersTransferObjectsAndDoNotOrderReassignedFutures() {
         String source = """
                 class Runner {
                     class Box { int value; }
@@ -137,7 +137,7 @@ class ConcurrencyModelTest {
     }
 
     @Test
-    void nestedWorkersOutliveParentUnlessJoined() {
+    public void nestedWorkersOutliveParentUnlessJoined() {
         String source = """
                 class A {
                     int n;
@@ -156,7 +156,7 @@ class ConcurrencyModelTest {
     }
 
     @Test
-    void completionBarriersAndLateStages() {
+    public void completionBarriersAndLateStages() {
         String source = """
                 class A {
                     int n, m;
@@ -186,7 +186,7 @@ class ConcurrencyModelTest {
     }
 
     @Test
-    void allLatchSignalsAndSharedSingleWorker() {
+    public void allLatchSignalsAndSharedSingleWorker() {
         String source = """
                 class A {
                     int n, m;
@@ -210,7 +210,7 @@ class ConcurrencyModelTest {
     }
 
     @Test
-    void capturedObjectAliasAndThreadEscape() {
+    public void capturedObjectAliasAndThreadEscape() {
         assertThat(RuleTests.lines(race, """
                 class A {
                     class Box { int n; }
@@ -233,7 +233,7 @@ class ConcurrencyModelTest {
     }
 
     @Test
-    void parentChildAndTwoWorkers() {
+    public void parentChildAndTwoWorkers() {
         assertThat(RuleTests.lines(race, """
                 class A {
                     int n;
@@ -266,7 +266,7 @@ class ConcurrencyModelTest {
     }
 
     @Test
-    void locksetsAndMethodReferences() {
+    public void locksetsAndMethodReferences() {
         assertThat(RuleTests.lines(race, """
                 class A {
                     int n;
@@ -290,7 +290,7 @@ class ConcurrencyModelTest {
     }
 
     @Test
-    void visibilityDoesNotImplyAtomicity() {
+    public void visibilityDoesNotImplyAtomicity() {
         assertThat(RuleTests.lines(split, """
                 class A {
                     volatile int n;
@@ -317,7 +317,7 @@ class ConcurrencyModelTest {
     }
 
     @Test
-    void publicationNeedsReleaseAndAcquireInTheRightOrder() {
+    public void publicationNeedsReleaseAndAcquireInTheRightOrder() {
         String code = """
                 class A {
                     int payload;
@@ -338,7 +338,7 @@ class ConcurrencyModelTest {
     }
 
     @Test
-    void proxyTasksShareCapturedArgumentsButDirectCallsAreOrdered() {
+    public void proxyTasksShareCapturedArgumentsButDirectCallsAreOrdered() {
         String code = """
                 class Box { int n; }
                 @Service class Jobs {
@@ -363,7 +363,7 @@ class ConcurrencyModelTest {
     }
 
     @Test
-    void exclusiveLaunchesAndSnapshots() {
+    public void exclusiveLaunchesAndSnapshots() {
         String code = """
                 class A {
                     int n;
@@ -388,7 +388,7 @@ class ConcurrencyModelTest {
     }
 
     @Test
-    void varHandlesAndPublication() {
+    public void varHandlesAndPublication() {
         String code = """
                 class Box { int value; boolean ready; }
                 class Client {
@@ -405,7 +405,7 @@ class ConcurrencyModelTest {
     }
 
     @Test
-    void crossClassTransfersAndLargeGraph() {
+    public void crossClassTransfersAndLargeGraph() {
         String code = """
                 class Box { int value; }
                 class Writer { void set(Box box) { box.value=42; } }
@@ -423,7 +423,7 @@ class ConcurrencyModelTest {
     }
 
     @Test
-    void volatileFlagOnCapturedObject() {
+    public void volatileFlagOnCapturedObject() {
         String code = """
                 class Box { int value; volatile boolean ready; }
                 class Client {

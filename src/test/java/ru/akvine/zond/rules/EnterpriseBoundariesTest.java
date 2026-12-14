@@ -1,7 +1,15 @@
 package ru.akvine.zond.rules;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
+import static ru.akvine.zond.rules.EnterpriseSamples.sample;
+import static ru.akvine.zond.rules.EnterpriseSamples.verify;
+
 import org.junit.jupiter.api.Test;
+
 import ru.akvine.zond.config.RuleSettings;
+import ru.akvine.zond.models.ScanContext;
+import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.concurrency.AckBeforeAsyncCompletionRule;
 import ru.akvine.zond.rules.concurrency.AsyncMutableArgumentRule;
 import ru.akvine.zond.rules.logical.CacheKeyMissingParameterRule;
@@ -16,14 +24,10 @@ import ru.akvine.zond.rules.streams.ReactiveMapInsteadOfFlatMapRule;
 
 import java.util.Map;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static ru.akvine.zond.rules.EnterpriseSamples.sample;
-import static ru.akvine.zond.rules.EnterpriseSamples.verify;
-
 class EnterpriseBoundariesTest {
     @Test
-    void proxyAndConfiguredDepthAcrossFiles() {
-        var rule = new WriteAfterTransactionCommitRule();
+    public void proxyAndConfiguredDepthAcrossFiles() {
+        WriteAfterTransactionCommitRule rule = new WriteAfterTransactionCommitRule();
         String code = """
                 class Listener {
                     Worker worker;
@@ -36,7 +40,7 @@ class EnterpriseBoundariesTest {
                 }
                 """;
         verify(rule, code, code.replace("public void record", "@Transactional(propagation=Propagation.REQUIRES_NEW) public void record"));
-        var result = rule.checkContext(sample(code)).getFirst();
+        Violation result = rule.checkContext(sample(code)).getFirst();
         assertThat(result.line()).isEqualTo(3);
         assertThat(result.message()).contains("paid → record → save");
         rule.setSettings(RuleSettings.of(Map.of("jr-566.max-call-depth", "0")));
@@ -44,8 +48,8 @@ class EnterpriseBoundariesTest {
     }
 
     @Test
-    void onlyWaitsInSamePathCount() {
-        var rule = new TransactionTimeoutExceededRule();
+    public void onlyWaitsInSamePathCount() {
+        TransactionTimeoutExceededRule rule = new TransactionTimeoutExceededRule();
         String code = """
                 class Job {
                     Client client;
@@ -67,7 +71,7 @@ class EnterpriseBoundariesTest {
     }
 
     @Test
-    void checkConditionalUpdateThroughRepository() {
+    public void checkConditionalUpdateThroughRepository() {
         String code = """
                 interface Orders extends JpaRepository<Order, Long> {
                     @Modifying @Query("update Order o set o.state=:next where o.id=:id and o.state=:prev")
@@ -80,7 +84,7 @@ class EnterpriseBoundariesTest {
     }
 
     @Test
-    void pageFilterMustChangeOnTheIteratedRows() {
+    public void pageFilterMustChangeOnTheIteratedRows() {
         String code = """
                 class Job { OrderRepository repo;
                     void run() {
@@ -96,7 +100,7 @@ class EnterpriseBoundariesTest {
     }
 
     @Test
-    void asyncProxyVersusSelfInvocation() {
+    public void asyncProxyVersusSelfInvocation() {
         String code = """
                 class Worker {
                     Worker proxy;
@@ -108,7 +112,7 @@ class EnterpriseBoundariesTest {
     }
 
     @Test
-    void waitForAnotherFutureDoesNotProtectAck() {
+    public void waitForAnotherFutureDoesNotProtectAck() {
         String code = """
                 class S {
                     ExecutorService pool;
@@ -123,7 +127,7 @@ class EnterpriseBoundariesTest {
     }
 
     @Test
-    void jdbcConditionalAndUnconditional() {
+    public void jdbcConditionalAndUnconditional() {
         String code = """
                 class Job {
                     void run(Connection db){
@@ -136,7 +140,7 @@ class EnterpriseBoundariesTest {
     }
 
     @Test
-    void generatorAndExplicitKeyAreDifferentContracts() {
+    public void generatorAndExplicitKeyAreDifferentContracts() {
         String code = """
                 class S {
                     @Cacheable(value="prices", key="#id")
@@ -147,7 +151,7 @@ class EnterpriseBoundariesTest {
     }
 
     @Test
-    void synchronousCrudAndJavaStreamsAreNotReactive() {
+    public void synchronousCrudAndJavaStreamsAreNotReactive() {
         String code = """
                 class S {
                     CrudRepository repo;
@@ -159,9 +163,9 @@ class EnterpriseBoundariesTest {
     }
 
     @Test
-    void connectionBudgetCanBeConfiguredWithoutChangingTheApplication() {
-        var rule = new DatabaseConnectionBudgetExceededRule();
-        var context = sample("""
+    public void connectionBudgetCanBeConfiguredWithoutChangingTheApplication() {
+        DatabaseConnectionBudgetExceededRule rule = new DatabaseConnectionBudgetExceededRule();
+        ScanContext context = sample("""
                 @@application.properties
                 spring.datasource.hikari.maximum-pool-size=20
                 """);
@@ -171,7 +175,7 @@ class EnterpriseBoundariesTest {
     }
 
     @Test
-    void containerLimitsDoNotLeakAcrossSidecars() {
+    public void containerLimitsDoNotLeakAcrossSidecars() {
         String manifest = """
                 @@deployment.yml
                 apiVersion: v1

@@ -20,7 +20,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class JavaCoreRulesTest {
 
     @Test
-    void defaultCharset() {
+    public void defaultCharset() {
         assertThat(RuleTests.lines(new DefaultCharsetRule(), """
                 class Sample {
                     void run(String text, byte[] data, File file, MultipartFile upload) throws IOException {
@@ -37,7 +37,7 @@ class JavaCoreRulesTest {
     }
 
     @Test
-    void bigDecimalDivide() {
+    public void bigDecimalDivide() {
         assertThat(RuleTests.lines(new BigDecimalDivideRule(), """
                 class Sample {
                     void run(BigDecimal total, BigDecimal count, int parts) {
@@ -52,7 +52,7 @@ class JavaCoreRulesTest {
     }
 
     @Test
-    void streamReuse() {
+    public void streamReuse() {
         assertThat(RuleTests.lines(new StreamReuseRule(), """
                 class Sample {
                     void run(List<String> items) {
@@ -70,7 +70,7 @@ class JavaCoreRulesTest {
     }
 
     @Test
-    void ignoredBooleanResult() {
+    public void ignoredBooleanResult() {
         assertThat(RuleTests.lines(new IgnoredBooleanResultRule(), """
                 class Sample {
                     void run(File file, Lock lock, BlockingQueue<String> queue, List<String> list) throws Exception {
@@ -90,7 +90,7 @@ class JavaCoreRulesTest {
     }
 
     @Test
-    void equalsWrongSignature() {
+    public void equalsWrongSignature() {
         assertThat(RuleTests.lines(new EqualsWrongSignatureRule(), """
                 class Order {
                     public boolean equals(Order other) { return true; }
@@ -106,7 +106,7 @@ class JavaCoreRulesTest {
     }
 
     @Test
-    void internalCollectionExposure() {
+    public void internalCollectionExposure() {
         assertThat(RuleTests.lines(new InternalCollectionExposureRule(), """
                 class Registry {
                     private final List<String> names = new ArrayList<>();
@@ -128,7 +128,7 @@ class JavaCoreRulesTest {
     }
 
     @Test
-    void caseWithoutLocale() {
+    public void caseWithoutLocale() {
         assertThat(RuleTests.lines(new CaseWithoutLocaleRule(), """
                 class Sample {
                     void run(String text) {
@@ -141,7 +141,7 @@ class JavaCoreRulesTest {
     }
 
     @Test
-    void instantUnsupportedUnit() {
+    public void instantUnsupportedUnit() {
         assertThat(RuleTests.lines(new InstantUnsupportedUnitRule(), """
                 class Sample {
                     void run(Instant moment) {
@@ -155,7 +155,7 @@ class JavaCoreRulesTest {
     }
 
     @Test
-    void absOfHashCode() {
+    public void absOfHashCode() {
         assertThat(RuleTests.lines(new AbsOfHashCodeRule(), """
                 class Sample {
                     int run(String key, Random random, int buckets) {
@@ -170,7 +170,7 @@ class JavaCoreRulesTest {
     }
 
     @Test
-    void builderDefault() {
+    public void builderDefault() {
         assertThat(RuleTests.lines(new BuilderDefaultRule(), """
                 @Builder
                 class Settings {

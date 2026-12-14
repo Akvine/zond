@@ -16,7 +16,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ThreadRulesTest {
 
     @Test
-    void lockWithoutFinally() {
+    public void lockWithoutFinally() {
         assertThat(RuleTests.lines(new LockWithoutFinallyRule(), """
                 class Sample {
                     private final Lock lock = new ReentrantLock();
@@ -41,7 +41,7 @@ class ThreadRulesTest {
     }
 
     @Test
-    void checkThenAct() {
+    public void checkThenAct() {
         assertThat(RuleTests.lines(new CheckThenActRule(), """
                 class Sample {
                     private final Map<String, Session> sessions = new ConcurrentHashMap<>();
@@ -66,7 +66,7 @@ class ThreadRulesTest {
     }
 
     @Test
-    void nonThreadSafeCollectionInBean() {
+    public void nonThreadSafeCollectionInBean() {
         assertThat(RuleTests.lines(new NonThreadSafeCollectionInBeanRule(), """
                 @Service
                 class CacheService {
@@ -95,7 +95,7 @@ class ThreadRulesTest {
     }
 
     @Test
-    void parallelStreamSideEffect() {
+    public void parallelStreamSideEffect() {
         assertThat(RuleTests.lines(new ParallelStreamSideEffectRule(), """
                 class Sample {
                     void run(List<String> items) {
@@ -113,7 +113,7 @@ class ThreadRulesTest {
     }
 
     @Test
-    void unsynchronizedLazyInit() {
+    public void unsynchronizedLazyInit() {
         assertThat(RuleTests.lines(new UnsynchronizedLazyInitRule(), """
                 @Service
                 class Sample {
@@ -150,7 +150,7 @@ class ThreadRulesTest {
     }
 
     @Test
-    void manualThreadInBean() {
+    public void manualThreadInBean() {
         assertThat(RuleTests.lines(new ManualThreadInBeanRule(), """
                 @Service
                 class Sample {
@@ -167,7 +167,7 @@ class ThreadRulesTest {
     }
 
     @Test
-    void threadCreatedOnceWithBean() {
+    public void threadCreatedOnceWithBean() {
         assertThat(RuleTests.lines(new ManualThreadInBeanRule(), """
                 @Component
                 class Worker {

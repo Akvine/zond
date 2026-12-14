@@ -26,15 +26,31 @@ public class DatabaseConnectionBudgetExceededRule extends EnterpriseRule {
     @Override
     protected void inspect(Review scan) {
         long replicas = CapacityFacts.replicas(scan);
-        if (replicas < 1) return;
+        if (replicas < 1) {
+            return;
+        }
         for (ConfigFile file : CapacityFacts.production(scan)) {
             long limit = file.find("database.max-connections").map(p -> positive(p.value())).orElse((long) value(LIMIT));
-            if (limit <= 0) continue;
-            file.find("spring.datasource.hikari.maximum-pool-size").ifPresent(pool -> {
-                long size = positive(pool.value());
-                if (size > limit / replicas) scan.report(file.path(), pool.line(), "Число реплик — " + replicas
-                        + ", размер пула — " + size + ", лимит соединений — " + limit + ". Сверьте бюджет с другими клиентами БД");
-            });
+            if (limit <= 0) {
+                continue;
+            }
+            file.find("spring.datasource.hikari.maximum-pool-size")
+                    .ifPresent(
+                            pool -> {
+                                long size = positive(pool.value());
+                                if (size > limit / replicas) {
+                                    scan.report(
+                                            file.path(),
+                                            pool.line(),
+                                            "Число реплик — "
+                                                    + replicas
+                                                    + ", размер пула — "
+                                                    + size
+                                                    + ", лимит соединений — "
+                                                    + limit
+                                                    + ". Сверьте бюджет с другими клиентами БД");
+                                }
+                            });
         }
     }
 

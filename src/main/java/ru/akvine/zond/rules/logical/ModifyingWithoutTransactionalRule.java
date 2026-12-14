@@ -51,7 +51,7 @@ public class ModifyingWithoutTransactionalRule extends AbstractRule implements P
             if (isOtherStore(sourceFile.unit())) {
                 continue;
             }
-            for (MethodDeclaration method : sourceFile.findAll(MethodDeclaration.class)) {
+            for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
                 if (Annotations.has(method, MODIFYING) && !isTransactional(method)) {
                     check(sourceFile, method, graph).ifPresent(violations::add);
                 }

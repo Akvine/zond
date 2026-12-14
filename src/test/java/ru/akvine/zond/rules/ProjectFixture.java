@@ -22,16 +22,16 @@ class ProjectFixture {
     private final Path dir;
     private final List<SourceFile> sources = new ArrayList<>();
 
-    ProjectFixture(Path dir) {
+    public ProjectFixture(Path dir) {
         this.dir = dir;
     }
 
-    ProjectFixture source(String name, String code) {
+    public ProjectFixture source(String name, String code) {
         sources.add(RuleTests.parse(Path.of(name), code));
         return this;
     }
 
-    ProjectFixture write(String path, String content) {
+    public ProjectFixture write(String path, String content) {
         Path file = dir.resolve(path);
         try {
             Files.createDirectories(file.getParent());
@@ -42,7 +42,7 @@ class ProjectFixture {
         return this;
     }
 
-    ScanContext context() {
+    public ScanContext context() {
         return new ScanContext(
                 dir,
                 List.copyOf(sources),
@@ -50,12 +50,12 @@ class ProjectFixture {
                 new FileSystemTextFileLoader().load(dir, file -> true));
     }
 
-    List<Violation> check(ContextRule rule) {
+    public List<Violation> check(ContextRule rule) {
         return rule.checkContext(context());
     }
 
     // Находки в виде "файл:строка", по алфавиту
-    List<String> lines(ContextRule rule) {
+    public List<String> lines(ContextRule rule) {
         return check(rule).stream()
                 .map(violation -> violation.file().getFileName() + ":" + violation.line())
                 .sorted()
@@ -63,7 +63,7 @@ class ProjectFixture {
     }
 
     // То же для правила, которому хватает одного кода
-    List<String> lines(ProjectRule rule) {
+    public List<String> lines(ProjectRule rule) {
         return rule.checkProject(List.copyOf(sources)).stream()
                 .map(violation -> violation.file().getFileName() + ":" + violation.line())
                 .sorted()

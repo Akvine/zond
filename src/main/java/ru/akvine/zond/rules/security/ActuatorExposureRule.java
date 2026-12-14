@@ -74,7 +74,7 @@ public class ActuatorExposureRule extends AbstractConfigRule implements ContextR
                 .orElse(DEFAULT_BASE_PATH);
         boolean separated = context.configFiles().stream().anyMatch(this::isSeparated);
         for (SourceFile sourceFile : context.sources()) {
-            for (MethodDeclaration method : sourceFile.findAll(MethodDeclaration.class)) {
+            for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
                 if (!SecurityMatchers.configures(method)) {
                     continue;
                 }

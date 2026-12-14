@@ -30,7 +30,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class IndustrialIdiomsTest {
 
     @Test
-    void composedAnnotationCountsAsItsParts() {
+    public void composedAnnotationCountsAsItsParts() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("UseCase.java", """
                 package app.common;
@@ -89,7 +89,7 @@ class IndustrialIdiomsTest {
     }
 
     @Test
-    void composedMappingKeepsMethodAndPath() {
+    public void composedMappingKeepsMethodAndPath() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("AnonymousGetMapping.java", """
                 @RequestMapping(method = RequestMethod.GET)
@@ -116,7 +116,7 @@ class IndustrialIdiomsTest {
     }
 
     @Test
-    void transactionComesFromInterfaceAndParent() {
+    public void transactionComesFromInterfaceAndParent() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("OrderOperations.java", """
                 interface OrderOperations {
@@ -156,7 +156,7 @@ class IndustrialIdiomsTest {
     }
 
     @Test
-    void modifyingQueryIsJudgedByItsCallers() {
+    public void modifyingQueryIsJudgedByItsCallers() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("RuleRepository.java", """
                 import org.springframework.data.jpa.repository.Modifying;
@@ -210,7 +210,7 @@ class IndustrialIdiomsTest {
     }
 
     @Test
-    void writesNeedCommonTransactionOnlyWhenTheyRunTogether() {
+    public void writesNeedCommonTransactionOnlyWhenTheyRunTogether() {
         assertThat(RuleTests.lines(new MultipleWritesWithoutTransactionRule(), """
                 @Service
                 class OrderService {
@@ -265,7 +265,7 @@ class IndustrialIdiomsTest {
     }
 
     @Test
-    void writesToStoreWithoutTransactionsAreNotCounted() {
+    public void writesToStoreWithoutTransactionsAreNotCounted() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("SessionRepository.java", """
                 import org.springframework.data.repository.CrudRepository;
@@ -329,7 +329,7 @@ class IndustrialIdiomsTest {
     }
 
     @Test
-    void genericThrowsIsNotReportedWhereNobodyCatchesOrItIsForced() {
+    public void genericThrowsIsNotReportedWhereNobodyCatchesOrItIsForced() {
         assertThat(RuleTests.lines(new GenericExceptionRule(), """
                 class Handlers {
                     @GetMapping("/orders")
@@ -352,7 +352,7 @@ class IndustrialIdiomsTest {
     }
 
     @Test
-    void bodyOfDeclarativeClientIsOutgoing() {
+    public void bodyOfDeclarativeClientIsOutgoing() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("OrderClient.java", """
                 interface OrderClient {
@@ -379,7 +379,7 @@ class IndustrialIdiomsTest {
     }
 
     @Test
-    void branchesThatNeverRunTogether() {
+    public void branchesThatNeverRunTogether() {
         ClassOrInterfaceDeclaration type = type(List.of(RuleTests.parse(java.nio.file.Path.of("Flow.java"), """
                 class Flow {
                     void run(int kind) {
@@ -406,7 +406,7 @@ class IndustrialIdiomsTest {
 
     private ClassOrInterfaceDeclaration type(List<SourceFile> project, String name) {
         return project.stream()
-                .flatMap(source -> source.findAll(ClassOrInterfaceDeclaration.class).stream())
+                .flatMap(source -> source.nodesOf(ClassOrInterfaceDeclaration.class).stream())
                 .filter(type -> type.getNameAsString().equals(name))
                 .findFirst()
                 .orElseThrow();

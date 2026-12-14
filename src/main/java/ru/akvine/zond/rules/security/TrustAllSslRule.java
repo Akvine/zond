@@ -135,7 +135,7 @@ public class TrustAllSslRule extends AbstractContextRule {
         }
         // new SecureConnections(keyStore, password, false): проверку отключает тот, кто передал флагу такое значение
         for (SourceFile sourceFile : context.sources()) {
-            for (ObjectCreationExpr creation : sourceFile.findAll(ObjectCreationExpr.class)) {
+            for (ObjectCreationExpr creation : sourceFile.nodesOf(ObjectCreationExpr.class)) {
                 switchTurnedOffBy(creation, switches).ifPresent(found -> violations.add(report(sourceFile,
                         new Disabling(creation, "new " + found.type() + "(...) с " + found.flag().name() + "="
                                 + found.flag().disablesWhen() + " включает " + found.source() + " в "
@@ -238,7 +238,7 @@ public class TrustAllSslRule extends AbstractContextRule {
 
     private List<Disabling> findDisablings(SourceFile sourceFile) {
         List<Disabling> found = new ArrayList<>();
-        for (MethodDeclaration method : sourceFile.findAll(MethodDeclaration.class)) {
+        for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
             boolean isEmptyCheck = TRUST_CHECKS.contains(method.getNameAsString())
                     && method.getBody().filter(body -> body.getStatements().isEmpty()).isPresent();
             if (isEmptyCheck) {
@@ -264,12 +264,12 @@ public class TrustAllSslRule extends AbstractContextRule {
                                 method.getNameAsString() + "() возвращает HostnameVerifier (... -> true)")));
             }
         }
-        for (SimpleName name : sourceFile.findAll(SimpleName.class)) {
+        for (SimpleName name : sourceFile.nodesOf(SimpleName.class)) {
             if (TRUST_ALL_NAMES.contains(name.getIdentifier())) {
                 found.add(new Disabling(name, name.getIdentifier()));
             }
         }
-        for (MethodCallExpr call : sourceFile.findAll(MethodCallExpr.class)) {
+        for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
             if (VERIFIER_SETTERS.contains(call.getNameAsString())
                     && call.getArguments().stream().anyMatch(this::acceptsEverything)) {
                 found.add(new Disabling(call, call.getNameAsString() + "(... -> true)"));

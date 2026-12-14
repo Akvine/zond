@@ -9,7 +9,7 @@ class IgnoredSubmitResultRuleTest {
     private final IgnoredSubmitResultRule rule = new IgnoredSubmitResultRule();
 
     @Test
-    void findsSubmitWithIgnoredFuture() {
+    public void findsSubmitWithIgnoredFuture() {
         assertThat(RuleTests.lines(rule, """
                 class Sample {
                     private final ExecutorService executor = Executors.newFixedThreadPool(2);

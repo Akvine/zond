@@ -18,7 +18,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ExecutorRulesTest {
 
     @Test
-    void threadLocalNotRemoved() {
+    public void threadLocalNotRemoved() {
         assertThat(RuleTests.lines(new ThreadLocalNotRemovedRule(), """
                 class Sample {
                     private static final ThreadLocal<String> LEAKED = new ThreadLocal<>();
@@ -38,7 +38,7 @@ class ExecutorRulesTest {
     }
 
     @Test
-    void unboundedExecutor() {
+    public void unboundedExecutor() {
         assertThat(RuleTests.lines(new UnboundedExecutorRule(), """
                 class Sample {
                     ExecutorService a = Executors.newCachedThreadPool();
@@ -52,7 +52,7 @@ class ExecutorRulesTest {
     }
 
     @Test
-    void executorNotShutdown() {
+    public void executorNotShutdown() {
         assertThat(RuleTests.lines(new ExecutorNotShutdownRule(), """
                 class Sample {
                     private final ExecutorService leaked = Executors.newFixedThreadPool(2);
@@ -80,7 +80,7 @@ class ExecutorRulesTest {
     }
 
     @Test
-    void futureGetInLoop() {
+    public void futureGetInLoop() {
         assertThat(RuleTests.lines(new FutureGetInLoopRule(), """
                 class Sample {
                     void run(ExecutorService executor, List<Callable<String>> tasks, List<Future<String>> futures) throws Exception {
@@ -99,7 +99,7 @@ class ExecutorRulesTest {
     }
 
     @Test
-    void executorWithoutMdc() {
+    public void executorWithoutMdc() {
         String pools = """
                 class Sample {
                     ExecutorService a = Executors.newFixedThreadPool(2);

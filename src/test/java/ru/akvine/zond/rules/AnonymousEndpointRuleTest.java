@@ -127,7 +127,7 @@ class AnonymousEndpointRuleTest {
     }
 
     @Test
-    void loginAndWebhookBehindAuthenticatedAreFound(@TempDir Path projects) {
+    public void loginAndWebhookBehindAuthenticatedAreFound(@TempDir Path projects) {
         List<Violation> violations = project(projects.resolve("closed"), security(CLOSED))
                 .check(new AnonymousEndpointBehindLoginRule());
         assertThat(violations).extracting(violation -> violation.file().getFileName() + ":" + violation.line())
@@ -139,7 +139,7 @@ class AnonymousEndpointRuleTest {
     }
 
     @Test
-    void openEndpointsAreFine(@TempDir Path projects) {
+    public void openEndpointsAreFine(@TempDir Path projects) {
         AnonymousEndpointBehindLoginRule rule = new AnonymousEndpointBehindLoginRule();
         assertThat(project(projects.resolve("open"), security("""
                 .requestMatchers("/security/**", "/telegram/bot/*").permitAll()
@@ -170,7 +170,7 @@ class AnonymousEndpointRuleTest {
     }
 
     @Test
-    void pictureThatIsNotFullyVisibleIsNotJudged(@TempDir Path projects) {
+    public void pictureThatIsNotFullyVisibleIsNotJudged(@TempDir Path projects) {
         AnonymousEndpointBehindLoginRule rule = new AnonymousEndpointBehindLoginRule();
         // Открытые адреса заданы не строками
         assertThat(project(projects.resolve("constants"), security("""

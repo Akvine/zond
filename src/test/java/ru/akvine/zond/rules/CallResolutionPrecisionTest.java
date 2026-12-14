@@ -26,7 +26,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class CallResolutionPrecisionTest {
     @Test
-    void privateHelpersKeepTheMonitorOnlyWhenEveryCallerHoldsIt() {
+    public void privateHelpersKeepTheMonitorOnlyWhenEveryCallerHoldsIt() {
         String bean = """
                 @Component class Registry {
                     private final Map<String, Item> entries = new HashMap<>();
@@ -39,7 +39,7 @@ class CallResolutionPrecisionTest {
                     %s
                 }
                 """;
-        var rule = new NonThreadSafeCollectionInBeanRule();
+        NonThreadSafeCollectionInBeanRule rule = new NonThreadSafeCollectionInBeanRule();
         assertThat(RuleTests.lines(rule, bean.formatted(""))).isEmpty();
         for (String access : List.of(
                 "void write(Item item) { remember(item); }",
@@ -52,8 +52,8 @@ class CallResolutionPrecisionTest {
     }
 
     @Test
-    void explicitReceiverTypeDoesNotBindToAnUnrelatedProjectClass() {
-        var sources = RuleTests.project(Map.of(
+    public void explicitReceiverTypeDoesNotBindToAnUnrelatedProjectClass() {
+        List<SourceFile> sources = RuleTests.project(Map.of(
                 "local/Gateway.java", """
                         package local;
                         public class Gateway {
@@ -73,8 +73,8 @@ class CallResolutionPrecisionTest {
     }
 
     @Test
-    void diamondHierarchyIsVisitedOnceAndGenericBindingSurvivesIntermediateInterface() {
-        var sources = RuleTests.project(Map.of("Service.java", """
+    public void diamondHierarchyIsVisitedOnceAndGenericBindingSurvivesIntermediateInterface() {
+        List<SourceFile> sources = RuleTests.project(Map.of("Service.java", """
                 interface Sink<T> { void push(T value); }
                 interface Left<U> extends Sink<U> {}
                 interface Right extends Sink<Long> {}
@@ -86,13 +86,13 @@ class CallResolutionPrecisionTest {
                     void run(Sink<Long> sink) { sink.push(1L); }
                 }
                 """));
-        var site = sources.getFirst().findAll(MethodCallExpr.class).getFirst();
+        MethodCallExpr site = sources.getFirst().nodesOf(MethodCallExpr.class).getFirst();
         assertThat(CallGraph.of(sources).targetsOf(site)).extracting(m -> m.getParameter(0).getTypeAsString())
                 .containsExactly("Long");
     }
 
     @Test
-    void resolvedMethodsSharingALineKeepTheirOwnBodies(@TempDir Path dir) throws IOException {
+    public void resolvedMethodsSharingALineKeepTheirOwnBodies(@TempDir Path dir) throws IOException {
         Files.writeString(dir.resolve("Service.java"), """
                 class Service {
                     @Transactional void write(String key) {} void write(Long id) {}
@@ -114,7 +114,7 @@ class CallResolutionPrecisionTest {
     }
 
     @Test
-    void withoutSolverChecksAllOverloadsBeforeLookingForAnnotations() {
+    public void withoutSolverChecksAllOverloadsBeforeLookingForAnnotations() {
         String code = """
                 class Service {
                     @Transactional void write(String name) {}
@@ -133,8 +133,8 @@ class CallResolutionPrecisionTest {
     }
 
     @Test
-    void interfaceDispatchRespectsPackagesAndOverloadsWithoutSolver() {
-        var sources = RuleTests.project(Map.of(
+    public void interfaceDispatchRespectsPackagesAndOverloadsWithoutSolver() {
+        List<SourceFile> sources = RuleTests.project(Map.of(
                 "orders/Port.java", "package orders; public interface Port { void send(String id); }",
                 "audit/Port.java", "package audit; public interface Port { void send(String id); }",
                 "audit/Writer.java", """
@@ -159,14 +159,14 @@ class CallResolutionPrecisionTest {
                         }
                         """));
         assertThat(new TransactionalHttpCallRule().checkProject(sources)).isEmpty();
-        var site = sources.stream().flatMap(file -> file.findAll(MethodCallExpr.class).stream())
+        MethodCallExpr site = sources.stream().flatMap(file -> file.nodesOf(MethodCallExpr.class).stream())
                 .filter(call -> call.getNameAsString().equals("send")).findFirst().orElseThrow();
         assertThat(CallGraph.of(sources).targetsOf(site)).singleElement()
                 .satisfies(method -> assertThat(method.getBody().orElseThrow().isEmpty()).isTrue());
     }
 
     @Test
-    void genericInterfaceAndVarargsStillDispatchToTheRightImplementation() {
+    public void genericInterfaceAndVarargsStillDispatchToTheRightImplementation() {
         String code = """
                 interface Port<T> { void send(T id, String... labels); }
                 class Writer implements Port<Long> {
@@ -181,9 +181,9 @@ class CallResolutionPrecisionTest {
                     }
                 }
                 """;
-        var sources = RuleTests.project(Map.of("Service.java", code));
-        var graph = CallGraph.of(sources);
-        for (MethodCallExpr call : sources.getFirst().findAll(MethodCallExpr.class)) {
+        List<SourceFile> sources = RuleTests.project(Map.of("Service.java", code));
+        CallGraph graph = CallGraph.of(sources);
+        for (MethodCallExpr call : sources.getFirst().nodesOf(MethodCallExpr.class)) {
             if (call.getNameAsString().equals("send")) {
                 assertThat(graph.targetsOf(call)).extracting(method -> method.getParameter(0).getTypeAsString())
                         .containsExactly("Long");
@@ -194,7 +194,7 @@ class CallResolutionPrecisionTest {
     }
 
     @Test
-    void annotationsBelongOnlyToTheOverriddenSignature() {
+    public void annotationsBelongOnlyToTheOverriddenSignature() {
         String code = """
                 interface Api {
                     @GetMapping("/byName") @Transactional(readOnly = true) void load(java.lang.String key);
@@ -206,8 +206,8 @@ class CallResolutionPrecisionTest {
                     public void load(String key) { repository.deleteByName(key); }
                 }
                 """;
-        var sources = RuleTests.project(Map.of("Orders.java", code));
-        var classes = ProjectClasses.of(sources);
+        List<SourceFile> sources = RuleTests.project(Map.of("Orders.java", code));
+        ProjectClasses classes = ProjectClasses.of(sources);
         assertThat(sources.getFirst().findAll(MethodDeclaration.class))
                 .filteredOn(method -> Handlers.of(method, classes).isPresent())
                 .extracting(method -> method.getParameter(0).getTypeAsString()).containsExactly("String");
@@ -216,8 +216,8 @@ class CallResolutionPrecisionTest {
     }
 
     @Test
-    void shorterRouteToPreviouslyVisitedMethodFitsTheDepthLimit() {
-        var found = RuleTests.check(new TransactionalHttpCallRule(), """
+    public void shorterRouteToPreviouslyVisitedMethodFitsTheDepthLimit() {
+        List<Violation> found = RuleTests.check(new TransactionalHttpCallRule(), """
                 class Orders {
                     @Transactional void place() { start(); }
                     void start() { detour(); send(); }
@@ -231,7 +231,7 @@ class CallResolutionPrecisionTest {
     }
 
     @Test
-    void nestedMethodIsNotACallFromItsEnclosingMethod() {
+    public void nestedMethodIsNotACallFromItsEnclosingMethod() {
         String code = """
                 class Service {
                     @Transactional void prepare() {
@@ -245,14 +245,14 @@ class CallResolutionPrecisionTest {
                     void send() { restTemplate.getForObject(url, String.class); }
                 }
                 """;
-        var sources = RuleTests.project(Map.of("Service.java", code));
-        var prepare = sources.getFirst().findAll(MethodDeclaration.class).getFirst();
+        List<SourceFile> sources = RuleTests.project(Map.of("Service.java", code));
+        MethodDeclaration prepare = sources.getFirst().nodesOf(MethodDeclaration.class).getFirst();
         assertThat(CallGraph.of(sources).callsFrom(prepare)).isEmpty();
         assertThat(new TransactionalHttpCallRule().checkProject(sources)).isEmpty();
     }
 
     @Test
-    void lambdaAfterFlatMapIsNotARepositoryByNameAlone(@TempDir Path dir) throws IOException {
+    public void lambdaAfterFlatMapIsNotARepositoryByNameAlone(@TempDir Path dir) throws IOException {
         Files.writeString(dir.resolve("Index.java"), """
                 import java.util.Optional;
                 import com.example.syntax.TypeDeclaration;
@@ -267,7 +267,7 @@ class CallResolutionPrecisionTest {
                     }
                 }
                 """);
-        var sources = new FileSystemSourceLoader().load(dir).sources();
+        List<SourceFile> sources = new FileSystemSourceLoader().load(dir).sources();
         assertThat(new RepositoryCallInLoopRule().checkProject(sources))
                 .extracting(Violation::line).containsExactly(9);
     }

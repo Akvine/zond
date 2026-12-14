@@ -21,13 +21,25 @@ public class MoneyCurrencyMismatchRule extends EnterpriseRule {
 
     @Override
     protected void inspect(Review scan) {
-        scan.calls("add", "subtract", "compareTo").filter(c -> c.getArguments().size() == 1
-                && c.getScope().isPresent()).forEach(c -> {
-            String left = FinanceFacts.currency(c.getScope().orElseThrow());
-            if (left.isEmpty()) return;
-            String right = FinanceFacts.currency(c.getArgument(0));
-            if (!right.isEmpty() && !left.equals(right)) scan.report(c, "Перед " + c.getNameAsString()
-                    + " согласуйте валюты " + left + " и " + right);
-        });
+        scan.calls("add", "subtract", "compareTo")
+                .filter(c -> c.getArguments().size() == 1 && c.getScope().isPresent())
+                .forEach(
+                        c -> {
+                            String left = FinanceFacts.currency(c.getScope().orElseThrow());
+                            if (left.isEmpty()) {
+                                return;
+                            }
+                            String right = FinanceFacts.currency(c.getArgument(0));
+                            if (!right.isEmpty() && !left.equals(right)) {
+                                scan.report(
+                                        c,
+                                        "Перед "
+                                                + c.getNameAsString()
+                                                + " согласуйте валюты "
+                                                + left
+                                                + " и "
+                                                + right);
+                            }
+                        });
     }
 }

@@ -9,7 +9,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 class ZondApplicationTests {
 
 	@Test
-	void contextLoads() {
+	public void contextLoads() {
 	}
 
 }

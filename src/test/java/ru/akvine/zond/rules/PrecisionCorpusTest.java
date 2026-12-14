@@ -1,9 +1,16 @@
 package ru.akvine.zond.rules;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
+import static ru.akvine.zond.rules.flow.FlowAnalysis.Kind.*;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestReporter;
+
+import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.rules.flow.FlowAnalysis;
 import ru.akvine.zond.rules.flow.FlowAnalysis.Kind;
+import ru.akvine.zond.rules.flow.FlowAnalysis.Located;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -16,16 +23,13 @@ import java.util.NoSuchElementException;
 import java.util.Set;
 import java.util.function.IntSupplier;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static ru.akvine.zond.rules.flow.FlowAnalysis.Kind.*;
-
 /** Метрики относятся только к этим сценариям и только к трём проверяемым видам ошибок. */
 class PrecisionCorpusTest {
     private record Issue(Kind kind, int line) { }
 
     @Test
-    void predictionsMatchExceptionsOnJvm(TestReporter reporter) throws IOException {
-        var box = new PrecisionCases.Box(3);
+    public void predictionsMatchExceptionsOnJvm(TestReporter reporter) throws IOException {
+        PrecisionCases.Box box = new PrecisionCases.Box(3);
         List<IntSupplier> examples = List.of(
                 PrecisionCases::alias, PrecisionCases::reassigned,
                 () -> PrecisionCases.guarded(0), () -> PrecisionCases.checked(0),
@@ -71,11 +75,11 @@ class PrecisionCorpusTest {
         assertThat(actual).hasSize(25);
 
         Path path = Path.of("src/test/java/ru/akvine/zond/rules/PrecisionCases.java");
-        var sources = RuleTests.project(Map.of(path.getFileName().toString(), Files.readString(path)));
+        List<SourceFile> sources = RuleTests.project(Map.of(path.getFileName().toString(), Files.readString(path)));
         long start = System.nanoTime();
-        var findings = FlowAnalysis.of(sources).findings(Set.of(DIVISION_BY_ZERO, INDEX_OUT_OF_BOUNDS, EMPTY_OPTIONAL));
+        List<Located> findings = FlowAnalysis.of(sources).findings(Set.of(DIVISION_BY_ZERO, INDEX_OUT_OF_BOUNDS, EMPTY_OPTIONAL));
         long elapsed = System.nanoTime() - start;
-        var predicted = findings.stream().map(FlowAnalysis.Located::finding)
+        List<PrecisionCorpusTest.Issue> predicted = findings.stream().map(FlowAnalysis.Located::finding)
                 .map(f -> new Issue(f.kind(), f.node().getBegin().orElseThrow().line)).toList();
         long hits = predicted.stream().distinct().filter(actual::contains).count();
         reporter.publishEntry(Map.of(

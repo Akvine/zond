@@ -49,7 +49,7 @@ class FlowAnalysisTest {
     Path dir;
 
     @Test
-    void findsHttpCallHiddenBehindCallChain() throws IOException {
+    public void findsHttpCallHiddenBehindCallChain() throws IOException {
         List<Violation> found = check(new TransactionalHttpCallRule(), Map.of(
                 "Sender", SENDER,
                 "Notifier", """
@@ -90,7 +90,7 @@ class FlowAnalysisTest {
     }
 
     @Test
-    void customerNamedClientIsNotHttpClient() throws IOException {
+    public void customerNamedClientIsNotHttpClient() throws IOException {
         List<Violation> found = check(new TransactionalHttpCallRule(), Map.of(
                 "Sender", SENDER,
                 "Client", """
@@ -139,7 +139,7 @@ class FlowAnalysisTest {
     }
 
     @Test
-    void objectNamedClientIsJudgedByWhatIsDoneWithIt() {
+    public void objectNamedClientIsJudgedByWhatIsDoneWithIt() {
         // Типы неизвестны: чтение и запись свойств - работа с данными, остальное - возможное обращение по сети
         assertThat(RuleTests.lines(new TransactionalHttpCallRule(), """
                 class Orders {
@@ -158,7 +158,7 @@ class FlowAnalysisTest {
     }
 
     @Test
-    void callOfInterfaceMethodLeadsToImplementation() throws IOException {
+    public void callOfInterfaceMethodLeadsToImplementation() throws IOException {
         List<Violation> found = check(new TransactionalHttpCallRule(), Map.of(
                 "Gateway", """
                         package demo;
@@ -196,7 +196,7 @@ class FlowAnalysisTest {
     }
 
     @Test
-    void asyncMethodRunsOutsideCallerTransaction() throws IOException {
+    public void asyncMethodRunsOutsideCallerTransaction() throws IOException {
         List<Violation> found = check(new TransactionalHttpCallRule(), Map.of(
                 "Sender", SENDER.replace("    public void send()", "    @Async\n    public void send()"),
                 "Orders", """
@@ -216,7 +216,7 @@ class FlowAnalysisTest {
     }
 
     @Test
-    void callDepthIsConfigurable() throws IOException {
+    public void callDepthIsConfigurable() throws IOException {
         TransactionalHttpCallRule rule = new TransactionalHttpCallRule();
         rule.setSettings(RuleSettings.of(Map.of("TransactionalHttpCallRule.max-call-depth", "0")));
 
@@ -239,7 +239,7 @@ class FlowAnalysisTest {
     }
 
     @Test
-    void findsRepositoryCallHiddenInMethodCalledFromLoop() {
+    public void findsRepositoryCallHiddenInMethodCalledFromLoop() {
         // Один файл без решателя типов: вызовы внутри класса находятся по именам
         List<Violation> found = RuleTests.check(new RepositoryCallInLoopRule(), """
                 class Orders {
@@ -275,7 +275,7 @@ class FlowAnalysisTest {
     }
 
     @Test
-    void findsWriteHiddenBehindCallFromReadOnlyTransaction() throws IOException {
+    public void findsWriteHiddenBehindCallFromReadOnlyTransaction() throws IOException {
         List<Violation> found = check(new WriteInReadOnlyTransactionRule(), Map.of(
                 "Archive", """
                         package demo;
@@ -326,7 +326,7 @@ class FlowAnalysisTest {
     }
 
     @Test
-    void followsResourceThroughProjectMethods() {
+    public void followsResourceThroughProjectMethods() {
         List<Violation> found = RuleTests.check(new UnclosedResourceRule(), """
                 class Sample {
                     void leaksThroughHelper() throws Exception {
@@ -380,7 +380,7 @@ class FlowAnalysisTest {
     }
 
     @Test
-    void followsRequestDataThroughVariablesAndCalls() throws IOException {
+    public void followsRequestDataThroughVariablesAndCalls() throws IOException {
         List<Violation> found = check(new PathTraversalRule(), Map.of(
                 "Storage", """
                         package demo;
@@ -429,7 +429,7 @@ class FlowAnalysisTest {
     }
 
     @Test
-    void unannotatedStringParameterOfHandlerIsRequestData() {
+    public void unannotatedStringParameterOfHandlerIsRequestData() {
         assertThat(RuleTests.lines(new OpenRedirectRule(), """
                 class Pages {
                     @GetMapping("/go")
@@ -446,7 +446,7 @@ class FlowAnalysisTest {
     }
 
     @Test
-    void sqlConcatenationTellsWhenValueComesFromRequest() {
+    public void sqlConcatenationTellsWhenValueComesFromRequest() {
         assertThat(RuleTests.check(new SqlConcatenationRule(), """
                 class Users {
                     @GetMapping("/users")
@@ -459,7 +459,7 @@ class FlowAnalysisTest {
     }
 
     @Test
-    void sizeCheckMustStandOnTheWayToAccess() {
+    public void sizeCheckMustStandOnTheWayToAccess() {
         assertThat(RuleTests.lines(new ListGetFirstWithoutCheckRule(), """
                 class Sample {
                     void exitsEarly(List<String> list) {
@@ -513,7 +513,7 @@ class FlowAnalysisTest {
     }
 
     @Test
-    void presenceCheckMustStandOnTheWayToGet() {
+    public void presenceCheckMustStandOnTheWayToGet() {
         assertThat(RuleTests.lines(new OptionalMisuseRule(), """
                 class Sample {
                     void checked(Optional<String> value) {
@@ -533,7 +533,7 @@ class FlowAnalysisTest {
     }
 
     @Test
-    void hasNextMustStandOnTheWayToNext() {
+    public void hasNextMustStandOnTheWayToNext() {
         assertThat(RuleTests.lines(new IteratorNextWithoutHasNextRule(), """
                 class Sample {
                     void loop(Iterator<String> iterator) {

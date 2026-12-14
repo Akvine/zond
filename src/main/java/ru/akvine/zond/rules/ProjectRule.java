@@ -16,10 +16,10 @@ public interface ProjectRule extends Rule {
      *
      * @return найденные нарушения или пустой список
      */
-    List<Violation> checkProject(List<SourceFile> sourceFiles);
+    public List<Violation> checkProject(List<SourceFile> sourceFiles);
 
     @Override
-    default List<Violation> check(SourceFile sourceFile) {
+    public default List<Violation> check(SourceFile sourceFile) {
         return checkProject(List.of(sourceFile));
     }
 }

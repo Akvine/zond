@@ -4723,7 +4723,7 @@ public class ThreadStopRule extends AbstractRule {
 
     @Override
     public List<Violation> check(SourceFile sourceFile) {
-        return sourceFile.findAll(MethodCallExpr.class).stream()
+        return sourceFile.nodesOf(MethodCallExpr.class).stream()
                 .filter(call -> STOP.equals(call.getNameAsString()) && call.getArguments().isEmpty())
                 // По типу, а если тип определить не удалось - по имени объекта
                 .filter(call -> call.getScope()
@@ -4759,7 +4759,27 @@ public class ThreadStopRule extends AbstractRule {
 | Файл настроек `application.properties` / `.yml` | `ConfigRule` (через `AbstractConfigRule`), метод `checkConfig(ConfigFile)` |
 | Миграции, файлы сборки, Docker, Kubernetes, CI, настройки логирования, `messages*.properties` либо все сразу: код, настройки и эти файлы | `ContextRule` (через `AbstractContextRule`), метод `checkContext(ScanContext)` |
 
-**4. Пользуйтесь готовыми помощниками** из пакета `rules.support` вместо разбора дерева вручную:
+**4. Используйте общие индексы.** Для чтения узлов одного типа вызывайте
+`sourceFile.nodesOf(...)`. Правила получают один неизменяемый список в порядке обхода дерева.
+Если нужно удалить элементы или отсортировать их на месте, `sourceFile.findAll(...)` вернёт
+отдельную изменяемую копию списка. Сами узлы общие, менять их нельзя.
+
+`RuleEvaluator` выбирает область проверки, а `RuleExecutor` собирает результаты в порядке каталога.
+Разбор исходников и проверка правил используют `ParallelWork`. Каждый поток получает свой обработчик
+и берёт очередной свободный индекс. При ошибке сканер прерывает оставшуюся работу и ждёт
+завершения обработчиков.
+
+Индексы и считанные значения ресурсов живут в пределах одного запуска. Когда последний
+параллельный вызов `Scanner.scan` завершается, `ParserSession` очищает общий кеш
+`JavaParserFacade` в JVM. В JavaParser 3.27 этот кеш через решатель типов удерживает
+деревья завершённых проверок. Если приложение использует загрузчик отдельно от `Scanner`,
+вызов `ParserSession.run(...)` должен охватывать и загрузку, и работу с типами.
+
+В исходниках и тестах указывайте типы переменных и модификаторы доступа явно. Для ветвей
+и циклов обязательны фигурные скобки. Эти требования проверяет `JavaStyleTest`.
+Строки с примерами анализируемого кода проверка стиля не меняет.
+
+В пакете `rules.support` есть готовые помощники для разбора дерева.
 
 | Помощник | Для чего |
 |---|---|
@@ -4771,7 +4791,7 @@ public class ThreadStopRule extends AbstractRule {
 | `ProjectDeclarations` (пакет `loaders`) | объявление типа по имени, как его видит файл: по импортам и пакету; предки класса; аннотации, которые несет составная |
 | `Branches` | могут ли два места выполниться за один вызов метода |
 | `ExceptionKinds` | проверяемое исключение или нет |
-| `PerSources` | значение, которое считается один раз на набор файлов: на каждую независимую часть проекта свое |
+| `PerSources` | индекс для отдельной части проекта. Во время сканирования его хранит `AnalysisRun`. Новый запуск создаёт независимые индексы даже для тех же путей |
 | `SpringBeans`, `Repositories`, `Loggers`, `JpaEntities` | бины, репозитории, логгеры, сущности |
 | `Loops`, `StreamChains`, `Nodes` | циклы, цепочки стримов, обход дерева |
 | `Lombok` | код, который Lombok создаст при компиляции: геттеры, сеттеры, builder, поле `log` |

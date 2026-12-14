@@ -17,7 +17,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ValuePitfallRulesTest {
 
     @Test
-    void immutableResultIsLostInConsumerLambda() {
+    public void immutableResultIsLostInConsumerLambda() {
         List<Violation> violations = RuleTests.check(new IgnoredResultRule(), """
                 class Sample {
                     BigDecimal total(List<Item> items, Optional<Item> extra) {
@@ -41,7 +41,7 @@ class ValuePitfallRulesTest {
     }
 
     @Test
-    void primitiveArrayBecomesSingleElement() {
+    public void primitiveArrayBecomesSingleElement() {
         List<Violation> violations = RuleTests.check(new ArraysAsListPrimitiveRule(), """
                 class Sample {
                     void run(int[] numbers, Integer[] boxed, String[] names) {
@@ -65,7 +65,7 @@ class ValuePitfallRulesTest {
     }
 
     @Test
-    void compoundAssignmentHidesNarrowing() {
+    public void compoundAssignmentHidesNarrowing() {
         List<Violation> violations = RuleTests.check(new NarrowingCastRule(), """
                 class Sample {
                     int total(List<Order> orders, long bonus) {

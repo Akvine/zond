@@ -16,7 +16,7 @@ class WriteInReadOnlyTransactionRuleTest {
     private final WriteInReadOnlyTransactionRule rule = new WriteInReadOnlyTransactionRule();
 
     @Test
-    void findsWritesInReadOnlyMethods() {
+    public void findsWritesInReadOnlyMethods() {
         List<Violation> violations = rule.check(parse("""
                 class OrderService {
                     private final OrderRepository repository;
@@ -41,7 +41,7 @@ class WriteInReadOnlyTransactionRuleTest {
     }
 
     @Test
-    void usesClassLevelAnnotationForPublicMethods() {
+    public void usesClassLevelAnnotationForPublicMethods() {
         List<Violation> violations = rule.check(parse("""
                 @Transactional(readOnly = true)
                 class OrderService {
@@ -66,7 +66,7 @@ class WriteInReadOnlyTransactionRuleTest {
     }
 
     @Test
-    void ignoresValidCode() {
+    public void ignoresValidCode() {
         List<Violation> violations = rule.check(parse("""
                 class OrderService {
                     private final OrderRepository repository;

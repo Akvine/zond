@@ -47,7 +47,7 @@ public class XxeRule extends AbstractRule {
             return List.of();
         }
 
-        return sourceFile.findAll(Expression.class).stream()
+        return sourceFile.nodesOf(Expression.class).stream()
                 .flatMap(expression -> describeParser(expression)
                         .map(parser -> violation(sourceFile, expression,
                                 "XML-парсер '" + parser + "' создается без запрета внешних сущностей: документ с"

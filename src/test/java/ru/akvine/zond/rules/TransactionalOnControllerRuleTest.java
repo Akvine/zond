@@ -16,7 +16,7 @@ class TransactionalOnControllerRuleTest {
     private final TransactionalOnControllerRule rule = new TransactionalOnControllerRule();
 
     @Test
-    void findsTransactionalOnControllerAndItsMethods() {
+    public void findsTransactionalOnControllerAndItsMethods() {
         List<Violation> violations = rule.check(parse("""
                 @RestController
                 @Transactional
@@ -44,7 +44,7 @@ class TransactionalOnControllerRuleTest {
     }
 
     @Test
-    void ignoresValidCode() {
+    public void ignoresValidCode() {
         List<Violation> violations = rule.check(parse("""
                 @RestController
                 class CleanController {

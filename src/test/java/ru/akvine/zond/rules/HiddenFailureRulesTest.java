@@ -30,7 +30,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class HiddenFailureRulesTest {
 
     @Test
-    void regexMetacharacterAsLiteral() {
+    public void regexMetacharacterAsLiteral() {
         String code = """
                 class Parser {
                     void parse(String version, String line, String path) {
@@ -50,7 +50,7 @@ class HiddenFailureRulesTest {
     }
 
     @Test
-    void comparatorWithoutZero() {
+    public void comparatorWithoutZero() {
         String code = """
                 class Sorting {
                     void sort(List<Order> orders) {
@@ -72,7 +72,7 @@ class HiddenFailureRulesTest {
     }
 
     @Test
-    void entityHashCodeOnGeneratedId() {
+    public void entityHashCodeOnGeneratedId() {
         String code = """
                 @Entity
                 class Order {
@@ -107,7 +107,7 @@ class HiddenFailureRulesTest {
     }
 
     @Test
-    void useAfterClose() {
+    public void useAfterClose() {
         String code = """
                 class Export {
                     String read(Path file) throws IOException {
@@ -145,7 +145,7 @@ class HiddenFailureRulesTest {
     }
 
     @Test
-    void periodicTaskWithoutCatch() {
+    public void periodicTaskWithoutCatch() {
         String code = """
                 class Sync {
                     void start(ScheduledExecutorService executor, Timer timer, TaskScheduler scheduler) {
@@ -225,7 +225,7 @@ class HiddenFailureRulesTest {
     }
 
     @Test
-    void lockOrderInversion() {
+    public void lockOrderInversion() {
         String code = """
                 class Accounts {
                     private final Object from = new Object();
@@ -276,7 +276,7 @@ class HiddenFailureRulesTest {
     }
 
     @Test
-    void subscribeWithoutErrorHandler() {
+    public void subscribeWithoutErrorHandler() {
         String code = """
                 import reactor.core.publisher.Mono;
                 class Notifier {
@@ -304,7 +304,7 @@ class HiddenFailureRulesTest {
     }
 
     @Test
-    void byteBufLeak() {
+    public void byteBufLeak() {
         String code = """
                 class Encoder {
                     void encode(ChannelHandlerContext ctx, Message message) {
@@ -334,7 +334,7 @@ class HiddenFailureRulesTest {
     }
 
     @Test
-    void polymorphicDeserialization() {
+    public void polymorphicDeserialization() {
         String code = """
                 class JsonConfig {
                     ObjectMapper mapper() {
@@ -372,7 +372,7 @@ class HiddenFailureRulesTest {
     }
 
     @Test
-    void unboundedDecompression() {
+    public void unboundedDecompression() {
         String code = """
                 class Import {
                     byte[] unpack(InputStream upload) throws IOException {
@@ -412,7 +412,7 @@ class HiddenFailureRulesTest {
     }
 
     @Test
-    void unboundedDecompressionOfTrustedArchives() {
+    public void unboundedDecompressionOfTrustedArchives() {
         String code = """
                 class Packer {
                     private byte[] compressedBytes;
@@ -461,7 +461,7 @@ class HiddenFailureRulesTest {
     }
 
     @Test
-    void trustedForwardedHeader() {
+    public void trustedForwardedHeader() {
         String code = """
                 class LoginGuard {
                     boolean allow(HttpServletRequest request) {
@@ -496,7 +496,7 @@ class HiddenFailureRulesTest {
     }
 
     @Test
-    void catastrophicRegex() {
+    public void catastrophicRegex() {
         String code = """
                 class Validator {
                     private static final String WORDS = "^(\\\\w+\\\\s?)+$";
@@ -524,7 +524,7 @@ class HiddenFailureRulesTest {
     }
 
     @Test
-    void templateInjection() {
+    public void templateInjection() {
         Map<String, String> files = Map.of(
                 "TemplateController.java", """
                         @RestController
@@ -564,7 +564,7 @@ class HiddenFailureRulesTest {
     }
 
     @Test
-    void mockitoMisuse() {
+    public void mockitoMisuse() {
         Map<String, String> files = Map.of(
                 "OrderServiceTest.java", """
                         import static org.mockito.Mockito.verify;
@@ -643,7 +643,7 @@ class HiddenFailureRulesTest {
     }
 
     @Test
-    void httpClientPerCall() {
+    public void httpClientPerCall() {
         String code = """
                 @Service
                 class RatesClient {
@@ -679,7 +679,7 @@ class HiddenFailureRulesTest {
     }
 
     @Test
-    void httpClientPerCallIgnoresSameNamedClassesOfOtherLibraries() {
+    public void httpClientPerCallIgnoresSameNamedClassesOfOtherLibraries() {
         String code = """
                 import com.hazelcast.spi.utils.RestClient;
                 import org.springframework.web.client.RestTemplate;

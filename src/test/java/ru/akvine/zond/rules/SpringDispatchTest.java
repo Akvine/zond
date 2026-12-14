@@ -1,8 +1,14 @@
 package ru.akvine.zond.rules;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+
 import org.junit.jupiter.api.Test;
+
+import ru.akvine.zond.models.SourceFile;
+import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.concurrency.UnorderedSharedAccessRule;
 import ru.akvine.zond.rules.logical.TransactionalSelfInvocationRule;
 import ru.akvine.zond.rules.support.CallGraph;
@@ -10,11 +16,9 @@ import ru.akvine.zond.rules.support.CallGraph;
 import java.util.List;
 import java.util.Map;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 class SpringDispatchTest {
     private List<String> targets(String beans, String receiver) {
-        var sources = RuleTests.project(Map.of("Beans.java", """
+        List<SourceFile> sources = RuleTests.project(Map.of("Beans.java", """
                 interface Policy { int decide(); }
                 class First implements Policy { public int decide() { return 0; } }
                 class Second implements Policy { public int decide() { return 1; } }
@@ -26,14 +30,14 @@ class SpringDispatchTest {
                     int use() { return policy.decide(); }
                 }
                 """.formatted(beans, receiver)));
-        var graph = CallGraph.of(sources);
-        var call = sources.getFirst().findAll(MethodCallExpr.class, c -> c.getNameAsString().equals("decide")).getFirst();
+        CallGraph graph = CallGraph.of(sources);
+        MethodCallExpr call = sources.getFirst().findAll(MethodCallExpr.class, c -> c.getNameAsString().equals("decide")).getFirst();
         return graph.targetsOf(call).stream().map(m -> (ClassOrInterfaceDeclaration) m.getParentNode().orElseThrow())
                 .map(ClassOrInterfaceDeclaration::getNameAsString).toList();
     }
 
     @Test
-    void beanMethodsAliasesAndSetterInjection() {
+    public void beanMethodsAliasesAndSetterInjection() {
         String beans = """
                 @Bean(name={"fast", "primaryAlias"}) Policy first() { return new First(); }
                 @Bean @Primary Policy second() { return new Second(); }
@@ -55,8 +59,8 @@ class SpringDispatchTest {
     }
 
     @Test
-    void distinguishLocalConstructionFromInjectedProxyWithInheritedAdvice() {
-        var sources = RuleTests.project(Map.of("Jobs.java", """
+    public void distinguishLocalConstructionFromInjectedProxyWithInheritedAdvice() {
+        List<SourceFile> sources = RuleTests.project(Map.of("Jobs.java", """
                 class Box { int n; }
                 interface Job { @Async void update(Box b); }
                 @Service class Worker implements Job { public void update(Box b){ b.n=1; } }
@@ -74,12 +78,12 @@ class SpringDispatchTest {
                     }
                 }
                 """));
-        var result = new UnorderedSharedAccessRule().check(sources.getFirst());
+        List<Violation> result = new UnorderedSharedAccessRule().check(sources.getFirst());
         assertThat(result).extracting(v -> v.line()).containsExactly(8);
     }
 
     @Test
-    void aliasChainDoesNotConfuseThisWithProxy() {
+    public void aliasChainDoesNotConfuseThisWithProxy() {
         String code = """
                 @Service class Job {
                     @Autowired Job self;

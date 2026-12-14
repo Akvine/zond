@@ -14,7 +14,7 @@ import static ru.akvine.zond.rules.EnterpriseSamples.verify;
 
 class EnterpriseFinanceRulesTest {
     @Test
-    void moneyCurrencyMismatch() {
+    public void moneyCurrencyMismatch() {
         verify(new MoneyCurrencyMismatchRule(), """
                 class S { void run(){ var x=Money.of(2,"USD"); var y=Money.of(10,"EUR"); x.add(y); } }
                 """, """
@@ -23,7 +23,7 @@ class EnterpriseFinanceRulesTest {
     }
 
     @Test
-    void prematureRounding() {
+    public void prematureRounding() {
         verify(new PrematureRoundingRule(), """
                 class S { void run(BigDecimal amount){ amount.setScale(2,RoundingMode.DOWN).multiply(n); } }
                 """, """
@@ -32,7 +32,7 @@ class EnterpriseFinanceRulesTest {
     }
 
     @Test
-    void inconsistentRoundingMode() {
+    public void inconsistentRoundingMode() {
         verify(new InconsistentRoundingModeRule(), """
                 class S { void run(BigDecimal amount){ var x=amount.setScale(2,RoundingMode.UP); var y=amount.setScale(2,RoundingMode.DOWN); } }
                 """, """
@@ -41,7 +41,7 @@ class EnterpriseFinanceRulesTest {
     }
 
     @Test
-    void percentageScaleMismatch() {
+    public void percentageScaleMismatch() {
         verify(new PercentageScaleMismatchRule(), """
                 class S { BigDecimal fee(BigDecimal amount){ BigDecimal taxPercent=new BigDecimal("15"); return amount.multiply(taxPercent); } }
                 """, """
@@ -50,7 +50,7 @@ class EnterpriseFinanceRulesTest {
     }
 
     @Test
-    void amountDistributionRemainder() {
+    public void amountDistributionRemainder() {
         verify(new AmountDistributionRemainderRule(), """
                 class S { void distribute(){ BigDecimal amount=new BigDecimal("100.00"); BigDecimal part=amount.divide(BigDecimal.valueOf(3),2,RoundingMode.DOWN); for(int i=0;i<3;i++){ transfer(part); } } }
                 """, """
@@ -59,7 +59,7 @@ class EnterpriseFinanceRulesTest {
     }
 
     @Test
-    void negativeAmountNotHandled() {
+    public void negativeAmountNotHandled() {
         verify(new NegativeAmountNotHandledRule(), """
                 class S { void transfer(@Positive BigDecimal amount){} void run(){transfer(new BigDecimal("-1"));} }
                 """, """
@@ -68,7 +68,7 @@ class EnterpriseFinanceRulesTest {
     }
 
     @Test
-    void balanceCheckOutsideAtomicUpdate() {
+    public void balanceCheckOutsideAtomicUpdate() {
         verify(new BalanceCheckOutsideAtomicUpdateRule(), """
                 @Entity class Account { BigDecimal balance; } class S { void run(Account a){ if(a.getBalance().compareTo(sum)>=0) a.setBalance(a.getBalance().subtract(sum)); } }
                 """, """
@@ -77,7 +77,7 @@ class EnterpriseFinanceRulesTest {
     }
 
     @Test
-    void invalidStateTransition() {
+    public void invalidStateTransition() {
         verify(new InvalidStateTransitionRule(), """
                 class S { @AllowedTransition(from="NEW",to="PAID") void run(Order order){ if(order.getStatus()==Status.NEW) order.setStatus(Status.DONE); } }
                 """, """

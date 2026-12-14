@@ -170,7 +170,7 @@ class DatabaseRaceRulesTest {
     Path dir;
 
     @Test
-    void schemaRemembersUniqueKeys() {
+    public void schemaRemembersUniqueKeys() {
         ProjectFixture project = new ProjectFixture(dir).write("db/migration/V1__init.sql", """
                 create table users (
                     id bigint primary key,
@@ -227,7 +227,7 @@ class DatabaseRaceRulesTest {
     }
 
     @Test
-    void insertAfterExistenceCheckNeedsUniqueConstraint() {
+    public void insertAfterExistenceCheckNeedsUniqueConstraint() {
         CheckThenInsertWithoutUniqueRule rule = new CheckThenInsertWithoutUniqueRule();
         ProjectFixture withSchema = new ProjectFixture(dir.resolve("schema"))
                 .source("User.java", USER)
@@ -261,7 +261,7 @@ class DatabaseRaceRulesTest {
     }
 
     @Test
-    void readModifyWriteNeedsLockOrVersion() {
+    public void readModifyWriteNeedsLockOrVersion() {
         ProjectFixture project = new ProjectFixture(dir)
                 .source("Account.java", """
                         @Entity
@@ -331,7 +331,7 @@ class DatabaseRaceRulesTest {
     }
 
     @Test
-    void exceptionFromJoinedTransactionMustNotBeSwallowed() {
+    public void exceptionFromJoinedTransactionMustNotBeSwallowed() {
         ProjectFixture project = new ProjectFixture(dir)
                 .source("OrderService.java", """
                         class OrderService {
@@ -420,7 +420,7 @@ class DatabaseRaceRulesTest {
     }
 
     @Test
-    void enumNamesMustFitIntoColumn() {
+    public void enumNamesMustFitIntoColumn() {
         EnumLongerThanColumnRule rule = new EnumLongerThanColumnRule();
         String status = "enum OrderStatus { NEW, WAITING_FOR_PAYMENT_CONFIRMATION, DONE }";
         String kind = "enum OrderKind { RETAIL, B2B }";
@@ -447,7 +447,7 @@ class DatabaseRaceRulesTest {
     }
 
     @Test
-    void sizeConstraintMustNotExceedColumn() {
+    public void sizeConstraintMustNotExceedColumn() {
         ProjectFixture project = new ProjectFixture(dir)
                 .source("Order.java", ORDER)
                 .write("db/migration/V1__init.sql", ORDERS_TABLE);

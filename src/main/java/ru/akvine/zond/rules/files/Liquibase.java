@@ -67,22 +67,22 @@ public class Liquibase {
      */
     private record Column(Map<String, String> attributes, int line) {
 
-        String get(String key) {
+        public String get(String key) {
             return attributes.getOrDefault(key, "");
         }
 
         // defaultValue, defaultValueNumeric, defaultValueComputed и прочие; value* заполняет уже существующие строки
-        boolean hasValue() {
+        public boolean hasValue() {
             return TRUE.equalsIgnoreCase(get(AUTO_INCREMENT)) || attributes.keySet().stream()
                     .anyMatch(key -> key.startsWith(DEFAULT_VALUE_PREFIX) || key.startsWith(VALUE_PREFIX));
         }
 
-        boolean references() {
+        public boolean references() {
             return !get(REFERENCES).isEmpty() || !get(REFERENCED_TABLE).isEmpty();
         }
 
         // references="customers(id)" либо referencedTableName="customers"
-        String referenced() {
+        public String referenced() {
             return get(REFERENCES).isEmpty() ? get(REFERENCED_TABLE) : get(REFERENCES);
         }
     }
@@ -96,7 +96,7 @@ public class Liquibase {
             String name, Map<String, String> attributes, List<Column> columns, String where, String sql,
             int line, boolean multiline) {
 
-        String get(String key) {
+        public String get(String key) {
             return attributes.getOrDefault(key, "");
         }
     }

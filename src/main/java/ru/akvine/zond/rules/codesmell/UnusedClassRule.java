@@ -82,12 +82,12 @@ public class UnusedClassRule extends AbstractUnusedDeclarationRule {
         if (tests.isEmpty()) {
             return;
         }
-        String users = " (из " + String.join(", ", tests.stream().limit(MAX_NAMED).toList())
+        String users = " (из " + String.join(", ", tests.stream().sorted().limit(MAX_NAMED).toList())
                 + (tests.size() > MAX_NAMED ? " и еще " + (tests.size() - MAX_NAMED) : "") + ")";
         String pulled = cluster.get().isEmpty()
                 ? ""
                 : " Через него только тестам нужны и другие классы (" + cluster.get().size() + "): "
-                + String.join(", ", cluster.get().stream().limit(MAX_NAMED).toList())
+                + String.join(", ", cluster.get().stream().sorted().limit(MAX_NAMED).toList())
                 + (cluster.get().size() > MAX_NAMED ? " и другие." : ".");
         violations.add(violation(sourceFile, type,
                 "Класс '" + type.getNameAsString() + "' используется только в тестах" + users + ": в самом"

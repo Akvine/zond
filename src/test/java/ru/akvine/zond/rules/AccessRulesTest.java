@@ -25,7 +25,7 @@ class AccessRulesTest {
     Path dir;
 
     @Test
-    void generalAccessRuleMustNotStandAboveSpecific() {
+    public void generalAccessRuleMustNotStandAboveSpecific() {
         SecurityMatcherOrderRule rule = new SecurityMatcherOrderRule();
         List<Violation> violations = RuleTests.check(rule, """
                 @Configuration
@@ -71,7 +71,7 @@ class AccessRulesTest {
     }
 
     @Test
-    void getHandlerMustNotChangeData() {
+    public void getHandlerMustNotChangeData() {
         ProjectFixture project = new ProjectFixture(dir)
                 .source("ItemController.java", """
                         @RestController
@@ -147,7 +147,7 @@ class AccessRulesTest {
     }
 
     @Test
-    void secretMustNotTravelInUrl() {
+    public void secretMustNotTravelInUrl() {
         List<Integer> lines = RuleTests.lines(new SecretInRequestParameterRule(), """
                 @RestController
                 class AuthController {
@@ -181,7 +181,7 @@ class AccessRulesTest {
     }
 
     @Test
-    void knownVulnerableVersionsAreReported() {
+    public void knownVulnerableVersionsAreReported() {
         ProjectFixture maven = new ProjectFixture(dir.resolve("maven")).write("pom.xml", """
                 <project>
                     <parent>
@@ -270,7 +270,7 @@ class AccessRulesTest {
     }
 
     @Test
-    void recordFetchedByIdNeedsOwnerCheck() {
+    public void recordFetchedByIdNeedsOwnerCheck() {
         ObjectAccessWithoutOwnerCheckRule rule = new ObjectAccessWithoutOwnerCheckRule();
         String controller = """
                 @RestController

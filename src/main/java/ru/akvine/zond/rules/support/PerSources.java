@@ -1,39 +1,47 @@
 package ru.akvine.zond.rules.support;
 
-import ru.akvine.zond.models.SourceFile;
-
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.function.Function;
+import ru.akvine.zond.models.AnalysisRun;
+import ru.akvine.zond.models.SourceFile;
+import ru.akvine.zond.models.SourceIndexes;
 
-/**
- * Значение, которое считается один раз на набор файлов: граф вызовов, список классов, сводки методов.
- * <p>
- * Набор узнается по самому списку, а не по содержимому: правила одной проверки получают один и тот же список.
- * Наборов бывает несколько - независимые части проекта проверяются каждая со своим списком, и правила разных
- * потоков обращаются к ним вперемешку, поэтому помнить только последний набор нельзя. Значение живет, пока жив
- * список: ссылка на него слабая, и после проверки память освобождается.
- */
+/** Правила разделяют индекс только внутри одного запуска и одного модуля. */
 public final class PerSources<T> {
-    private final List<Entry<T>> entries = new ArrayList<>();
+    private final SourceIndexes.Key<T> key = new SourceIndexes.Key<>();
+    private final List<Entry<T>> standalone = new ArrayList<>();
 
-    private record Entry<T>(WeakReference<List<SourceFile>> sources, T value) {
+    public T get(List<SourceFile> sources, Function<List<SourceFile>, T> builder) {
+        if (sources.isEmpty()) {
+            return builder.apply(sources);
+        }
+        Optional<AnalysisRun> run = AnalysisRun.of(sources.getFirst().unit());
+        if (run.isPresent()) {
+            return run.get().indexes().get(key, sources, builder);
+        }
+        return standaloneIndex(sources, builder);
     }
 
-    /**
-     * @param builder считает значение для набора, которого еще не было; вызывается под блокировкой, так что
-     *                два потока одно и то же значение дважды не посчитают
-     */
-    public synchronized T get(List<SourceFile> sources, Function<List<SourceFile>, T> builder) {
-        entries.removeIf(entry -> entry.sources().get() == null);
-        for (Entry<T> entry : entries) {
-            if (entry.sources().get() == sources) {
-                return entry.value();
+    // При прямом вызове правила без Scanner нет владельца с известным сроком жизни.
+    // Сам индекс тоже может ссылаться на исходники, поэтому обе ссылки слабые.
+    public synchronized T standaloneIndex(List<SourceFile> sources, Function<List<SourceFile>, T> builder) {
+        standalone.removeIf(
+                entry -> entry.sources().refersTo(null) || entry.value().refersTo(null));
+        for (Entry<T> entry : standalone) {
+            if (entry.sources().refersTo(sources)) {
+                T value = entry.value().get();
+                if (value != null) {
+                    return value;
+                }
             }
         }
         T value = builder.apply(sources);
-        entries.add(new Entry<>(new WeakReference<>(sources), value));
+        standalone.add(new Entry<>(new WeakReference<>(sources), new WeakReference<>(value)));
         return value;
     }
+
+    private record Entry<T>(WeakReference<List<SourceFile>> sources, WeakReference<T> value) {}
 }

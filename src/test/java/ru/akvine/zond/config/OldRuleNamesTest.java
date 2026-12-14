@@ -20,7 +20,7 @@ class OldRuleNamesTest {
     private static final RuleParameter MAX_LINES = new RuleParameter("max-lines", 50, "");
 
     @Test
-    void ruleSettingsAcceptBothNames() {
+    public void ruleSettingsAcceptBothNames() {
         assertThat(RuleSettings.of(Map.of("LongMethodRule.max-lines", "80")).value("jr:112", "LongMethodRule", MAX_LINES))
                 .isEqualTo(80);
         assertThat(RuleSettings.of(Map.of("CheckLongMethodRule.max-lines", "70")).value("jr:112", "LongMethodRule", MAX_LINES))
@@ -28,14 +28,14 @@ class OldRuleNamesTest {
     }
 
     @Test
-    void disabledRulesAcceptBothNames() {
+    public void disabledRulesAcceptBothNames() {
         assertThat(ScanOptions.parse("LongMethodRule", "").allows("jr:112", "LongMethodRule", ErrorLevel.MINOR)).isFalse();
         assertThat(ScanOptions.parse("CheckLongMethodRule", "").allows("jr:112", "LongMethodRule", ErrorLevel.MINOR)).isFalse();
         assertThat(ScanOptions.parse("CheckOtherRule", "").allows("jr:112", "LongMethodRule", ErrorLevel.MINOR)).isTrue();
     }
 
     @Test
-    void catalogFindsRuleByOldNameAndReportsNoProblems() {
+    public void catalogFindsRuleByOldNameAndReportsNoProblems() {
         List<Rule> rules = List.of(new LongMethodRule());
         RuleCatalog catalog = new RuleCatalog(rules, RuleSettings.of(Map.of("CheckLongMethodRule.max-lines", "70")));
 

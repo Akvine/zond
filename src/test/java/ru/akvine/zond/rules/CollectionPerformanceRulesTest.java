@@ -102,7 +102,7 @@ class CollectionPerformanceRulesTest {
             """;
 
     @Test
-    void duplicateCheckByContainsBeforeAddIsReported() {
+    public void duplicateCheckByContainsBeforeAddIsReported() {
         List<Violation> violations = RuleTests.check(new ContainsBeforeAddRule(), UNIQUES);
 
         // Не считаются: добавление под еще одним условием, проверка с дополнительным условием, добавление
@@ -123,13 +123,13 @@ class CollectionPerformanceRulesTest {
     }
 
     @Test
-    void plainContainsInLoopStaysWithOlderRuleAndPairIsNotReportedTwice() {
+    public void plainContainsInLoopStaysWithOlderRuleAndPairIsNotReportedTwice() {
         // О проверке перед добавлением говорит jr:410, а jr:71 остается обычный поиск в цикле
         assertThat(RuleTests.lines(new ListContainsInLoopRule(), UNIQUES)).containsExactly(71);
     }
 
     @Test
-    void uniqueElementsPickedByRandomIndexWithRetryAreReported() {
+    public void uniqueElementsPickedByRandomIndexWithRetryAreReported() {
         String code = """
                 class Sampler {
                     List<String> pick(List<String> source, int count) {
@@ -187,7 +187,7 @@ class CollectionPerformanceRulesTest {
     }
 
     @Test
-    void sortRepeatedInLoopIsReported() {
+    public void sortRepeatedInLoopIsReported() {
         String code = """
                 class Ranking {
                     void insertSorted(List<Integer> source) {
@@ -230,7 +230,7 @@ class CollectionPerformanceRulesTest {
     }
 
     @Test
-    void sharedUnseededGeneratorIsReported() {
+    public void sharedUnseededGeneratorIsReported() {
         String generator = """
                 @Service
                 class DataGenerator {
@@ -291,7 +291,7 @@ class CollectionPerformanceRulesTest {
     }
 
     @Test
-    void sharedGeneratorInSingleThreadedProjectIsOnlySuspicion() {
+    public void sharedGeneratorInSingleThreadedProjectIsOnlySuspicion() {
         String code = """
                 class Dice {
                     private static final Random RANDOM = new Random();
@@ -311,7 +311,7 @@ class CollectionPerformanceRulesTest {
     }
 
     @Test
-    void aggregateRecomputedInLoopIsReported() {
+    public void aggregateRecomputedInLoopIsReported() {
         String code = """
                 class Stats {
                     void prefix(List<Integer> values) {
@@ -370,7 +370,7 @@ class CollectionPerformanceRulesTest {
     }
 
     @Test
-    void indexOfInLoopIsReported() {
+    public void indexOfInLoopIsReported() {
         String code = """
                 class Positions {
                     void current(List<Item> items) {

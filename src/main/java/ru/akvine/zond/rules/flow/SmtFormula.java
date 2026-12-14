@@ -1,15 +1,14 @@
 package ru.akvine.zond.rules.flow;
 
-import com.github.javaparser.ast.expr.*;
-import ru.akvine.zond.rules.support.LocalTypes;
-import ru.akvine.zond.rules.support.Nodes;
+import static com.github.javaparser.ast.expr.BinaryExpr.Operator.*;
 
+import com.github.javaparser.ast.expr.*;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-
-import static com.github.javaparser.ast.expr.BinaryExpr.Operator.*;
+import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.Nodes;
 
 /**
  * Неизменяемые формулы без узлов JavaParser и объектов нативного решателя.
@@ -19,41 +18,69 @@ final class SmtFormula {
     // Значения уже вычисленных вызовов и чтений из кучи. Узлы с одинаковым текстом различны.
     final Map<Expression, Term> known = new java.util.IdentityHashMap<>();
 
-    Term read(Expression expression, Map<String, String> types) {
+    public Term read(Expression expression, Map<String, String> types) {
         return new Reader(types).term(expression);
     }
 
-    enum Kind { INT, LONG, LENGTH, NULLNESS, FLAG }
-    sealed interface Term permits Input, Literal, Operation, Cast, Select { }
-    record Input(String name, Kind kind) implements Term {
-        IntegralRange domain(FlowState state) {
+    public enum Kind {
+        INT,
+        LONG,
+        LENGTH,
+        NULLNESS,
+        FLAG
+    }
+
+    public sealed interface Term permits Input, Literal, Operation, Cast, Select {}
+
+    public record Input(String name, Kind kind) implements Term {
+        public IntegralRange domain(FlowState state) {
             FlowValue value = state.get(name);
-            if (value == null) return null;
+            if (value == null) {
+                return null;
+            }
             return switch (kind) {
-                case INT, LONG, FLAG -> value.numeric() && value.range().wide() == (kind == Kind.LONG) ? value.range() : null;
+                case INT, LONG, FLAG -> value.numeric() && value.range().wide() == (kind == Kind.LONG)
+                        ? value.range()
+                        : null;
                 case LENGTH -> {
                     FlowValue known = state.fact(name + ".length");
-                    if (value.length() >= 0) yield IntegralRange.constant(value.length(), false);
-                    yield known != null && known.numeric() ? known.range() : IntegralRange.of(0, Integer.MAX_VALUE, false);
+                    if (value.length() >= 0) {
+                        yield IntegralRange.constant(value.length(), false);
+                    }
+                    yield known != null && known.numeric()
+                            ? known.range()
+                            : IntegralRange.of(0, Integer.MAX_VALUE, false);
                 }
-                case NULLNESS -> value.isNull() ? ONE_RANGE : value.isNotNull() ? ZERO_RANGE : IntegralRange.of(0, 1, false);
+                case NULLNESS -> value.isNull()
+                        ? ONE_RANGE
+                        : value.isNotNull() ? ZERO_RANGE : IntegralRange.of(0, 1, false);
             };
         }
     }
 
-    record Literal(long value, boolean wide) implements Term { }
-    record Operation(Term left, BinaryExpr.Operator op, Term right) implements Term { }
-    record Cast(String type, Term value) implements Term { }
-    record Select(Comparison test, Term yes, Term no) implements Term { }
+    public record Literal(long value, boolean wide) implements Term {}
 
-    sealed interface Condition permits Comparison, Choice, InBounds { }
-    record InBounds(Term index, Term length) implements Condition { }
-    record Comparison(Term left, BinaryExpr.Operator op, Term right) implements Condition { }
+    public record Operation(Term left, BinaryExpr.Operator op, Term right) implements Term {}
+
+    public record Cast(String type, Term value) implements Term {}
+
+    public record Select(Comparison test, Term yes, Term no) implements Term {}
+
+    public sealed interface Condition permits Comparison, Choice, InBounds {}
+
+    public record InBounds(Term index, Term length) implements Condition {}
+
+    public record Comparison(Term left, BinaryExpr.Operator op, Term right) implements Condition {}
     // Дизъюнкция двух непустых наборов условий. Внутри каждого набора действует AND.
-    record Choice(List<Fact> first, List<Fact> second) implements Condition { }
-    record Fact(Condition condition, Set<Input> inputs, int cost, boolean complex) {
-        boolean mentions(String name) {
-            for (Input input : inputs) if (input.name.equals(name)) return true;
+    public record Choice(List<Fact> first, List<Fact> second) implements Condition {}
+
+    public record Fact(Condition condition, Set<Input> inputs, int cost, boolean complex) {
+        public boolean mentions(String name) {
+            for (Input input : inputs) {
+                if (input.name.equals(name)) {
+                    return true;
+                }
+            }
             return false;
         }
     }
@@ -63,51 +90,63 @@ final class SmtFormula {
     private static final IntegralRange ONE_RANGE = IntegralRange.constant(1, false);
     static final Set<String> INTEGRAL = Set.of("byte", "short", "char", "int", "long");
 
-    static Fact nullCheck(String name, boolean isNull) {
-        if (name == null || name.startsWith("this.")) return null;
+    public static Fact nullCheck(String name, boolean isNull) {
+        if (name == null || name.startsWith("this.")) {
+            return null;
+        }
         return flag(name, Kind.NULLNESS, isNull);
     }
 
-    static Fact flag(String name, Kind kind, boolean truth) {
+    public static Fact flag(String name, Kind kind, boolean truth) {
         Input input = new Input(name, kind);
         return new Fact(new Comparison(input, truth ? NOT_EQUALS : EQUALS, ZERO), Set.of(input), 1, false);
     }
 
-    Fact comparison(BinaryExpr expr, BinaryExpr.Operator op, Map<String, String> types) {
+    public Fact comparison(BinaryExpr expr, BinaryExpr.Operator op, Map<String, String> types) {
         Reader reader = new Reader(types);
         return reader.fact(reader.term(expr.getLeft()), op, reader.term(expr.getRight()));
     }
 
-    Fact definition(String name, Expression expr, Map<String, String> types) {
+    public Fact definition(String name, Expression expr, Map<String, String> types) {
         String type = types.get(name);
-        if (name.startsWith("this.") || type == null || !INTEGRAL.contains(type)) return null;
+        if (name.startsWith("this.") || type == null || !INTEGRAL.contains(type)) {
+            return null;
+        }
         Reader reader = new Reader(types);
         Term right = reader.term(expr);
-        if (right == null || reader.inputs.isEmpty() || reader.inputs.stream().anyMatch(i -> i.name.equals(name))) return null;
+        if (right == null || reader.inputs.isEmpty() || reader.inputs.stream().anyMatch(i -> i.name.equals(name))) {
+            return null;
+        }
         return reader.fact(reader.input(name, type), EQUALS, new Cast(type, right));
     }
 
-    static Fact zero(Expression expr, Map<String, String> types) {
+    public static Fact zero(Expression expr, Map<String, String> types) {
         return new SmtFormula().divisor(expr, types);
     }
 
-    Fact divisor(Expression expr, Map<String, String> types) {
+    public Fact divisor(Expression expr, Map<String, String> types) {
         Reader reader = new Reader(types);
         return reader.fact(reader.term(expr), EQUALS, ZERO);
     }
 
-    Fact inBounds(Expression index, long length, String array, Map<String, String> types) {
+    public Fact inBounds(Expression index, long length, String array, Map<String, String> types) {
         Reader reader = new Reader(types);
         Term position = reader.term(index);
         Term size;
-        if (length >= 0) size = new Literal(length, false);
-        else if (array != null && !array.startsWith("this.")) {
+        if (length >= 0) {
+            size = new Literal(length, false);
+        } else if (array != null && !array.startsWith("this.")) {
             Input input = new Input(array, Kind.LENGTH);
             reader.inputs.add(input);
             size = input;
-        } else return null;
-        // При неотрицательной длине unsigned(index) < unsigned(length) включает проверку index >= 0.
-        if (position == null || reader.inputs.isEmpty()) return null;
+        } else {
+            return null;
+        }
+        // При неотрицательной длине unsigned(index) < unsigned(length) включает проверку index >=
+        // 0.
+        if (position == null || reader.inputs.isEmpty()) {
+            return null;
+        }
         return new Fact(new InBounds(position, size), Set.copyOf(reader.inputs), reader.nodes + 1, reader.complex);
     }
 
@@ -117,22 +156,30 @@ final class SmtFormula {
         private int nodes;
         private boolean complex;
 
-        Reader(Map<String, String> types) { this.types = types; }
+        public Reader(Map<String, String> types) {
+            this.types = types;
+        }
 
-        Fact fact(Term left, BinaryExpr.Operator op, Term right) {
-            if (left == null || right == null || inputs.isEmpty() || inputs.size() > 8) return null;
+        public Fact fact(Term left, BinaryExpr.Operator op, Term right) {
+            if (left == null || right == null || inputs.isEmpty() || inputs.size() > 8) {
+                return null;
+            }
             return new Fact(new Comparison(left, op, right), Set.copyOf(inputs), nodes + 1, complex);
         }
 
-        Input input(String name, String type) {
+        public Input input(String name, String type) {
             Input input = new Input(name, type.equals("long") ? Kind.LONG : Kind.INT);
-            if (!inputs.add(input)) complex = true;
+            if (!inputs.add(input)) {
+                complex = true;
+            }
             return input;
         }
 
         // Любая конструкция с возможным побочным эффектом исключает всё выражение из доказательства.
-        Term term(Expression raw) {
-            if (++nodes > 32) return null;
+        public Term term(Expression raw) {
+            if (++nodes > 32) {
+                return null;
+            }
             Expression e = Nodes.unwrap(raw);
             Term cached = known.get(e);
             if (cached != null) {
@@ -144,23 +191,34 @@ final class SmtFormula {
                 String type = types.get(n.getNameAsString());
                 return type != null && INTEGRAL.contains(type) ? input(n.getNameAsString(), type) : null;
             }
-            if (e instanceof FieldAccessExpr access && access.getScope() instanceof NameExpr owner
-                    && (access.getNameAsString().equals("MIN_VALUE") || access.getNameAsString().equals("MAX_VALUE"))
+            if (e instanceof FieldAccessExpr access
+                    && access.getScope() instanceof NameExpr owner
+                    && (access.getNameAsString().equals("MIN_VALUE")
+                            || access.getNameAsString().equals("MAX_VALUE"))
                     && LocalTypes.findDeclaration(owner).isEmpty()) {
                 IntegralRange limit = IntegralRange.limit(owner.getNameAsString(), access.getNameAsString());
                 return limit == null ? null : new Literal(limit.min(), limit.wide());
             }
-            if (e instanceof FieldAccessExpr f && f.getNameAsString().equals("length")
+            if (e instanceof FieldAccessExpr f
+                    && f.getNameAsString().equals("length")
                     && Nodes.unwrap(f.getScope()) instanceof NameExpr array
-                    && LocalTypes.typeOf(array).filter(type -> type.endsWith("[]")).isPresent()) {
+                    && LocalTypes.typeOf(array)
+                            .filter(type -> type.endsWith("[]"))
+                            .isPresent()) {
                 Input input = new Input(array.getNameAsString(), Kind.LENGTH);
                 inputs.add(input);
                 return input;
             }
             try {
-                if (e instanceof IntegerLiteralExpr i) return new Literal(i.asNumber().intValue(), false);
-                if (e instanceof LongLiteralExpr l) return new Literal(l.asNumber().longValue(), true);
-                if (e instanceof CharLiteralExpr c) return new Literal(c.asChar(), false);
+                if (e instanceof IntegerLiteralExpr i) {
+                    return new Literal(i.asNumber().intValue(), false);
+                }
+                if (e instanceof LongLiteralExpr l) {
+                    return new Literal(l.asNumber().longValue(), true);
+                }
+                if (e instanceof CharLiteralExpr c) {
+                    return new Literal(c.asChar(), false);
+                }
             } catch (IllegalArgumentException ex) {
                 return null;
             }
@@ -175,15 +233,21 @@ final class SmtFormula {
                         complex = true;
                         Term l = term(test.getLeft()), r = term(test.getRight());
                         Term yes = term(c.getThenExpr()), no = term(c.getElseExpr());
-                        if (l == null || r == null || yes == null || no == null) return null;
+                        if (l == null || r == null || yes == null || no == null) {
+                            return null;
+                        }
                         return new Select(new Comparison(l, test.getOperator(), r), yes, no);
                     }
-                    default -> { return null; }
+                    default -> {
+                        return null;
+                    }
                 }
             }
             if (e instanceof UnaryExpr u) {
                 Term value = term(u.getExpression());
-                if (value == null) return null;
+                if (value == null) {
+                    return null;
+                }
                 return switch (u.getOperator()) {
                     case PLUS -> value;
                     case MINUS -> new Operation(ZERO, MINUS, value);
@@ -194,8 +258,17 @@ final class SmtFormula {
             if (e instanceof BinaryExpr b) {
                 complex = true;
                 return switch (b.getOperator()) {
-                    case PLUS, MINUS, MULTIPLY, DIVIDE, REMAINDER, BINARY_AND, BINARY_OR, XOR,
-                            LEFT_SHIFT, SIGNED_RIGHT_SHIFT, UNSIGNED_RIGHT_SHIFT -> {
+                    case PLUS,
+                            MINUS,
+                            MULTIPLY,
+                            DIVIDE,
+                            REMAINDER,
+                            BINARY_AND,
+                            BINARY_OR,
+                            XOR,
+                            LEFT_SHIFT,
+                            SIGNED_RIGHT_SHIFT,
+                            UNSIGNED_RIGHT_SHIFT -> {
                         Term left = term(b.getLeft()), right = term(b.getRight());
                         yield left == null || right == null ? null : new Operation(left, b.getOperator(), right);
                     }

@@ -17,7 +17,7 @@ class TransactionalRollbackForCheckedExceptionRuleTest {
             new TransactionalRollbackForCheckedExceptionRule();
 
     @Test
-    void findsMethodsWithoutRollbackRule() {
+    public void findsMethodsWithoutRollbackRule() {
         List<Violation> violations = rule.check(parse("""
                 class Service {
                     @Transactional
@@ -41,7 +41,7 @@ class TransactionalRollbackForCheckedExceptionRuleTest {
     }
 
     @Test
-    void usesClassLevelAnnotationForPublicMethods() {
+    public void usesClassLevelAnnotationForPublicMethods() {
         List<Violation> violations = rule.check(parse("""
                 @Transactional(rollbackFor = Exception.class)
                 class Service {
@@ -63,7 +63,7 @@ class TransactionalRollbackForCheckedExceptionRuleTest {
     }
 
     @Test
-    void ignoresValidCode() {
+    public void ignoresValidCode() {
         List<Violation> violations = rule.check(parse("""
                 class Service {
                     @Transactional(rollbackFor = Exception.class)

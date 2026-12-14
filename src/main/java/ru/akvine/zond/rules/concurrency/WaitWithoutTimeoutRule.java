@@ -75,7 +75,7 @@ public class WaitWithoutTimeoutRule extends AbstractRule {
     @Override
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
-        for (MethodCallExpr call : sourceFile.findAll(MethodCallExpr.class)) {
+        for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
             if (call.getScope().isEmpty()) {
                 continue;
             }
@@ -110,7 +110,7 @@ public class WaitWithoutTimeoutRule extends AbstractRule {
             }
         }
         // futures.stream().map(CompletableFuture::join): то же ожидание, записанное ссылкой на метод
-        for (MethodReferenceExpr reference : sourceFile.findAll(MethodReferenceExpr.class)) {
+        for (MethodReferenceExpr reference : sourceFile.nodesOf(MethodReferenceExpr.class)) {
             if (FUTURE_WAIT_METHODS.contains(reference.getIdentifier()) && isFutureType(reference.getScope())
                     && !isWaitLimited(reference)) {
                 violations.add(violation(sourceFile, reference,

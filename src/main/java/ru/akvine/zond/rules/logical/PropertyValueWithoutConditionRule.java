@@ -161,7 +161,7 @@ public class PropertyValueWithoutConditionRule extends AbstractContextRule {
     private void collect(List<SourceFile> sources, Map<String, Switch> switches, Set<String> anyValue) {
         ProjectClasses classes = ProjectClasses.of(sources);
         for (SourceFile source : sources) {
-            for (AnnotationExpr annotation : source.findAll(AnnotationExpr.class)) {
+            for (AnnotationExpr annotation : source.nodesOf(AnnotationExpr.class)) {
                 if (!CONDITIONAL.equals(annotation.getName().getIdentifier())) {
                     continue;
                 }
@@ -219,7 +219,7 @@ public class PropertyValueWithoutConditionRule extends AbstractContextRule {
     private Set<String> readByCode(List<SourceFile> sources, Set<String> keys) {
         Set<String> read = new HashSet<>();
         for (SourceFile source : sources) {
-            for (StringLiteralExpr literal : source.findAll(StringLiteralExpr.class)) {
+            for (StringLiteralExpr literal : source.nodesOf(StringLiteralExpr.class)) {
                 Optional<AnnotationExpr> annotation = literal.findAncestor(AnnotationExpr.class);
                 boolean condition = annotation
                         .filter(found -> CONDITIONAL.equals(found.getName().getIdentifier()))
@@ -242,7 +242,7 @@ public class PropertyValueWithoutConditionRule extends AbstractContextRule {
                     }
                 }
             }
-            for (AnnotationExpr annotation : source.findAll(AnnotationExpr.class)) {
+            for (AnnotationExpr annotation : source.nodesOf(AnnotationExpr.class)) {
                 if (CONFIGURATION_PROPERTIES.equals(annotation.getName().getIdentifier())) {
                     AnnotationValues.expressions(annotation, PROPERTIES_PREFIX).stream()
                             .filter(value -> !value.isStringLiteralExpr())
@@ -261,13 +261,13 @@ public class PropertyValueWithoutConditionRule extends AbstractContextRule {
      */
     private boolean hasFallback(Switch found, List<SourceFile> sources) {
         for (SourceFile source : sources) {
-            for (MethodDeclaration method : source.findAll(MethodDeclaration.class)) {
+            for (MethodDeclaration method : source.nodesOf(MethodDeclaration.class)) {
                 if (Annotations.has(method, BEAN) && !TestClasses.isInside(method) && !isUnderCondition(method, found)
                         && found.types().contains(LocalTypes.typeName(method.getType()))) {
                     return true;
                 }
             }
-            for (ClassOrInterfaceDeclaration type : source.findAll(ClassOrInterfaceDeclaration.class)) {
+            for (ClassOrInterfaceDeclaration type : source.nodesOf(ClassOrInterfaceDeclaration.class)) {
                 if (type.isInterface() || !Annotations.hasAny(type, STEREOTYPES) || TestClasses.isInside(type)
                         || isUnderCondition(type, found)) {
                     continue;

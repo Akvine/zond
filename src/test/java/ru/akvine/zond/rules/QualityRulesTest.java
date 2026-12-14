@@ -27,7 +27,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class QualityRulesTest {
 
     @Test
-    void longMethod() {
+    public void longMethod() {
         String code = "class Sample {\n"
                 + "    void big() {\n"
                 + "        work();\n".repeat(55)
@@ -44,7 +44,7 @@ class QualityRulesTest {
     }
 
     @Test
-    void deepNesting() {
+    public void deepNesting() {
         assertThat(RuleTests.lines(new DeepNestingRule(), """
                 class Sample {
                     void run(List<String> items, boolean a) {
@@ -71,7 +71,7 @@ class QualityRulesTest {
     }
 
     @Test
-    void largeClass() {
+    public void largeClass() {
         String code = "class Big {\n" + "    void method() {}\n".repeat(31) + "}\nclass Small {\n    void method() {}\n}\n";
 
         List<Violation> violations = RuleTests.check(new LargeClassRule(), code);
@@ -81,7 +81,7 @@ class QualityRulesTest {
     }
 
     @Test
-    void tooManyDependencies() {
+    public void tooManyDependencies() {
         assertThat(RuleTests.lines(new TooManyDependenciesRule(), """
                 @Service
                 class Big {
@@ -100,7 +100,7 @@ class QualityRulesTest {
     }
 
     @Test
-    void booleanFlagParameter() {
+    public void booleanFlagParameter() {
         assertThat(RuleTests.lines(new BooleanFlagParameterRule(), """
                 class Sample {
                     public void process(Order order, boolean notify) {}
@@ -113,7 +113,7 @@ class QualityRulesTest {
     }
 
     @Test
-    void proxyAnnotationOnPrivateMethod() {
+    public void proxyAnnotationOnPrivateMethod() {
         assertThat(RuleTests.lines(new ProxyAnnotationOnPrivateMethodRule(), """
                 class Sample {
                     @Async
@@ -129,7 +129,7 @@ class QualityRulesTest {
     }
 
     @Test
-    void scheduledWithParameters() {
+    public void scheduledWithParameters() {
         assertThat(RuleTests.lines(new ScheduledWithParametersRule(), """
                 class Sample {
                     @Scheduled(fixedRate = 1000)
@@ -141,7 +141,7 @@ class QualityRulesTest {
     }
 
     @Test
-    void asyncReturnType() {
+    public void asyncReturnType() {
         assertThat(RuleTests.lines(new AsyncReturnTypeRule(), """
                 class Sample {
                     @Async
@@ -156,7 +156,7 @@ class QualityRulesTest {
     }
 
     @Test
-    void valueWithoutDefault() {
+    public void valueWithoutDefault() {
         // Файлы настроек в проверку не попали: правило судит только по самой аннотации
         ScanContext context = new ScanContext(Path.of("."), List.of(RuleTests.parse(Path.of("Sample.java"), """
                 class Sample {
@@ -175,7 +175,7 @@ class QualityRulesTest {
     }
 
     @Test
-    void testWithoutAssertion() {
+    public void testWithoutAssertion() {
         assertThat(RuleTests.lines(new TestWithoutAssertionRule(), """
                 class SampleTest {
                     @Test
@@ -202,7 +202,7 @@ class QualityRulesTest {
     }
 
     @Test
-    void disabledTestWithoutReason() {
+    public void disabledTestWithoutReason() {
         assertThat(RuleTests.lines(new DisabledTestWithoutReasonRule(), """
                 class SampleTest {
                     @Disabled
@@ -219,7 +219,7 @@ class QualityRulesTest {
     }
 
     @Test
-    void sleepInTest() {
+    public void sleepInTest() {
         assertThat(RuleTests.lines(new SleepInTestRule(), """
                 class SampleTest {
                     @Test

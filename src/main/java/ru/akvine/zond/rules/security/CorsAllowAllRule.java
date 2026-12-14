@@ -43,12 +43,12 @@ public class CorsAllowAllRule extends AbstractRule {
     @Override
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
-        for (AnnotationExpr annotation : sourceFile.findAll(AnnotationExpr.class)) {
+        for (AnnotationExpr annotation : sourceFile.nodesOf(AnnotationExpr.class)) {
             if (CROSS_ORIGIN.equals(annotation.getName().getIdentifier()) && allowsAnyOrigin(annotation)) {
                 violations.add(report(sourceFile, annotation));
             }
         }
-        for (MethodCallExpr call : sourceFile.findAll(MethodCallExpr.class)) {
+        for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
             if (ORIGIN_METHODS.contains(call.getNameAsString()) && call.toString().contains(ANY_ORIGIN)) {
                 violations.add(report(sourceFile, call));
             }

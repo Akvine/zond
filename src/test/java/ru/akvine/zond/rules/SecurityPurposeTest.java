@@ -23,7 +23,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class SecurityPurposeTest {
 
     @Test
-    void weakHashDependsOnWhatIsHashed() {
+    public void weakHashDependsOnWhatIsHashed() {
         List<Violation> violations = RuleTests.check(new WeakHashRule(), """
                 class Sample {
                     String passwordHash(String password) {
@@ -52,7 +52,7 @@ class SecurityPurposeTest {
     }
 
     @Test
-    void csrfMayBeDisabledForStatelessApi() {
+    public void csrfMayBeDisabledForStatelessApi() {
         String sessions = """
                 class Config {
                     void configure(HttpSecurity http) throws Exception {
@@ -77,7 +77,7 @@ class SecurityPurposeTest {
     }
 
     @Test
-    void openCorsIsCertainOnlyWithCredentials() {
+    public void openCorsIsCertainOnlyWithCredentials() {
         List<Violation> withCredentials = RuleTests.check(new CorsAllowAllRule(), """
                 class Config {
                     void configure(CorsRegistry registry) {
@@ -98,7 +98,7 @@ class SecurityPurposeTest {
     }
 
     @Test
-    void stubValuesAreNotSecrets() {
+    public void stubValuesAreNotSecrets() {
         assertThat(RuleTests.lines(new HardcodedCredentialsRule(), """
                 class Sample {
                     private String password = "changeme";
@@ -117,7 +117,7 @@ class SecurityPurposeTest {
     }
 
     @Test
-    void chainFoundByNamesIsOnlyProbable() {
+    public void chainFoundByNamesIsOnlyProbable() {
         // Без разрешения типов вызов enrich(...) сопоставлен с методом по имени: путь вероятен, но не установлен
         List<Violation> violations = RuleTests.check(new RepositoryCallInLoopRule(), """
                 class Orders {

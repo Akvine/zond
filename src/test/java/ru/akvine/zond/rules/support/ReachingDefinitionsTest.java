@@ -19,7 +19,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ReachingDefinitionsTest {
 
     @Test
-    void overwrittenAndBranchAssignments() {
+    public void overwrittenAndBranchAssignments() {
         // Значения в коде помечены строками: по ним видно, какое присваивание дошло
         assertThat(reaching("""
                 void run(String param, boolean flag) {
@@ -50,7 +50,7 @@ class ReachingDefinitionsTest {
     }
 
     @Test
-    void constantBranchesAndSwitch() {
+    public void constantBranchesAndSwitch() {
         assertThat(reaching("""
                 void run(String param) {
                     int num = 106;
@@ -78,7 +78,7 @@ class ReachingDefinitionsTest {
     }
 
     @Test
-    void loopsAndTry() {
+    public void loopsAndTry() {
         assertThat(reaching("""
                 void run(List<String> items, String param) {
                     String last = "none";

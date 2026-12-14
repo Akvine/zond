@@ -35,7 +35,7 @@ final class SourceRootTypeSolver implements TypeSolver {
     private final SourceTree tree;
     private TypeSolver parent;
 
-    SourceRootTypeSolver(Path root, SourceTree tree) {
+    public SourceRootTypeSolver(Path root, SourceTree tree) {
         this.root = root;
         this.tree = tree;
     }

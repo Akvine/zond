@@ -19,7 +19,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class TestQualityRulesTest {
 
     @Test
-    void expectedValueGoesFirst() {
+    public void expectedValueGoesFirst() {
         assertThat(RuleTests.lines(new AssertEqualsArgumentOrderRule(), """
                 import static org.junit.jupiter.api.Assertions.assertEquals;
                 class OrderTest {
@@ -39,7 +39,7 @@ class TestQualityRulesTest {
     }
 
     @Test
-    void junit4MessageGoesFirstAndTestNgOrderIsReversed() {
+    public void junit4MessageGoesFirstAndTestNgOrderIsReversed() {
         assertThat(RuleTests.lines(new AssertEqualsArgumentOrderRule(), """
                 import org.junit.Assert;
                 class OrderTest {
@@ -62,7 +62,7 @@ class TestQualityRulesTest {
     }
 
     @Test
-    void assertionsInCatchNeedFail() {
+    public void assertionsInCatchNeedFail() {
         assertThat(RuleTests.lines(new AssertionOnlyInCatchRule(), """
                 class OrderTest {
                     @Test
@@ -102,7 +102,7 @@ class TestQualityRulesTest {
     }
 
     @Test
-    void resultShouldBeCheckedNotOnlyMocks() {
+    public void resultShouldBeCheckedNotOnlyMocks() {
         assertThat(RuleTests.lines(new UncheckedResultInTestRule(), """
                 class OrderTest {
                     @Test
@@ -132,7 +132,7 @@ class TestQualityRulesTest {
     }
 
     @Test
-    void testMethodMustBeRunnable() {
+    public void testMethodMustBeRunnable() {
         List<Violation> violations = RuleTests.check(new TestMethodNotRunRule(), """
                 class OrderTest {
                     @Test
@@ -160,7 +160,7 @@ class TestQualityRulesTest {
     }
 
     @Test
-    void junit3TestsNeedNoAnnotation() {
+    public void junit3TestsNeedNoAnnotation() {
         assertThat(RuleTests.lines(new TestMethodNotRunRule(), """
                 class OrderTest extends TestCase {
                     @Test
@@ -171,7 +171,7 @@ class TestQualityRulesTest {
     }
 
     @Test
-    void testsMustNotShareStaticState() {
+    public void testsMustNotShareStaticState() {
         assertThat(RuleTests.lines(new TestSharedStaticStateRule(), """
                 class OrderTest {
                     private static int counter;
@@ -203,7 +203,7 @@ class TestQualityRulesTest {
     }
 
     @Test
-    void orderedTestsMayShareState() {
+    public void orderedTestsMayShareState() {
         assertThat(RuleTests.lines(new TestSharedStaticStateRule(), """
                 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
                 class OrderTest {

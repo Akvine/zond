@@ -11,7 +11,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 class IntegralRangeTest {
     @Test
-    void holesAndBoundsSurviveUnionAndIntersection() {
+    public void holesAndBoundsSurviveUnionAndIntersection() {
         IntegralRange all = IntegralRange.full(true);
         IntegralRange middle = all.excluding(Long.MIN_VALUE).excluding(Long.MAX_VALUE).excluding(0);
         assertThat(middle.min()).isEqualTo(Long.MIN_VALUE + 1);
@@ -23,16 +23,20 @@ class IntegralRangeTest {
     }
 
     @Test
-    void exceedingBudgetNeverDropsFeasibleValues() {
+    public void exceedingBudgetNeverDropsFeasibleValues() {
         IntegralRange set = IntegralRange.constant(-50, false);
-        for (int i = -48; i <= 50; i += 2) set = set.union(IntegralRange.constant(i, false));
-        for (int i = -50; i <= 50; i += 2) assertThat(set.contains(i)).isTrue();
+        for (int i = -48; i <= 50; i += 2) {
+            set = set.union(IntegralRange.constant(i, false));
+        }
+        for (int i = -50; i <= 50; i += 2) {
+            assertThat(set.contains(i)).isTrue();
+        }
         IntegralRange widened = IntegralRange.constant(0, true).widen(IntegralRange.of(0, 1, true));
         assertThat(widened).isEqualTo(IntegralRange.of(0, Long.MAX_VALUE, true));
     }
 
     @Test
-    void arithmeticEnclosesJavaResultsAtBothWidths() {
+    public void arithmeticEnclosesJavaResultsAtBothWidths() {
         for (boolean wide : List.of(false, true)) {
             long min = IntegralRange.full(wide).min();
             long max = IntegralRange.full(wide).max();
@@ -57,7 +61,9 @@ class IntegralRangeTest {
                 for (int j = c; j <= d; j++) {
                     long x = samples[i];
                     long y = samples[j];
-                    if (y == 0 && (operator == DIVIDE || operator == REMAINDER)) continue;
+                    if (y == 0 && (operator == DIVIDE || operator == REMAINDER)) {
+                        continue;
+                    }
                     long expected = wide ? calculate(x, operator, y) : calculate((int) x, operator, (int) y);
                     if (result.wide() != wide || !result.contains(expected)) {
                         fail(x + " " + operator + " " + y + " = " + expected + " outside " + result);

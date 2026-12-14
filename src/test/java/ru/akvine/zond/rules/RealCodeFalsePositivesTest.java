@@ -26,7 +26,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class RealCodeFalsePositivesTest {
 
     @Test
-    void executorNamedAfterMdcPropagatesIt() {
+    public void executorNamedAfterMdcPropagatesIt() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("TraceFilter.java", """
                 class TraceFilter {
@@ -55,7 +55,7 @@ class RealCodeFalsePositivesTest {
     }
 
     @Test
-    void ownLockAnnotationGuardsScheduledMethod() {
+    public void ownLockAnnotationGuardsScheduledMethod() {
         assertThat(RuleTests.lines(new ScheduledWithoutLockRule(), """
                 @Component
                 class CleanupJob {
@@ -74,7 +74,7 @@ class RealCodeFalsePositivesTest {
     }
 
     @Test
-    void varargsOfPrimitivesIsArray() {
+    public void varargsOfPrimitivesIsArray() {
         assertThat(RuleTests.lines(new ConstraintOnWrongTypeRule(), """
                 class Steps {
                     Steps skip(@Nullable Integer next, @NotNull boolean... flags) {
@@ -88,7 +88,7 @@ class RealCodeFalsePositivesTest {
     }
 
     @Test
-    void synchronizedWrapperOfDateFormatIsSafe() {
+    public void synchronizedWrapperOfDateFormatIsSafe() {
         assertThat(RuleTests.lines(new StaticSimpleDateFormatRule(), """
                 class Names {
                     private static final SimpleDateFormat SAFE = new SyncSimpleDateFormat("yyyy-MM-dd");
@@ -98,7 +98,7 @@ class RealCodeFalsePositivesTest {
     }
 
     @Test
-    void variableNamedIgnoredIsLeftOnPurpose() {
+    public void variableNamedIgnoredIsLeftOnPurpose() {
         assertThat(RuleTests.lines(new UnusedLocalVariableRule(), """
                 class Checker {
                     void check(HandlerMapping mapping, HttpServletRequest request) throws Exception {
@@ -110,7 +110,7 @@ class RealCodeFalsePositivesTest {
     }
 
     @Test
-    void pathOfFileIsNotItsContent() {
+    public void pathOfFileIsNotItsContent() {
         assertThat(RuleTests.lines(new FileContentInEntityRule(), """
                 @Entity
                 class FileInfo {
@@ -125,7 +125,7 @@ class RealCodeFalsePositivesTest {
     }
 
     @Test
-    void transferObjectHasNoLazyRelations() {
+    public void transferObjectHasNoLazyRelations() {
         assertThat(RuleTests.lines(new RelationContainsInLoopRule(), """
                 @Service
                 class Orders {
@@ -151,7 +151,7 @@ class RealCodeFalsePositivesTest {
     }
 
     @Test
-    void callForExistenceCheckNeedsNoResult() {
+    public void callForExistenceCheckNeedsNoResult() {
         StringBuilder used = new StringBuilder();
         for (int index = 0; index < 20; index++) {
             used.append("        if (accounts.findAccount(order) != null) { count++; }\n");
@@ -186,7 +186,7 @@ class RealCodeFalsePositivesTest {
     }
 
     @Test
-    void constantsHolderHasSingleResponsibility() {
+    public void constantsHolderHasSingleResponsibility() {
         StringBuilder constants = new StringBuilder();
         for (int index = 0; index < 510; index++) {
             constants.append("    static final String CODE_").append(index).append(" = \"jr:").append(index).append("\";\n");
@@ -199,7 +199,7 @@ class RealCodeFalsePositivesTest {
     }
 
     @Test
-    void jmixFillsAuditFieldsItself() {
+    public void jmixFillsAuditFieldsItself() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("Application.java", """
                 @SpringBootApplication

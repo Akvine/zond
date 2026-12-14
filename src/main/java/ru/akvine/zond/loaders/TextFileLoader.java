@@ -13,5 +13,5 @@ public interface TextFileLoader {
      * @param included какие из найденных файлов читать
      * @return SQL-миграции, файлы сборки, Dockerfile и файлы сообщений
      */
-    List<TextFile> load(Path root, Predicate<Path> included);
+    public List<TextFile> load(Path root, Predicate<Path> included);
 }

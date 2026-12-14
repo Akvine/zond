@@ -19,7 +19,7 @@ public record FlowValue(Nullness nullness, IntegralRange range, int param, long 
         this(nullness, range, param, length, reason, origin, null);
     }
 
-    static FlowValue floating(FloatingValue value) {
+    public static FlowValue floating(FloatingValue value) {
         return new FlowValue(Nullness.NOT_NULL, null, NO_PARAM, NO_LENGTH, "", null, value);
     }
 

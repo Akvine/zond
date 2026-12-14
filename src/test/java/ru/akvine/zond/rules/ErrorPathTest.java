@@ -1,12 +1,16 @@
 package ru.akvine.zond.rules;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.env.MockEnvironment;
 import org.yaml.snakeyaml.Yaml;
+
 import ru.akvine.zond.config.RuleSettings;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.models.ScanContext;
 import ru.akvine.zond.models.ScanResult;
+import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.printers.HtmlPrinter;
 import ru.akvine.zond.printers.MarkdownPrinter;
@@ -20,15 +24,13 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 class ErrorPathTest {
     private final RuleSettings enabled = new RuleSettings(
             new MockEnvironment().withProperty("zond.report.explain-paths", "true"));
 
     @Test
-    void tracesCallsAndBranchesAcrossFilesOnlyWhenEnabled() {
-        var sources = RuleTests.project(Map.of(
+    public void tracesCallsAndBranchesAcrossFilesOnlyWhenEnabled() {
+        List<SourceFile> sources = RuleTests.project(Map.of(
                 "Caller.java", """
                 class Caller {
                     static int run(boolean use) {
@@ -43,7 +45,7 @@ class ErrorPathTest {
                     static int divide(int x) { return 12/x; }
                 }
                 """));
-        var rule = new DivisionByZeroRule();
+        DivisionByZeroRule rule = new DivisionByZeroRule();
         Violation before = rule.checkProject(sources).getFirst();
         assertThat(before.steps()).isEmpty();
         assertThat(before.reportMessage()).isEqualTo(before.message());
@@ -62,10 +64,10 @@ class ErrorPathTest {
     }
 
     @Test
-    void recordsValueOriginAndPreservesLocationOnDemotion() {
-        var rule = new AlwaysNullDereferenceRule();
+    public void recordsValueOriginAndPreservesLocationOnDemotion() {
+        AlwaysNullDereferenceRule rule = new AlwaysNullDereferenceRule();
         rule.setSettings(enabled);
-        var found = RuleTests.check(rule, """
+        Violation found = RuleTests.check(rule, """
                 class Sample {
                     void run() {
                         String s=null;
@@ -77,8 +79,8 @@ class ErrorPathTest {
     }
 
     @Test
-    void explainsDetachmentInAnotherFileAndSeparatesConcurrentTasks() {
-        var sources = RuleTests.project(Map.of(
+    public void explainsDetachmentInAnotherFileAndSeparatesConcurrentTasks() {
+        List<SourceFile> sources = RuleTests.project(Map.of(
                 "Repo.java", """
                 class Order { @OneToMany List<Item> items; }
                 class Repo {
@@ -97,14 +99,14 @@ class ErrorPathTest {
                     }
                 }
                 """));
-        var rule = new ClosedHibernateSessionRule();
+        ClosedHibernateSessionRule rule = new ClosedHibernateSessionRule();
         rule.setSettings(enabled);
-        var found = rule.checkContext(new ScanContext(Path.of("."), sources, List.of(), List.of())).getFirst();
+        Violation found = rule.checkContext(new ScanContext(Path.of("."), sources, List.of(), List.of())).getFirst();
         assertThat(found.steps()).extracting(s -> s.file() + ":" + s.line())
                 .containsExactly("Caller.java:4","Repo.java:4","Repo.java:5","Caller.java:4","Caller.java:5");
-        var race = new UnorderedSharedAccessRule();
+        UnorderedSharedAccessRule race = new UnorderedSharedAccessRule();
         race.setSettings(enabled);
-        var issue = RuleTests.check(race, """
+        Violation issue = RuleTests.check(race, """
                 class Work {
                     int n;
                     void run(ExecutorService pool) {

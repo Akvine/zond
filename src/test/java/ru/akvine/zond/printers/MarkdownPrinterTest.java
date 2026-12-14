@@ -20,7 +20,7 @@ class MarkdownPrinterTest {
     Path dir;
 
     @Test
-    void markdownShowsSummaryAndViolationsByFile() throws IOException {
+    public void markdownShowsSummaryAndViolationsByFile() throws IOException {
         Path report = dir.resolve("out/report.md");
         new MarkdownPrinter(report).print(result());
 
@@ -47,7 +47,7 @@ class MarkdownPrinterTest {
     }
 
     @Test
-    void markdownHidesConfidenceWhenSwitchedOff() throws IOException {
+    public void markdownHidesConfidenceWhenSwitchedOff() throws IOException {
         Path report = dir.resolve("report.md");
         new MarkdownPrinter(report, false).print(result());
 
@@ -59,7 +59,7 @@ class MarkdownPrinterTest {
     }
 
     @Test
-    void markdownWithoutViolationsHasNoTables() throws IOException {
+    public void markdownWithoutViolationsHasNoTables() throws IOException {
         Path report = dir.resolve("empty.md");
         new MarkdownPrinter(report).print(new ScanResult(dir, 5, 10, 0, List.of(), 0, false, List.of()));
 

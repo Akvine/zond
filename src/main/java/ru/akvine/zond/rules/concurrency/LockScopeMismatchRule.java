@@ -39,15 +39,20 @@ public class LockScopeMismatchRule extends EnterpriseRule {
     protected void inspect(Review scan) {
         for (SourceFile file : scan.context().sources()) {
             Map<Node, SynchronizedStmt> monitors = new IdentityHashMap<>();
-            for (SynchronizedStmt block : file.findAll(SynchronizedStmt.class)) {
+            for (SynchronizedStmt block : file.nodesOf(SynchronizedStmt.class)) {
                 List<Expression> writes = new ArrayList<>();
                 block.findAll(AssignExpr.class).forEach(a -> writes.add(a.getTarget()));
                 block.findAll(UnaryExpr.class).stream().filter(u -> MUTATION.matcher(u.getOperator().name()).matches())
                         .forEach(u -> writes.add(u.getExpression()));
                 for (Expression write : writes) {
-                    if (write.findAncestor(SynchronizedStmt.class).orElse(null) != block) continue;
+                    if (write.findAncestor(SynchronizedStmt.class).orElse(null) != block) {
+                        continue;
+                    }
                     Node declaration = LocalTypes.findDeclaration(write).orElse(null);
-                    if (!(declaration instanceof VariableDeclarator v) || !(v.getParentNode().orElse(null) instanceof FieldDeclaration)) continue;
+                    if (!(declaration instanceof VariableDeclarator v)
+                            || !(v.getParentNode().orElse(null) instanceof FieldDeclaration)) {
+                        continue;
+                    }
                     SynchronizedStmt first = monitors.putIfAbsent(v, block);
                     if (first != null && !ref(first.getExpression()).equals(ref(block.getExpression()))
                             && first.findAncestor(SynchronizedStmt.class).isEmpty() && block.findAncestor(SynchronizedStmt.class).isEmpty()) {

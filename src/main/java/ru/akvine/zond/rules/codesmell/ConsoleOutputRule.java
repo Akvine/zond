@@ -55,7 +55,7 @@ public class ConsoleOutputRule extends AbstractRule {
         if (TestPaths.isSample(sourceFile.path()) || isConsoleCommand(sourceFile) || isConsoleInterface(sourceFile)) {
             return violations;
         }
-        for (MethodCallExpr call : sourceFile.findAll(MethodCallExpr.class)) {
+        for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
             if (isInMainProgram(call)) {
                 continue;
             }

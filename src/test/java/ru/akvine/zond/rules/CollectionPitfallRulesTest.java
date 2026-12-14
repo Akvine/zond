@@ -18,7 +18,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class CollectionPitfallRulesTest {
 
     @Test
-    void immutableCollectionRejectsNull() {
+    public void immutableCollectionRejectsNull() {
         List<Violation> violations = RuleTests.check(new NullInImmutableCollectionRule(), """
                 class Sample {
                     private static final List<String> ALLOWED = List.of("NEW", "PAID");
@@ -70,7 +70,7 @@ class CollectionPitfallRulesTest {
     }
 
     @Test
-    void removeInLoopIsQuadratic() {
+    public void removeInLoopIsQuadratic() {
         List<Violation> violations = RuleTests.check(new ListRemoveInLoopRule(), """
                 class Sample {
                     void byValue(List<Order> orders, List<Order> cancelled) {
@@ -136,7 +136,7 @@ class CollectionPitfallRulesTest {
     }
 
     @Test
-    void optionalAroundCollectionAddsThirdState() {
+    public void optionalAroundCollectionAddsThirdState() {
         List<Violation> violations = RuleTests.check(new OptionalOfCollectionRule(), """
                 interface OrderRepository extends JpaRepository<Order, Long> {
                     Optional<List<Order>> findByStatus(String status);
@@ -167,7 +167,7 @@ class CollectionPitfallRulesTest {
     }
 
     @Test
-    void aggregatesAreCollectedInOnePass() {
+    public void aggregatesAreCollectedInOnePass() {
         List<Violation> violations = RuleTests.check(new AggregatesInSeparatePassesRule(), """
                 class Report {
                     Range range(List<Order> orders) {

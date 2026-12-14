@@ -47,7 +47,7 @@ class ProjectFilesRulesTest {
     Path dir;
 
     @Test
-    void liquibaseChangelogsAreCheckedAsMigrations() throws IOException {
+    public void liquibaseChangelogsAreCheckedAsMigrations() throws IOException {
         write("db/changelog/changelog.xml", """
                 <?xml version="1.0" encoding="UTF-8"?>
                 <databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog">
@@ -119,7 +119,7 @@ class ProjectFilesRulesTest {
     }
 
     @Test
-    void pomVersionsAreResolvedFromPropertiesAndParent() throws IOException {
+    public void pomVersionsAreResolvedFromPropertiesAndParent() throws IOException {
         write("pom.xml", """
                 <project>
                   <groupId>com.example</groupId>
@@ -167,7 +167,7 @@ class ProjectFilesRulesTest {
     }
 
     @Test
-    void yamlSettingsAreReadWithListsAndBlocks() throws IOException {
+    public void yamlSettingsAreReadWithListsAndBlocks() throws IOException {
         write("src/main/resources/application.yml", """
                 app:
                   servers:
@@ -200,7 +200,7 @@ class ProjectFilesRulesTest {
     }
 
     @Test
-    void loggingSettings() throws IOException {
+    public void loggingSettings() throws IOException {
         write("src/main/resources/logback-spring.xml", """
                 <configuration>
                   <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
@@ -263,7 +263,7 @@ class ProjectFilesRulesTest {
     }
 
     @Test
-    void dockerCompose() throws IOException {
+    public void dockerCompose() throws IOException {
         write("docker-compose.yml", """
                 services:
                   db:
@@ -305,7 +305,7 @@ class ProjectFilesRulesTest {
     }
 
     @Test
-    void kubernetesManifests() throws IOException {
+    public void kubernetesManifests() throws IOException {
         write("deploy/app.yaml", """
                 apiVersion: apps/v1
                 kind: Deployment
@@ -378,7 +378,7 @@ class ProjectFilesRulesTest {
     }
 
     @Test
-    void ciFiles() throws IOException {
+    public void ciFiles() throws IOException {
         write(".gitlab-ci.yml", """
                 image: maven:latest
                 variables:

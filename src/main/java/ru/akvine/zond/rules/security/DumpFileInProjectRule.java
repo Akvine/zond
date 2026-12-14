@@ -49,7 +49,7 @@ public class DumpFileInProjectRule extends AbstractContextRule {
         private final ErrorLevel level;
         private final String risk;
 
-        Kind(Pattern name, ErrorLevel level, String risk) {
+        private Kind(Pattern name, ErrorLevel level, String risk) {
             this.name = name;
             this.level = level;
             this.risk = risk;

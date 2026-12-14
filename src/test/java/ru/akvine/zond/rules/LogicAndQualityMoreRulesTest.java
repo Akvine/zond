@@ -24,7 +24,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class LogicAndQualityMoreRulesTest {
 
     @Test
-    void nullCheckWrongOperator() {
+    public void nullCheckWrongOperator() {
         assertThat(RuleTests.lines(new NullCheckWrongOperatorRule(), """
                 class Sample {
                     void run(String s, String t) {
@@ -40,7 +40,7 @@ class LogicAndQualityMoreRulesTest {
     }
 
     @Test
-    void incompatibleTypes() {
+    public void incompatibleTypes() {
         List<Violation> found = RuleTests.check(new IncompatibleTypesRule(), """
                 class Sample {
                     void run(List<Long> ids, Map<String, User> users, List<Integer> numbers, Set<String> names,
@@ -66,7 +66,7 @@ class LogicAndQualityMoreRulesTest {
     }
 
     @Test
-    void exceptionNotThrown() {
+    public void exceptionNotThrown() {
         assertThat(RuleTests.lines(new ExceptionNotThrownRule(), """
                 class Sample {
                     void run(int x) {
@@ -85,7 +85,7 @@ class LogicAndQualityMoreRulesTest {
     }
 
     @Test
-    void formatArgumentsMismatch() {
+    public void formatArgumentsMismatch() {
         assertThat(RuleTests.lines(new FormatArgumentsMismatchRule(), """
                 class Sample {
                     private static final String ROW = "%s | %s";
@@ -107,7 +107,7 @@ class LogicAndQualityMoreRulesTest {
     }
 
     @Test
-    void duplicateCondition() {
+    public void duplicateCondition() {
         assertThat(RuleTests.lines(new DuplicateConditionRule(), """
                 class Sample {
                     void run(int x) {
@@ -125,7 +125,7 @@ class LogicAndQualityMoreRulesTest {
     }
 
     @Test
-    void indexOfPositive() {
+    public void indexOfPositive() {
         assertThat(RuleTests.lines(new IndexOfPositiveRule(), """
                 class Sample {
                     void run(String text) {
@@ -139,7 +139,7 @@ class LogicAndQualityMoreRulesTest {
     }
 
     @Test
-    void nonShortCircuitLogic() {
+    public void nonShortCircuitLogic() {
         assertThat(RuleTests.lines(new NonShortCircuitLogicRule(), """
                 class Sample {
                     void run(String s, int flags, boolean a, boolean b) {
@@ -153,7 +153,7 @@ class LogicAndQualityMoreRulesTest {
     }
 
     @Test
-    void narrowingCast() {
+    public void narrowingCast() {
         assertThat(RuleTests.lines(new NarrowingCastRule(), """
                 class Sample {
                     void run(long total, int small) {
@@ -167,7 +167,7 @@ class LogicAndQualityMoreRulesTest {
     }
 
     @Test
-    void mutablePublicConstant() {
+    public void mutablePublicConstant() {
         assertThat(RuleTests.lines(new MutablePublicConstantRule(), """
                 class Constants {
                     public static final List<String> NAMES = new ArrayList<>();
@@ -185,7 +185,7 @@ class LogicAndQualityMoreRulesTest {
     }
 
     @Test
-    void sizeComparedToZero() {
+    public void sizeComparedToZero() {
         assertThat(RuleTests.lines(new SizeComparedToZeroRule(), """
                 class Sample {
                     void run(List<String> list, String text, StringBuilder builder) {
@@ -205,7 +205,7 @@ class LogicAndQualityMoreRulesTest {
     }
 
     @Test
-    void rawType() {
+    public void rawType() {
         assertThat(RuleTests.lines(new RawTypeRule(), """
                 class Sample {
                     private List names = new ArrayList();

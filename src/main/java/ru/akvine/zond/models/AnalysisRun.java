@@ -2,83 +2,98 @@ package ru.akvine.zond.models;
 
 import com.github.javaparser.ast.DataKey;
 import com.github.javaparser.ast.Node;
-import com.github.javaparser.ast.body.CallableDeclaration;
-
-import java.util.*;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Properties;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.LongAdder;
+import java.util.function.Function;
 
-/** Статистика одной проверки. У каждого узла свой запуск, в том числе при параллельной работе сканеров. */
+/** Владельцем индексов, снимков ресурсов и лимитов служит конкретный запуск сканера. */
 public final class AnalysisRun {
     private static final DataKey<AnalysisRun> KEY = new DataKey<>() {};
-    private final Set<String> visited = ConcurrentHashMap.newKeySet();
-    private final Map<String,Set<String>> limited = new ConcurrentHashMap<>();
-    private final Map<String, LongAdder> counts = new ConcurrentHashMap<>();
-    private final Map<String, String> causes = new ConcurrentHashMap<>();
 
-    private static String key(Violation v) { return v.file() + "#" + v.line() + "#" + v.ruleCode(); }
-
-    public void cause(Violation issue, Node origin) {
-        if (origin != null) causes.put(key(issue), location(origin));
-    }
-
-    public String cause(Violation issue) { return causes.getOrDefault(key(issue), ""); }
-    private final int total;
-    private final Map<Node,String> paths = new IdentityHashMap<>();
+    private final SourceIndexes indexes = new SourceIndexes();
+    private final Map<Path, Optional<Properties>> resources = new ConcurrentHashMap<>();
+    private final Optional<AnalysisStatistics> statistics;
     private final int eventLimit;
     private final int contextLimit;
     private volatile boolean partial;
     public final MethodStore store;
 
     public AnalysisRun(List<SourceFile> files, MethodStore store, int memoryMb) {
+        this(files, store, memoryMb, true);
+    }
+
+    public AnalysisRun(List<SourceFile> files, MethodStore store, int memoryMb, boolean insights) {
         this.store = store;
         long available = Runtime.getRuntime().maxMemory() / (1024 * 1024);
         long budget = memoryMb > 0 ? Math.min(memoryMb, available) : available / 8;
         eventLimit = (int) Math.clamp(budget * 16, 512L, 4096L);
         contextLimit = (int) Math.clamp(budget * 96, 256L, 12_000L);
-        int n = 0;
-        for (var file : files) {
+        statistics = insights ? Optional.of(new AnalysisStatistics(files)) : Optional.empty();
+        for (SourceFile file : files) {
             file.unit().setData(KEY, this);
-            paths.put(file.unit(), file.path().toString());
-            n += file.findAll(CallableDeclaration.class).size();
         }
-        total = n;
     }
 
     public static Optional<AnalysisRun> of(Node node) {
-        return node == null ? Optional.empty() : node.findCompilationUnit().filter(u -> u.containsData(KEY))
-                .map(u -> u.getData(KEY));
+        return node == null
+                ? Optional.empty()
+                : node.findCompilationUnit()
+                        .filter(unit -> unit.containsData(KEY))
+                        .map(unit -> unit.getData(KEY));
     }
 
-    public int eventLimit() { return eventLimit; }
-    public int contextLimit() { return contextLimit; }
-    public boolean partial() { return partial; }
+    public SourceIndexes indexes() {
+        return indexes;
+    }
+
+    public Optional<Properties> resource(Path path, Function<Path, Optional<Properties>> loader) {
+        return resources.computeIfAbsent(path, loader);
+    }
+
+    public int eventLimit() {
+        return eventLimit;
+    }
+
+    public int contextLimit() {
+        return contextLimit;
+    }
+
+    public boolean partial() {
+        return partial;
+    }
 
     public static void failed(Node method) {
-        of(method).ifPresent(r -> r.partial = true);
-        limit(method,"Ошибка интерпретации метода");
+        of(method).ifPresent(run -> run.partial = true);
+        limit(method, "Ошибка интерпретации метода");
     }
 
-    private String location(Node node) {
-        return node.findCompilationUnit().map(paths::get).orElse("?") + ":" + node.getBegin()
-                .map(p -> p.line + ":" + p.column).orElse("?");
+    public void cause(Violation issue, Node origin) {
+        if (origin != null) {
+            statistics.ifPresent(stats -> stats.cause(issue, origin));
+        }
     }
 
-    public static void visit(Node method) { of(method).ifPresent(r -> r.visited.add(r.location(method))); }
+    public String cause(Violation issue) {
+        return statistics.map(stats -> stats.cause(issue)).orElse("");
+    }
+
+    public static void visit(Node method) {
+        of(method).flatMap(run -> run.statistics).ifPresent(stats -> stats.visit(method));
+    }
 
     public static void limit(Node method, String reason) {
-        of(method).ifPresent(r -> r.limited.computeIfAbsent(reason, k -> ConcurrentHashMap.newKeySet())
-                .add(r.location(method)));
+        of(method).flatMap(run -> run.statistics).ifPresent(stats -> stats.limit(method, reason));
     }
 
-    public void count(String key) { counts.computeIfAbsent(key, k -> new LongAdder()).increment(); }
+    public void count(String key) {
+        statistics.ifPresent(stats -> stats.count(key));
+    }
 
     public List<String> summary() {
-        List<String> lines = new ArrayList<>();
-        lines.add("Объявлений методов и конструкторов " + total + ", посещено анализом потока данных " + visited.size());
-        new TreeMap<>(limited).forEach((reason, sites) -> lines.add(reason + " · " + sites.size()
-                + " (" + String.join(", ", sites.stream().sorted().limit(3).toList()) + ")"));
-        new TreeMap<>(counts).forEach((key, count) -> lines.add(key + " · " + count.sum()));
-        return List.copyOf(lines);
+        return statistics.map(AnalysisStatistics::summary).orElseGet(List::of);
     }
 }

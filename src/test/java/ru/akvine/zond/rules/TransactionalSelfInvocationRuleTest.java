@@ -16,7 +16,7 @@ class TransactionalSelfInvocationRuleTest {
     private final TransactionalSelfInvocationRule rule = new TransactionalSelfInvocationRule();
 
     @Test
-    void findsCallsFromNonTransactionalMethods() {
+    public void findsCallsFromNonTransactionalMethods() {
         List<Violation> violations = rule.check(parse("""
                 class Service {
                     public void process() {
@@ -37,7 +37,7 @@ class TransactionalSelfInvocationRuleTest {
     }
 
     @Test
-    void findsIgnoredPropagationWhenCallerIsTransactional() {
+    public void findsIgnoredPropagationWhenCallerIsTransactional() {
         List<Violation> violations = rule.check(parse("""
                 @Transactional
                 class Service {
@@ -64,7 +64,7 @@ class TransactionalSelfInvocationRuleTest {
     }
 
     @Test
-    void ignoresValidCode() {
+    public void ignoresValidCode() {
         List<Violation> violations = rule.check(parse("""
                 class Service {
                     private Service self;

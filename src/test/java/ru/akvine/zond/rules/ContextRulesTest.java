@@ -44,7 +44,7 @@ class ContextRulesTest {
     private ScanContext context;
 
     @BeforeEach
-    void setUp() throws IOException {
+    public void setUp() throws IOException {
         write("db/migration/V1__init.sql", """
                 -- первая миграция
                 create table customers (
@@ -192,7 +192,7 @@ class ContextRulesTest {
     }
 
     @Test
-    void sqlMigrations() {
+    public void sqlMigrations() {
         assertThat(check(new SqlDestructiveStatementRule()))
                 .containsExactly("V2__changes.sql:10", "V2__changes.sql:4", "V2__changes.sql:5");
         assertThat(check(new SqlNotNullWithoutDefaultRule())).containsExactly("V2__changes.sql:1");
@@ -203,7 +203,7 @@ class ContextRulesTest {
     }
 
     @Test
-    void buildFiles() {
+    public void buildFiles() {
         assertThat(check(new UnstableDependencyVersionRule())).containsExactly("build.gradle:3", "pom.xml:13");
         assertThat(check(new DuplicateDependencyRule())).containsExactly("build.gradle:8", "pom.xml:33");
         // Исключения и dependencyManagement зависимостями не считаются
@@ -211,7 +211,7 @@ class ContextRulesTest {
     }
 
     @Test
-    void dockerfile() {
+    public void dockerfile() {
         assertThat(check(new DockerRootUserRule())).containsExactly("Dockerfile:4");
         // FROM base во втором файле - имя этапа сборки, а не образ
         assertThat(check(new DockerUnpinnedImageRule())).containsExactly("Dockerfile:4");
@@ -220,7 +220,7 @@ class ContextRulesTest {
     }
 
     @Test
-    void codeAndSettings() {
+    public void codeAndSettings() {
         assertThat(check(new MissingConfigPropertyRule())).containsExactly("Settings.java:4");
         // app.mail.* читает @ConfigurationProperties, app.feature.enabled - @ConditionalOnProperty
         assertThat(check(new UnusedConfigPropertyRule())).containsExactly(
@@ -231,7 +231,7 @@ class ContextRulesTest {
     }
 
     @Test
-    void messagesAndSettingsFiles() {
+    public void messagesAndSettingsFiles() {
         List<Violation> bundle = new MessageBundleMismatchRule().checkContext(context);
         // only.default в переводе нет, но Spring возьмет его из основного messages.properties
         assertThat(bundle).extracting(this::place).containsExactly("messages_ru.properties:2");
@@ -253,7 +253,7 @@ class ContextRulesTest {
     }
 
     @Test
-    void emptyProjectHasNoFindings() throws IOException {
+    public void emptyProjectHasNoFindings() throws IOException {
         Path empty = Files.createDirectories(dir.resolve("empty"));
         ScanContext nothing = new ScanContext(empty, List.of(), List.of(), List.of());
 

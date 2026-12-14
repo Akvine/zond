@@ -9,7 +9,7 @@ class CompareBySubtractionRuleTest {
     private final CompareBySubtractionRule rule = new CompareBySubtractionRule();
 
     @Test
-    void findsComparisonImplementedBySubtraction() {
+    public void findsComparisonImplementedBySubtraction() {
         assertThat(RuleTests.lines(rule, """
                 class Sample implements Comparable<Sample> {
                     private int age;

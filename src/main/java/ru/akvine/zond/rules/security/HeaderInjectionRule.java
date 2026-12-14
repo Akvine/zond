@@ -52,7 +52,7 @@ public class HeaderInjectionRule extends AbstractRule {
     @Override
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
-        for (MethodCallExpr call : sourceFile.findAll(MethodCallExpr.class)) {
+        for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
             if (!HEADER_METHODS.contains(call.getNameAsString()) || call.getArguments().size() < HEADER_ARGUMENTS
                     || isOutgoingRequest(call)) {
                 continue;

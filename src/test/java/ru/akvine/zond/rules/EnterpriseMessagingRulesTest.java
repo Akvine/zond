@@ -15,7 +15,7 @@ import static ru.akvine.zond.rules.EnterpriseSamples.verify;
 
 class EnterpriseMessagingRulesTest {
     @Test
-    void ackBeforeAsyncCompletion() {
+    public void ackBeforeAsyncCompletion() {
         verify(new AckBeforeAsyncCompletionRule(), """
                 class S { ExecutorService pool; @KafkaListener(topics="in") public void on(Payment p, Acknowledgment ack){ var f=pool.submit(() -> pay(p)); ack.acknowledge(); } }
                 """, """
@@ -24,7 +24,7 @@ class EnterpriseMessagingRulesTest {
     }
 
     @Test
-    void retryNonIdempotentOperation() {
+    public void retryNonIdempotentOperation() {
         verify(new RetryNonIdempotentOperationRule(), """
                 class S { RestTemplate rest; @Retryable(maxAttempts=3) public void send(Order o){ rest.postForEntity(url,o,Order.class); } }
                 """, """
@@ -33,7 +33,7 @@ class EnterpriseMessagingRulesTest {
     }
 
     @Test
-    void retryMultiplication() {
+    public void retryMultiplication() {
         verify(new RetryMultiplicationRule(), """
                 class S { Client client; @Retryable(maxAttempts=3) public void run(){client.pay();} }
                 class Client { @Retryable(maxAttempts=4) public void pay(){} }
@@ -44,7 +44,7 @@ class EnterpriseMessagingRulesTest {
     }
 
     @Test
-    void consumerProcessingTimeout() {
+    public void consumerProcessingTimeout() {
         verify(new ConsumerProcessingTimeoutRule(), """
                 class S { @KafkaListener(topics="in") public void on(Payment p){ Thread.sleep(1000); } }
                 @@application.properties
@@ -59,7 +59,7 @@ class EnterpriseMessagingRulesTest {
     }
 
     @Test
-    void kafkaOrderingViolation() {
+    public void kafkaOrderingViolation() {
         verify(new KafkaOrderingViolationRule(), """
                 class S { ExecutorService pool; @KafkaListener(topics="in") public void on(Payment p, Acknowledgment ack){ pool.submit(() -> pay(p)); } }
                 """, """
@@ -68,7 +68,7 @@ class EnterpriseMessagingRulesTest {
     }
 
     @Test
-    void kafkaPartitionKeyMismatch() {
+    public void kafkaPartitionKeyMismatch() {
         verify(new KafkaPartitionKeyMismatchRule(), """
                 class S { KafkaTemplate<String,Order> kafka; void publish(Order o){ kafka.send("orders", o.getId(), o); kafka.send("orders", o.getOtherId(), o); } }
                 """, """
@@ -77,7 +77,7 @@ class EnterpriseMessagingRulesTest {
     }
 
     @Test
-    void outboxWithoutPublishConfirmation() {
+    public void outboxWithoutPublishConfirmation() {
         verify(new OutboxWithoutPublishConfirmationRule(), """
                 class S { KafkaTemplate kafka; OutboxRepository outbox; void send(){ var f=kafka.send("orders",order); outbox.markSent(id); } }
                 """, """
@@ -86,7 +86,7 @@ class EnterpriseMessagingRulesTest {
     }
 
     @Test
-    void distributedLockLeaseTooShort() {
+    public void distributedLockLeaseTooShort() {
         verify(new DistributedLockLeaseTooShortRule(), """
                 class S { @SchedulerLock(name="a", lockAtMostFor="PT2S") void work(){ Thread.sleep(5000); } }
                 """, """
@@ -95,7 +95,7 @@ class EnterpriseMessagingRulesTest {
     }
 
     @Test
-    void messageSchemaBreakingChange() {
+    public void messageSchemaBreakingChange() {
         verify(new MessageSchemaBreakingChangeRule(), """
                 record PaymentEventV1(String id, long amount) {}
                 record PaymentEventV2(String id, String amount) {}

@@ -12,7 +12,7 @@ class ByteArrayLoggingRuleTest {
     private final ByteArrayLoggingRule rule = new ByteArrayLoggingRule();
 
     @Test
-    void findsArrayPassedToLogger() {
+    public void findsArrayPassedToLogger() {
         List<Violation> violations = RuleTests.check(rule, """
                 class Uploads {
                     void store(byte[] content, char[] password, MultipartFile file, String name, int[] ids) {
@@ -33,7 +33,7 @@ class ByteArrayLoggingRuleTest {
     }
 
     @Test
-    void findsWholeContentWrittenToLog() {
+    public void findsWholeContentWrittenToLog() {
         List<Violation> violations = RuleTests.check(rule, """
                 class Uploads {
                     void store(byte[] content, HttpServletRequest request) throws Exception {
@@ -53,7 +53,7 @@ class ByteArrayLoggingRuleTest {
     }
 
     @Test
-    void ignoresOtherCallsAndTests() {
+    public void ignoresOtherCallsAndTests() {
         assertThat(RuleTests.lines(rule, """
                 class Uploads {
                     void store(byte[] content) {

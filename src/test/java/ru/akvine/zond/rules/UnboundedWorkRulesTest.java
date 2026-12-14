@@ -32,7 +32,7 @@ class UnboundedWorkRulesTest {
     Path dir;
 
     @Test
-    void loopByElementValue() {
+    public void loopByElementValue() {
         String code = """
                 class Converters {
                     List<Long> factorials(List<Long> values) {
@@ -86,7 +86,7 @@ class UnboundedWorkRulesTest {
     }
 
     @Test
-    void loopByParsedValue() {
+    public void loopByParsedValue() {
         String code = """
                 class Parsed {
                     private static final int MAX_COUNT = 1000;
@@ -164,7 +164,7 @@ class UnboundedWorkRulesTest {
     }
 
     @Test
-    void loopLimitedByItsInput() {
+    public void loopLimitedByItsInput() {
         String code = """
                 class Decoder {
                     List<String> names(String[] values) {
@@ -217,7 +217,7 @@ class UnboundedWorkRulesTest {
     }
 
     @Test
-    void loopByLongParameter() {
+    public void loopByLongParameter() {
         String code = """
                 class Maths {
                     long power(long base, long exponent) {
@@ -259,7 +259,7 @@ class UnboundedWorkRulesTest {
     }
 
     @Test
-    void recursionByValue() {
+    public void recursionByValue() {
         String code = """
                 class Recursion {
                     long factorial(long n) {
@@ -306,7 +306,7 @@ class UnboundedWorkRulesTest {
     }
 
     @Test
-    void productOverflow() {
+    public void productOverflow() {
         String code = """
                 class Products {
                     long factorial(int n) {
@@ -390,7 +390,7 @@ class UnboundedWorkRulesTest {
     }
 
     @Test
-    void timeoutWithoutCancel() {
+    public void timeoutWithoutCancel() {
         String code = """
                 class Reports {
                     Report abandoned(Future<Report> future) throws Exception {
@@ -460,7 +460,7 @@ class UnboundedWorkRulesTest {
     }
 
     @Test
-    void timeoutCancelledByTaskOwner() {
+    public void timeoutCancelledByTaskOwner() {
         String code = """
                 class Generation {
                     private final ExecutorService executor = Executors.newFixedThreadPool(4);
@@ -533,7 +533,7 @@ class UnboundedWorkRulesTest {
     }
 
     @Test
-    void boundCheckedByCalledMethodOrCaller() {
+    public void boundCheckedByCalledMethodOrCaller() {
         String code = """
                 class Limits {
                     private static final int MAX_REPEAT = 1000;
@@ -593,7 +593,7 @@ class UnboundedWorkRulesTest {
     }
 
     @Test
-    void allocationSizeFromData() {
+    public void allocationSizeFromData() {
         String code = """
                 class Texts {
                     private static final int MAX_REPEAT = 1000;
@@ -647,7 +647,7 @@ class UnboundedWorkRulesTest {
     }
 
     @Test
-    void bufferSizeFromStream() {
+    public void bufferSizeFromStream() {
         String code = """
                 class Frames {
                     private static final int MAX_FRAME = 1 << 20;
@@ -692,7 +692,7 @@ class UnboundedWorkRulesTest {
     }
 
     @Test
-    void bigNumberGrowth() {
+    public void bigNumberGrowth() {
         String code = """
                 class Powers {
                     private static final int MAX_EXPONENT = 4096;
@@ -726,7 +726,7 @@ class UnboundedWorkRulesTest {
     }
 
     @Test
-    void regexFromArguments() {
+    public void regexFromArguments() {
         String code = """
                 class ReplaceAllConverter {
                     List<String> convert(List<String> input, String[] arguments) {
@@ -770,7 +770,7 @@ class UnboundedWorkRulesTest {
     }
 
     @Test
-    void regexTracedToRequestIsLeftToItsOwnRule() {
+    public void regexTracedToRequestIsLeftToItsOwnRule() {
         Map<String, String> project = Map.of("ReplaceController.java", """
                 @RestController
                 class ReplaceController {
@@ -788,7 +788,7 @@ class UnboundedWorkRulesTest {
     }
 
     @Test
-    void jvmWithoutExitOnOutOfMemory() {
+    public void jvmWithoutExitOnOutOfMemory() {
         List<Violation> found = new ProjectFixture(dir.resolve("plain"))
                 .write("service/Dockerfile", """
                         FROM eclipse-temurin:21 AS build
@@ -838,7 +838,7 @@ class UnboundedWorkRulesTest {
     }
 
     @Test
-    void jvmExitFlagSetOutsideDockerfile() {
+    public void jvmExitFlagSetOutsideDockerfile() {
         String dockerfile = """
                 FROM eclipse-temurin:21-jre
                 COPY app.jar /app.jar
@@ -870,7 +870,7 @@ class UnboundedWorkRulesTest {
     }
 
     @Test
-    void jvmStartedByContainerCommand() {
+    public void jvmStartedByContainerCommand() {
         List<String> found = new ProjectFixture(dir.resolve("commands"))
                 .write("docker-compose.yml", """
                         services:
@@ -902,7 +902,7 @@ class UnboundedWorkRulesTest {
     }
 
     @Test
-    void waitForFuturesOfCollection() {
+    public void waitForFuturesOfCollection() {
         String code = """
                 class Facade {
                     void collect(Map<Integer, CompletableFuture<List<?>>> futures, List<List<?>> columns) {
@@ -957,7 +957,7 @@ class UnboundedWorkRulesTest {
     }
 
     @Test
-    void invokeAllWithoutTimeout() {
+    public void invokeAllWithoutTimeout() {
         String code = """
                 class Batch {
                     private ExecutorService delegate;

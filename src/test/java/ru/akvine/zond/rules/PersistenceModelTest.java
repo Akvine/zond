@@ -1,18 +1,20 @@
 package ru.akvine.zond.rules;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 import org.junit.jupiter.api.Test;
-import ru.akvine.zond.rules.logical.*;
+
 import ru.akvine.zond.models.ConfigFile;
 import ru.akvine.zond.models.ConfigProperty;
 import ru.akvine.zond.models.ScanContext;
+import ru.akvine.zond.models.SourceFile;
+import ru.akvine.zond.rules.logical.*;
 
 import java.nio.file.Path;
 import java.util.List;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 class PersistenceModelTest {
-    @Test void repositoryHelperKeepsTheCallingTransactionAcrossMixedCallers() {
+    @Test public void repositoryHelperKeepsTheCallingTransactionAcrossMixedCallers() {
         String code="""
                 @Entity class Order { @OneToMany List<Item> items; }
                 interface Repo extends JpaRepository<Order,Long> { Optional<Order> findById(long key); }
@@ -35,7 +37,7 @@ class PersistenceModelTest {
     }
 
     @Test
-    void springTransactionEndRequiresEvidenceAndRespectsOuterScope() {
+    public void springTransactionEndRequiresEvidenceAndRespectsOuterScope() {
         String code = """
                 class Order { @OneToMany List<Item> items; }
                 @Repository class Repo {
@@ -51,20 +53,20 @@ class PersistenceModelTest {
                     @Transactional public int separate() { return repo.separate().getItems().size(); }
                 }
                 """;
-        var rule = new ClosedHibernateSessionRule();
+        ClosedHibernateSessionRule rule = new ClosedHibernateSessionRule();
         assertThat(RuleTests.lines(rule, code)).isEmpty();
-        var settings = new ConfigFile(Path.of("application.properties"),
+        ConfigFile settings = new ConfigFile(Path.of("application.properties"),
                 List.of(new ConfigProperty("spring.jpa.open-in-view", "false", 1)), java.util.Set.of());
-        var source = RuleTests.parse(Path.of("Client.java"), code);
+        SourceFile source = RuleTests.parse(Path.of("Client.java"), code);
         assertThat(rule.checkContext(new ScanContext(Path.of("."),List.of(source),List.of(settings),List.of())))
                 .extracting(v -> v.line()).containsExactlyInAnyOrder(10,12);
-        var extended = RuleTests.parse(Path.of("Client.java"),
+        SourceFile extended = RuleTests.parse(Path.of("Client.java"),
                 code.replace("@PersistenceContext", "@PersistenceContext(type=PersistenceContextType.EXTENDED)"));
         assertThat(rule.checkContext(new ScanContext(Path.of("."),List.of(extended),List.of(settings),List.of()))).isEmpty();
     }
 
     @Test
-    void lazyRelationCanEscapeAsCollection() {
+    public void lazyRelationCanEscapeAsCollection() {
         String code = """
                 class Order { @OneToMany List<Item> items; }
                 class Repo {
@@ -77,13 +79,13 @@ class PersistenceModelTest {
                     int use(Session s) { return 1 + read(s).size(); }
                 }
                 """;
-        var rule = new ClosedHibernateSessionRule();
+        ClosedHibernateSessionRule rule = new ClosedHibernateSessionRule();
         assertThat(RuleTests.lines(rule,code)).containsExactly(9);
         assertThat(RuleTests.lines(rule,code.replace("s.close()", "Hibernate.initialize(items); s.close()"))).isEmpty();
     }
 
     @Test
-    void followsSessionsEntitiesAndInitializationAcrossMethods() {
+    public void followsSessionsEntitiesAndInitializationAcrossMethods() {
         String code = """
                 class Order { @OneToMany List<Item> items; }
                 class Repo {
@@ -120,7 +122,7 @@ class PersistenceModelTest {
     }
 
     @Test
-    void conditionalAndAmbiguousEffectsAreNotUnconditional() {
+    public void conditionalAndAmbiguousEffectsAreNotUnconditional() {
         String code = """
                 interface Handler { void finish(Session s); }
                 class One implements Handler { public void finish(Session s) { s.close(); } }
@@ -139,7 +141,7 @@ class PersistenceModelTest {
     }
 
     @Test
-    void mergeReturnsADifferentManagedInstance() {
+    public void mergeReturnsADifferentManagedInstance() {
         assertThat(RuleTests.lines(new InvalidEntityStateRule(), """
                 class A {
                     EntityManager em;
@@ -168,7 +170,7 @@ class PersistenceModelTest {
     }
 
     @Test
-    void sessionAliasesAndInitializedCollections() {
+    public void sessionAliasesAndInitializedCollections() {
         assertThat(RuleTests.lines(new ClosedHibernateSessionRule(), """
                 class Order { @OneToMany List<Item> items; }
                 class A {
@@ -202,7 +204,7 @@ class PersistenceModelTest {
     }
 
     @Test
-    void earlyReturnAndQualifiedField() {
+    public void earlyReturnAndQualifiedField() {
         String code = """
                 class A {
                     EntityManager em;

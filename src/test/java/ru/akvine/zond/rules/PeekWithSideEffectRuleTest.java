@@ -9,7 +9,7 @@ class PeekWithSideEffectRuleTest {
     private final PeekWithSideEffectRule rule = new PeekWithSideEffectRule();
 
     @Test
-    void findsPeekThatChangesState() {
+    public void findsPeekThatChangesState() {
         assertThat(RuleTests.lines(rule, """
                 class Sample {
                     void run(List<User> users, List<User> seen) {

@@ -43,7 +43,7 @@ class DataAccessPitfallRulesTest {
             """;
 
     @Test
-    void pagesWithoutOrderAreUnstable() {
+    public void pagesWithoutOrderAreUnstable() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("OrderRepository.java", ORDER_REPOSITORY);
         files.put("OrderService.java", """
@@ -106,7 +106,7 @@ class DataAccessPitfallRulesTest {
     }
 
     @Test
-    void transactionDoesNotReachParallelStreamAndSneakyThrows() {
+    public void transactionDoesNotReachParallelStreamAndSneakyThrows() {
         List<Violation> parallel = RuleTests.check(new TransactionalWithAsyncRule(), """
                 @Service
                 class OrderService {
@@ -155,7 +155,7 @@ class DataAccessPitfallRulesTest {
     }
 
     @Test
-    void batchInOneTransactionFillsPersistenceContext() {
+    public void batchInOneTransactionFillsPersistenceContext() {
         List<Violation> violations = RuleTests.check(new PersistenceContextGrowthRule(), """
                 @Service
                 class MigrationService {
@@ -209,7 +209,7 @@ class DataAccessPitfallRulesTest {
     }
 
     @Test
-    void bulkDeleteGoesRowByRow() {
+    public void bulkDeleteGoesRowByRow() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("OrderRepository.java", ORDER_REPOSITORY);
         files.put("CleanupService.java", """
@@ -237,7 +237,7 @@ class DataAccessPitfallRulesTest {
     }
 
     @Test
-    void auditFieldsNeedListenerAndEnabledAuditing() {
+    public void auditFieldsNeedListenerAndEnabledAuditing() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("Application.java", """
                 @SpringBootApplication
@@ -293,7 +293,7 @@ class DataAccessPitfallRulesTest {
     }
 
     @Test
-    void inListGrowsWithData() {
+    public void inListGrowsWithData() {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("OrderRepository.java", ORDER_REPOSITORY);
         files.put("OrderService.java", """

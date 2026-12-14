@@ -25,7 +25,7 @@ class ConfidenceInReportsTest {
     Path dir;
 
     @Test
-    void textReportShowsConfidenceByDefault() {
+    public void textReportShowsConfidenceByDefault() {
         String report = new ReportFormatter().format(result());
 
         assertThat(report)
@@ -36,7 +36,7 @@ class ConfidenceInReportsTest {
     }
 
     @Test
-    void textReportHidesConfidenceWhenSwitchedOff() {
+    public void textReportHidesConfidenceWhenSwitchedOff() {
         String report = new ReportFormatter(false).format(result());
 
         assertThat(report)
@@ -48,7 +48,7 @@ class ConfidenceInReportsTest {
     }
 
     @Test
-    void fileReportsFollowTheSameSetting() throws IOException {
+    public void fileReportsFollowTheSameSetting() throws IOException {
         Path shownHtml = dir.resolve("shown.html");
         Path hiddenHtml = dir.resolve("hidden.html");
         Path shownSarif = dir.resolve("shown.sarif");
@@ -68,7 +68,7 @@ class ConfidenceInReportsTest {
     }
 
     @Test
-    void confidenceIsShownUnlessSettingSaysFalse() {
+    public void confidenceIsShownUnlessSettingSaysFalse() {
         assertThat(settings(new MockEnvironment()).reportConfidence()).isTrue();
         assertThat(settings(new MockEnvironment().withProperty("zond.report.confidence", "false")).reportConfidence())
                 .isFalse();

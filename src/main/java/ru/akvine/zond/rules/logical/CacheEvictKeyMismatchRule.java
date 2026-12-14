@@ -26,10 +26,20 @@ public class CacheEvictKeyMismatchRule extends EnterpriseRule {
         Map<String, List<CacheFacts.Entry>> readers = CacheFacts.entries(scan, "Cacheable").stream()
                 .collect(Collectors.groupingBy(CacheFacts.Entry::region));
         for (CacheFacts.Entry evict : CacheFacts.entries(scan, "CacheEvict")) {
-            if (evict.key().isEmpty()) continue;
+            if (evict.key().isEmpty()) {
+                continue;
+            }
             List<CacheFacts.Entry> matches = readers.getOrDefault(evict.region(), List.of());
-            if (matches.size() == 1 && !matches.getFirst().key().isEmpty() && !matches.getFirst().key().equals(evict.key()))
-                scan.report(evict.annotation(), "Проверьте ключ для " + evict.region() + " в " + matches.getFirst().method().getNameAsString());
+            if (matches.size() == 1
+                    && !matches.getFirst().key().isEmpty()
+                    && !matches.getFirst().key().equals(evict.key())) {
+                scan.report(
+                        evict.annotation(),
+                        "Проверьте ключ для "
+                                + evict.region()
+                                + " в "
+                                + matches.getFirst().method().getNameAsString());
+            }
         }
     }
 }

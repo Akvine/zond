@@ -15,7 +15,7 @@ class LegacySynchronizedCollectionRuleTest {
     private final LegacySynchronizedCollectionRule rule = new LegacySynchronizedCollectionRule();
 
     @Test
-    void legacyCollections() {
+    public void legacyCollections() {
         String code = """
                 class Registry {
                     private final Map<String, Client> clients = new Hashtable<>();
@@ -37,7 +37,7 @@ class LegacySynchronizedCollectionRuleTest {
     }
 
     @Test
-    void legacyApiRequiresHashtableOrVector() {
+    public void legacyApiRequiresHashtableOrVector() {
         // JNDI принимает окружение только как Hashtable, модели Swing - Vector
         String code = """
                 class Directory {
@@ -60,7 +60,7 @@ class LegacySynchronizedCollectionRuleTest {
     }
 
     @Test
-    void synchronizedWrapperInSharedField() {
+    public void synchronizedWrapperInSharedField() {
         String code = """
                 @Service
                 class SessionRegistry {
@@ -96,7 +96,7 @@ class LegacySynchronizedCollectionRuleTest {
     }
 
     @Test
-    void staticFieldOfEnum() {
+    public void staticFieldOfEnum() {
         // Как FeatureCatalog в Apereo CAS: статическое поле перечисления общее для всех потоков
         String code = """
                 interface CasFeatureModule {
@@ -114,7 +114,7 @@ class LegacySynchronizedCollectionRuleTest {
     }
 
     @Test
-    void prototypeBeanAndTestsAreSkipped() {
+    public void prototypeBeanAndTestsAreSkipped() {
         String code = """
                 @Component
                 @Scope("prototype")

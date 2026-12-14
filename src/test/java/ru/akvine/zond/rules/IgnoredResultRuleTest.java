@@ -9,7 +9,7 @@ class IgnoredResultRuleTest {
     private final IgnoredResultRule rule = new IgnoredResultRule();
 
     @Test
-    void findsIgnoredResultsOfImmutableObjects() {
+    public void findsIgnoredResultsOfImmutableObjects() {
         assertThat(RuleTests.lines(rule, """
                 class Sample {
                     void run(String text, BigDecimal amount, LocalDate date, List<String> list, StringBuilder builder) {

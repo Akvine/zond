@@ -9,7 +9,7 @@ class BroadCatchRuleTest {
     private final BroadCatchRule rule = new BroadCatchRule();
 
     @Test
-    void findsBroadCatchThatLosesException() {
+    public void findsBroadCatchThatLosesException() {
         assertThat(RuleTests.lines(rule, """
                 class Sample {
                     void run() {
@@ -43,7 +43,7 @@ class BroadCatchRuleTest {
     }
 
     @Test
-    void exceptionPassedOnIsNotLost() {
+    public void exceptionPassedOnIsNotLost() {
         // Исключение целиком ушло в лог, обработчику, в результат либо в цепочку Reactor: оно не потеряно
         assertThat(RuleTests.lines(rule, """
                 class Sample {

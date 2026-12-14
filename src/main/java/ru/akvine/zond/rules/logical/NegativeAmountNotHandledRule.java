@@ -24,14 +24,33 @@ public class NegativeAmountNotHandledRule extends EnterpriseRule {
 
     @Override
     protected void inspect(Review scan) {
-        scan.calls("transfer", "pay", "withdraw", "debit", "credit", "deposit").forEach(c -> {
-            for (int i = 0; i < c.getArguments().size(); i++) {
-                int position = i;
-                if (FinanceFacts.amount(c.getArgument(i)).filter(a -> a.signum() < 0).isEmpty()) continue;
-                target(scan, c).filter(m -> position < m.getParameters().size()
-                        && Annotations.hasAny(m.getParameter(position), Set.of("Positive", "PositiveOrZero")))
-                        .ifPresent(m -> scan.report(c, "Значение нарушает контракт " + m.getParameter(position).getNameAsString()));
-            }
-        });
+        scan.calls("transfer", "pay", "withdraw", "debit", "credit", "deposit")
+                .forEach(
+                        c -> {
+                            for (int i = 0; i < c.getArguments().size(); i++) {
+                                int position = i;
+                                if (FinanceFacts.amount(c.getArgument(i))
+                                        .filter(a -> a.signum() < 0)
+                                        .isEmpty()) {
+                                    continue;
+                                }
+                                target(scan, c)
+                                        .filter(
+                                                m ->
+                                                        position < m.getParameters().size()
+                                                                && Annotations.hasAny(
+                                                                        m.getParameter(position),
+                                                                        Set.of(
+                                                                                "Positive",
+                                                                                "PositiveOrZero")))
+                                        .ifPresent(
+                                                m ->
+                                                        scan.report(
+                                                                c,
+                                                                "Значение нарушает контракт "
+                                                                        + m.getParameter(position)
+                                                                                .getNameAsString()));
+                            }
+                        });
     }
 }

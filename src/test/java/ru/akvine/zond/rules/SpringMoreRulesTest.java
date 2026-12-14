@@ -49,7 +49,7 @@ class SpringMoreRulesTest {
             """;
 
     @Test
-    void asyncSelfInvocation() {
+    public void asyncSelfInvocation() {
         assertThat(RuleTests.lines(new AsyncSelfInvocationRule(), """
                 class Sample {
                     public void run() {
@@ -63,7 +63,7 @@ class SpringMoreRulesTest {
     }
 
     @Test
-    void httpClientWithoutTimeout() {
+    public void httpClientWithoutTimeout() {
         HttpClientWithoutTimeoutRule rule = new HttpClientWithoutTimeoutRule();
 
         assertThat(RuleTests.lines(rule, """
@@ -84,7 +84,7 @@ class SpringMoreRulesTest {
     }
 
     @Test
-    void modifyingWithoutTransactional() {
+    public void modifyingWithoutTransactional() {
         assertThat(RuleTests.lines(new ModifyingWithoutTransactionalRule(), """
                 interface OrderRepository {
                     @Modifying
@@ -104,7 +104,7 @@ class SpringMoreRulesTest {
     }
 
     @Test
-    void eventListenerInTransaction() {
+    public void eventListenerInTransaction() {
         assertThat(RuleTests.lines(new EventListenerInTransactionRule(), """
                 class Listener {
                     @EventListener
@@ -128,7 +128,7 @@ class SpringMoreRulesTest {
     }
 
     @Test
-    void asyncOnCommonPool() {
+    public void asyncOnCommonPool() {
         assertThat(RuleTests.lines(new AsyncOnCommonPoolRule(), """
                 class Sample {
                     void run(Executor executor) {
@@ -141,7 +141,7 @@ class SpringMoreRulesTest {
     }
 
     @Test
-    void repositoryInController() {
+    public void repositoryInController() {
         assertThat(RuleTests.lines(new RepositoryInControllerRule(), """
                 @RestController
                 @RequiredArgsConstructor
@@ -161,7 +161,7 @@ class SpringMoreRulesTest {
     }
 
     @Test
-    void findByIdIsPresent() {
+    public void findByIdIsPresent() {
         assertThat(RuleTests.lines(new FindByIdIsPresentRule(), """
                 class Sample {
                     boolean run(Long id) {
@@ -176,7 +176,7 @@ class SpringMoreRulesTest {
     }
 
     @Test
-    void manualBeanLookup() {
+    public void manualBeanLookup() {
         assertThat(RuleTests.lines(new ManualBeanLookupRule(), """
                 @Service
                 class Sample {
@@ -195,32 +195,32 @@ class SpringMoreRulesTest {
     }
 
     @Test
-    void cascadeToParent() {
+    public void cascadeToParent() {
         assertThat(RuleTests.lines(new CascadeToParentRule(), ENTITY)).containsExactly(6);
     }
 
     @Test
-    void identityGeneration() {
+    public void identityGeneration() {
         assertThat(RuleTests.lines(new IdentityGenerationRule(), ENTITY)).containsExactly(4);
     }
 
     @Test
-    void oneToManyWithoutMappedBy() {
+    public void oneToManyWithoutMappedBy() {
         assertThat(RuleTests.lines(new OneToManyWithoutMappedByRule(), ENTITY)).containsExactly(10);
     }
 
     @Test
-    void listInManyToMany() {
+    public void listInManyToMany() {
         assertThat(RuleTests.lines(new ListInManyToManyRule(), ENTITY)).containsExactly(9);
     }
 
     @Test
-    void moneyInFloatingPoint() {
+    public void moneyInFloatingPoint() {
         assertThat(RuleTests.lines(new MoneyInFloatingPointRule(), ENTITY)).containsExactly(14);
     }
 
     @Test
-    void entityCollectionReplacement() {
+    public void entityCollectionReplacement() {
         assertThat(RuleTests.lines(new EntityCollectionReplacementRule(), ENTITY)).containsExactly(18);
     }
 }

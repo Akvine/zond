@@ -9,7 +9,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class ScanOptionsTest {
 
     @Test
-    void defaultsAllowEverything() {
+    public void defaultsAllowEverything() {
         ScanOptions options = ScanOptions.defaults();
 
         assertThat(options.allows("jr:40", "MagicNumberRule", ErrorLevel.INFO)).isTrue();
@@ -17,7 +17,7 @@ class ScanOptionsTest {
     }
 
     @Test
-    void disablesRulesByCodeAndByName() {
+    public void disablesRulesByCodeAndByName() {
         ScanOptions options = ScanOptions.parse(" JR:40, checkTodoCommentRule ;jr:41", "");
 
         assertThat(options.allows("jr:40", "MagicNumberRule", ErrorLevel.INFO)).isFalse();
@@ -26,7 +26,7 @@ class ScanOptionsTest {
     }
 
     @Test
-    void keepsOnlyLevelsAtOrAboveThreshold() {
+    public void keepsOnlyLevelsAtOrAboveThreshold() {
         ScanOptions options = ScanOptions.parse("", "major");
 
         assertThat(options.allows("jr:1", "A", ErrorLevel.CRITICAL)).isTrue();
@@ -36,7 +36,7 @@ class ScanOptionsTest {
     }
 
     @Test
-    void rejectsUnknownLevelWithListOfValidOnes() {
+    public void rejectsUnknownLevelWithListOfValidOnes() {
         assertThatThrownBy(() -> ScanOptions.parse("", "HIGH"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("'HIGH'")

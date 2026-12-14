@@ -13,7 +13,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class LoggingRulesTest {
 
     @Test
-    void logConcatenation() {
+    public void logConcatenation() {
         // warn и error включены всегда: вне цикла подстановка там ничего не экономит
         assertThat(RuleTests.lines(new LogConcatenationRule(), """
                 class Sample {
@@ -35,7 +35,7 @@ class LoggingRulesTest {
     }
 
     @Test
-    void loggingInLoop() {
+    public void loggingInLoop() {
         assertThat(RuleTests.lines(new LoggingInLoopRule(), """
                 class Sample {
                     void run(List<Order> orders) {
@@ -51,7 +51,7 @@ class LoggingRulesTest {
     }
 
     @Test
-    void authorizationHeaderLogging() {
+    public void authorizationHeaderLogging() {
         assertThat(RuleTests.lines(new AuthorizationHeaderLoggingRule(), """
                 class Sample {
                     void run(HttpServletRequest request, String authHeader, HttpHeaders headers) {

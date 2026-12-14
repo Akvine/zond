@@ -12,7 +12,7 @@ class TodoCommentRuleTest {
     private final TodoCommentRule rule = new TodoCommentRule();
 
     @Test
-    void findsTodoAndFixmeComments() {
+    public void findsTodoAndFixmeComments() {
         List<Violation> violations = RuleTests.check(rule, """
                 class Sample {
                     // TODO: remove

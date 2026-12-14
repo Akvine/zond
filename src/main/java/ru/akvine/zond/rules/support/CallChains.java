@@ -89,7 +89,7 @@ public class CallChains {
     }
 
     private record Step(MethodDeclaration method, Step previous, int depth, boolean exact) {
-        List<String> path() {
+        public List<String> path() {
             List<String> names = new ArrayList<>();
             for (Step step = this; step != null; step = step.previous()) {
                 names.add(step.method().getNameAsString());

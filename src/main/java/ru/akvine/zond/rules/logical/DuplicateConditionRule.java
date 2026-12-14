@@ -30,7 +30,7 @@ public class DuplicateConditionRule extends SyntaxRule {
     @Override
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
-        for (IfStmt first : sourceFile.findAll(IfStmt.class)) {
+        for (IfStmt first : sourceFile.nodesOf(IfStmt.class)) {
             if (isElseIf(first)) {
                 continue;
             }

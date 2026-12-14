@@ -39,7 +39,7 @@ class ProjectStructureRulesTest {
             """;
 
     @Test
-    void multipleWritesWithoutTransaction() {
+    public void multipleWritesWithoutTransaction() {
         List<Violation> found = RuleTests.check(new MultipleWritesWithoutTransactionRule(), """
                 @Service
                 class Orders {
@@ -69,7 +69,7 @@ class ProjectStructureRulesTest {
     }
 
     @Test
-    void requiresNewInLoop() {
+    public void requiresNewInLoop() {
         assertThat(RuleTests.lines(new RequiresNewInLoopRule(), """
                 class Batch {
                     void run(List<Order> orders) {
@@ -85,7 +85,7 @@ class ProjectStructureRulesTest {
     }
 
     @Test
-    void lazyAccessInCalledMethod() {
+    public void lazyAccessInCalledMethod() {
         assertThat(RuleTests.lines(new LazyAccessOutsideTransactionRule(), """
                 class Reports {
                     void print(Long id) {
@@ -105,7 +105,7 @@ class ProjectStructureRulesTest {
     }
 
     @Test
-    void packageCycle() {
+    public void packageCycle() {
         List<Violation> found = RuleTests.checkProject(new PackageCycleRule(), Map.of(
                 "a/Foo.java", "package app.a;\nimport app.b.Bar;\nclass Foo {}",
                 "b/Bar.java", "package app.b;\nimport app.a.Foo;\nclass Bar {}",
@@ -119,7 +119,7 @@ class ProjectStructureRulesTest {
     }
 
     @Test
-    void layerViolation() {
+    public void layerViolation() {
         List<Violation> found = RuleTests.checkProject(new LayerViolationRule(), Map.of(
                 "OrderController.java", """
                         @RestController
@@ -141,7 +141,7 @@ class ProjectStructureRulesTest {
     }
 
     @Test
-    void duplicateEndpoint() {
+    public void duplicateEndpoint() {
         assertThat(RuleTests.lines(new DuplicateEndpointRule(), """
                 @RestController
                 @RequestMapping("/users")
@@ -159,7 +159,7 @@ class ProjectStructureRulesTest {
     }
 
     @Test
-    void duplicateEndpointWithPathsFromConstants() {
+    public void duplicateEndpointWithPathsFromConstants() {
         // Адреса из разных констант не известны и не сливаются в "/"; одна и та же константа - один адрес
         assertThat(RuleTests.checkProject(new DuplicateEndpointRule(), Map.of(
                 "AgentController.java", """
@@ -192,7 +192,7 @@ class ProjectStructureRulesTest {
     }
 
     @Test
-    void missingEnableAnnotation() {
+    public void missingEnableAnnotation() {
         List<Violation> found = RuleTests.checkProject(new MissingEnableAnnotationRule(), Map.of(
                 "App.java", "@SpringBootApplication\nclass App {}",
                 "Config.java", "@Configuration\n@EnableScheduling\nclass Config {}",
@@ -215,14 +215,14 @@ class ProjectStructureRulesTest {
     }
 
     @Test
-    void missingEnableAnnotationNeedsConfigurationInScope() {
+    public void missingEnableAnnotationNeedsConfigurationInScope() {
         // Настроек приложения среди проверенных файлов нет - судить об отсутствии @Enable... нельзя
         assertThat(RuleTests.check(new MissingEnableAnnotationRule(),
                 "class Jobs { @Async void first() {} }")).isEmpty();
     }
 
     @Test
-    void prototypeInSingleton() {
+    public void prototypeInSingleton() {
         List<Violation> found = RuleTests.checkProject(new PrototypeInSingletonRule(), Map.of(
                 "Report.java", "@Component\n@Scope(\"prototype\")\nclass Report {}",
                 "Printer.java", """
@@ -245,7 +245,7 @@ class ProjectStructureRulesTest {
     }
 
     @Test
-    void entityAsRequestBody() {
+    public void entityAsRequestBody() {
         List<Violation> found = RuleTests.checkProject(new EntityAsRequestBodyRule(), Map.of(
                 "User.java", "@Entity\nclass User { @Id Long id; }",
                 "Users.java", """
@@ -262,7 +262,7 @@ class ProjectStructureRulesTest {
     }
 
     @Test
-    void duplicateCode() {
+    public void duplicateCode() {
         Map<String, String> files = Map.of(
                 "First.java", "class First {\n" + LONG_BODY.formatted("count", "первый вариант") + "}",
                 "Second.java", "class Second {\n" + LONG_BODY.formatted("total", "копия с другим комментарием") + "}",

@@ -43,7 +43,7 @@ class StatisticReportPrinterTest {
     private static final String TOTAL = "Всего";
 
     @Test
-    void thresholdsChooseTheHeaviestReachedColor() {
+    public void thresholdsChooseTheHeaviestReachedColor() {
         TimingThresholds thresholds = TimingThresholds.parse("20", "5", "1");
 
         assertThat(thresholds.zoneOf(20)).isEqualTo(TimingZone.RED);
@@ -57,7 +57,7 @@ class StatisticReportPrinterTest {
     }
 
     @Test
-    void wrongThresholdsAreRejected() {
+    public void wrongThresholdsAreRejected() {
         assertThatThrownBy(() -> TimingThresholds.parse("many", "", ""))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("many");
         assertThatThrownBy(() -> TimingThresholds.parse("120", "", ""))
@@ -67,7 +67,7 @@ class StatisticReportPrinterTest {
     }
 
     @Test
-    void rowsShowTimeAndFindingsOfEachRule(@TempDir Path dir) throws IOException {
+    public void rowsShowTimeAndFindingsOfEachRule(@TempDir Path dir) throws IOException {
         // Замечаний восемь: шесть у медленного правила и два у легкого. Уровни разные, но считаются все вместе
         List<Violation> violations = new ArrayList<>();
         for (int line = 1; line <= 6; line++) {
@@ -109,7 +109,7 @@ class StatisticReportPrinterTest {
     }
 
     @Test
-    void sharesAreZeroWhenNothingIsFound(@TempDir Path dir) throws IOException {
+    public void sharesAreZeroWhenNothingIsFound(@TempDir Path dir) throws IOException {
         ScanResult result = new ScanResult(dir, 1, 1, 0, List.of(), 0, false, List.of(), 0,
                 List.of(new RuleTiming("jr:1", "OnlyRule", 0)), 0);
         Path file = dir.resolve("statistic.xlsx");
@@ -125,7 +125,7 @@ class StatisticReportPrinterTest {
     }
 
     @Test
-    void timeIsWrittenInChosenUnit(@TempDir Path dir) throws IOException {
+    public void timeIsWrittenInChosenUnit(@TempDir Path dir) throws IOException {
         ScanResult result = new ScanResult(dir, 1, 1, 0, List.of(), 0, false, List.of(), 0,
                 List.of(new RuleTiming("jr:1", "OnlyRule", 1500 * MILLI)), 1500 * MILLI);
         Path file = dir.resolve("statistic.xlsx");
@@ -141,7 +141,7 @@ class StatisticReportPrinterTest {
     }
 
     @Test
-    void scannerMeasuresEveryRuleAndTheWholeCheck(@TempDir Path dir) throws IOException {
+    public void scannerMeasuresEveryRuleAndTheWholeCheck(@TempDir Path dir) throws IOException {
         Files.writeString(dir.resolve("Sample.java"), "class Sample {}");
         Scanner scanner = new Scanner(
                 new FileSystemSourceLoader(),

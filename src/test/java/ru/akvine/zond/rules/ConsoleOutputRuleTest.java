@@ -9,7 +9,7 @@ class ConsoleOutputRuleTest {
     private final ConsoleOutputRule rule = new ConsoleOutputRule();
 
     @Test
-    void findsPrintStackTraceAndSystemStreams() {
+    public void findsPrintStackTraceAndSystemStreams() {
         assertThat(RuleTests.lines(rule, """
                 class Sample {
                     void run() {

@@ -70,7 +70,7 @@ public class CaughtExceptionInTransactionRule extends AbstractRule implements Pr
      */
     private record Participant(String call, Optional<String> via) {
 
-        String describe() {
+        public String describe() {
             return "'" + call + "'" + via.map(method -> " (через свой метод '" + method + "')").orElse("");
         }
     }
@@ -91,7 +91,7 @@ public class CaughtExceptionInTransactionRule extends AbstractRule implements Pr
         ProjectClasses classes = ProjectClasses.of(sourceFiles);
         List<Violation> violations = new ArrayList<>();
         for (SourceFile sourceFile : sourceFiles) {
-            for (MethodDeclaration method : sourceFile.findAll(MethodDeclaration.class)) {
+            for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
                 transactionOf(method, graph, MAX_OWN_CALL_DEPTH)
                         .ifPresent(transaction -> check(sourceFile, method, transaction, graph, classes, violations));
             }

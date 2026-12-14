@@ -12,7 +12,7 @@ class OptionalMisuseRuleTest {
     private final OptionalMisuseRule rule = new OptionalMisuseRule();
 
     @Test
-    void findsNullReturnAndUncheckedGet() {
+    public void findsNullReturnAndUncheckedGet() {
         List<Violation> violations = RuleTests.check(rule, """
                 class Sample {
                     Optional<User> find(Long id) {
@@ -45,7 +45,7 @@ class OptionalMisuseRuleTest {
     }
 
     @Test
-    void optionalsOfStreamFilteredByPresence() {
+    public void optionalsOfStreamFilteredByPresence() {
         // До лямбды после filter(Optional::isPresent) доходят только непустые значения
         assertThat(RuleTests.lines(rule, """
                 class Cache {

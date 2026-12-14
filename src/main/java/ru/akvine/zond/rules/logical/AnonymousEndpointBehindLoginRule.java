@@ -133,7 +133,7 @@ public class AnonymousEndpointBehindLoginRule extends AbstractContextRule {
         CallGraph graph = CallGraph.of(sources);
         List<Violation> violations = new ArrayList<>();
         for (SourceFile source : sources) {
-            for (ClassOrInterfaceDeclaration type : source.findAll(ClassOrInterfaceDeclaration.class)) {
+            for (ClassOrInterfaceDeclaration type : source.nodesOf(ClassOrInterfaceDeclaration.class)) {
                 if (!Annotations.hasAny(type, CONTROLLERS) || TestClasses.isInside(type)) {
                     continue;
                 }
@@ -191,7 +191,7 @@ public class AnonymousEndpointBehindLoginRule extends AbstractContextRule {
     // Настройка доступа в проекте одна: при нескольких цепочках запрос может обслуживать любая из них
     private Optional<MethodDeclaration> onlyConfiguration(List<SourceFile> sources) {
         List<MethodDeclaration> found = sources.stream()
-                .flatMap(source -> source.findAll(MethodDeclaration.class).stream())
+                .flatMap(source -> source.nodesOf(MethodDeclaration.class).stream())
                 .filter(method -> SecurityMatchers.configures(method) && !TestClasses.isInside(method))
                 .toList();
         return found.size() == 1 ? Optional.of(found.get(0)) : Optional.empty();
@@ -203,12 +203,12 @@ public class AnonymousEndpointBehindLoginRule extends AbstractContextRule {
      */
     private boolean hasOtherWayIn(List<SourceFile> sources) {
         for (SourceFile source : sources) {
-            boolean configured = source.findAll(MethodCallExpr.class).stream()
+            boolean configured = source.nodesOf(MethodCallExpr.class).stream()
                     .filter(call -> !TestClasses.isInside(call))
                     .anyMatch(call -> SCOPING.contains(call.getNameAsString())
                             || ADD_PATH_PREFIX.equals(call.getNameAsString())
                             || BUILT_IN_LOGINS.contains(call.getNameAsString()) && !isDisabled(call));
-            boolean loginFilter = source.findAll(ClassOrInterfaceDeclaration.class).stream()
+            boolean loginFilter = source.nodesOf(ClassOrInterfaceDeclaration.class).stream()
                     .filter(type -> !TestClasses.isInside(type))
                     .flatMap(type -> type.getExtendedTypes().stream())
                     .anyMatch(parent -> LOGIN_FILTER.matcher(parent.getNameAsString()).matches());
