@@ -7,7 +7,9 @@ import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AnnotationExpr;
+import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.BinaryExpr;
+import com.github.javaparser.ast.expr.EnclosedExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.FieldAccessExpr;
 import com.github.javaparser.ast.expr.InstanceOfExpr;
@@ -47,6 +49,7 @@ public final class PrivateMemberUses {
     private final Set<String> trackedNames = new HashSet<>();
     private final Map<Node, Set<Node>> edges = new IdentityHashMap<>();
     private final Set<Node> live = identitySet();
+    private final Set<Node> writtenFields = identitySet();
     private final Set<Node> hasCaller = identitySet();
     private final Set<Node> externalSignature = identitySet();
     private final Set<Node> callbacks = identitySet();
@@ -176,6 +179,20 @@ public final class PrivateMemberUses {
         return live.contains(target);
     }
 
+    public boolean written(VariableDeclarator field) {
+        return writtenFields.contains(field);
+    }
+
+    // В x = value прежнее значение x не читается. В x[i] = value, x.y = value и x += value оно нужно.
+    public static boolean simpleStore(Node site) {
+        Node target = site;
+        while (target.getParentNode().orElse(null) instanceof EnclosedExpr parentheses) {
+            target = parentheses;
+        }
+        return target.getParentNode().orElse(null) instanceof AssignExpr assignment
+                && assignment.getTarget() == target && assignment.getOperator() == AssignExpr.Operator.ASSIGN;
+    }
+
     /** Цепочки приватных методов с внешним вызывающим методом разбирает проектное правило jr:205. */
     public boolean uncalled(MethodDeclaration method) {
         return !live.contains(method) && !hasCaller.contains(method);
@@ -186,6 +203,11 @@ public final class PrivateMemberUses {
     }
 
     public void link(Node site, Node target) {
+        if (target instanceof VariableDeclarator variable
+                && variable.getParentNode().orElse(null) instanceof FieldDeclaration && simpleStore(site)) {
+            writtenFields.add(variable);
+            return;
+        }
         Node enclosing = Nodes.enclosingCallable(site).orElse(null);
         if (ConstantValues.isUnreachable(site, enclosing)) {
             return;

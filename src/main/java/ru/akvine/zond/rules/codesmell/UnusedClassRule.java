@@ -1,5 +1,6 @@
 package ru.akvine.zond.rules.codesmell;
 
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.Confidence;
@@ -52,8 +53,10 @@ public class UnusedClassRule extends AbstractUnusedDeclarationRule {
         String reason = users.isEmpty()
                 ? "нигде в проекте не используется"
                 : "используется только в неиспользуемых классах (" + String.join(", ", users) + ")";
+        String kind = type instanceof ClassOrInterfaceDeclaration owner && owner.isInterface()
+                ? "Интерфейс" : "Класс";
         violations.add(violation(sourceFile, type,
-                "Класс '" + type.getNameAsString() + "' " + reason
+                kind + " '" + type.getNameAsString() + "' " + reason
                         + ". Перед удалением проверьте другие модули, конфигурацию и загрузку через рефлексию.")
                 // Открытый класс модуля без точки входа - API, которым могут пользоваться снаружи проекта
                 .withConfidence(usages.isModuleApi(type) ? Confidence.SUSPICION : null));

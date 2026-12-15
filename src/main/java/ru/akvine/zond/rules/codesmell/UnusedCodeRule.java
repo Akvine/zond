@@ -4,6 +4,7 @@ import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.ImportDeclaration;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.PackageDeclaration;
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
@@ -14,6 +15,7 @@ import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.Name;
 import com.github.javaparser.ast.expr.SimpleName;
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
@@ -72,8 +74,16 @@ public class UnusedCodeRule extends AbstractRule {
             }
             for (VariableDeclarator variable : field.getVariables()) {
                 String name = variable.getNameAsString();
-                if (!SERIAL_VERSION_UID.equals(name) && !uses.used(variable)) {
+                if (SERIAL_VERSION_UID.equals(name) || uses.used(variable)) {
+                    continue;
+                }
+                if (!uses.written(variable)) {
                     violations.add(violation(sourceFile, variable, "Неиспользуемое приватное поле '" + name + "'"));
+                } else if (!hasImplicitUse(field)) {
+                    violations.add(violation(sourceFile, variable,
+                            "В приватное поле '" + name + "' записывают значение, но чтений в доступном коде нет."
+                                    + " Проверьте внешние обращения и сохраните побочные эффекты присваиваний.")
+                            .withConfidence(Confidence.PROBABLE));
                 }
             }
         }
@@ -119,6 +129,13 @@ public class UnusedCodeRule extends AbstractRule {
                                 + method.getNameAsString() + "'"));
             }
         }
+    }
+
+    public boolean hasImplicitUse(FieldDeclaration field) {
+        // Запись volatile участвует в синхронизации, а стандартная сериализация читает поля без геттеров.
+        return field.isVolatile() || !field.isStatic() && !field.isTransient()
+                && field.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration owner
+                && owner.getImplementedTypes().stream().anyMatch(type -> type.getNameAsString().equals("Serializable"));
     }
 
     public boolean frameworkField(FieldDeclaration field) {
