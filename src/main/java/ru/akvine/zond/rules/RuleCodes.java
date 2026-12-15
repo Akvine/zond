@@ -675,4 +675,6 @@ public class RuleCodes {
     public final static String ATOMIC_REFERENCE_ABA_RULE_CODE = "jr:666";
     public final static String INVALID_SHIFT_DISTANCE_RULE_CODE = "jr:667";
     public final static String CHECK_RETURN_VALUE_RULE_CODE = "jr:668";
+    public final static String INSTANCE_WRITES_STATIC_FIELD_RULE_CODE = "jr:669";
+    public final static String READ_RESOLVE_VISIBILITY_RULE_CODE = "jr:670";
 }

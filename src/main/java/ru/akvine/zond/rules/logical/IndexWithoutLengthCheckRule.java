@@ -15,6 +15,7 @@ import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.CodeContexts;
 import ru.akvine.zond.rules.support.Guards;
+import ru.akvine.zond.rules.support.InclusiveArrayBound;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.TestClasses;
@@ -55,7 +56,7 @@ public class IndexWithoutLengthCheckRule extends AbstractRule {
 
     @Override
     public String description() {
-        return "Сканирует код и ищет charAt, substring и элемент массива после split без проверки длины";
+        return "Ищет неверные проверки верхней границы массива и доступ к строкам или частям split без проверки длины";
     }
 
     @Override
@@ -63,6 +64,12 @@ public class IndexWithoutLengthCheckRule extends AbstractRule {
         List<Violation> violations = new ArrayList<>();
         checkPositions(sourceFile, violations);
         checkSplitParts(sourceFile, violations);
+        for (ArrayAccessExpr access : sourceFile.nodesOf(ArrayAccessExpr.class)) {
+            if (InclusiveArrayBound.permitsEnd(access) && !CodeContexts.isCaught(access, INDEX_FAILURES)) {
+                violations.add(violation(sourceFile, access, "Проверка допускает индекс, равный длине массива '"
+                        + access.getName() + "'. Для доступа по индексу нужна строгая верхняя граница"));
+            }
+        }
         violations.sort(Comparator.comparingInt(Violation::line));
         return violations;
     }

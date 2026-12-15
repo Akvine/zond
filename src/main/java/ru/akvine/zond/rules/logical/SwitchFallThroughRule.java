@@ -1,6 +1,10 @@
 package ru.akvine.zond.rules.logical;
 
 import com.github.javaparser.ast.NodeList;
+import com.github.javaparser.ast.comments.Comment;
+import com.github.javaparser.ast.expr.ArrayAccessExpr;
+import com.github.javaparser.ast.expr.AssignExpr;
+import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.stmt.IfStmt;
 import com.github.javaparser.ast.stmt.Statement;
 import com.github.javaparser.ast.stmt.SwitchEntry;
@@ -13,6 +17,7 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.Nodes;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -23,7 +28,7 @@ import java.util.regex.Pattern;
 public class SwitchFallThroughRule extends AbstractRule {
     // Комментарий, которым проваливание помечают как намеренное
     private static final Pattern INTENTIONAL =
-            Pattern.compile(".*fall.?thr(ough|u).*", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+            Pattern.compile(".*fall(?:s|ing)?[ -]?thr(ough|u).*", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
 
     @Override
     public String code() {
@@ -47,9 +52,11 @@ public class SwitchFallThroughRule extends AbstractRule {
                 if (entry.getType() == SwitchEntry.Type.STATEMENT_GROUP
                         && !entry.getStatements().isEmpty()
                         && !endsWithJump(entry)
-                        && !isMarkedIntentional(entry, entries.get(index + 1))
-                        && !isTailCascade(entry, entries.get(index + 1))) {
-                    violations.add(violation(sourceFile, entry,
+                        && !isTailCascade(entry, entries.get(index + 1))
+                        && !isMarkedIntentional(entry, entries.get(index + 1))) {
+                    // Для перехода между присваиваниями показываем строку, после которой пропущен break.
+                    Statement last = entry.getStatement(entry.getStatements().size() - 1);
+                    violations.add(violation(sourceFile, assignment(last).isPresent() ? last : entry,
                             "case без break: после этой ветки выполнится и следующая; добавьте break либо пометьте"
                                     + " намеренное проваливание комментарием // fall through"));
                 }
@@ -68,13 +75,13 @@ public class SwitchFallThroughRule extends AbstractRule {
         return ErrorType.LOGICAL;
     }
 
-    private boolean endsWithJump(SwitchEntry entry) {
+    public boolean endsWithJump(SwitchEntry entry) {
         return isJump(entry.getStatements().get(entry.getStatements().size() - 1));
     }
 
     // Из команды нельзя выйти к следующей: break, return, throw, а также if / else и try, все ветки которых
     // так заканчиваются - if (x) { return a; } else { return b; }
-    private boolean isJump(Statement statement) {
+    public boolean isJump(Statement statement) {
         if (statement.isBlockStmt()) {
             NodeList<Statement> statements = statement.asBlockStmt().getStatements();
             return !statements.isEmpty() && isJump(statements.get(statements.size() - 1));
@@ -100,19 +107,87 @@ public class SwitchFallThroughRule extends AbstractRule {
      * case 15: k2 ^= tail[14] << 48; case 14: k2 ^= tail[13] << 40; ...: разбор хвоста в хеш-функциях
      * (MurmurHash) - каждая ветка добавляет свой байт и нарочно переходит к следующей по убыванию
      */
-    private boolean isTailCascade(SwitchEntry entry, SwitchEntry next) {
-        return label(entry).isPresent() && label(next).isPresent() && label(next).get() == label(entry).get() - 1;
+    public boolean isTailCascade(SwitchEntry entry, SwitchEntry next) {
+        if (label(entry).isEmpty() || label(next).isEmpty() || label(next).get() != label(entry).get() - 1) {
+            return false;
+        }
+        // Сам порядок номеров ничего не говорит о намерении автора. Отличаем запись в
+        // соседние ячейки от накопления результата (xor, сдвиги, суммирование).
+        Statement last = entry.getStatement(entry.getStatements().size() - 1);
+        Optional<AssignExpr> current = assignment(last);
+        if (current.isEmpty() || next.getStatements().isEmpty()) {
+            return true;
+        }
+        Optional<AssignExpr> following = assignment(next.getStatement(0));
+        return following.isEmpty() || accumulating(current.get()) || accumulating(following.get())
+                || readsSuccessiveElements(current.get(), following.get());
     }
 
-    private Optional<Integer> label(SwitchEntry entry) {
+    // Необязательные аргументы часто разбирают от последнего к первому. Если соседние
+    // ветки читают один и тот же индекс или перезаписывают одну цель, защиту не применяем.
+    public boolean readsSuccessiveElements(AssignExpr current, AssignExpr following) {
+        if (current.getTarget().equals(following.getTarget())
+                || !(Nodes.unwrap(current.getValue()) instanceof ArrayAccessExpr first)
+                || !(Nodes.unwrap(following.getValue()) instanceof ArrayAccessExpr second)
+                || !first.getName().equals(second.getName())) {
+            return false;
+        }
+        Optional<Integer> left = literalIndex(first);
+        Optional<Integer> right = literalIndex(second);
+        return left.isPresent() && right.isPresent() && left.get() - 1 == right.get();
+    }
+
+    public Optional<Integer> literalIndex(ArrayAccessExpr access) {
+        Expression index = Nodes.unwrap(access.getIndex());
+        if (!index.isIntegerLiteralExpr()) {
+            return Optional.empty();
+        }
+        return Optional.of(index.asIntegerLiteralExpr().asNumber().intValue());
+    }
+
+    public boolean accumulating(AssignExpr write) {
+        Expression target = write.getTarget();
+        // Заполнение массива по убывающим индексам и запись вида h = h ^ byte.
+        return target.isArrayAccessExpr()
+                || write.getValue().findFirst(Expression.class, target::equals).isPresent();
+    }
+
+    public Optional<AssignExpr> assignment(Statement statement) {
+        if (statement.isBlockStmt() && statement.asBlockStmt().getStatements().size() == 1) {
+            return assignment(statement.asBlockStmt().getStatement(0));
+        }
+        if (statement.isExpressionStmt() && statement.asExpressionStmt().getExpression() instanceof AssignExpr write
+                && write.getOperator() == AssignExpr.Operator.ASSIGN) {
+            return Optional.of(write);
+        }
+        return Optional.empty();
+    }
+
+    public Optional<Integer> label(SwitchEntry entry) {
         if (entry.getLabels().size() != 1 || !entry.getLabels().get(0).isIntegerLiteralExpr()) {
             return Optional.empty();
         }
         return Optional.of(entry.getLabels().get(0).asIntegerLiteralExpr().asNumber().intValue());
     }
 
-    private boolean isMarkedIntentional(SwitchEntry entry, SwitchEntry next) {
-        return entry.getAllContainedComments().stream().anyMatch(comment -> INTENTIONAL.matcher(comment.getContent()).matches())
-                || next.getComment().filter(comment -> INTENTIONAL.matcher(comment.getContent()).matches()).isPresent();
+    public boolean isMarkedIntentional(SwitchEntry entry, SwitchEntry next) {
+        // JavaParser может привязать комментарий в конце строки к case, к оператору
+        // или к самому switch. Комментарий перед предыдущей меткой сюда не относится.
+        return entry.getAllContainedComments().stream().anyMatch(this::intentional)
+                || next.getComment().filter(this::intentional)
+                .filter(comment -> betweenLabels(comment, entry, next)).isPresent()
+                || entry.getComment().filter(this::intentional)
+                .filter(comment -> betweenLabels(comment, entry, next)).isPresent()
+                || entry.getParentNode().stream().flatMap(parent -> parent.getOrphanComments().stream())
+                .anyMatch(comment -> intentional(comment) && betweenLabels(comment, entry, next));
+    }
+
+    public boolean intentional(Comment comment) {
+        return INTENTIONAL.matcher(comment.getContent()).matches();
+    }
+
+    public boolean betweenLabels(Comment comment, SwitchEntry entry, SwitchEntry next) {
+        return comment.getBegin().filter(position -> entry.getBegin().filter(position::isAfter).isPresent()
+                && next.getBegin().filter(position::isBefore).isPresent()).isPresent();
     }
 }
