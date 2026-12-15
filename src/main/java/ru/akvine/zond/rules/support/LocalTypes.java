@@ -9,6 +9,7 @@ import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.VariableDeclarationExpr;
 import com.github.javaparser.ast.stmt.ExpressionStmt;
 import com.github.javaparser.ast.stmt.ReturnStmt;
 import com.github.javaparser.ast.type.Type;
@@ -225,6 +226,13 @@ public class LocalTypes {
             current = current.getParentNode().orElse(null);
         }
         return Optional.empty();
+    }
+
+    public Optional<VariableDeclarator> stableLocal(Expression value) {
+        return LocalTypes.findDeclaration(value).filter(VariableDeclarator.class::isInstance)
+                .map(VariableDeclarator.class::cast)
+                .filter(variable -> variable.getParentNode().filter(VariableDeclarationExpr.class::isInstance).isPresent())
+                .filter(variable -> !ConstantValues.isReassigned(variable));
     }
 
     public Optional<String> declaredType(Node declaration) {

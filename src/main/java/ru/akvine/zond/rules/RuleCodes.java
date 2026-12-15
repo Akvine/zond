@@ -673,4 +673,6 @@ public class RuleCodes {
     public final static String IGNORED_COMPARE_AND_SET_RULE_CODE = "jr:664";
     public final static String SPLIT_CONCURRENT_MAP_ACTION_RULE_CODE = "jr:665";
     public final static String ATOMIC_REFERENCE_ABA_RULE_CODE = "jr:666";
+    public final static String INVALID_SHIFT_DISTANCE_RULE_CODE = "jr:667";
+    public final static String CHECK_RETURN_VALUE_RULE_CODE = "jr:668";
 }

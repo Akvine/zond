@@ -249,9 +249,33 @@ public class ConstantValues {
         if (!isNumeric(a) || !isNumeric(b)) {
             return Optional.empty();
         }
-        return a instanceof Double || b instanceof Double
-                ? fractional(binary.getOperator(), number(a).doubleValue(), number(b).doubleValue())
-                : whole(binary.getOperator(), number(a).longValue(), number(b).longValue());
+        if (a instanceof Double || b instanceof Double) {
+            return fractional(binary.getOperator(), number(a).doubleValue(), number(b).doubleValue());
+        }
+        Optional<Object> result = whole(binary.getOperator(), number(a).longValue(), number(b).longValue());
+        if (result.orElse(null) instanceof Long value && (value < Integer.MIN_VALUE || value > Integer.MAX_VALUE)
+                && intWidth(binary.getLeft()) && intWidth(binary.getRight())) {
+            // Операция над двумя int переполняется до последующего присваивания long.
+            return Optional.of((long) value.intValue());
+        }
+        return result;
+    }
+
+    public boolean intWidth(Expression expression) {
+        Expression value = Nodes.unwrap(expression);
+        if (value.isIntegerLiteralExpr() || value.isCharLiteralExpr()) {
+            return true;
+        }
+        if (value.isUnaryExpr()) {
+            return intWidth(value.asUnaryExpr().getExpression());
+        }
+        if (value.isBinaryExpr()) {
+            return intWidth(value.asBinaryExpr().getLeft()) && intWidth(value.asBinaryExpr().getRight());
+        }
+        return LocalTypes.typeOf(value).filter(type -> switch (type) {
+            case "int", "Integer", "byte", "Byte", "short", "Short", "char", "Character" -> true;
+            default -> false;
+        }).isPresent();
     }
 
     private Optional<Object> whole(BinaryExpr.Operator operator, long a, long b) {
@@ -317,11 +341,14 @@ public class ConstantValues {
             Set<Node> changed = Collections.newSetFromMap(new IdentityHashMap<>());
             callable.findAll(AssignExpr.class).stream()
                     .map(AssignExpr::getTarget)
+                    .map(Nodes::unwrap)
                     .filter(Expression::isNameExpr)
                     .forEach(target -> LocalTypes.findDeclaration(target).ifPresent(changed::add));
             callable.findAll(UnaryExpr.class).stream()
-                    .filter(unary -> CHANGES.contains(unary.getOperator()) && unary.getExpression().isNameExpr())
-                    .forEach(unary -> LocalTypes.findDeclaration(unary.getExpression()).ifPresent(changed::add));
+                    .filter(unary -> CHANGES.contains(unary.getOperator()))
+                    .map(unary -> Nodes.unwrap(unary.getExpression()))
+                    .filter(Expression::isNameExpr)
+                    .forEach(target -> LocalTypes.findDeclaration(target).ifPresent(changed::add));
             callable.setData(CHANGED, changed);
             return changed;
         }

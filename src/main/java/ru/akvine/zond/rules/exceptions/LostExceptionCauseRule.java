@@ -74,10 +74,12 @@ public class LostExceptionCauseRule extends AbstractRule {
                 String created = lost.get(throwStmt);
                 if (created != null && !isClassified(throwStmt, clause, caught)
                         && !WITHOUT_CAUSE_CONSTRUCTOR.contains(created)) {
+                    String advice = created.equals("InterruptedIOException")
+                            ? "Повторно выбросьте '" + caught + "' или сохраните причину через initCause()."
+                            : "Проверьте, что конструктор передаёт '" + caught
+                                    + "' как причину в конструктор суперкласса или в initCause().";
                     violations.add(violation(sourceFile, throwStmt,
-                            "Исключение " + created + " не сохраняет исходное '" + caught
-                                    + "'. Проверьте, что конструктор передаёт '" + caught
-                                    + "' как причину в конструктор суперкласса или в initCause()."));
+                            "Исключение " + created + " не сохраняет исходное '" + caught + "'. " + advice));
                 }
             }
         }

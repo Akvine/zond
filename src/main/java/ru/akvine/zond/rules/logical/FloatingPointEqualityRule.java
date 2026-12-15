@@ -1,5 +1,6 @@
 package ru.akvine.zond.rules.logical;
 
+import com.github.javaparser.ast.ImportDeclaration;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.BinaryExpr;
@@ -7,6 +8,7 @@ import com.github.javaparser.ast.expr.Expression;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
+import ru.akvine.zond.loaders.ProjectDeclarations;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
@@ -21,6 +23,8 @@ import java.util.regex.Pattern;
 
 @Component
 public class FloatingPointEqualityRule extends AbstractRule {
+    private static final Set<BinaryExpr.Operator> ORDERING = Set.of(BinaryExpr.Operator.LESS,
+            BinaryExpr.Operator.LESS_EQUALS, BinaryExpr.Operator.GREATER, BinaryExpr.Operator.GREATER_EQUALS);
     private static final Set<String> FLOATING_TYPES = Set.of("double", "float", "Double", "Float");
     // Бесконечности, крайние значения и константа нуля: сравнение с ними точное
     private static final Pattern EXACT_CONSTANT = Pattern.compile(
@@ -38,14 +42,15 @@ public class FloatingPointEqualityRule extends AbstractRule {
 
     @Override
     public String description() {
-        return "Сканирует код и ищет сравнение float и double через == и !=";
+        return "Ищет сравнения с NaN и неточное равенство чисел с плавающей точкой";
     }
 
     @Override
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
         for (BinaryExpr comparison : sourceFile.nodesOf(BinaryExpr.class)) {
-            if (comparison.getOperator() != BinaryExpr.Operator.EQUALS
+            boolean ordering = ORDERING.contains(comparison.getOperator());
+            if (!ordering && comparison.getOperator() != BinaryExpr.Operator.EQUALS
                     && comparison.getOperator() != BinaryExpr.Operator.NOT_EQUALS) {
                 continue;
             }
@@ -53,7 +58,18 @@ public class FloatingPointEqualityRule extends AbstractRule {
             Expression left = Nodes.unwrap(comparison.getLeft());
             Expression right = Nodes.unwrap(comparison.getRight());
 
-            // x != x - принятый способ проверки на NaN; одинаковые операнды ловит отдельное правило
+            if (isNaNConstant(left) || isNaNConstant(right)) {
+                boolean unequal = comparison.getOperator() == BinaryExpr.Operator.NOT_EQUALS;
+                String advice = ordering ? "Проверьте границу диапазона. Для выявления NaN используйте Double.isNaN(value)."
+                        : "Для проверки используйте " + (unequal ? "!" : "") + "Double.isNaN(value).";
+                violations.add(violation(sourceFile, comparison, "При сравнении с NaN выражение '" + comparison
+                        + "' всегда даёт " + unequal + ". " + advice));
+                continue;
+            }
+            if (ordering || left.isLiteralExpr() && right.isLiteralExpr()) {
+                continue;
+            }
+            // x != x - принятый способ проверки на NaN
             // x == 0 - проверка перед делением либо "значение не задано": ноль представим точно
             if (left.isNullLiteralExpr() || right.isNullLiteralExpr() || left.equals(right)
                     || isZero(left) || isZero(right)) {
@@ -85,6 +101,40 @@ public class FloatingPointEqualityRule extends AbstractRule {
     @Override
     public ErrorType errorType() {
         return ErrorType.LOGICAL;
+    }
+
+    public static boolean isNaNConstant(Expression expression) {
+        if (expression.isFieldAccessExpr() && expression.asFieldAccessExpr().getNameAsString().equals("NaN")) {
+            Expression owner = expression.asFieldAccessExpr().getScope();
+            String name = owner.toString();
+            if (name.equals("java.lang.Double") || name.equals("java.lang.Float")) {
+                return true;
+            }
+            return (name.equals("Double") || name.equals("Float"))
+                    && LocalTypes.findDeclaration(owner).isEmpty()
+                    && ProjectDeclarations.of(owner).find(name, owner).isEmpty()
+                    && owner.findCompilationUnit().stream().flatMap(unit -> unit.getImports().stream())
+                    .noneMatch(item -> item.getNameAsString().endsWith("." + name)
+                            && !item.getNameAsString().equals("java.lang." + name));
+        }
+        if (!expression.isNameExpr() || !expression.asNameExpr().getNameAsString().equals("NaN")
+                || LocalTypes.findDeclaration(expression).isPresent()) {
+            return false;
+        }
+        return expression.findCompilationUnit().map(unit -> {
+            boolean wildcard = false;
+            for (ImportDeclaration item : unit.getImports()) {
+                if (!item.isStatic()) {
+                    continue;
+                }
+                String name = item.getNameAsString();
+                if (!item.isAsterisk() && name.endsWith(".NaN")) {
+                    return name.equals("java.lang.Double.NaN") || name.equals("java.lang.Float.NaN");
+                }
+                wildcard |= item.isAsterisk() && (name.equals("java.lang.Double") || name.equals("java.lang.Float"));
+            }
+            return wildcard;
+        }).orElse(false);
     }
 
     private boolean isFloating(Expression expression) {

@@ -604,8 +604,8 @@ class ToolProjectsFalsePositivesTest {
                 }
                 """;
 
-        // Тот же объект после нормализации, интернирование, assert, арифметика и Boolean - не ошибка
-        assertThat(RuleTests.lines(new ReferenceEqualityRule(), code)).containsExactly(14, 15);
+        // Происхождение параметров Boolean неизвестно. В отличие от автоупаковки, разные ссылки допустимы.
+        assertThat(RuleTests.lines(new ReferenceEqualityRule(), code)).containsExactly(13, 14, 15);
     }
 
     @Test

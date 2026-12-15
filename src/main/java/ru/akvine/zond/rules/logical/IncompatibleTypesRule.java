@@ -1,8 +1,10 @@
 package ru.akvine.zond.rules.logical;
 
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.type.Type;
@@ -13,8 +15,14 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.EqualityOperands;
+import ru.akvine.zond.rules.support.EqualityTypes;
+import ru.akvine.zond.rules.support.IdentityEquality;
+import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.TestClasses;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -61,13 +69,51 @@ public class IncompatibleTypesRule extends AbstractRule {
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
         for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
+            IdentityEquality.predicateArgument(call)
+                    .flatMap(value -> equalityProblem(value, call.getArgument(0),
+                            "предикат не сопоставит ненулевые объекты этих типов"))
+                    .ifPresent(problem -> violations.add(violation(sourceFile, call, problem)));
+            EqualityOperands.predicate(call)
+                    .flatMap(pair -> describeMismatch(family(Optional.of(pair.left())),
+                            family(Optional.of(pair.right())), "предикат сравнивает значения несовместимых типов"))
+                    .ifPresent(problem -> violations.add(violation(sourceFile, call, problem)));
             if (call.getScope().isEmpty() || call.getArguments().isEmpty()) {
                 continue;
             }
             describeProblem(call, Nodes.unwrap(call.getScope().get()), call.getArgument(0))
                     .ifPresent(problem -> violations.add(violation(sourceFile, call, "'" + call + "': " + problem)));
         }
+        for (BinaryExpr comparison : sourceFile.nodesOf(BinaryExpr.class)) {
+            if (comparison.getOperator() != BinaryExpr.Operator.EQUALS
+                    && comparison.getOperator() != BinaryExpr.Operator.NOT_EQUALS) {
+                continue;
+            }
+            Expression left = Nodes.unwrap(comparison.getLeft());
+            Expression right = Nodes.unwrap(comparison.getRight());
+            if ((isObjectCast(left) || isObjectCast(right)) && incompatibleReferences(uncast(left), uncast(right))) {
+                violations.add(violation(sourceFile, comparison, "Приведение к Object скрывает разные типы в '"
+                        + comparison + "'. Ненулевые ссылки не могут совпасть"));
+            }
+        }
         return violations;
+    }
+
+    public boolean isObjectCast(Expression value) {
+        return value.isCastExpr() && LocalTypes.typeName(value.asCastExpr().getType()).equals("Object");
+    }
+
+    public Expression uncast(Expression value) {
+        return isObjectCast(value) ? Nodes.unwrap(value.asCastExpr().getExpression()) : value;
+    }
+
+    public boolean incompatibleReferences(Expression left, Expression right) {
+        Optional<String> a = family(LocalTypes.typeOf(left));
+        Optional<String> b = family(LocalTypes.typeOf(right));
+        if (a.isPresent() && b.isPresent()) {
+            return !a.equals(b);
+        }
+        return a.isPresent() && LibraryTypes.matches(right, COLLECTION_TYPES)
+                || b.isPresent() && LibraryTypes.matches(left, COLLECTION_TYPES);
     }
 
     @Override
@@ -80,12 +126,32 @@ public class IncompatibleTypesRule extends AbstractRule {
         return ErrorType.LOGICAL;
     }
 
+    public boolean inJUnitAssertions(MethodCallExpr call) {
+        return call.findAncestor(ClassOrInterfaceDeclaration.class).stream()
+                .flatMap(type -> type.getExtendedTypes().stream())
+                .anyMatch(parent -> parent.getNameWithScope().equals("org.junit.Assert")
+                        || parent.getNameWithScope().equals("Assert")
+                        && call.findCompilationUnit().stream().flatMap(unit -> unit.getImports().stream())
+                        .anyMatch(item -> item.getNameAsString().equals("org.junit.Assert")));
+    }
+
     private Optional<String> describeProblem(MethodCallExpr call, Expression scope, Expression argument) {
         String method = call.getNameAsString();
         Optional<String> argumentType = LocalTypes.typeOf(argument);
+        if (MethodCalls.isObjectsEquality(call)) {
+            return equalityProblem(argument, call.getArgument(1),
+                    "ненулевые объекты этих типов не равны, совпадение возможно только для двух null");
+        }
         if (EQUALS.equals(method) && call.getArguments().size() == 1) {
-            return describeMismatch(family(LocalTypes.typeOf(scope)), family(argumentType),
-                    "объекты разных типов не равны никогда, результат всегда false");
+            if (Nodes.unwrap(argument).isNullLiteralExpr()) {
+                if (TestClasses.isInside(call) || inJUnitAssertions(call) || call.findAncestor(MethodCallExpr.class)
+                        .filter(parent -> parent.getNameAsString().startsWith("assert")).isPresent()) {
+                    return Optional.empty();
+                }
+                return Optional.of("по контракту equals(null) возвращает false, а вызов на null выбросит"
+                        + " NullPointerException. Для проверки используйте == null");
+            }
+            return equalityProblem(scope, argument, "объекты разных типов не равны никогда, результат всегда false");
         }
 
         Optional<Type> declared = declaredType(scope);
@@ -106,6 +172,18 @@ public class IncompatibleTypesRule extends AbstractRule {
                     "ключи и значения Map другого типа - совпадения не будет никогда");
         }
         return Optional.empty();
+    }
+
+    public Optional<String> equalityProblem(Expression left, Expression right, String consequence) {
+        Optional<String> special = EqualityOperands.specialMismatch(left, right);
+        if (special.isPresent()) {
+            return special;
+        }
+        String a = EqualityTypes.operandType(left);
+        String b = EqualityTypes.operandType(right);
+        return IdentityEquality.problem(left, right, a, b)
+                .or(() -> describeMismatch(family(Optional.of(a)), family(Optional.of(b)), consequence))
+                .or(() -> EqualityTypes.mismatch(left, right, a, b));
     }
 
     private Optional<String> describeMismatch(Optional<String> expected, Optional<String> actual, String consequence) {

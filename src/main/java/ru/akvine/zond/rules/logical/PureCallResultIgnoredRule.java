@@ -4,6 +4,7 @@ import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.expr.SwitchExpr;
 import com.github.javaparser.ast.stmt.ExpressionStmt;
 import com.github.javaparser.ast.stmt.SwitchEntry;
@@ -51,6 +52,12 @@ public class PureCallResultIgnoredRule extends AbstractRule implements ProjectRu
         SideEffects effects = SideEffects.of(sourceFiles);
         List<Violation> violations = new ArrayList<>();
         for (SourceFile sourceFile : sourceFiles) {
+            for (ObjectCreationExpr creation : sourceFile.nodesOf(ObjectCreationExpr.class)) {
+                if (isIgnored(creation) && !TestClasses.isInside(creation) && effects.unusedConstruction(creation)) {
+                    violations.add(violation(sourceFile, creation, "Объект '" + creation
+                            + "' создаётся и сразу теряется. У конструктора не обнаружено внешних эффектов"));
+                }
+            }
             for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
                 if (!isIgnored(call) || TestClasses.isInside(call)) {
                     continue;
@@ -58,7 +65,8 @@ public class PureCallResultIgnoredRule extends AbstractRule implements ProjectRu
                 List<MethodDeclaration> targets = graph.targetsOf(call);
                 boolean computesOnly = !targets.isEmpty()
                         && targets.stream().noneMatch(target -> target.getType().isVoidType() || isGetter(target))
-                        && targets.stream().allMatch(effects::isPure);
+                        && targets.stream().allMatch(effects::isPure)
+                        && !targets.stream().allMatch(CheckReturnValueRule::requiresResult);
                 if (computesOnly) {
                     violations.add(violation(sourceFile, call,
                             "Результат '" + call + "' отброшен, а метод " + call.getNameAsString() + " ничего не"
@@ -88,7 +96,7 @@ public class PureCallResultIgnoredRule extends AbstractRule implements ProjectRu
     }
 
     // Вызов - целый оператор. Тело лямбды-выражения и ветка case X -> value(...) выражения switch - это значение
-    private boolean isIgnored(MethodCallExpr call) {
+    public boolean isIgnored(Node call) {
         Node parent = call.getParentNode().orElse(null);
         if (!(parent instanceof ExpressionStmt statement)) {
             return false;

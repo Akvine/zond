@@ -13,6 +13,40 @@ import java.util.Optional;
 
 @UtilityClass
 public class MethodCalls {
+    public boolean overridesObjectEquals(MethodDeclaration method) {
+        return method.getNameAsString().equals("equals") && !method.isStatic()
+                && method.getType().asString().equals("boolean") && method.getParameters().size() == 1
+                && !method.getParameter(0).isVarArgs()
+                && LocalTypes.typeName(method.getParameter(0).getType()).equals("Object");
+    }
+
+    /** Проверяет полное имя, явный импорт и затенение библиотечного класса. */
+    public boolean isStaticCallOn(MethodCallExpr call, String qualifiedName) {
+        String simpleName = qualifiedName.substring(qualifiedName.lastIndexOf('.') + 1);
+        Expression scope = call.getScope().orElse(null);
+        if (scope == null || !isType(scope, simpleName) || Types.isDeclaredInProject(call)) {
+            return false;
+        }
+        if (scope.isFieldAccessExpr()) {
+            return qualifiedName.equals(scope.toString());
+        }
+        if (LocalTypes.findDeclaration(scope).isPresent()) {
+            return false;
+        }
+        return call.findCompilationUnit().filter(unit -> unit.findAll(TypeDeclaration.class).stream()
+                        .noneMatch(type -> type.getNameAsString().equals(simpleName)))
+                .filter(unit -> unit.getImports().stream()
+                        .noneMatch(item -> item.getNameAsString().endsWith("." + simpleName)
+                                && !item.getNameAsString().equals(qualifiedName)))
+                .isPresent();
+    }
+
+    public boolean isObjectsEquality(MethodCallExpr call) {
+        return call.getArguments().size() == 2
+                && (call.getNameAsString().equals("equals") && isStaticCallOn(call, "java.util.Objects")
+                || call.getNameAsString().equals("equal") && isStaticCallOn(call, "com.google.common.base.Objects"));
+    }
+
 
     /**
      * @return true для вызова вида Type.method(...), в том числе с полным именем типа: java.time.Type.method(...)

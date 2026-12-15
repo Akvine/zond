@@ -43,7 +43,7 @@ public final class SideEffects {
             "size", "isEmpty", "isBlank", "contains", "containsKey", "containsValue", "containsAll", "startsWith",
             "endsWith", "indexOf", "lastIndexOf", "charAt", "substring", "subSequence", "trim", "strip", "toLowerCase",
             "toUpperCase", "split", "concat", "matches", "format", "formatted", "valueOf", "join",
-            "repeat", "chars", "toCharArray", "getBytes", "intern", "get", "getOrDefault", "keySet", "values",
+            "repeat", "chars", "toCharArray", "getBytes", "intern", "getOrDefault", "keySet", "values",
             "entrySet", "stream", "map", "filter", "flatMap", "mapToInt", "mapToLong", "mapToObj", "sorted",
             "distinct", "limit", "skip", "collect", "toList", "toSet", "count", "sum", "min", "max", "average",
             "anyMatch", "allMatch", "noneMatch", "findFirst", "findAny", "reduce", "boxed", "orElse", "orElseGet",
@@ -55,6 +55,9 @@ public final class SideEffects {
     // У строки replace возвращает новую строку, у Map - меняет карту
     private static final Set<String> STRING_METHODS = Set.of("replace", "replaceAll", "replaceFirst");
     private static final String STRING = "String";
+    private static final Set<String> INDEXED_READERS = Set.of(
+            "Map", "HashMap", "LinkedHashMap", "TreeMap", "SortedMap", "NavigableMap", "ConcurrentMap",
+            "ConcurrentHashMap", "List", "ArrayList", "LinkedList", "CopyOnWriteArrayList", "BitSet");
     // Чтения, которые бросают исключение на плохом значении: Integer.parseInt(text) отдельной строкой - проверка
     private static final List<String> THROWING_PREFIXES = List.of("parse", "fromString", "decode");
     private static final List<String> GETTER_PREFIXES = List.of("get", "is", "has");
@@ -179,11 +182,30 @@ public final class SideEffects {
     }
 
     private boolean isReading(MethodCallExpr call, Set<String> fresh) {
+        if (call.getNameAsString().equals("arraycopy") && call.getArguments().size() == 5
+                && MethodCalls.isStaticCallOn(call, "java.lang.System")) {
+            return LocalTypes.stableLocal(call.getArgument(2)).flatMap(VariableDeclarator::getInitializer)
+                    .filter(Expression::isArrayCreationExpr).isPresent();
+        }
         List<MethodDeclaration> targets = graph.targetsOf(call);
+        if (targets.size() == 1 && call.getScope().filter(Expression::isNameExpr).isPresent()
+                && targets.getFirst().getParentNode().orElse(null) instanceof TypeDeclaration<?> owner
+                && LocalConstruction.setter(call, owner)) {
+            return true;
+        }
         if (!targets.isEmpty()) {
             return targets.stream().allMatch(this::isPure);
         }
         String method = call.getNameAsString();
+        // Future.get(), CompletableFuture.join() и executor.get(future) могут ждать и передавать ошибку.
+        // Неизвестный get нельзя считать геттером только по имени.
+        if ("get".equals(method)) {
+            return call.getArguments().size() == 1 && call.getScope()
+                    .filter(scope -> LocalTypes.isAnyOf(scope, INDEXED_READERS, () -> false)).isPresent();
+        }
+        if ("join".equals(method) && call.getArguments().isEmpty()) {
+            return false;
+        }
         if (startsWithWord(method, THROWING_PREFIXES)) {
             return false;
         }
@@ -221,21 +243,36 @@ public final class SideEffects {
         if (type instanceof RecordDeclaration) {
             return true;
         }
+        if (LocalConstruction.onlyInitializes(creation, type)) {
+            return true;
+        }
         List<ConstructorDeclaration> constructors = type.getConstructors().stream()
                 .filter(constructor -> constructor.getParameters().size() == creation.getArguments().size())
                 .toList();
-        return constructors.stream().allMatch(this::onlyFillsFields);
+        return constructors.isEmpty() ? creation.getArguments().isEmpty() && type.getConstructors().isEmpty()
+                : constructors.stream().allMatch(this::onlyFillsFields);
     }
 
     // this.id = id; this.name = name; super(...) - создание объекта ничего не меняет вокруг
     private boolean onlyFillsFields(ConstructorDeclaration constructor) {
         for (Node node : constructor.getBody().findAll(Node.class)) {
-            if (node instanceof ThrowStmt || node instanceof MethodCallExpr || node instanceof ExplicitConstructorInvocationStmt call
+            if (node instanceof AssignExpr assignment && !LocalConstruction.initialization(assignment,
+                    constructor.findAncestor(TypeDeclaration.class).orElseThrow())
+                    || node instanceof UnaryExpr update && changes(update) || node instanceof ObjectCreationExpr
+                    || node instanceof ThrowStmt || node instanceof MethodCallExpr || node instanceof ExplicitConstructorInvocationStmt call
                     && !call.getArguments().isEmpty()) {
                 return false;
             }
         }
         return true;
+    }
+
+    public boolean unusedConstruction(ObjectCreationExpr creation) {
+        if (creation.getArguments().stream().anyMatch(value -> !value.isNameExpr() && !value.isLiteralExpr())) {
+            return false;
+        }
+        return Types.projectType(creation).filter(type -> LocalConstruction.onlyInitializes(creation, type))
+                .isPresent();
     }
 
     private boolean startsWithWord(String method, List<String> prefixes) {

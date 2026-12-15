@@ -1,11 +1,13 @@
 package ru.akvine.zond.rules.logical;
 
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.SwitchExpr;
 import com.github.javaparser.ast.stmt.ExpressionStmt;
 import com.github.javaparser.ast.stmt.SwitchEntry;
+import com.github.javaparser.ast.stmt.TryStmt;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
@@ -13,7 +15,9 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.LibraryResultUsage;
 import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.MethodCalls;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -29,6 +33,11 @@ public class IgnoredResultRule extends AbstractRule {
 
     // Вызываются ради побочного эффекта или ради проверки с исключением
     private static final Set<String> SIDE_EFFECT_METHODS = Set.of("getChars", "wait", "notify", "notifyAll");
+    private static final Set<String> OPTIONAL_TYPES = Set.of("Optional", "OptionalInt", "OptionalLong", "OptionalDouble");
+    private static final Set<String> OBJECT_QUERIES = Set.of(
+            "equals", "deepEquals", "hash", "hashCode", "isNull", "nonNull", "toString");
+    private static final Set<String> COLLECTION_FACTORIES = Set.of("of", "ofEntries", "copyOf", "entry");
+
     private static final String EXACT_SUFFIX = "Exact";
     // Операции, которые результат лямбды не используют: им нужен только побочный эффект
     private static final Set<String> CONSUMER_METHODS = Set.of(
@@ -41,7 +50,7 @@ public class IgnoredResultRule extends AbstractRule {
 
     @Override
     public String description() {
-        return "Сканирует код и ищет вызовы методов неизменяемых объектов, результат которых не используется";
+        return "Ищет неиспользованные результаты библиотечных запросов и операций над неизменяемыми объектами";
     }
 
     @Override
@@ -69,7 +78,22 @@ public class IgnoredResultRule extends AbstractRule {
                 continue;
             }
 
-            // Только вызов прямо на переменной: тип результата цепочки по файлу не определить
+            if (call.findAncestor(TryStmt.class)
+                    .filter(block -> !block.getCatchClauses().isEmpty() && block.getTryBlock().isAncestorOf(call))
+                    .isPresent()) {
+                continue;
+            }
+            if (LibraryResultUsage.nonVoidFunction(call)) {
+                violations.add(violation(sourceFile, call, "Результат '" + call
+                        + "' отброшен. Если нужен только побочный эффект, рассмотрите Consumer вместо Function")
+                        .withLevel(ErrorLevel.MINOR));
+                continue;
+            }
+            if (isUnusedQuery(call)) {
+                violations.add(violation(sourceFile, call, "Результат '" + call
+                        + "' отброшен. Проверьте, не пропущено ли присваивание или условие"));
+                continue;
+            }
             Optional<String> type = LocalTypes.typeOf(call.getScope().get()).filter(IMMUTABLE_TYPES::contains);
             type.ifPresent(typeName -> violations.add(violation(sourceFile, call,
                     "Результат '" + call + "' не используется: " + typeName + " неизменяем, метод " + method
@@ -81,6 +105,22 @@ public class IgnoredResultRule extends AbstractRule {
     @Override
     public ErrorLevel errorLevel() {
         return ErrorLevel.MAJOR;
+    }
+
+    public boolean isUnusedQuery(MethodCallExpr call) {
+        String method = call.getNameAsString();
+        Expression scope = call.getScope().orElseThrow();
+        if (OBJECT_QUERIES.contains(method) && MethodCalls.isStaticCallOn(call, "java.util.Objects")) {
+            return true;
+        }
+        if (COLLECTION_FACTORIES.contains(method) && (MethodCalls.isStaticCallOn(call, "java.util.Map")
+                || MethodCalls.isStaticCallOn(call, "java.util.List") || MethodCalls.isStaticCallOn(call, "java.util.Set"))) {
+            return true;
+        }
+        if (method.equals("empty") || method.equals("of") || method.equals("ofNullable")) {
+            return OPTIONAL_TYPES.stream().anyMatch(type -> MethodCalls.isStaticCallOn(call, "java.util." + type));
+        }
+        return LibraryResultUsage.discardedQuery(call);
     }
 
     // Лямбда передана в forEach, ifPresent, peek: что она вернет, никто не прочитает
