@@ -17,6 +17,7 @@ import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.CallGraph;
+import ru.akvine.zond.rules.support.RecursiveComputation;
 import ru.akvine.zond.rules.support.SideEffects;
 import ru.akvine.zond.rules.support.TestClasses;
 
@@ -50,6 +51,7 @@ public class PureCallResultIgnoredRule extends AbstractRule implements ProjectRu
     public List<Violation> checkProject(List<SourceFile> sourceFiles) {
         CallGraph graph = CallGraph.of(sourceFiles);
         SideEffects effects = SideEffects.of(sourceFiles);
+        RecursiveComputation recursion = new RecursiveComputation(graph, effects);
         List<Violation> violations = new ArrayList<>();
         for (SourceFile sourceFile : sourceFiles) {
             for (ObjectCreationExpr creation : sourceFile.nodesOf(ObjectCreationExpr.class)) {
@@ -63,6 +65,13 @@ public class PureCallResultIgnoredRule extends AbstractRule implements ProjectRu
                     continue;
                 }
                 List<MethodDeclaration> targets = graph.targetsOf(call);
+                if (targets.size() == 1 && recursion.discardedBranch(call, targets.getFirst())
+                        && !CheckReturnValueRule.requiresResult(targets.getFirst())) {
+                    violations.add(violation(sourceFile, call, "Результат рекурсивного вызова '" + call
+                            + "' в этой ветке отброшен, хотя в другой он используется. "
+                            + "Изменений внешнего состояния не обнаружено. Проверьте, где сохранить результат"));
+                    continue;
+                }
                 boolean computesOnly = !targets.isEmpty()
                         && targets.stream().noneMatch(target -> target.getType().isVoidType() || isGetter(target))
                         && targets.stream().allMatch(effects::isPure)

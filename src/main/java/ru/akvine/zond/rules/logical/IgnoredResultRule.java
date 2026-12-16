@@ -1,6 +1,7 @@
 package ru.akvine.zond.rules.logical;
 
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
@@ -18,6 +19,7 @@ import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.LibraryResultUsage;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.MethodCalls;
+import ru.akvine.zond.rules.support.Types;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -74,13 +76,23 @@ public class IgnoredResultRule extends AbstractRule {
 
             MethodCallExpr call = statement.getExpression().asMethodCallExpr();
             String method = call.getNameAsString();
-            if (call.getScope().isEmpty() || SIDE_EFFECT_METHODS.contains(method) || method.endsWith(EXACT_SUFFIX)) {
+            if (SIDE_EFFECT_METHODS.contains(method) || method.endsWith(EXACT_SUFFIX)
+                    || call.getScope().isEmpty() && !method.equals("copyOf") && !method.equals("copyOfRange")) {
                 continue;
             }
 
             if (call.findAncestor(TryStmt.class)
                     .filter(block -> !block.getCatchClauses().isEmpty() && block.getTryBlock().isAncestorOf(call))
                     .isPresent()) {
+                continue;
+            }
+            if (isArrayCopy(call)) {
+                violations.add(violation(sourceFile, call, "Результат '" + call
+                        + "' отброшен. Копирование возвращает новый массив и не меняет исходный. "
+                        + "Проверьте, нужно ли вернуть или сохранить копию"));
+                continue;
+            }
+            if (call.getScope().isEmpty()) {
                 continue;
             }
             if (LibraryResultUsage.nonVoidFunction(call)) {
@@ -105,6 +117,23 @@ public class IgnoredResultRule extends AbstractRule {
     @Override
     public ErrorLevel errorLevel() {
         return ErrorLevel.MAJOR;
+    }
+
+    public boolean isArrayCopy(MethodCallExpr call) {
+        String name = call.getNameAsString();
+        int arguments = call.getArguments().size();
+        if (!(name.equals("copyOf") && (arguments == 2 || arguments == 3)
+                || name.equals("copyOfRange") && (arguments == 3 || arguments == 4))) {
+            return false;
+        }
+        if (call.getScope().isPresent()) {
+            return MethodCalls.isStaticCallOn(call, "java.util.Arrays");
+        }
+        return !Types.isDeclaredInProject(call) && call.findCompilationUnit()
+                .filter(unit -> unit.getImports().stream().anyMatch(item -> item.isStatic()
+                        && item.getNameAsString().equals("java.util.Arrays." + name)))
+                .filter(unit -> unit.findFirst(MethodDeclaration.class, method ->
+                        method.getNameAsString().equals(name)).isEmpty()).isPresent();
     }
 
     public boolean isUnusedQuery(MethodCallExpr call) {

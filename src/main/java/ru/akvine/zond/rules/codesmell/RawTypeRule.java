@@ -15,6 +15,7 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.LibraryTypes;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -47,11 +48,18 @@ public class RawTypeRule extends AbstractRule {
         Set<Integer> reportedLines = new HashSet<>();
         for (ClassOrInterfaceType type : sourceFile.nodesOf(ClassOrInterfaceType.class)) {
             // new ArrayList<>() - параметр выведет компилятор: аргументы заданы, хоть и пустые
-            if (!GENERIC_TYPES.contains(type.getNameAsString()) || type.getTypeArguments().isPresent()
-                    || !isTypeUsage(type) || isAnotherClass(sourceFile, type.getNameAsString())) {
+            String name = type.getNameAsString();
+            if ((!GENERIC_TYPES.contains(name) && !"Class".equals(name))
+                    || type.getTypeArguments().isPresent() || !isTypeUsage(type)) {
                 continue;
             }
-            if (reportedLines.add(type.getBegin().map(position -> position.line).orElse(0))) {
+            int line = type.getBegin().map(position -> position.line).orElse(0);
+            if ("Class".equals(name)) {
+                if (rawClassToken(type) && reportedLines.add(line)) {
+                    violations.add(violation(sourceFile, type, "Class без параметра теряет информацию о типе. "
+                            + "Для произвольного класса используйте Class<?>, для известного укажите параметр"));
+                }
+            } else if (!isAnotherClass(sourceFile, name) && reportedLines.add(line)) {
                 violations.add(violation(sourceFile, type,
                         "'" + type.getNameAsString() + "' без параметра типа: компилятор перестает проверять,"
                                 + " что в него кладут и что достают, и ошибка типа вылезет при выполнении как"
@@ -59,6 +67,23 @@ public class RawTypeRule extends AbstractRule {
             }
         }
         return violations;
+    }
+
+    public boolean rawClassToken(ClassOrInterfaceType type) {
+        // Приведение к Class и создание Class[] используются для совместимости с API рефлексии.
+        if (type.getParentNode().filter(CastExpr.class::isInstance).isPresent()) {
+            return false;
+        }
+        // Сигнатура переопределённого метода может быть задана внешним контрактом.
+        for (Node owner = type.getParentNode().orElse(null); owner != null; owner = owner.getParentNode().orElse(null)) {
+            if (owner instanceof VariableDeclarator) {
+                break;
+            }
+            if (owner instanceof MethodDeclaration method && method.isAnnotationPresent("Override")) {
+                return false;
+            }
+        }
+        return LibraryTypes.isType(type, "java.lang.Class");
     }
 
     // Queue из org.springframework.amqp.core - это не java.util.Queue, и параметра типа у него нет. Тип из JDK

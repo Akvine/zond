@@ -14,8 +14,9 @@ import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
-import ru.akvine.zond.rules.SyntaxRule;
+import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
 
@@ -26,7 +27,9 @@ import java.util.Optional;
 import java.util.Set;
 
 @Component
-public class DuplicateConditionRule extends SyntaxRule {
+public class DuplicateConditionRule extends AbstractRule {
+    private static final Set<String> STRING_PREDICATES = Set.of("startsWith", "endsWith", "equalsIgnoreCase", "contains");
+
     @Override
     public String code() {
         return RuleCodes.DUPLICATE_CONDITION_RULE_CODE;
@@ -59,13 +62,40 @@ public class DuplicateConditionRule extends SyntaxRule {
             }
         }
         for (BinaryExpr expression : sourceFile.nodesOf(BinaryExpr.class)) {
-            if (absorbs(expression)) {
+            if (repeatedStringCheck(expression) || absorbs(expression)) {
                 violations.add(violation(sourceFile, expression.getRight(),
                         "Повторная проверка '" + expression.getLeft()
                                 + "' делает правую часть условия избыточной. Проверьте сравниваемые значения"));
             }
         }
         return violations;
+    }
+
+    // Повтор имеет смысл только для стабильных операндов. Два next().startsWith("x") читают разные строки.
+    public boolean repeatedStringCheck(BinaryExpr expression) {
+        if (expression.getOperator() != BinaryExpr.Operator.AND && expression.getOperator() != BinaryExpr.Operator.OR) {
+            return false;
+        }
+        Expression first = Nodes.unwrap(expression.getLeft());
+        return (first.isMethodCallExpr() || first.isUnaryExpr())
+                && first.equals(Nodes.unwrap(expression.getRight())) && stableStringCheck(first);
+    }
+
+    public boolean stableStringCheck(Expression expression) {
+        if (expression instanceof UnaryExpr unary && unary.getOperator() == UnaryExpr.Operator.LOGICAL_COMPLEMENT) {
+            return stableStringCheck(Nodes.unwrap(unary.getExpression()));
+        }
+        if (!(expression instanceof MethodCallExpr call) || !STRING_PREDICATES.contains(call.getNameAsString())
+                || call.getArguments().size() != 1) {
+            return false;
+        }
+        Expression argument = Nodes.unwrap(call.getArgument(0));
+        return stableString(argument) && call.getScope().map(Nodes::unwrap).filter(this::stableString).isPresent();
+    }
+
+    public boolean stableString(Expression value) {
+        return value.isStringLiteralExpr() || value.isTextBlockLiteralExpr()
+                || stableValue(value) && LibraryTypes.isType(value, "java.lang.String");
     }
 
     // В A || (A && B) и A && (A || B) второй A вычисляется сразу после первого.
@@ -93,9 +123,8 @@ public class DuplicateConditionRule extends SyntaxRule {
             };
         }
         if (expression instanceof MethodCallExpr call) {
-            return call.getNameAsString().equals("equals") && call.getArguments().size() == 1
-                    && call.getScope().filter(scope -> scope.isStringLiteralExpr()
-                    || stableValue(scope) && LocalTypes.typeOf(scope).filter("String"::equals).isPresent()).isPresent()
+            return stableStringCheck(call) || call.getNameAsString().equals("equals") && call.getArguments().size() == 1
+                    && call.getScope().filter(this::stableString).isPresent()
                     && stableValue(call.getArgument(0));
         }
         return stableValue(expression);

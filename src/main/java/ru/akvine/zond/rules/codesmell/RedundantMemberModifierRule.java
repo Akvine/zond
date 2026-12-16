@@ -4,6 +4,7 @@ import com.github.javaparser.ast.Modifier;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.ConstructorDeclaration;
 import com.github.javaparser.ast.body.EnumDeclaration;
+import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
@@ -26,7 +27,7 @@ public class RedundantMemberModifierRule extends SyntaxRule {
 
     @Override
     public String description() {
-        return "Ищет лишние модификаторы видимости и static у вложенных типов и конструкторов enum";
+        return "Ищет лишние модификаторы видимости и static в интерфейсах, вложенных типах и конструкторах enum";
     }
 
     @Override
@@ -58,6 +59,16 @@ public class RedundantMemberModifierRule extends SyntaxRule {
             redundant.ifPresent(modifier -> violations.add(violation(sourceFile, modifier,
                     "Для вложенного типа '" + member.getNameAsString() + "' модификатор "
                             + modifier.getKeyword().asString() + " действует и без явного указания")));
+        }
+        for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
+            if (method.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration owner && owner.isInterface()) {
+                method.getModifiers().stream()
+                        .filter(modifier -> modifier.getKeyword() == Modifier.Keyword.PUBLIC)
+                        .findFirst()
+                        .ifPresent(modifier -> violations.add(violation(sourceFile, modifier,
+                                "Метод интерфейса '" + method.getNameAsString()
+                                        + "' сохраняет публичную видимость без явного public")));
+            }
         }
         for (ConstructorDeclaration constructor : sourceFile.nodesOf(ConstructorDeclaration.class)) {
             if (constructor.getParentNode().orElse(null) instanceof EnumDeclaration && constructor.isPrivate()) {

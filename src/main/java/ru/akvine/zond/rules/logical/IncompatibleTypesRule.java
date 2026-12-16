@@ -41,6 +41,7 @@ import java.util.regex.Pattern;
 
 @Component
 public class IncompatibleTypesRule extends AbstractRule {
+    private static final Set<String> ARRAY_SUPERTYPES = Set.of("Object", "Cloneable", "Serializable");
     private static final String EQUALS = "equals";
     private static final String REMOVE = "remove";
     private static final Set<String> INDEX_TYPES = Set.of("int", "byte", "short", "char");
@@ -232,6 +233,10 @@ public class IncompatibleTypesRule extends AbstractRule {
         }
         Expression key = call.getArgument(0);
         if (count == 1 && ELEMENT_METHODS.contains(method) && COLLECTION_TYPES.contains(container)) {
+            if (LIST_TYPES.contains(container) && arrayInsteadOfElement(type, key)) {
+                return Optional.of("вместо элемента списка передан массив. Ненулевой массив не совпадёт с элементом "
+                        + "объявленного типа. Проверьте индекс и размерность массива");
+            }
             Optional<String> element = typeArgument(type, 0);
             // byte, char и short расширяются до int до рассмотрения перегрузки remove(Object).
             if (REMOVE.equals(method) && LIST_TYPES.contains(container)
@@ -260,6 +265,31 @@ public class IncompatibleTypesRule extends AbstractRule {
             return mismatch;
         }
         return Optional.empty();
+    }
+
+    public boolean arrayInsteadOfElement(Type list, Expression argument) {
+        Type element = LibraryTypes.argument(list, 0).orElse(null);
+        if (element == null || !element.isClassOrInterfaceType()) {
+            return false;
+        }
+        String name = LocalTypes.typeName(element);
+        if (ARRAY_SUPERTYPES.contains(name) || LibraryTypes.parameter(element, name).isPresent()) {
+            return false;
+        }
+        Expression base = Nodes.unwrap(argument);
+        int indices = 0;
+        while (base.isArrayAccessExpr()) {
+            indices++;
+            base = Nodes.unwrap(base.asArrayAccessExpr().getName());
+        }
+        if (base.isArrayCreationExpr()) {
+            return base.asArrayCreationExpr().getLevels().size() > indices;
+        }
+        Type declared = base.isCastExpr() ? base.asCastExpr().getType() : LibraryTypes.declared(base).orElse(null);
+        if (declared != null && !declared.isVarType()) {
+            return declared.getArrayLevel() > indices;
+        }
+        return Types.resolve(argument).filter(type -> type.isArray()).isPresent();
     }
 
     public boolean explicitPosition(Expression list, Expression key) {

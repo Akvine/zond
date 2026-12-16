@@ -695,4 +695,16 @@ public class RuleCodes {
     public final static String EFFECTIVELY_FINAL_FIELD_RULE_CODE = "jr:686";
     public final static String PACKAGE_VISIBLE_FIELD_RULE_CODE = "jr:687";
     public final static String CONCRETE_COLLECTION_FIELD_RULE_CODE = "jr:688";
+    public final static String DROPPED_ARGUMENT_RULE_CODE = "jr:689";
+    public final static String DISCARDED_ARRAY_COPY_RULE_CODE = "jr:690";
+    public final static String UNGUARDED_LAZY_FIELD_RULE_CODE = "jr:691";
+    public final static String LARGE_ANONYMOUS_CLASS_RULE_CODE = "jr:692";
+    public final static String UNUSED_TYPE_PARAMETER_RULE_CODE = "jr:693";
+    public final static String REDUNDANT_CONSTRUCTOR_TYPE_ARGUMENTS_RULE_CODE = "jr:694";
+    public final static String MODIFIER_ORDER_RULE_CODE = "jr:695";
+    public final static String ARRAY_DECLARATOR_BRACKETS_RULE_CODE = "jr:696";
+    public final static String SYNTHETIC_CONSTRUCTOR_ACCESS_RULE_CODE = "jr:697";
+    public final static String EXPLICIT_NULL_POINTER_EXCEPTION_RULE_CODE = "jr:698";
+    public final static String SINGLE_CHARACTER_SEARCH_RULE_CODE = "jr:699";
+    public final static String NULL_CHECK_AFTER_NORMALIZATION_RULE_CODE = "jr:700";
 }

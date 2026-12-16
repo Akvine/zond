@@ -5,6 +5,10 @@ import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.stmt.BlockStmt;
+import com.github.javaparser.ast.stmt.ExpressionStmt;
+import com.github.javaparser.ast.stmt.IfStmt;
+import com.github.javaparser.ast.stmt.ReturnStmt;
+import com.github.javaparser.ast.stmt.Statement;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
@@ -13,7 +17,9 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Guards;
+import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.TestClasses;
 
@@ -69,6 +75,9 @@ public class EqualsOnPossibleNullRule extends AbstractRule {
     private boolean mayBeNull(Expression scope) {
         Expression value = Nodes.unwrap(scope);
         if (value.isMethodCallExpr()) {
+            if (nullableLookup(value.asMethodCallExpr())) {
+                return true;
+            }
             return GETTER.matcher(value.asMethodCallExpr().getNameAsString()).matches()
                     && value.asMethodCallExpr().getArguments().isEmpty()
                     // entry.getKey(): пустых ключей в картах на практике не держат
@@ -78,6 +87,42 @@ public class EqualsOnPossibleNullRule extends AbstractRule {
         return value.isNameExpr() && LocalTypes.findDeclaration(value)
                 .filter(declaration -> declaration instanceof Parameter)
                 .isPresent();
+    }
+
+    public boolean nullableLookup(MethodCallExpr call) {
+        if (call.getArguments().size() != 1) {
+            return false;
+        }
+        if ("getenv".equals(call.getNameAsString())) {
+            return MethodCalls.isStaticCallOn(call, "java.lang.System");
+        }
+        return "getProperty".equals(call.getNameAsString())
+                && (MethodCalls.isStaticCallOn(call, "java.lang.System")
+                || call.getScope().filter(scope -> LibraryTypes.isType(scope, "java.util.Properties")).isPresent())
+                && !immediatelyAssigned(call);
+    }
+
+    // Считаем только соседние операторы. Другой вызов между записью и чтением мог удалить свойство.
+    public boolean immediatelyAssigned(MethodCallExpr lookup) {
+        if (!lookup.getArgument(0).isStringLiteralExpr()
+                || !(lookup.getParentNode().orElse(null) instanceof MethodCallExpr equality)
+                || !(equality.getParentNode().orElse(null) instanceof Statement current)
+                || !(current.getParentNode().orElse(null) instanceof BlockStmt block)
+                || !(current instanceof ReturnStmt || current instanceof IfStmt branch && branch.getCondition() == equality)) {
+            return false;
+        }
+        Statement previous = null;
+        for (Statement statement : block.getStatements()) {
+            if (statement == current) {
+                break;
+            }
+            previous = statement;
+        }
+        return previous instanceof ExpressionStmt assignment
+                && assignment.getExpression() instanceof MethodCallExpr setter
+                && setter.getNameAsString().equals("setProperty") && setter.getArguments().size() == 2
+                && lookup.getScope().equals(setter.getScope())
+                && lookup.getArgument(0).equals(setter.getArgument(0)) && setter.getArgument(1).isStringLiteralExpr();
     }
 
     // method.getName(), type.getSimpleName(), file.getName(): имя у метода, класса, потока и файла есть всегда

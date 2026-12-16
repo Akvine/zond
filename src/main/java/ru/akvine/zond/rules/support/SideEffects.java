@@ -13,19 +13,22 @@ import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.expr.UnaryExpr;
+import com.github.javaparser.ast.expr.VariableDeclarationExpr;
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt;
+import com.github.javaparser.ast.stmt.ExpressionStmt;
+import com.github.javaparser.ast.stmt.ForEachStmt;
 import com.github.javaparser.ast.stmt.SynchronizedStmt;
 import com.github.javaparser.ast.stmt.ThrowStmt;
 import ru.akvine.zond.models.SourceFile;
 
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * Есть ли у метода проекта действие помимо результата. Метод без действия только вычисляет значение: не пишет
@@ -104,7 +107,7 @@ public final class SideEffects {
         boolean pure;
         try {
             // Вызов может попасть в переопределение в подклассе: оно тоже должно быть без действий
-            pure = hasNoEffects(method) && overrides(method).stream().allMatch(this::isPure);
+            pure = hasNoEffects(method, call -> false) && overrides(method).stream().allMatch(this::isPure);
         } finally {
             inProgress.remove(method);
         }
@@ -119,24 +122,9 @@ public final class SideEffects {
         return graph.overrides(method);
     }
 
-    private boolean hasNoEffects(Node callable) {
+    // Дополнительные доказанные чтения относятся только к текущей проверке и не попадают в общий кэш.
+    public synchronized boolean hasNoEffects(Node callable, Predicate<MethodCallExpr> additionalRead) {
         ExceptionalExits exceptions = new ExceptionalExits(callable);
-        Set<String> locals = new HashSet<>();
-        Set<String> fresh = new HashSet<>();
-        if (callable instanceof MethodDeclaration method) {
-            method.getParameters().stream().map(Parameter::getNameAsString).forEach(locals::add);
-        }
-        for (VariableDeclarator variable : callable.findAll(VariableDeclarator.class)) {
-            if (variable.findAncestor(TypeDeclaration.class).filter(type -> Nodes.isInside(callable, type)).isEmpty()) {
-                continue;
-            }
-            locals.add(variable.getNameAsString());
-            // Объект, созданный здесь же: менять его можно, снаружи этого не видно
-            variable.getInitializer().map(Nodes::unwrap)
-                    .filter(value -> value.isObjectCreationExpr() || value.isArrayCreationExpr()
-                            || value.isArrayInitializerExpr())
-                    .ifPresent(value -> fresh.add(variable.getNameAsString()));
-        }
         for (Node node : callable.findAll(Node.class)) {
             if (exceptions.fails(node)) {
                 return false;
@@ -145,13 +133,13 @@ public final class SideEffects {
             if (node instanceof ThrowStmt || node instanceof SynchronizedStmt || node instanceof MethodReferenceExpr) {
                 return false;
             }
-            if (node instanceof AssignExpr assignment && !isLocalTarget(assignment.getTarget(), locals, fresh)) {
+            if (node instanceof AssignExpr assignment && !isLocalTarget(assignment.getTarget())) {
                 return false;
             }
-            if (node instanceof UnaryExpr unary && changes(unary) && !isLocalTarget(unary.getExpression(), locals, fresh)) {
+            if (node instanceof UnaryExpr unary && changes(unary) && !isLocalTarget(unary.getExpression())) {
                 return false;
             }
-            if (node instanceof MethodCallExpr call && !isReading(call, fresh)) {
+            if (node instanceof MethodCallExpr call && !additionalRead.test(call) && !isReading(call)) {
                 return false;
             }
             if (node instanceof ObjectCreationExpr creation && !createsValue(creation)) {
@@ -169,19 +157,47 @@ public final class SideEffects {
     }
 
     // total = ..., i++, result[i] = ... у созданного здесь массива; не this.count = ... и не order.items[0] = ...
-    private boolean isLocalTarget(Expression target, Set<String> locals, Set<String> fresh) {
+    public boolean isLocalTarget(Expression target) {
         Expression value = Nodes.unwrap(target);
         if (value.isNameExpr()) {
-            return locals.contains(value.asNameExpr().getNameAsString());
+            return LocalTypes.findDeclaration(value).filter(targetNode -> visibleLocal(value, targetNode)).isPresent();
         }
         if (value.isArrayAccessExpr()) {
             Expression array = Nodes.unwrap(value.asArrayAccessExpr().getName());
-            return array.isNameExpr() && fresh.contains(array.asNameExpr().getNameAsString());
+            return freshLocal(array);
         }
         return false;
     }
 
-    private boolean isReading(MethodCallExpr call, Set<String> fresh) {
+    // Резервный поиск по имени может подобрать переменную из соседнего блока вместо унаследованного поля.
+    public boolean visibleLocal(Expression reference, Node declaration) {
+        Node scope = declaration.getParentNode().orElse(null);
+        if (scope instanceof VariableDeclarationExpr variables) {
+            scope = variables.getParentNode().orElse(null);
+            if (scope instanceof ExpressionStmt statement) {
+                scope = statement.getParentNode().orElse(null);
+            } else if (scope instanceof ForEachStmt loop) {
+                scope = loop.getBody();
+            }
+        } else if (!(declaration instanceof Parameter)) {
+            return false;
+        }
+        return scope != null && scope.isAncestorOf(reference)
+                && declaration.getBegin().flatMap(start -> reference.getBegin().map(start::isBefore)).orElse(false);
+    }
+
+    // Переприсвоенная переменная может указывать на чужой объект.
+    public boolean freshLocal(Expression reference) {
+        return reference.isNameExpr() && LocalTypes.stableLocal(reference)
+                .filter(variable -> visibleLocal(reference, variable))
+                .flatMap(VariableDeclarator::getInitializer)
+                .map(Nodes::unwrap)
+                .filter(value -> value.isObjectCreationExpr() || value.isArrayCreationExpr()
+                        || value.isArrayInitializerExpr())
+                .isPresent();
+    }
+
+    public synchronized boolean isReading(MethodCallExpr call) {
         if (call.getNameAsString().equals("arraycopy") && call.getArguments().size() == 5
                 && MethodCalls.isStaticCallOn(call, "java.lang.System")) {
             return LocalTypes.stableLocal(call.getArgument(2)).flatMap(VariableDeclarator::getInitializer)
@@ -210,7 +226,7 @@ public final class SideEffects {
             return false;
         }
         // builder.append(x).append(y), где builder создан здесь же
-        if (receiverRoot(call).filter(fresh::contains).isPresent()) {
+        if (receiverRoot(call).filter(this::freshLocal).isPresent()) {
             return true;
         }
         boolean getter = call.getArguments().isEmpty() && startsWithWord(method, GETTER_PREFIXES);
@@ -219,12 +235,12 @@ public final class SideEffects {
         return getter || stringMethod || READING_METHODS.contains(method);
     }
 
-    private Optional<String> receiverRoot(MethodCallExpr call) {
+    public Optional<Expression> receiverRoot(MethodCallExpr call) {
         Optional<Expression> scope = call.getScope().map(Nodes::unwrap);
         while (scope.isPresent() && scope.get().isMethodCallExpr()) {
             scope = scope.get().asMethodCallExpr().getScope().map(Nodes::unwrap);
         }
-        return scope.filter(Expression::isNameExpr).map(value -> value.asNameExpr().getNameAsString());
+        return scope;
     }
 
     // new ArrayList<>(), new BigDecimal(text), new Order(id, name) с конструктором из одних присваиваний
