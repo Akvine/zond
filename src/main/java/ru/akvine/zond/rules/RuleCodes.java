@@ -677,4 +677,22 @@ public class RuleCodes {
     public final static String CHECK_RETURN_VALUE_RULE_CODE = "jr:668";
     public final static String INSTANCE_WRITES_STATIC_FIELD_RULE_CODE = "jr:669";
     public final static String READ_RESOLVE_VISIBILITY_RULE_CODE = "jr:670";
+    public final static String NULL_VARARGS_ARRAY_RULE_CODE = "jr:671";
+    public final static String UNNECESSARY_BOXING_RULE_CODE = "jr:672";
+    public final static String TEXT_CONTENT_EQUALITY_RULE_CODE = "jr:673";
+    public final static String DEPRECATED_LIBRARY_CALL_RULE_CODE = "jr:674";
+    public final static String STATIC_METHOD_THROUGH_INSTANCE_RULE_CODE = "jr:675";
+    public final static String IGNORED_FAILED_FUTURE_RULE_CODE = "jr:676";
+    public final static String SIGNED_MASK_RULE_CODE = "jr:677";
+    public final static String UNCONDITIONAL_RECURSION_RULE_CODE = "jr:678";
+    public final static String CONSTRUCTOR_FIELD_READ_RULE_CODE = "jr:679";
+    public final static String INVERTED_NULL_BRANCH_RULE_CODE = "jr:680";
+    public final static String THREAD_CONFINED_STRING_BUFFER_RULE_CODE = "jr:681";
+    public final static String REDUNDANT_MEMBER_MODIFIER_RULE_CODE = "jr:682";
+    public final static String TYPE_PARAMETER_SHADOWING_RULE_CODE = "jr:683";
+    public final static String INDEPENDENT_INNER_CLASS_RULE_CODE = "jr:684";
+    public final static String PUBLIC_ABSTRACT_CONSTRUCTOR_RULE_CODE = "jr:685";
+    public final static String EFFECTIVELY_FINAL_FIELD_RULE_CODE = "jr:686";
+    public final static String PACKAGE_VISIBLE_FIELD_RULE_CODE = "jr:687";
+    public final static String CONCRETE_COLLECTION_FIELD_RULE_CODE = "jr:688";
 }

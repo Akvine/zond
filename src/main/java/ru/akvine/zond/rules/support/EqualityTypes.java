@@ -7,6 +7,7 @@ import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.type.Type;
+import com.github.javaparser.resolution.types.ResolvedType;
 
 import java.util.List;
 import java.util.Optional;
@@ -17,6 +18,10 @@ public final class EqualityTypes {
     private static final Set<String> SCALARS = Set.of("String", "Integer", "Long", "Byte", "Short", "Double",
             "Float", "Boolean", "Character", "File", "UUID", "BigInteger", "BigDecimal", "int", "long", "byte",
             "short", "double", "float", "boolean", "char");
+    // String — final. У аргумента String.equals может быть тип String или один из его супертипов.
+    private static final Set<String> STRING_SUPERTYPES = Set.of("java.lang.String", "java.lang.Object",
+            "java.lang.CharSequence", "java.io.Serializable", "java.lang.Comparable", "java.lang.constant.Constable",
+            "java.lang.constant.ConstantDesc");
     private static final Set<String> COLLECTIONS = Set.of("Collection", "List", "Set", "ArrayList", "HashSet");
 
     private EqualityTypes() {
@@ -36,6 +41,9 @@ public final class EqualityTypes {
         if (SCALARS.contains(a) && SCALARS.contains(b)) {
             return Optional.empty();
         }
+        if (a.equals("String") && LibraryTypes.isType(left, "java.lang.String") && excludesString(right)) {
+            return Optional.of("значение типа " + b + " не может быть строкой. Проверьте аргумент String.equals");
+        }
         TypeDeclaration<?> first = declaration(left, a);
         TypeDeclaration<?> second = declaration(right, b);
         if (first != null && second != null && first.isEnumDeclaration() && second.isEnumDeclaration()
@@ -44,6 +52,12 @@ public final class EqualityTypes {
             return Optional.of("типы " + a + " и " + b + " несовместимы. Проверьте аргумент сравнения");
         }
         return Optional.empty();
+    }
+
+    public static boolean excludesString(Expression value) {
+        return Types.resolve(value).filter(ResolvedType::isReferenceType)
+                .map(type -> type.asReferenceType().getQualifiedName())
+                .filter(name -> !STRING_SUPERTYPES.contains(name)).isPresent();
     }
 
     public static String operandType(Expression expression) {

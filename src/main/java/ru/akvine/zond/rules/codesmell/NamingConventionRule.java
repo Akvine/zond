@@ -9,9 +9,11 @@ import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.VariableDeclarationExpr;
+import com.github.javaparser.ast.type.TypeParameter;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
+import ru.akvine.zond.models.RuleParameter;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
@@ -27,6 +29,9 @@ import java.util.regex.Pattern;
 
 @Component
 public class NamingConventionRule extends AbstractRule {
+    private static final RuleParameter SHORT_TYPE_PARAMETERS = new RuleParameter("short-type-parameters", 0,
+            "Требовать одну заглавную букву с необязательным числом в имени параметра типа (0 выключено, 1 включено)");
+    private static final Pattern TYPE_PARAMETER = Pattern.compile("[A-Z][0-9]*");
     private static final Pattern UPPER_CAMEL_CASE = Pattern.compile("^[A-Z][a-zA-Z0-9]*$");
     private static final Pattern LOWER_CAMEL_CASE = Pattern.compile("^[a-z][a-zA-Z0-9]*$");
     private static final Pattern CONSTANT_CASE = Pattern.compile("^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$");
@@ -49,13 +54,19 @@ public class NamingConventionRule extends AbstractRule {
 
     @Override
     public String description() {
-        return "Сканирует код и ищет имена, нарушающие соглашения Java: классы, методы, поля, переменные, пакеты";
+        return "Проверяет соглашения об именах классов, методов, полей, переменных, пакетов и параметров типа";
+    }
+
+    @Override
+    public List<RuleParameter> parameters() {
+        return List.of(SHORT_TYPE_PARAMETERS);
     }
 
     @Override
     public List<Violation> check(SourceFile sourceFile) {
         CompilationUnit unit = sourceFile.unit();
         List<Violation> violations = new ArrayList<>();
+        boolean shortNames = value(SHORT_TYPE_PARAMETERS) > 0;
 
         unit.getPackageDeclaration()
                 .filter(declaration -> !PACKAGE.matcher(declaration.getNameAsString()).matches())
@@ -75,6 +86,9 @@ public class NamingConventionRule extends AbstractRule {
                     check(sourceFile, method, method.getNameAsString(), LOWER_CAMEL_CASE,
                             "Имя метода", "lowerCamelCase", violations);
                 }
+            } else if (shortNames && node instanceof TypeParameter parameter) {
+                check(sourceFile, parameter, parameter.getNameAsString(), TYPE_PARAMETER,
+                        "Имя параметра типа", "T, K, V или T1", violations);
             } else if (node instanceof Parameter parameter) {
                 check(sourceFile, parameter, parameter.getNameAsString(), LOWER_CAMEL_CASE,
                         "Имя параметра", "lowerCamelCase", violations);

@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -91,6 +92,27 @@ class SourceFileTest {
         assertThat(file.text()).isEqualTo(unit.toString());
         // Второй раз файл не печатается: возвращается та же строка
         assertThat(file.text() == file.text()).isTrue();
+    }
+
+    @Test
+    public void publishesCompleteIndexUnderConcurrentReads() {
+        CompilationUnit unit = StaticJavaParser.parse(CODE);
+        SourceFile file = new SourceFile(Path.of("Sample.java"), unit);
+        List<Expression> expressions = unit.findAll(Expression.class);
+        List<MethodCallExpr> calls = unit.findAll(MethodCallExpr.class);
+        String expected = unit.toString();
+        IntStream.range(0, 40).parallel().forEach(index -> {
+            if (index % 2 == 0) {
+                assertSame(file.nodesOf(Expression.class), expressions);
+            } else {
+                assertSame(file.nodesOf(MethodCallExpr.class), calls);
+            }
+            assertThat(file.text()).isEqualTo(expected);
+            assertThat(file.nodesOf(com.github.javaparser.ast.stmt.ThrowStmt.class)).isEmpty();
+        });
+        SourceFile other = new SourceFile(file.path(), StaticJavaParser.parse("class Other {}"));
+        assertThat(file).isNotEqualTo(other);
+        assertThat(java.util.Set.of(file, other)).hasSize(2);
     }
 
     // Узлы сравниваются как объекты: два одинаковых по тексту вызова - разные узлы

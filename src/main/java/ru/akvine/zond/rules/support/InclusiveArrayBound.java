@@ -14,19 +14,22 @@ import com.github.javaparser.ast.stmt.ForStmt;
 
 import java.util.Optional;
 
-/** Проверка i <= a.length разрешает ровно одно лишнее значение индекса. */
-public record InclusiveArrayBound(Node array, Node index) {
+/** Сопоставляет индекс со смещением и проверку длины на пути к обращению. */
+public record InclusiveArrayBound(Node array, Node index, long offset) {
+    public record Term(Expression base, long offset) {
+    }
+
     public static boolean permitsEnd(ArrayAccessExpr access) {
-        Expression subscript = Nodes.unwrap(access.getIndex());
-        if (!subscript.isNameExpr()) {
+        Term subscript = term(access.getIndex());
+        if (!subscript.base().isNameExpr() || subscript.offset() < 0) {
             return false;
         }
-        Node index = LocalTypes.findDeclaration(subscript).orElse(null);
+        Node index = LocalTypes.findDeclaration(subscript.base()).orElse(null);
         Node array = LocalTypes.findDeclaration(access.getName()).orElse(null);
         if (!stable(array) || !local(index)) {
             return false;
         }
-        InclusiveArrayBound bound = new InclusiveArrayBound(array, index);
+        InclusiveArrayBound bound = new InclusiveArrayBound(array, index, subscript.offset());
         return Guards.isProven(access, bound::inclusive, call -> false)
                 && !Guards.isProven(access, bound::excludesEnd, call -> false)
                 && bound.unchangedIndex(access);
@@ -66,70 +69,82 @@ public record InclusiveArrayBound(Node array, Node index) {
                 });
     }
 
-    public boolean inclusive(Expression test, boolean truth) {
-        if (!(test instanceof BinaryExpr comparison)) {
-            return false;
+    public static Term term(Expression value) {
+        Expression simple = Nodes.unwrap(value);
+        if (simple instanceof BinaryExpr binary && (binary.getOperator() == BinaryExpr.Operator.PLUS
+                || binary.getOperator() == BinaryExpr.Operator.MINUS)) {
+            Expression left = Nodes.unwrap(binary.getLeft());
+            Expression right = Nodes.unwrap(binary.getRight());
+            if (right.isIntegerLiteralExpr()) {
+                long n = right.asIntegerLiteralExpr().asNumber().longValue();
+                return new Term(left, binary.getOperator() == BinaryExpr.Operator.PLUS ? n : -n);
+            }
+            if (binary.getOperator() == BinaryExpr.Operator.PLUS && left.isIntegerLiteralExpr()) {
+                return new Term(right, left.asIntegerLiteralExpr().asNumber().longValue());
+            }
         }
-        return switch (comparison.getOperator()) {
-            case LESS_EQUALS -> truth && operands(comparison.getLeft(), comparison.getRight());
-            case GREATER_EQUALS -> truth && operands(comparison.getRight(), comparison.getLeft());
-            case GREATER -> !truth && operands(comparison.getLeft(), comparison.getRight());
-            case LESS -> !truth && operands(comparison.getRight(), comparison.getLeft());
-            default -> false;
-        };
+        return new Term(simple, 0);
+    }
+
+    public boolean inclusive(Expression test, boolean truth) {
+        return compareAtEnd(test, truth, true);
     }
 
     public boolean excludesEnd(Expression test, boolean truth) {
+        return compareAtEnd(test, truth, false);
+    }
+
+    // Для a[i + k] первая неверная позиция соответствует i = a.length - k.
+    // Подставляем её в проверку i + p < a.length + q, сокращаем длину массива.
+    public boolean compareAtEnd(Expression test, boolean truth, boolean upperBound) {
         if (!(test instanceof BinaryExpr comparison)) {
             return false;
         }
-        if (inclusiveWithOffset(comparison, truth)) {
-            return true;
+        BinaryExpr.Operator op = truth ? comparison.getOperator() : ShiftBounds.negate(comparison.getOperator());
+        Term variable = term(comparison.getLeft());
+        Term limit = term(comparison.getRight());
+        if (!sameIndex(variable.base())) {
+            if (!sameIndex(limit.base())) {
+                return false;
+            }
+            Term original = variable;
+            variable = limit;
+            limit = original;
+            op = ShiftBounds.reverse(op);
         }
-        boolean excludes = switch (comparison.getOperator()) {
-            case LESS, GREATER, NOT_EQUALS -> truth;
-            case LESS_EQUALS, GREATER_EQUALS, EQUALS -> !truth;
+        Term length = resolveLength(limit);
+        if (!(length.base() instanceof FieldAccessExpr field) || !field.getNameAsString().equals("length")
+                || LocalTypes.findDeclaration(field.getScope()).orElse(null) != array) {
+            return false;
+        }
+        long left = variable.offset() - offset;
+        long right = length.offset();
+        return switch (op) {
+            case LESS -> (left < right) == upperBound;
+            case LESS_EQUALS -> (left <= right) == upperBound;
+            case GREATER -> !upperBound && left <= right;
+            case GREATER_EQUALS -> !upperBound && left < right;
+            case EQUALS -> !upperBound && left != right;
+            case NOT_EQUALS -> !upperBound && left == right;
             default -> false;
         };
-        return excludes && (operands(comparison.getLeft(), comparison.getRight())
-                || operands(comparison.getRight(), comparison.getLeft()));
     }
 
-    public boolean inclusiveWithOffset(BinaryExpr comparison, boolean truth) {
-        Expression left = Nodes.unwrap(comparison.getLeft());
-        Expression right = Nodes.unwrap(comparison.getRight());
-        return switch (comparison.getOperator()) {
-            case LESS, LESS_EQUALS -> truth ? belowEnd(left, right) : belowEnd(right, left);
-            case GREATER, GREATER_EQUALS -> truth ? belowEnd(right, left) : belowEnd(left, right);
-            default -> false;
-        };
-    }
-
-    public boolean belowEnd(Expression left, Expression right) {
-        // i <= a.length - 1 или i + 1 <= a.length исключают ровно пограничное значение.
-        return right instanceof BinaryExpr difference && difference.getOperator() == BinaryExpr.Operator.MINUS
-                && positive(difference.getRight())
-                && operands(left, difference.getLeft())
-                || left instanceof BinaryExpr sum && sum.getOperator() == BinaryExpr.Operator.PLUS
-                && positive(sum.getRight())
-                && operands(sum.getLeft(), right);
-    }
-
-    public boolean positive(Expression value) {
-        return value.isIntegerLiteralExpr() && value.asIntegerLiteralExpr().asNumber().intValue() > 0;
+    // Сохраняем суммарное смещение в цепочках вида n = a.length, last = n - 1.
+    public static Term resolveLength(Term limit) {
+        Term current = limit;
+        for (int step = 0; step < 8 && current.base().isNameExpr(); step++) {
+            Term previous = LocalTypes.stableLocal(current.base()).flatMap(VariableDeclarator::getInitializer)
+                    .map(InclusiveArrayBound::term).orElse(null);
+            if (previous == null) {
+                break;
+            }
+            current = new Term(previous.base(), previous.offset() + current.offset());
+        }
+        return current;
     }
 
     public boolean sameIndex(Expression value) {
         return LocalTypes.findDeclaration(value).orElse(null) == index;
-    }
-
-    public boolean operands(Expression subscript, Expression limit) {
-        if (!sameIndex(subscript)) {
-            return false;
-        }
-        Expression length = LocalTypes.stableLocal(limit).flatMap(VariableDeclarator::getInitializer)
-                .map(Nodes::unwrap).orElse(Nodes.unwrap(limit));
-        return length instanceof FieldAccessExpr field && field.getNameAsString().equals("length")
-                && LocalTypes.findDeclaration(field.getScope()).orElse(null) == array;
     }
 }

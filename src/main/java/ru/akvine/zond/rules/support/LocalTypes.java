@@ -2,6 +2,7 @@ package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.DataKey;
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.BodyDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
@@ -9,6 +10,8 @@ import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.FieldAccessExpr;
+import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.expr.VariableDeclarationExpr;
 import com.github.javaparser.ast.stmt.ExpressionStmt;
 import com.github.javaparser.ast.stmt.ReturnStmt;
@@ -212,18 +215,42 @@ public class LocalTypes {
      * @return поле с таким именем в классе, где находится узел, либо во внешних классах
      */
     public Optional<VariableDeclarator> findField(Node from, String name) {
-        Node current = from.getParentNode().orElse(null);
-        while (current != null) {
-            if (current instanceof TypeDeclaration<?> type) {
-                for (FieldDeclaration field : type.getFields()) {
-                    for (VariableDeclarator variable : field.getVariables()) {
-                        if (variable.getNameAsString().equals(name)) {
-                            return Optional.of(variable);
-                        }
+        String qualifier = null;
+        if (from instanceof FieldAccessExpr access && access.getScope().isThisExpr()) {
+            qualifier = access.getScope().asThisExpr().getTypeName().map(type -> type.getIdentifier()).orElse(null);
+        }
+        Node child = from;
+        for (Node owner = from.getParentNode().orElse(null); owner != null;
+                child = owner, owner = owner.getParentNode().orElse(null)) {
+            if (owner instanceof TypeDeclaration<?> type) {
+                if (qualifier != null && !qualifier.equals(type.getNameAsString())) {
+                    continue;
+                }
+                Optional<VariableDeclarator> field = memberField(type.getMembers(), name);
+                if (field.isPresent() || qualifier != null) {
+                    return field;
+                }
+            } else if (qualifier == null && child instanceof BodyDeclaration<?>
+                    && owner instanceof ObjectCreationExpr creation && creation.getAnonymousClassBody().isPresent()) {
+                // Аргументы конструктора вычисляются снаружи, члены анонимного класса видны только в его теле.
+                Optional<VariableDeclarator> field = memberField(creation.getAnonymousClassBody().get(), name);
+                if (field.isPresent()) {
+                    return field;
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    public Optional<VariableDeclarator> memberField(Iterable<BodyDeclaration<?>> members, String name) {
+        for (BodyDeclaration<?> member : members) {
+            if (member instanceof FieldDeclaration field) {
+                for (VariableDeclarator variable : field.getVariables()) {
+                    if (variable.getNameAsString().equals(name)) {
+                        return Optional.of(variable);
                     }
                 }
             }
-            current = current.getParentNode().orElse(null);
         }
         return Optional.empty();
     }

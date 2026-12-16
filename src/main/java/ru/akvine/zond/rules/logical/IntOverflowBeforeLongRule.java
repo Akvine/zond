@@ -1,7 +1,17 @@
 package ru.akvine.zond.rules.logical;
 
+import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.body.TypeDeclaration;
+import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.BinaryExpr;
+import com.github.javaparser.ast.expr.CastExpr;
+import com.github.javaparser.ast.expr.EnclosedExpr;
 import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.stmt.ReturnStmt;
+import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
@@ -9,30 +19,22 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.IntWidening;
 import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.Types;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
 
 @Component
 public class IntOverflowBeforeLongRule extends AbstractRule {
-    private static final Set<String> LONG_TYPES = Set.of("long", "Long");
-    private static final Set<String> INT_TYPES = Set.of("int", "short", "byte", "Integer", "Short", "Byte");
-    private static final Set<String> INT_METHODS = Set.of("size", "length");
-    private static final String LENGTH = "length";
-
-    private static final Set<BinaryExpr.Operator> ARITHMETIC = Set.of(
-            BinaryExpr.Operator.PLUS, BinaryExpr.Operator.MINUS, BinaryExpr.Operator.MULTIPLY,
-            BinaryExpr.Operator.DIVIDE, BinaryExpr.Operator.REMAINDER);
-
-    /**
-     * @param isInt    выражение вычисляется в int
-     * @param constant значение, если оно известно на этапе разбора
-     */
-    private record Operand(boolean isInt, Long constant) {
-    }
+    private static final Set<String> WIDE_TYPES = Set.of("long", "Long", "double", "float");
 
     @Override
     public String code() {
@@ -41,35 +43,7 @@ public class IntOverflowBeforeLongRule extends AbstractRule {
 
     @Override
     public String description() {
-        return "Сканирует код и ищет умножение int, результат которого записывается в long";
-    }
-
-    @Override
-    public List<Violation> check(SourceFile sourceFile) {
-        List<Violation> violations = new ArrayList<>();
-        for (LocalTypes.TypedExpression typed
-                : LocalTypes.findTypedExpressions(sourceFile.unit(), this::hasMultiplication)) {
-            if (!LONG_TYPES.contains(typed.targetType())) {
-                continue;
-            }
-
-            List<BinaryExpr> overflows = new ArrayList<>();
-            evaluate(typed.expression(), overflows);
-            if (!overflows.isEmpty()) {
-                BinaryExpr multiplication = overflows.get(0);
-                violations.add(violation(sourceFile, multiplication,
-                        "Умножение int в '" + multiplication + "' записывается в long: оно выполняется в int"
-                                + " и может переполниться еще до расширения; приведите один из операндов"
-                                + " к long (например, 1000L)"));
-            }
-        }
-        return violations;
-    }
-
-    // Тип места назначения нужен только выражению с умножением
-    private boolean hasMultiplication(Expression expression) {
-        return expression.findAll(BinaryExpr.class).stream()
-                .anyMatch(binary -> binary.getOperator() == BinaryExpr.Operator.MULTIPLY);
+        return "Ищет переполнение целочисленного выражения до расширения в long, double или float";
     }
 
     @Override
@@ -82,57 +56,89 @@ public class IntOverflowBeforeLongRule extends AbstractRule {
         return ErrorType.LOGICAL;
     }
 
-    private Operand evaluate(Expression expression, List<BinaryExpr> overflows) {
-        Expression value = Nodes.unwrap(expression);
-        if (value.isIntegerLiteralExpr()) {
-            return new Operand(true, parse(value.asIntegerLiteralExpr().getValue()));
-        }
-        if (!value.isBinaryExpr()) {
-            return new Operand(isInt(value), null);
-        }
-
-        BinaryExpr binary = value.asBinaryExpr();
-        if (!ARITHMETIC.contains(binary.getOperator())) {
-            return new Operand(false, null);
-        }
-
-        Operand left = evaluate(binary.getLeft(), overflows);
-        Operand right = evaluate(binary.getRight(), overflows);
-        boolean isInt = left.isInt() && right.isInt();
-        if (!isInt || binary.getOperator() != BinaryExpr.Operator.MULTIPLY) {
-            return new Operand(isInt, null);
-        }
-
-        // Произведение констант считаем: 24 * 60 * 60 * 1000 в int помещается, а умноженное еще на 30 - уже нет
-        if (left.constant() != null && right.constant() != null) {
-            long product = left.constant() * right.constant();
-            if (product > Integer.MAX_VALUE || product < Integer.MIN_VALUE) {
-                overflows.add(binary);
+    @Override
+    public List<Violation> check(SourceFile sourceFile) {
+        List<Violation> violations = new ArrayList<>();
+        Set<BinaryExpr> reported = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (BinaryExpr expression : sourceFile.nodesOf(BinaryExpr.class)) {
+            if (!IntWidening.ARITHMETIC.contains(expression.getOperator())) {
+                continue;
             }
-            return new Operand(true, product);
+            String target = targetType(expression);
+            if (!WIDE_TYPES.contains(target)) {
+                continue;
+            }
+            boolean real = target.equals("float") || target.equals("double");
+            IntWidening widening = new IntWidening(real);
+            widening.evaluate(expression);
+            BinaryExpr risk = widening.overflow();
+            if (risk != null && reported.add(risk)) {
+                violations.add(violation(sourceFile, risk, "Выражение '" + risk + "' вычисляется в int"
+                        + " и может переполниться ещё до расширения в " + target
+                        + ". Расширьте тип операнда до вычисления и при необходимости измените"
+                        + " тип промежуточной переменной"));
+            }
         }
-
-        overflows.add(binary);
-        return new Operand(true, null);
+        violations.sort(Comparator.comparingInt(Violation::line));
+        return violations;
     }
 
-    private boolean isInt(Expression value) {
-        if (value.isMethodCallExpr()) {
-            return INT_METHODS.contains(value.asMethodCallExpr().getNameAsString())
-                    && value.asMethodCallExpr().getArguments().isEmpty();
+    public String targetType(BinaryExpr expression) {
+        Expression root = expression;
+        while (root.getParentNode().orElse(null) instanceof EnclosedExpr parentheses) {
+            root = parentheses;
         }
-        if (value.isFieldAccessExpr() && !value.asFieldAccessExpr().getScope().isThisExpr()) {
-            return LENGTH.equals(value.asFieldAccessExpr().getNameAsString());
+        Node parent = root.getParentNode().orElse(null);
+        if (parent instanceof VariableDeclarator variable) {
+            return LocalTypes.typeName(variable.getType());
         }
-        return LocalTypes.typeOf(value).filter(INT_TYPES::contains).isPresent();
+        if (parent instanceof CastExpr cast) {
+            return LocalTypes.typeName(cast.getType());
+        }
+        if (parent instanceof ReturnStmt result
+                && Nodes.enclosingCallable(result).orElse(null) instanceof MethodDeclaration method
+                && !Nodes.isInNestedScope(result, method)) {
+            return LocalTypes.typeName(method.getType());
+        }
+        if (parent instanceof AssignExpr assignment && assignment.getOperator() == AssignExpr.Operator.ASSIGN
+                && assignment.getValue() == root) {
+            return LocalTypes.typeOf(assignment.getTarget()).orElse("");
+        }
+        // Сложение в аргументах очень часто обозначает конкатенацию строк.
+        // Решатель перегрузок запускаем только для реально интересующих произведений.
+        if (parent instanceof MethodCallExpr call && expression.getOperator() == BinaryExpr.Operator.MULTIPLY) {
+            for (int i = 0; i < call.getArguments().size(); i++) {
+                if (call.getArgument(i) == root) {
+                    return parameterType(call, i);
+                }
+            }
+        }
+        return "";
     }
 
-    private Long parse(String literal) {
-        try {
-            return Long.parseLong(literal.replace("_", ""));
-        } catch (NumberFormatException exception) {
-            // 0xFF, 0b1010 и т.п.
-            return null;
+    public String parameterType(MethodCallExpr call, int index) {
+        synchronized (Types.class) {
+            ResolvedMethodDeclaration resolved = Types.bytecodeMethod(call).orElse(null);
+            if (resolved != null) {
+                try {
+                    if (index < resolved.getNumberOfParams() && !resolved.getParam(index).isVariadic()) {
+                        return resolved.getParam(index).getType().describe();
+                    }
+                } catch (RuntimeException | StackOverflowError ignored) {
+                    // Неразрешённые зависимости. Попробуем объявление из исходников.
+                }
+            }
         }
+        MethodDeclaration method = Types.declaration(call).orElse(null);
+        if (method == null && call.getScope().filter(scope -> !scope.isThisExpr()).isEmpty()) {
+            TypeDeclaration<?> owner = call.findAncestor(TypeDeclaration.class).orElse(null);
+            if (owner != null) {
+                method = MethodCalls.findCallee(call, owner.getMethodsByName(call.getNameAsString())).orElse(null);
+            }
+        }
+        if (method == null || index >= method.getParameters().size() || method.getParameter(index).isVarArgs()) {
+            return "";
+        }
+        return LocalTypes.typeName(method.getParameter(index).getType());
     }
 }

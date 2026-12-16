@@ -33,7 +33,7 @@ public class LostExceptionCauseRule extends AbstractRule {
             // Неверная строка: адрес, шаблон. Причина - сама строка, ее называет новое исключение
             "MalformedURLException", "URISyntaxException", "PatternSyntaxException",
             // Поиск по имени ничего не нашел: в стеке одна строка самого поиска
-            "NoSuchMethodException", "NoSuchFieldException", "ClassNotFoundException", "NoSuchAlgorithmException",
+            "NoSuchMethodException", "NoSuchFieldException", "NoSuchAlgorithmException",
             "NoSuchElementException");
     // У нового исключения нет конструктора с причиной: ParseException и NumberFormatException сообщают о неверном
     // вводе (throw new ParseException("A numeric value between 1 and 5 must follow the '#' option", i)),
@@ -115,8 +115,21 @@ public class LostExceptionCauseRule extends AbstractRule {
     private boolean isBadInput(CatchClause clause) {
         Type type = clause.getParameter().getType();
         List<Type> caught = type.isUnionType() ? List.copyOf(type.asUnionType().getElements()) : List.of(type);
-        return caught.stream().allMatch(element -> BAD_INPUT.contains(element.asString()))
+        return caught.stream().allMatch(element -> BAD_INPUT.contains(element.asString())
+                || "ClassNotFoundException".equals(element.asString()) && isDirectClassLookup(clause))
                 || ILLEGAL_ARGUMENT.equals(type.asString()) && isParsingTry(clause);
+    }
+
+    // При десериализации и загрузке плагинов в цепочке могут быть полезные вложенные причины.
+    public boolean isDirectClassLookup(CatchClause clause) {
+        if (!(clause.getParentNode().orElse(null) instanceof TryStmt attempt)
+                || attempt.getTryBlock().getStatements().size() != 1) {
+            return false;
+        }
+        List<MethodCallExpr> calls = attempt.getTryBlock().findAll(MethodCallExpr.class);
+        return calls.size() == 1 && calls.get(0).getNameAsString().equals("forName")
+                && calls.get(0).getScope().map(Object::toString)
+                .filter(name -> name.equals("Class") || name.equals("java.lang.Class")).isPresent();
     }
 
     // try { groupType = RoleType.valueOf(strGroupType); } catch (IllegalArgumentException e): неверное значение

@@ -102,6 +102,13 @@ public final class PrivateMemberUses {
         }
         for (FieldAccessExpr access : file.nodesOf(FieldAccessExpr.class)) {
             if (fields.containsKey(access.getNameAsString())) {
+                if (access.getScope().isThisExpr()) {
+                    Node target = LocalTypes.findDeclaration(access).orElse(null);
+                    if (target != null) {
+                        link(access, target);
+                        continue;
+                    }
+                }
                 field(access, access.getNameAsString(), receiver(access.getScope(), access));
             }
         }

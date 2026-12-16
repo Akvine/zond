@@ -66,8 +66,8 @@ public class IndexWithoutLengthCheckRule extends AbstractRule {
         checkSplitParts(sourceFile, violations);
         for (ArrayAccessExpr access : sourceFile.nodesOf(ArrayAccessExpr.class)) {
             if (InclusiveArrayBound.permitsEnd(access) && !CodeContexts.isCaught(access, INDEX_FAILURES)) {
-                violations.add(violation(sourceFile, access, "Проверка допускает индекс, равный длине массива '"
-                        + access.getName() + "'. Для доступа по индексу нужна строгая верхняя граница"));
+                violations.add(violation(sourceFile, access, "Проверка допускает выход за верхнюю границу массива '"
+                        + access.getName() + "'. Значение '" + access.getIndex() + "' должно быть строго меньше длины"));
             }
         }
         violations.sort(Comparator.comparingInt(Violation::line));

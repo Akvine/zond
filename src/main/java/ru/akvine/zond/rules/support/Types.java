@@ -1,11 +1,14 @@
 package ru.akvine.zond.rules.support;
 
+import com.github.javaparser.Position;
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.DataKey;
 import com.github.javaparser.ast.ImportDeclaration;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.AnnotationDeclaration;
+import com.github.javaparser.ast.body.BodyDeclaration;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
+import com.github.javaparser.ast.body.ConstructorDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
@@ -13,26 +16,33 @@ import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.TypePatternExpr;
+import com.github.javaparser.ast.expr.VariableDeclarationExpr;
 import com.github.javaparser.ast.nodeTypes.NodeWithAnnotations;
 import com.github.javaparser.ast.nodeTypes.NodeWithExtends;
 import com.github.javaparser.ast.nodeTypes.NodeWithImplements;
 import com.github.javaparser.ast.stmt.BlockStmt;
+import com.github.javaparser.ast.stmt.ExpressionStmt;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import com.github.javaparser.ast.type.Type;
 import com.github.javaparser.resolution.TypeSolver;
 import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration;
 import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration;
+import com.github.javaparser.resolution.declarations.ResolvedValueDeclaration;
 import com.github.javaparser.resolution.model.SymbolReference;
 import com.github.javaparser.resolution.model.typesystem.ReferenceTypeImpl;
 import com.github.javaparser.resolution.types.ResolvedReferenceType;
 import com.github.javaparser.resolution.types.ResolvedType;
+import com.github.javaparser.symbolsolver.javaparsermodel.declarations.JavaParserParameterDeclaration;
+import com.github.javaparser.symbolsolver.javaparsermodel.declarations.JavaParserVariableDeclaration;
 import lombok.experimental.UtilityClass;
 import ru.akvine.zond.loaders.FileSystemSourceLoader;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
@@ -58,6 +68,8 @@ import java.util.stream.Stream;
 public class Types {
     private static final DataKey<Optional<ResolvedType>> RESOLVED_TYPE = new DataKey<>() {
     };
+    private static final DataKey<Map<String, LocalBinding>> LOCAL_TYPES = new DataKey<>() {
+    };
     private static final DataKey<Optional<ResolvedType>> RESOLVED_TYPE_NAME = new DataKey<>() {
     };
     private static final DataKey<CallTarget> CALL_TARGET = new DataKey<>() {
@@ -81,6 +93,9 @@ public class Types {
     private static final String JAVA_LANG = "java.lang.";
     private static final String ARRAY_SUFFIX = "[]";
     private static final char PACKAGE_SEPARATOR = '.';
+
+    public record LocalBinding(Position after, ResolvedType type) {
+    }
 
     /**
      * Тип вместе с предками
@@ -432,7 +447,7 @@ public class Types {
             // Имя может обозначать не переменную, а класс (String в String.valueOf(...)): у класса нет значения
             // и типа выражения. resolve() находит только переменные, поля и параметры, для класса - исключение
             if (expression.isNameExpr()) {
-                return Optional.of(valueType(expression.asNameExpr().resolve().getType()));
+                return Optional.of(resolveName(expression.asNameExpr()));
             }
             if (expression.isFieldAccessExpr()) {
                 return Optional.of(valueType(expression.asFieldAccessExpr().resolve().getType()));
@@ -441,6 +456,67 @@ public class Types {
         } catch (RuntimeException | StackOverflowError exception) {
             return Lombok.resolve(expression).or(() -> elementType(expression));
         }
+    }
+
+    // Первый запрос всегда проходит через JavaParser. У обычных параметров и локальных переменных
+    // с явным типом результат можно повторно использовать в пределах блока после объявления.
+    public synchronized ResolvedType resolveName(NameExpr usage) {
+        String name = usage.getNameAsString();
+        Position position = usage.getBegin().orElse(null);
+        for (Node node = usage; node != null && position != null; node = node.getParentNode().orElse(null)) {
+            if (node instanceof LambdaExpr || node instanceof BodyDeclaration<?>) {
+                break;
+            }
+            if (node instanceof BlockStmt block && block.containsData(LOCAL_TYPES)) {
+                LocalBinding binding = block.getData(LOCAL_TYPES).get(name);
+                if (binding != null && position.isAfter(binding.after())) {
+                    return binding.type();
+                }
+            }
+        }
+
+        ResolvedValueDeclaration declaration = usage.resolve();
+        ResolvedType type = valueType(declaration.getType());
+        if (declaration instanceof JavaParserParameterDeclaration parameter) {
+            rememberLocalType(parameter.getWrappedNode(), usage, type);
+        } else if (declaration instanceof JavaParserVariableDeclaration local) {
+            rememberLocalType(local.getWrappedNode(), usage, type);
+        }
+        return type;
+    }
+
+    public synchronized void rememberLocalType(Node declaration, NameExpr usage, ResolvedType type) {
+        Position after = declaration.getEnd().orElse(null);
+        if (after == null || usage.getBegin().filter(position -> position.isAfter(after)).isEmpty()) {
+            return;
+        }
+        String name = usage.getNameAsString();
+        Node parent = declaration.getParentNode().orElse(null);
+        BlockStmt scope;
+        if (declaration instanceof Parameter parameter && !parameter.isVarArgs()) {
+            if (parent instanceof MethodDeclaration method && method.getBody().isPresent()) {
+                scope = method.getBody().get();
+            } else if (parent instanceof ConstructorDeclaration constructor) {
+                scope = constructor.getBody();
+            } else {
+                return;
+            }
+        } else if (declaration instanceof VariableDeclarationExpr locals
+                && locals.getVariables().size() == 1 && !locals.getVariable(0).getType().isVarType()
+                && parent instanceof ExpressionStmt statement
+                && statement.getParentNode().orElse(null) instanceof BlockStmt block) {
+            // При затенении поля JavaParser может различать одинаковые ссылки в разных операторах.
+            if (LocalTypes.findField(declaration, name).isPresent()) {
+                return;
+            }
+            scope = block;
+        } else {
+            return;
+        }
+        if (!scope.containsData(LOCAL_TYPES)) {
+            scope.setData(LOCAL_TYPES, new HashMap<>(4));
+        }
+        scope.getData(LOCAL_TYPES).put(name, new LocalBinding(after, type));
     }
 
     // Параметр лямбды и переменная for-each без типа: решатель не справился с цепочкой, но тип элемента записан

@@ -2,15 +2,22 @@ package ru.akvine.zond.rules.logical;
 
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
-import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.BinaryExpr;
+import com.github.javaparser.ast.expr.ConditionalExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.VariableDeclarationExpr;
+import com.github.javaparser.ast.stmt.BlockStmt;
+import com.github.javaparser.ast.stmt.ExpressionStmt;
+import com.github.javaparser.ast.stmt.IfStmt;
+import com.github.javaparser.ast.stmt.ReturnStmt;
 import com.github.javaparser.ast.type.Type;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
+import ru.akvine.zond.loaders.ProjectDeclarations;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
@@ -23,19 +30,23 @@ import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.TestClasses;
+import ru.akvine.zond.rules.support.Types;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 @Component
 public class IncompatibleTypesRule extends AbstractRule {
     private static final String EQUALS = "equals";
     private static final String REMOVE = "remove";
-    private static final String INT = "int";
+    private static final Set<String> INDEX_TYPES = Set.of("int", "byte", "short", "char");
     private static final String INTEGER = "Integer";
+    private static final Pattern NULL_SENTINEL = Pattern.compile(
+            "\\b(?:Null(?:Bean|Object|Sentinel|Placeholder)|null[- ](?:sentinel|placeholder))\\b");
 
     private static final Map<String, String> WRAPPERS = Map.of(
             "int", "Integer", "long", "Long", "short", "Short", "byte", "Byte",
@@ -44,15 +55,21 @@ public class IncompatibleTypesRule extends AbstractRule {
     // Типы, объекты которых не равны объектам никакого другого типа из этого же списка
     private static final Set<String> DISTINCT_TYPES = Set.of(
             "String", "Integer", "Long", "Short", "Byte", "Double", "Float", "Boolean", "Character",
-            "BigDecimal", "BigInteger", "UUID", "LocalDate", "LocalDateTime", "Instant");
+            "BigDecimal", "BigInteger", "UUID", "LocalDate", "LocalDateTime", "Instant", "Class");
 
-    private static final Set<String> LIST_TYPES = Set.of("List", "ArrayList", "LinkedList");
+    private static final Set<String> LIST_TYPES = Set.of("List", "ArrayList", "LinkedList", "Vector",
+            "CopyOnWriteArrayList", "Stack");
     private static final Set<String> COLLECTION_TYPES = Set.of(
-            "List", "ArrayList", "LinkedList", "Set", "HashSet", "LinkedHashSet", "TreeSet", "Collection", "Queue", "Deque");
-    private static final Set<String> MAP_TYPES = Set.of("Map", "HashMap", "LinkedHashMap", "TreeMap", "ConcurrentHashMap");
+            "List", "ArrayList", "LinkedList", "Vector", "CopyOnWriteArrayList", "Stack", "Set", "HashSet",
+            "LinkedHashSet", "TreeSet", "SortedSet", "NavigableSet", "CopyOnWriteArraySet", "Collection",
+            "Queue", "Deque", "ArrayDeque", "ConcurrentLinkedQueue", "ConcurrentLinkedDeque");
+    private static final Set<String> MAP_TYPES = Set.of("Map", "HashMap", "LinkedHashMap", "TreeMap",
+            "ConcurrentMap", "ConcurrentHashMap", "ConcurrentSkipListMap", "SortedMap", "NavigableMap",
+            "WeakHashMap", "IdentityHashMap", "Hashtable", "EnumMap");
+    private static final Set<String> LOOKUP_METHODS = Set.of("contains", "indexOf", "lastIndexOf", "remove",
+            "get", "containsKey", "getOrDefault", "containsValue");
 
     private static final Set<String> ELEMENT_METHODS = Set.of("contains", "indexOf", "lastIndexOf", "remove");
-    private static final Set<String> KEY_METHODS = Set.of("get", "containsKey", "remove", "getOrDefault");
     private static final String CONTAINS_VALUE = "containsValue";
 
     @Override
@@ -81,6 +98,7 @@ public class IncompatibleTypesRule extends AbstractRule {
                 continue;
             }
             describeProblem(call, Nodes.unwrap(call.getScope().get()), call.getArgument(0))
+                    .map(problem -> explainDiscardedLookup(call, problem))
                     .ifPresent(problem -> violations.add(violation(sourceFile, call, "'" + call + "': " + problem)));
         }
         for (BinaryExpr comparison : sourceFile.nodesOf(BinaryExpr.class)) {
@@ -126,6 +144,14 @@ public class IncompatibleTypesRule extends AbstractRule {
         return ErrorType.LOGICAL;
     }
 
+    public String explainDiscardedLookup(MethodCallExpr call, String problem) {
+        if (call.getNameAsString().equals("get") && call.getParentNode().filter(ExpressionStmt.class::isInstance)
+                .flatMap(Node::getParentNode).filter(BlockStmt.class::isInstance).isPresent()) {
+            return problem + ". Результат get не используется. Проверьте, требовалось ли обновить коллекцию";
+        }
+        return problem;
+    }
+
     public boolean inJUnitAssertions(MethodCallExpr call) {
         return call.findAncestor(ClassOrInterfaceDeclaration.class).stream()
                 .flatMap(type -> type.getExtendedTypes().stream())
@@ -135,16 +161,16 @@ public class IncompatibleTypesRule extends AbstractRule {
                         .anyMatch(item -> item.getNameAsString().equals("org.junit.Assert")));
     }
 
-    private Optional<String> describeProblem(MethodCallExpr call, Expression scope, Expression argument) {
+    public Optional<String> describeProblem(MethodCallExpr call, Expression scope, Expression argument) {
         String method = call.getNameAsString();
-        Optional<String> argumentType = LocalTypes.typeOf(argument);
         if (MethodCalls.isObjectsEquality(call)) {
             return equalityProblem(argument, call.getArgument(1),
                     "ненулевые объекты этих типов не равны, совпадение возможно только для двух null");
         }
         if (EQUALS.equals(method) && call.getArguments().size() == 1) {
             if (Nodes.unwrap(argument).isNullLiteralExpr()) {
-                if (TestClasses.isInside(call) || inJUnitAssertions(call) || call.findAncestor(MethodCallExpr.class)
+                if (TestClasses.isInside(call) || inJUnitAssertions(call) || sentinelConversion(call, scope)
+                        || call.findAncestor(MethodCallExpr.class)
                         .filter(parent -> parent.getNameAsString().startsWith("assert")).isPresent()) {
                     return Optional.empty();
                 }
@@ -154,24 +180,135 @@ public class IncompatibleTypesRule extends AbstractRule {
             return equalityProblem(scope, argument, "объекты разных типов не равны никогда, результат всегда false");
         }
 
-        Optional<Type> declared = declaredType(scope);
-        String container = declared.map(LocalTypes::typeName).orElse("");
-        if (COLLECTION_TYPES.contains(container) && ELEMENT_METHODS.contains(method)) {
-            Optional<String> element = typeArgument(declared.get(), 0);
-            // list.remove(1) у List<Integer> удаляет элемент с индексом 1, а не число 1
-            if (REMOVE.equals(method) && LIST_TYPES.contains(container) && argumentType.filter(INT::equals).isPresent()) {
-                return element.filter(INTEGER::equals).map(type -> "у List<Integer> вызов remove(int) удаляет"
-                        + " элемент по индексу, а не значение; для значения передайте Integer.valueOf(...)");
-            }
-            return describeMismatch(family(element), family(argumentType),
-                    "в коллекции лежат значения другого типа - совпадения не будет никогда");
+        if (!LOOKUP_METHODS.contains(method)) {
+            return Optional.empty();
         }
-        if (MAP_TYPES.contains(container) && (KEY_METHODS.contains(method) || CONTAINS_VALUE.equals(method))) {
-            int index = CONTAINS_VALUE.equals(method) ? 1 : 0;
-            return describeMismatch(family(typeArgument(declared.get(), index)), family(argumentType),
-                    "ключи и значения Map другого типа - совпадения не будет никогда");
+        // Решатель нужен только для операций поиска. У остальных вызовов не запрашиваем тип аргумента.
+        return LibraryTypes.declared(scope).flatMap(type -> lookupProblem(call, type));
+    }
+
+    // Некоторые фабрики возвращают объект-заменитель, чей equals(null) намеренно возвращает true.
+    // Требуем одновременно источник значения, явное пояснение контракта и преобразование обратно в null.
+    public boolean sentinelConversion(MethodCallExpr call, Expression scope) {
+        if (!scope.isNameExpr() || !(LocalTypes.findDeclaration(scope).orElse(null) instanceof VariableDeclarator local)
+                || !(local.getParentNode().orElse(null) instanceof VariableDeclarationExpr)
+                || !local.getType().asString().equals("Object")
+                || local.getInitializer().filter(this::factoryResult).isEmpty()) {
+            return false;
+        }
+        int line = call.getBegin().map(position -> position.line).orElse(-1);
+        boolean documented = call.findCompilationUnit().stream().flatMap(unit -> unit.getAllComments().stream())
+                .anyMatch(comment -> comment.getBegin().filter(start -> Math.abs(start.line - line) <= 1).isPresent()
+                        && NULL_SENTINEL.matcher(comment.getContent()).find());
+        if (!documented) {
+            return false;
+        }
+        if (call.getParentNode().orElse(null) instanceof ConditionalExpr choice && choice.getCondition() == call) {
+            return Nodes.unwrap(choice.getThenExpr()).isNullLiteralExpr()
+                    && Nodes.unwrap(choice.getElseExpr()).equals(scope);
+        }
+        if (!(call.getParentNode().orElse(null) instanceof IfStmt branch) || branch.getCondition() != call) {
+            return false;
+        }
+        return branch.getThenStmt().findFirst(ReturnStmt.class, statement -> statement.getExpression()
+                .filter(Expression::isNullLiteralExpr).isPresent()).isPresent()
+                || branch.getThenStmt().findFirst(AssignExpr.class, assignment -> assignment.getTarget().equals(scope)
+                && assignment.getValue().isNullLiteralExpr()).isPresent();
+    }
+
+    public boolean factoryResult(Expression candidate) {
+        Expression value = Nodes.unwrap(candidate);
+        return value.isMethodCallExpr() || value instanceof ConditionalExpr choice
+                && Nodes.unwrap(choice.getThenExpr()).isMethodCallExpr()
+                && Nodes.unwrap(choice.getElseExpr()).isMethodCallExpr();
+    }
+
+    public Optional<String> lookupProblem(MethodCallExpr call, Type type) {
+        String method = call.getNameAsString();
+        int count = call.getArguments().size();
+        String container = LocalTypes.typeName(type);
+        if (!containerType(container) || !libraryType(type)) {
+            return Optional.empty();
+        }
+        Expression key = call.getArgument(0);
+        if (count == 1 && ELEMENT_METHODS.contains(method) && COLLECTION_TYPES.contains(container)) {
+            Optional<String> element = typeArgument(type, 0);
+            // byte, char и short расширяются до int до рассмотрения перегрузки remove(Object).
+            if (REMOVE.equals(method) && LIST_TYPES.contains(container)
+                    && LocalTypes.typeOf(key).filter(INDEX_TYPES::contains).isPresent()) {
+                if (INTEGER.equals(element.orElse(null)) && call.getScope()
+                        .filter(scope -> explicitPosition(Nodes.unwrap(scope), Nodes.unwrap(key))).isPresent()) {
+                    return Optional.empty();
+                }
+                return element.filter(INTEGER::equals).map(ignored -> "у List<Integer> вызов remove(int) удаляет"
+                        + " элемент по индексу. Для удаления по значению передайте Integer.valueOf(...)");
+            }
+            return lookupMismatch(element, key, "элемента коллекции");
+        }
+        if (!MAP_TYPES.contains(container)) {
+            return Optional.empty();
+        }
+        if (CONTAINS_VALUE.equals(method) && count == 1) {
+            return lookupMismatch(typeArgument(type, 1), key, "значения Map");
+        }
+        if (count == 1 && (method.equals("get") || method.equals("containsKey") || method.equals(REMOVE))
+                || count == 2 && (method.equals("getOrDefault") || method.equals(REMOVE))) {
+            Optional<String> mismatch = lookupMismatch(typeArgument(type, 0), key, "ключа Map");
+            if (mismatch.isEmpty() && count == 2 && method.equals(REMOVE)) {
+                return lookupMismatch(typeArgument(type, 1), call.getArgument(1), "значения Map");
+            }
+            return mismatch;
         }
         return Optional.empty();
+    }
+
+    public boolean explicitPosition(Expression list, Expression key) {
+        Expression position = LocalTypes.stableLocal(key).flatMap(VariableDeclarator::getInitializer)
+                .map(Nodes::unwrap).orElse(key);
+        if (position instanceof BinaryExpr offset) {
+            return switch (offset.getOperator()) {
+                case MINUS, DIVIDE, REMAINDER, SIGNED_RIGHT_SHIFT, UNSIGNED_RIGHT_SHIFT ->
+                        positionOf(list, Nodes.unwrap(offset.getLeft()), true);
+                case PLUS -> positionOf(list, Nodes.unwrap(offset.getLeft()), false)
+                        || positionOf(list, Nodes.unwrap(offset.getRight()), false);
+                default -> false;
+            };
+        }
+        return positionOf(list, position, false);
+    }
+
+    public boolean positionOf(Expression list, Expression position, boolean allowSize) {
+        if (!(position instanceof MethodCallExpr call) || call.getScope().map(Nodes::unwrap).filter(list::equals).isEmpty()) {
+            return false;
+        }
+        return allowSize && call.getNameAsString().equals("size") && call.getArguments().isEmpty()
+                || (call.getNameAsString().equals("indexOf") || call.getNameAsString().equals("lastIndexOf"))
+                && call.getArguments().size() == 1;
+    }
+
+    public Optional<String> lookupMismatch(Optional<String> expected, Expression argument, String role) {
+        if (expected.isEmpty()) {
+            return Optional.empty();
+        }
+        Expression value = Nodes.unwrap(argument);
+        String actual = value.isClassExpr() ? "Class" : LocalTypes.typeOf(value).orElse("");
+        String boxed = WRAPPERS.getOrDefault(actual, actual);
+        if (expected.get().equals(boxed) || !knownLookupType(boxed)) {
+            return Optional.empty();
+        }
+        // Реализации разных коллекций могут быть равны по содержимому.
+        if (containerType(expected.get()) && containerType(boxed)) {
+            return Optional.empty();
+        }
+        Optional<Type> declared = LibraryTypes.declared(value).filter(Type::isClassOrInterfaceType);
+        if (declared.isPresent() && !libraryType(declared.get())) {
+            return Optional.empty();
+        }
+        if (declared.isEmpty() && containerType(boxed) && !LibraryTypes.matches(value, MAP_TYPES)
+                && !LibraryTypes.matches(value, COLLECTION_TYPES)) {
+            return Optional.empty();
+        }
+        return describeMismatch(expected, Optional.of(boxed), "проверьте тип " + role);
     }
 
     public Optional<String> equalityProblem(Expression left, Expression right, String consequence) {
@@ -186,37 +323,48 @@ public class IncompatibleTypesRule extends AbstractRule {
                 .or(() -> EqualityTypes.mismatch(left, right, a, b));
     }
 
-    private Optional<String> describeMismatch(Optional<String> expected, Optional<String> actual, String consequence) {
+    public Optional<String> describeMismatch(Optional<String> expected, Optional<String> actual, String consequence) {
         if (expected.isEmpty() || actual.isEmpty() || expected.equals(actual)) {
             return Optional.empty();
         }
         return Optional.of("сравниваются " + expected.get() + " и " + actual.get() + ": " + consequence
-                + " (1 и 1L - разные объекты); приведите значение к нужному типу");
+                + ". Приведите значение к нужному типу");
     }
 
     // int -> Integer; пусто для типов, о несовместимости которых судить нельзя
-    private Optional<String> family(Optional<String> type) {
+    public Optional<String> family(Optional<String> type) {
         return type.map(name -> WRAPPERS.getOrDefault(name, name)).filter(DISTINCT_TYPES::contains);
     }
 
-    // Тип, которым переменная объявлена: по нему видны параметры List<Long>, Map<String, User>
-    private Optional<Type> declaredType(Expression scope) {
-        Optional<Node> declaration = LocalTypes.findDeclaration(scope);
-        if (declaration.isEmpty()) {
-            return Optional.empty();
-        }
-        if (declaration.get() instanceof Parameter parameter) {
-            return Optional.of(parameter.getType());
-        }
-        return declaration.get() instanceof VariableDeclarator variable ? Optional.of(variable.getType()) : Optional.empty();
+    public boolean containerType(String type) {
+        return MAP_TYPES.contains(type) || COLLECTION_TYPES.contains(type);
     }
 
-    private Optional<String> typeArgument(Type type, int index) {
+    public boolean knownLookupType(String type) {
+        return DISTINCT_TYPES.contains(type) || containerType(type);
+    }
+
+    public Optional<String> typeArgument(Type type, int index) {
+        return LibraryTypes.argument(type, index)
+                .filter(Type::isClassOrInterfaceType)
+                .filter(argument -> knownLookupType(LocalTypes.typeName(argument)))
+                .filter(this::libraryType).map(LocalTypes::typeName);
+    }
+
+    // Не приписываем контракт JDK одноимённому типу проекта, даже если classpath неполный.
+    public boolean libraryType(Type type) {
         if (!type.isClassOrInterfaceType()) {
-            return Optional.empty();
+            return false;
         }
-        return type.asClassOrInterfaceType().getTypeArguments()
-                .filter(arguments -> arguments.size() > index)
-                .map(arguments -> LocalTypes.typeName(arguments.get(index)));
+        String name = type.asClassOrInterfaceType().getNameWithScope();
+        if (name.contains(".")) {
+            return LibraryTypes.isLibrary(name);
+        }
+        return Types.resolve(type).map(resolved -> resolved.isReferenceType()
+                && LibraryTypes.isLibrary(resolved.asReferenceType().getQualifiedName())).orElseGet(() ->
+                LibraryTypes.parameter(type, name).isEmpty() && ProjectDeclarations.of(type).find(name, type).isEmpty()
+                        && type.findCompilationUnit().stream().flatMap(unit -> unit.getImports().stream())
+                        .noneMatch(item -> !item.isAsterisk() && item.getName().getIdentifier().equals(name)
+                                && !LibraryTypes.isLibrary(item.getNameAsString())));
     }
 }

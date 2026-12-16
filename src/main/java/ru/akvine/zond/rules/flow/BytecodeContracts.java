@@ -31,8 +31,8 @@ public final class BytecodeContracts {
         ABSTRACT_GETTER
     }
 
-    public record Annotations(boolean nullable, boolean required, Set<Integer> nonNull, Read read) {
-        static final Annotations EMPTY = new Annotations(false, false, Set.of(), Read.NONE);
+    public record Annotations(boolean nullable, boolean required, Set<Integer> nonNull, Read read, boolean deprecated) {
+        static final Annotations EMPTY = new Annotations(false, false, Set.of(), Read.NONE, false);
     }
 
     private static final class Metadata extends MethodVisitor {
@@ -41,6 +41,7 @@ public final class BytecodeContracts {
         private final String key;
         private final boolean abstractGetter;
         private boolean nullable, required;
+        private boolean deprecated;
 
         public Metadata(MethodVisitor body, String key, Map<String, Annotations> destination, boolean abstractGetter) {
             super(ASM9, body);
@@ -66,6 +67,9 @@ public final class BytecodeContracts {
 
         @Override
         public AnnotationVisitor visitAnnotation(String desc, boolean visible) {
+            if ("Ljava/lang/Deprecated;".equals(desc)) {
+                deprecated = true;
+            }
             return annotation(desc, -1);
         }
 
@@ -90,7 +94,7 @@ public final class BytecodeContracts {
         @Override
         public void visitEnd() {
             super.visitEnd();
-            if (nullable || required || !nonNull.isEmpty()) {
+            if (deprecated || nullable || required || !nonNull.isEmpty()) {
                 destination.put(
                         key,
                         new Annotations(
@@ -99,7 +103,8 @@ public final class BytecodeContracts {
                                 Set.copyOf(nonNull),
                                 mv instanceof Code code && code.readsField()
                                         ? Read.FIELD
-                                        : abstractGetter ? Read.ABSTRACT_GETTER : Read.NONE));
+                                        : abstractGetter ? Read.ABSTRACT_GETTER : Read.NONE,
+                                deprecated));
             }
         }
     }

@@ -6,6 +6,7 @@ import com.github.javaparser.ast.Node;
 import java.lang.ref.SoftReference;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -26,7 +27,7 @@ public final class SourceFile {
     // Тип, о котором спросили, -> его узлы в порядке обхода дерева. Заполняется из нескольких потоков
     private final Map<Class<?>, List<? extends Node>> nodesByType = new ConcurrentHashMap<>();
     // Все узлы файла в том порядке, в каком их обходит unit.findAll(...)
-    private volatile List<Node> nodes;
+    private volatile NodeIndex index;
     // Текст занимает память, сравнимую с самим файлом: когда ее не хватает, он освобождается и печатается заново
     private volatile SoftReference<String> text = new SoftReference<>(null);
 
@@ -73,8 +74,13 @@ public final class SourceFile {
     public String text() {
         String printed = text.get();
         if (printed == null) {
-            printed = unit.toString();
-            text = new SoftReference<>(printed);
+            synchronized (this) {
+                printed = text.get();
+                if (printed == null) {
+                    printed = unit.toString();
+                    text = new SoftReference<>(printed);
+                }
+            }
         }
         return printed;
     }
@@ -86,30 +92,39 @@ public final class SourceFile {
     }
 
     private List<Node> collect(Class<?> type) {
-        if (type == Node.class) {
-            return nodes();
+        NodeIndex current = index;
+        if (current == null) {
+            current = buildIndex();
         }
-        List<Node> found = new ArrayList<>();
-        for (Node node : nodes()) {
-            if (type.isInstance(node)) {
-                found.add(node);
-            }
-        }
-        return List.copyOf(found);
+        return current.lookup(type);
     }
 
-    private List<Node> nodes() {
-        List<Node> known = nodes;
-        if (known != null) {
-            return known;
+    private synchronized NodeIndex buildIndex() {
+        if (index == null) {
+            List<Node> ordered = new ArrayList<>();
+            Map<Class<?>, List<Node>> groups = new HashMap<>();
+            unit.walk(Node.TreeTraversal.PREORDER, node -> {
+                ordered.add(node);
+                groups.computeIfAbsent(node.getClass(), key -> new ArrayList<>()).add(node);
+            });
+            groups.replaceAll((key, group) -> List.copyOf(group));
+            index = new NodeIndex(List.copyOf(ordered), Map.copyOf(groups));
         }
-        synchronized (this) {
-            if (nodes == null) {
-                List<Node> collected = new ArrayList<>();
-                unit.walk(Node.TreeTraversal.PREORDER, collected::add);
-                nodes = List.copyOf(collected);
+        return index;
+    }
+
+    /** Для конкретного класса достаточно его группы. Для общего предка сохраняем порядок обхода дерева. */
+    public record NodeIndex(List<Node> ordered, Map<Class<?>, List<Node>> groups) {
+        public List<Node> lookup(Class<?> type) {
+            if (type == Node.class) {
+                return ordered;
             }
-            return nodes;
+            for (Class<?> actual : groups.keySet()) {
+                if (actual != type && type.isAssignableFrom(actual)) {
+                    return ordered.stream().filter(type::isInstance).toList();
+                }
+            }
+            return groups.getOrDefault(type, List.of());
         }
     }
 
@@ -120,7 +135,8 @@ public final class SourceFile {
 
     @Override
     public int hashCode() {
-        return Objects.hash(path, unit);
+        // Сравнение по-прежнему учитывает AST. Хеш пути избавляет от полного обхода дерева при запросах к Map.
+        return Objects.hashCode(path);
     }
 
     @Override
