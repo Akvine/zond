@@ -11,6 +11,7 @@ import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.NumericTypes;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -20,12 +21,6 @@ import java.util.Set;
 @Component
 public class IntegerDivisionRule extends AbstractRule {
     private static final Set<String> FLOATING_TYPES = Set.of("double", "float", "Double", "Float");
-    private static final Set<String> INTEGER_TYPES =
-            Set.of("int", "long", "short", "byte", "Integer", "Long", "Short", "Byte");
-
-    // Заведомо целые значения, тип которых понятен без разрешения типов
-    private static final Set<String> INTEGER_METHODS = Set.of("size", "length", "count");
-    private static final String LENGTH = "length";
 
     @Override
     public String code() {
@@ -54,7 +49,7 @@ public class IntegerDivisionRule extends AbstractRule {
     }
 
     // Тип места назначения нужен только выражению с делением
-    private boolean hasDivision(Expression expression) {
+    public boolean hasDivision(Expression expression) {
         return expression.findAll(BinaryExpr.class).stream()
                 .anyMatch(binary -> binary.getOperator() == BinaryExpr.Operator.DIVIDE);
     }
@@ -70,30 +65,24 @@ public class IntegerDivisionRule extends AbstractRule {
     }
 
     // Идем только по арифметике: в аргументах вызовов и под приведением типа деление уже другого типа
-    private Optional<BinaryExpr> findIntegerDivision(Expression expression) {
+    public Optional<BinaryExpr> findIntegerDivision(Expression expression) {
         Expression value = Nodes.unwrap(expression);
+        if (value.isConditionalExpr()) {
+            return findIntegerDivision(value.asConditionalExpr().getThenExpr())
+                    .or(() -> findIntegerDivision(value.asConditionalExpr().getElseExpr()));
+        }
         if (!value.isBinaryExpr()) {
             return Optional.empty();
         }
 
         BinaryExpr binary = value.asBinaryExpr();
-        if (binary.getOperator() == BinaryExpr.Operator.DIVIDE
-                && isInteger(binary.getLeft())
-                && isInteger(binary.getRight())) {
+        if (NumericTypes.losesFraction(binary)) {
             return Optional.of(binary);
         }
-        return findIntegerDivision(binary.getLeft()).or(() -> findIntegerDivision(binary.getRight()));
-    }
-
-    private boolean isInteger(Expression expression) {
-        Expression value = Nodes.unwrap(expression);
-        if (value.isMethodCallExpr()) {
-            return INTEGER_METHODS.contains(value.asMethodCallExpr().getNameAsString())
-                    && value.asMethodCallExpr().getArguments().isEmpty();
-        }
-        if (value.isFieldAccessExpr() && !value.asFieldAccessExpr().getScope().isThisExpr()) {
-            return LENGTH.equals(value.asFieldAccessExpr().getNameAsString());
-        }
-        return LocalTypes.typeOf(value).filter(INTEGER_TYPES::contains).isPresent();
+        return switch (binary.getOperator()) {
+            case PLUS, MINUS, MULTIPLY, DIVIDE, REMAINDER ->
+                    findIntegerDivision(binary.getLeft()).or(() -> findIntegerDivision(binary.getRight()));
+            default -> Optional.empty();
+        };
     }
 }

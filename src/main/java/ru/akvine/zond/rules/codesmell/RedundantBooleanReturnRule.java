@@ -3,6 +3,7 @@ package ru.akvine.zond.rules.codesmell;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.expr.ConditionalExpr;
 import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.stmt.IfStmt;
 import com.github.javaparser.ast.stmt.Statement;
 import org.springframework.stereotype.Component;
@@ -12,6 +13,8 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.LibraryTypes;
+import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
 
 import java.util.ArrayList;
@@ -51,6 +54,10 @@ public class RedundantBooleanReturnRule extends AbstractRule {
             Optional<Boolean> elseValue = literal(ternary.getElseExpr());
             if (thenValue.isPresent() && elseValue.isPresent() && !thenValue.get().equals(elseValue.get())) {
                 violations.add(report(sourceFile, ternary, ternary.getCondition(), thenValue.get()));
+            } else {
+                commonConversion(ternary).ifPresent(replacement -> violations.add(violation(sourceFile, ternary,
+                        "Обе ветви преобразуют логическое значение одним способом. Достаточно вызова '"
+                                + replacement + "'.")));
             }
         }
 
@@ -68,7 +75,51 @@ public class RedundantBooleanReturnRule extends AbstractRule {
         return ErrorType.CODE_SMELL;
     }
 
-    private Violation report(SourceFile sourceFile, Node node, Expression condition, boolean direct) {
+    public Optional<String> commonConversion(ConditionalExpr conditional) {
+        if (!(Nodes.unwrap(conditional.getThenExpr()) instanceof MethodCallExpr yes)
+                || !(Nodes.unwrap(conditional.getElseExpr()) instanceof MethodCallExpr no)
+                || yes.getArguments().size() != 1 || no.getArguments().size() != 1
+                || !yes.getNameAsString().equals(no.getNameAsString())
+                || yes.getScope().isEmpty() || !yes.getScope().equals(no.getScope())) {
+            return Optional.empty();
+        }
+        Optional<Boolean> first = literal(yes.getArgument(0));
+        Optional<Boolean> second = literal(no.getArgument(0));
+        if (first.isEmpty() || second.isEmpty() || first.equals(second) || !booleanConversion(yes)) {
+            return Optional.empty();
+        }
+        String argument = first.get() ? Nodes.text(conditional.getCondition())
+                : "!(" + Nodes.text(conditional.getCondition()) + ")";
+        // String.valueOf(Boolean) выбирает valueOf(Object), для null исчезло бы распаковывание.
+        if (first.get() && !LocalTypes.typeOf(conditional.getCondition()).filter("boolean"::equals).isPresent()) {
+            return Optional.empty();
+        }
+        return Optional.of(yes.getScope().get() + "." + yes.getNameAsString() + "(" + argument + ")");
+    }
+
+    public boolean booleanConversion(MethodCallExpr call) {
+        Expression scope = call.getScope().orElseThrow();
+        String owner = Nodes.text(scope);
+        String name = owner.startsWith("java.lang.") ? owner.substring("java.lang.".length()) : owner;
+        boolean knownMethod = switch (name) {
+            case "Boolean" -> switch (call.getNameAsString()) {
+                case "toString", "valueOf", "hashCode" -> true;
+                default -> false;
+            };
+            case "String" -> "valueOf".equals(call.getNameAsString());
+            default -> false;
+        };
+        if (!knownMethod) {
+            return false;
+        }
+        if (owner.startsWith("java.lang.")) {
+            return LocalTypes.findDeclaration(scope, "java").isEmpty();
+        }
+        return LocalTypes.findDeclaration(scope, name).isEmpty()
+                && LibraryTypes.imported(scope, "java.lang." + name, name);
+    }
+
+    public Violation report(SourceFile sourceFile, Node node, Expression condition, boolean direct) {
         String replacement = direct ? condition.toString() : "!(" + condition + ")";
         return violation(sourceFile, node,
                 "Ветвление возвращает true и false вместо самого условия: это то же самое, что '" + replacement
@@ -76,7 +127,7 @@ public class RedundantBooleanReturnRule extends AbstractRule {
     }
 
     // return true; либо { return true; }
-    private Optional<Boolean> returnedLiteral(Statement statement) {
+    public Optional<Boolean> returnedLiteral(Statement statement) {
         Statement single = statement;
         if (statement.isBlockStmt() && statement.asBlockStmt().getStatements().size() == 1) {
             single = statement.asBlockStmt().getStatement(0);
@@ -87,7 +138,7 @@ public class RedundantBooleanReturnRule extends AbstractRule {
         return single.asReturnStmt().getExpression().flatMap(this::literal);
     }
 
-    private Optional<Boolean> literal(Expression expression) {
+    public Optional<Boolean> literal(Expression expression) {
         Expression value = Nodes.unwrap(expression);
         return value.isBooleanLiteralExpr() ? Optional.of(value.asBooleanLiteralExpr().getValue()) : Optional.empty();
     }

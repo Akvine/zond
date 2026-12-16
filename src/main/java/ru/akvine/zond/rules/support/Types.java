@@ -452,7 +452,16 @@ public class Types {
             if (expression.isFieldAccessExpr()) {
                 return Optional.of(valueType(expression.asFieldAccessExpr().resolve().getType()));
             }
-            return Optional.of(valueType(expression.calculateResolvedType()));
+            ResolvedType inferred = valueType(expression.calculateResolvedType());
+            if (inferred.isTypeVariable() && expression instanceof MethodCallExpr call) {
+                // В цепочках наследования решатель иногда возвращает параметр базового класса
+                // вместо аргумента, подставленного получателем конкретного вызова.
+                return GenericSignatures.of(call)
+                        .map(GenericSignatures.Signature::result)
+                        .filter(ResolvedType::isReferenceType)
+                        .or(() -> Optional.of(inferred));
+            }
+            return Optional.of(inferred);
         } catch (RuntimeException | StackOverflowError exception) {
             return Lombok.resolve(expression).or(() -> elementType(expression));
         }

@@ -22,6 +22,7 @@ public final class BytecodeContracts {
     private final Function<String, Optional<Path>> libraryForClass;
     private final Map<MethodCallExpr, List<Instruction>> sites = new IdentityHashMap<>();
     private final Map<String, Map<String, List<Instruction>>> classes = new ConcurrentHashMap<>();
+    private final Set<String> checkedEquals = ConcurrentHashMap.newKeySet();
     private final Map<String, Annotations> annotations = new ConcurrentHashMap<>();
     private final Map<MethodCallExpr, Annotations> resolved = new IdentityHashMap<>();
 
@@ -125,6 +126,12 @@ public final class BytecodeContracts {
         this.libraryForClass = libraryForClass;
     }
 
+    public boolean equalsRequiresOwner(String qualifiedName) {
+        String owner = qualifiedName.replace('.', '/');
+        classes.computeIfAbsent(owner + ".class", this::parse);
+        return checkedEquals.contains(owner);
+    }
+
     private record Instruction(int opcode, int operand) {}
 
     private record Item(FlowValue value, SmtFormula.Term term) {}
@@ -161,6 +168,9 @@ public final class BytecodeContracts {
                 }
             }
             ClassReader reader = new ClassReader(jar.getInputStream(entry));
+            if (!classFile.equals(reader.getClassName() + ".class")) {
+                return Map.of();
+            }
             Map<String, List<Instruction>> result = new HashMap<>();
             reader.accept(
                     new ClassVisitor(ASM9) {
@@ -206,7 +216,13 @@ public final class BytecodeContracts {
                                     && name.length() > 3
                                     && name.startsWith("get")
                                     && Character.isUpperCase(name.charAt(3));
-                            return new Metadata(body, classFile + "#" + name + descriptor, annotations, abstractGetter);
+                            MethodVisitor visitor = new Metadata(
+                                    body, classFile + "#" + name + descriptor, annotations, abstractGetter);
+                            if (name.equals("equals") && descriptor.equals("(Ljava/lang/Object;)Z")
+                                    && (access & ACC_STATIC) == 0) {
+                                return new CheckedEquals(visitor, reader.getClassName(), checkedEquals::add);
+                            }
+                            return visitor;
                         }
                     },
                     ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);

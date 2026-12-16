@@ -707,4 +707,11 @@ public class RuleCodes {
     public final static String EXPLICIT_NULL_POINTER_EXCEPTION_RULE_CODE = "jr:698";
     public final static String SINGLE_CHARACTER_SEARCH_RULE_CODE = "jr:699";
     public final static String NULL_CHECK_AFTER_NORMALIZATION_RULE_CODE = "jr:700";
+    public final static String WRONG_EQUALS_CAST_RULE_CODE = "jr:701";
+    public final static String REDUNDANT_RETURN_CAST_RULE_CODE = "jr:702";
+    public final static String CONDITIONAL_MASK_RULE_CODE = "jr:703";
+    public final static String SHADOWED_FIELD_WRITE_RULE_CODE = "jr:704";
+    public final static String PROTECTED_MUTABLE_STATE_RULE_CODE = "jr:705";
+    public final static String REDUNDANT_DELEGATE_THROWS_RULE_CODE = "jr:706";
+    public final static String FLOAT_BEFORE_DOUBLE_CALL_RULE_CODE = "jr:707";
 }

@@ -71,6 +71,23 @@ final class PathFacts {
         tests.removeIf(test -> test.flag.equals(name) || test.pair.mentions(name));
     }
 
+    public void copyFlag(String source, String destination) {
+        int testCount = tests.size();
+        for (int i = 0; i < testCount && tests.size() < MAX_CHOICES; i++) {
+            Test test = tests.get(i);
+            if (test.flag.equals(source) && !test.pair.mentions(destination)) {
+                tests.add(new Test(destination, test.truth, test.pair, test.mask));
+            }
+        }
+        int choiceCount = choices.size();
+        for (int i = 0; i < choiceCount && choices.size() < MAX_CHOICES; i++) {
+            Choice choice = choices.get(i);
+            if (choice.guard instanceof ByValue condition && source.equals(condition.selector)) {
+                remember(destination, condition.range, choice.target, choice.result);
+            }
+        }
+    }
+
     private static int mask(Operator op) {
         return switch (op) {
             case LESS -> LT;

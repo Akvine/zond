@@ -1,6 +1,9 @@
 package ru.akvine.zond.rules.codesmell;
 
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
+import com.github.javaparser.ast.body.ConstructorDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt;
 import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
@@ -13,6 +16,7 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.LibraryTypes;
+import ru.akvine.zond.rules.support.ReturnContracts;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -40,7 +44,7 @@ public class RedundantConstructorTypeArgumentsRule extends AbstractRule {
 
     @Override
     public String description() {
-        return "Находит повторение аргументов типа в инициализаторе коллекции";
+        return "Находит повторение аргументов типа в инициализаторе коллекции и при делегировании конструктора";
     }
 
     @Override
@@ -59,18 +63,48 @@ public class RedundantConstructorTypeArgumentsRule extends AbstractRule {
         for (ObjectCreationExpr creation : sourceFile.nodesOf(ObjectCreationExpr.class)) {
             if (creation.getType().getTypeArguments().filter(arguments -> !arguments.isEmpty()).isEmpty()
                     || creation.getTypeArguments().isPresent() || creation.getAnonymousClassBody().isPresent()
-                    || creation.getScope().isPresent() || !creation.getArguments().isEmpty()
-                    || !(creation.getParentNode().orElse(null) instanceof VariableDeclarator variable)
-                    || !(variable.getType() instanceof ClassOrInterfaceType target)) {
+                    || creation.getScope().isPresent() || !creation.getArguments().isEmpty()) {
                 continue;
             }
-            if (matches(target, creation.getType())) {
+            if (creation.getParentNode().orElse(null) instanceof ExplicitConstructorInvocationStmt delegation
+                    && repeatedParameter(delegation, creation)) {
+                violations.add(violation(sourceFile, creation, "Аргументы типа коллекции повторяют тип параметра "
+                        + "конструктора. Начиная с Java 8 можно использовать new "
+                        + creation.getType().getNameAsString() + "<>()"));
+            } else if (creation.getParentNode().orElse(null) instanceof VariableDeclarator variable
+                    && variable.getType() instanceof ClassOrInterfaceType target && matches(target, creation.getType())) {
                 violations.add(violation(sourceFile, creation, "Аргументы типа повторяют объявление '"
                         + variable.getNameAsString() + "'. Начиная с Java 7 здесь достаточно new "
                         + creation.getType().getNameAsString() + "<>()"));
             }
         }
         return violations;
+    }
+
+    public boolean repeatedParameter(ExplicitConstructorInvocationStmt invocation, ObjectCreationExpr creation) {
+        if (!invocation.isThis() || invocation.getTypeArguments().isPresent()) {
+            return false;
+        }
+        ClassOrInterfaceDeclaration owner = invocation.findAncestor(ClassOrInterfaceDeclaration.class).orElse(null);
+        if (owner == null || !owner.getAnnotations().isEmpty()) {
+            return false;
+        }
+        // После удаления явного типа может измениться выбор перегрузки. Требуем единственного кандидата.
+        List<ConstructorDeclaration> candidates = owner.getConstructors().stream()
+                .filter(constructor -> ReturnContracts.accepts(constructor, invocation.getArguments().size())).toList();
+        if (candidates.size() != 1 || !candidates.getFirst().getTypeParameters().isEmpty()
+                || candidates.getFirst().getParameters().stream().anyMatch(parameter -> parameter.isVarArgs())
+                || invocation.findAncestor(ConstructorDeclaration.class)
+                        .filter(caller -> caller == candidates.getFirst() || !caller.getTypeParameters().isEmpty()).isPresent()) {
+            return false;
+        }
+        for (int i = 0; i < invocation.getArguments().size(); i++) {
+            if (invocation.getArgument(i) == creation) {
+                return candidates.getFirst().getParameter(i).getType() instanceof ClassOrInterfaceType target
+                        && matches(target, creation.getType());
+            }
+        }
+        return false;
     }
 
     public boolean matches(ClassOrInterfaceType target, ClassOrInterfaceType created) {

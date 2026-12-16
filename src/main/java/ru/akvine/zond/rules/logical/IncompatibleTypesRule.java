@@ -29,6 +29,7 @@ import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.ResolvedLookup;
 import ru.akvine.zond.rules.support.TestClasses;
 import ru.akvine.zond.rules.support.Types;
 
@@ -178,14 +179,16 @@ public class IncompatibleTypesRule extends AbstractRule {
                 return Optional.of("по контракту equals(null) возвращает false, а вызов на null выбросит"
                         + " NullPointerException. Для проверки используйте == null");
             }
-            return equalityProblem(scope, argument, "объекты разных типов не равны никогда, результат всегда false");
+            return equalityProblem(scope, argument, "объекты разных типов не равны никогда, результат всегда false")
+                    .or(() -> ResolvedLookup.equality(call, scope, argument));
         }
 
         if (!LOOKUP_METHODS.contains(method)) {
             return Optional.empty();
         }
         // Решатель нужен только для операций поиска. У остальных вызовов не запрашиваем тип аргумента.
-        return LibraryTypes.declared(scope).flatMap(type -> lookupProblem(call, type));
+        return LibraryTypes.declared(scope).flatMap(type -> lookupProblem(call, type))
+                .or(() -> ResolvedLookup.problem(call, scope, argument));
     }
 
     // Некоторые фабрики возвращают объект-заменитель, чей equals(null) намеренно возвращает true.

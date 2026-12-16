@@ -83,6 +83,7 @@ import ru.akvine.zond.rules.support.CodeContexts;
 import ru.akvine.zond.rules.support.ConstantOperations;
 import ru.akvine.zond.rules.support.Guards;
 import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.StreamChains;
 import ru.akvine.zond.rules.support.Types;
@@ -1976,12 +1977,18 @@ public final class FlowInterpreter {
     // Запоминаем, что о каких переменных известно при истинном и при ложном значении флага
     private void correlateFlag(String flag, Expression value, FlowState state) {
         Expression condition = unwrap(value);
+        if (!BOOLEAN_TYPE.equals(primitiveTypes.get(flag))) {
+            return;
+        }
+        if (condition instanceof NameExpr name && BOOLEAN_TYPE.equals(primitiveTypes.get(name.getNameAsString()))) {
+            state.copyFlag(name.getNameAsString(), flag);
+            return;
+        }
         boolean isCondition = condition instanceof InstanceOfExpr
                 || condition instanceof BinaryExpr binary && isLogical(binary)
                 || condition instanceof UnaryExpr unary && unary.getOperator() == UnaryExpr.Operator.LOGICAL_COMPLEMENT;
         Branches branches = lastCondition;
         if (!isCondition
-                || !BOOLEAN_TYPE.equals(primitiveTypes.get(flag))
                 || branches == null
                 || branches.whenTrue() == null
                 || branches.whenFalse() == null) {
@@ -2008,15 +2015,16 @@ public final class FlowInterpreter {
                 state.paths.remember(flag, IntegralRange.constant(1, false), name, whenTrue);
                 state.paths.remember(flag, IntegralRange.constant(0, false), name, whenFalse);
             }
-            if (name.equals(flag)
-                    || whenTrue == null
-                    || whenFalse == null
-                    || whenTrue.isNullish() == whenFalse.isNullish()) {
+            if (name.equals(flag) || whenTrue == null || whenFalse == null
+                    || whenTrue.nullness() == whenFalse.nullness()) {
                 continue;
             }
-            boolean isSetWhenTrue = !whenTrue.isNullish();
-            state.correlate(new FlowState.Correlation(
-                    name, flag, isSetWhenTrue, isSetWhenTrue ? whenTrue : whenFalse, Set.of(flag)));
+            if (whenTrue.isNotNull() || whenTrue.isNull()) {
+                state.correlate(new FlowState.Correlation(name, flag, true, whenTrue, Set.of(flag)));
+            }
+            if (whenFalse.isNotNull() || whenFalse.isNull()) {
+                state.correlate(new FlowState.Correlation(name, flag, false, whenFalse, Set.of(flag)));
+            }
         }
     }
 
@@ -4223,6 +4231,12 @@ public final class FlowInterpreter {
     private void dereference(Expression target, FlowValue value, Node place, FlowState state) {
         Expression unwrapped = unwrap(target);
         String symbol = key(unwrapped, state);
+        if (symbol != null && place instanceof MethodCallExpr call) {
+            MethodDeclaration declaration = state.accessorTarget(call);
+            if (declaration != null && declaration.isStatic()) {
+                return;
+            }
+        }
         if (symbolic() && symbol != null && !value.isNotNull() && !value.isNull() && state.smt.tracksNullness(symbol)) {
             Proof nullness = prove(state, SmtFormula.nullCheck(symbol, true));
             if (nullness.verdict() == Verdict.ALWAYS) {
@@ -4273,8 +4287,11 @@ public final class FlowInterpreter {
         String variable = key(unwrapped, state);
         if (variable != null) {
             if (!value.isNotNull()) {
-                state.refine(
-                        variable, value.withNullness(FlowValue.Nullness.NOT_NULL, "к значению уже обращались", place));
+                boolean local = unwrapped instanceof NameExpr name && variable.equals(name.getNameAsString());
+                FlowValue refined = local && value.nullness() == FlowValue.Nullness.UNKNOWN
+                        ? value.afterDereference(place)
+                        : value.withNullness(FlowValue.Nullness.NOT_NULL, "к значению уже обращались", place);
+                state.refine(variable, refined);
             }
         } else if (value.isNullish() && (unwrapped instanceof MethodCallExpr || unwrapped instanceof FieldAccessExpr)
                 && isRepeatableRead(unwrapped)) {
@@ -4409,10 +4426,11 @@ public final class FlowInterpreter {
             return new Branches(state, null);
         }
         if (value.isNotNull()) {
-            reportConstant(
-                    check,
-                    check.getOperator() != BinaryExpr.Operator.EQUALS,
-                    "'" + snippet(checked) + "' здесь не может быть null: " + describe(checked, value));
+            boolean trueForNonNull = check.getOperator() != BinaryExpr.Operator.EQUALS;
+            if (!reportLateNullCheck(check, checked, value, trueForNonNull)) {
+                reportConstant(check, trueForNonNull,
+                        "'" + snippet(checked) + "' здесь не может быть null: " + describe(checked, value));
+            }
             return new Branches(null, state);
         }
         String variable = key(subject(checked), state);
@@ -4782,6 +4800,15 @@ public final class FlowInterpreter {
     // Вызов в условии: isBlank(x), Objects.nonNull(x), "text".equals(x) говорят, равен ли x null
     private Branches splitCall(MethodCallExpr call, FlowState state) {
         FlowValue result = evaluate(call, state);
+        String method = call.getNameAsString();
+        if ((NON_NULL.equals(method) || IS_NULL.equals(method)) && call.getArguments().size() == 1) {
+            Expression argument = unwrap(call.getArgument(0));
+            String variable = key(argument, state);
+            if (variable != null && state.get(variable).dereferenced() && standardNullPredicate(call, state)
+                    && reportLateNullCheck(call, argument, state.get(variable), NON_NULL.equals(method))) {
+                return NON_NULL.equals(method) ? new Branches(state, null) : new Branches(null, state);
+            }
+        }
         if (result.isConstant(1) || result.isConstant(0)) {
             // Ответ известен заранее: коллекция только что создана пустой, элемент только что добавлен
             if (!result.reason().isEmpty()) {
@@ -4790,7 +4817,6 @@ public final class FlowInterpreter {
             return result.isConstant(1) ? new Branches(state, null) : new Branches(null, state);
         }
 
-        String method = call.getNameAsString();
         FlowState whenTrue = state.copy();
         FlowState whenFalse = state;
         Optional<FlowSummary> summary = Optional.ofNullable(lastSummaries.get(call));
@@ -4936,6 +4962,42 @@ public final class FlowInterpreter {
             return true;
         }
         return FlowLibrary.isFalseForNull(method) ? false : null;
+    }
+
+    public boolean standardNullPredicate(MethodCallExpr call, FlowState state) {
+        Expression scope = call.getScope().orElse(null);
+        return scope != null && ("java.util.Objects".equals(scope.toString())
+                || scope instanceof NameExpr name && "Objects".equals(name.getNameAsString())
+                && key(scope, state) == null && LibraryTypes.imported(scope, "java.util.Objects", "Objects"));
+    }
+
+    public boolean reportLateNullCheck(Expression check, Expression checked, FlowValue value, boolean trueForNonNull) {
+        Node access = value.origin();
+        if (!value.dereferenced() || access == null || !(checked instanceof NameExpr)
+                || lineOf(access) > lineOf(check)
+                || Nodes.enclosingCallable(check).orElse(null) != Nodes.enclosingCallable(access).orElse(null)
+                || CodeContexts.isCaught(access, NULL_POINTER)) {
+            return false;
+        }
+        if (access instanceof MethodCallExpr call
+                && Types.bytecodeMethod(call).filter(declaration -> declaration.isStatic()).isPresent()) {
+            return false;
+        }
+        deathReason = "условие '" + snippet(check) + "' на строке " + lineOf(check) + " всегда "
+                + (trueForNonNull ? "истинно" : "ложно");
+        if (quietConditions == 0) {
+            // Если обращение управляет выбором ветви, само условие опасно уже при входе.
+            // Для отдельного вычисления сохраняем обычную позицию проверки с постоянным результатом.
+            boolean inCondition = access.findAncestor(IfStmt.class)
+                    .filter(branch -> branch.getCondition() == access || Nodes.isInside(access, branch.getCondition()))
+                    .isPresent();
+            report(FlowAnalysis.Kind.CONSTANT_CONDITION, inCondition ? access : check,
+                    "Обращение '" + snippet(access) + "' на строке " + lineOf(access)
+                            + " выполняется до проверки '" + snippet(check)
+                            + "' на строке " + lineOf(check) + ". При null возникнет NullPointerException. "
+                            + "Проверьте значение до обращения.", Confidence.PROBABLE, inCondition ? check : access);
+        }
+        return true;
     }
 
     private void reportConstant(Expression condition, boolean alwaysTrue, String reason) {

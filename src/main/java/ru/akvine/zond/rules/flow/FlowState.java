@@ -302,7 +302,7 @@ public final class FlowState {
         if (!value.numeric() && (value.isNull() || value.isNotNull())) {
             for (String alias : heap.aliases(name, true)) {
                 if (!alias.equals(name) && values.containsKey(alias)) {
-                    values.put(alias, values.get(alias).withNullness(value.nullness(), value.reason(), value.origin()));
+                    values.put(alias, values.get(alias).withNullnessOf(value));
                 }
             }
         }
@@ -321,7 +321,28 @@ public final class FlowState {
     }
 
     public void correlate(Correlation correlation) {
-        correlations.add(correlation);
+        if (correlations.size() < MAX_IMPLICATIONS) {
+            correlations.add(correlation);
+        }
+    }
+
+    /**
+     * Копия локального флага получает снимок его следствий. Дальнейшая запись в сам флаг
+     * не меняет копию, а запись в проверенную переменную отменяет оба следствия через assign.
+     */
+    public void copyFlag(String source, String destination) {
+        if (source.equals(destination) || source.startsWith(THIS) || destination.startsWith(THIS)) {
+            return;
+        }
+        paths.copyFlag(source, destination);
+        int originalSize = correlations.size();
+        for (int i = 0; i < originalSize && correlations.size() < MAX_IMPLICATIONS; i++) {
+            Correlation fact = correlations.get(i);
+            if (source.equals(fact.condition()) && !destination.equals(fact.variable())
+                    && fact.names().size() == 1 && fact.names().contains(source)) {
+                correlate(new Correlation(fact.variable(), destination, fact.truth(), fact.value(), Set.of(destination)));
+            }
+        }
     }
 
     /**

@@ -71,6 +71,7 @@ public final class ReachingDefinitions {
     private static final int MAX_LOOP_PASSES = 4;
 
     private final Map<Node, Set<Node>> reaching = new IdentityHashMap<>();
+    private Set<Node> visitedWrites;
     private final boolean separateUpdates;
     private final Set<String> tracked = new HashSet<>();
     private final Deque<List<State>> breaks = new ArrayDeque<>();
@@ -138,6 +139,30 @@ public final class ReachingDefinitions {
         analysis.tracked.addAll(names);
         analysis.analyze(callable);
         return analysis;
+    }
+
+    /**
+     * Достижимые записи, которые не доходят ни до одного чтения. Для составного присваивания
+     * фиксируем чтение до записи, в том числе при повторном входе в тело цикла.
+     */
+    public static Set<Node> unreadWrites(Node callable, Set<String> names) {
+        ReachingDefinitions analysis = new ReachingDefinitions(true);
+        analysis.tracked.addAll(names);
+        analysis.visitedWrites = identitySet(List.of());
+        analysis.analyze(callable);
+        for (Set<Node> consumed : analysis.reaching.values()) {
+            for (Node definition : consumed) {
+                analysis.visitedWrites.remove(definition);
+            }
+        }
+        return Collections.unmodifiableSet(analysis.visitedWrites);
+    }
+
+    public void write(State state, String variable, Expression operation) {
+        if (visitedWrites != null) {
+            visitedWrites.add(operation);
+        }
+        state.define(variable, operation);
     }
 
     /**
@@ -500,7 +525,7 @@ public final class ReachingDefinitions {
                 && Nodes.unwrap(update.getExpression()) instanceof NameExpr target
                 && tracked.contains(target.getNameAsString()) && isUpdate(update)) {
             record(target, state);
-            state.define(target.getNameAsString(), update);
+            write(state, target.getNameAsString(), update);
             return;
         }
         if (expression instanceof VariableDeclarationExpr declaration) {
@@ -581,7 +606,7 @@ public final class ReachingDefinitions {
                     record(target, state);
                 }
                 visit(assignment.getValue(), state);
-                state.define(target.getNameAsString(), assignment);
+                write(state, target.getNameAsString(), assignment);
             } else {
                 // В массиве и у поля получатель и индекс вычисляются до правой части.
                 visit(assignment.getTarget(), state);

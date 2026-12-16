@@ -12,9 +12,15 @@ import com.github.javaparser.ast.Node;
  * @param length   длина массива, если она известна, либо -1
  * @param reason   почему значение считается null либо не null - для текста находки
  * @param origin   место в коде, где это стало известно
+ * @param dereferenced ненулевое значение доказано обращением в одной и той же точке на всех путях
  */
 public record FlowValue(Nullness nullness, IntegralRange range, int param, long length, String reason, Node origin,
-                        FloatingValue fp) {
+                        FloatingValue fp, boolean dereferenced) {
+    public FlowValue(Nullness nullness, IntegralRange range, int param, long length, String reason, Node origin,
+                     FloatingValue fp) {
+        this(nullness, range, param, length, reason, origin, fp, false);
+    }
+
     public FlowValue(Nullness nullness, IntegralRange range, int param, long length, String reason, Node origin) {
         this(nullness, range, param, length, reason, origin, null);
     }
@@ -101,6 +107,14 @@ public record FlowValue(Nullness nullness, IntegralRange range, int param, long 
         return new FlowValue(refined, range, param, length, newReason, newOrigin, fp);
     }
 
+    public FlowValue afterDereference(Node access) {
+        return new FlowValue(Nullness.NOT_NULL, range, param, length, "к значению уже обращались", access, fp, true);
+    }
+
+    public FlowValue withNullnessOf(FlowValue source) {
+        return new FlowValue(source.nullness, range, param, length, source.reason, source.origin, fp, source.dereferenced);
+    }
+
     public FlowValue withRange(long newMin, long newMax) {
         return withRange(IntegralRange.of(newMin, newMax, numeric() && range.wide()));
     }
@@ -151,7 +165,8 @@ public record FlowValue(Nullness nullness, IntegralRange range, int param, long 
      * Значение после слияния двух путей выполнения: известно только то, что верно на обоих
      */
     public FlowValue join(FlowValue other) {
-        if (this.equals(other)) {
+        // Равенство JavaParser структурное. Два x.read() в разных ветвях имеют разные позиции.
+        if (this == other || ((!dereferenced || origin == other.origin) && this.equals(other))) {
             return this;
         }
         Nullness joined = join(nullness, other.nullness);
@@ -166,7 +181,8 @@ public record FlowValue(Nullness nullness, IntegralRange range, int param, long 
                 source.reason,
                 source.origin instanceof com.github.javaparser.ast.expr.StringLiteralExpr
                         && !java.util.Objects.equals(origin, other.origin) ? null : source.origin,
-                fp != null && other.fp != null ? fp.join(other.fp) : null);
+                fp != null && other.fp != null ? fp.join(other.fp) : null,
+                dereferenced && other.dereferenced && origin == other.origin);
     }
 
     private static Nullness join(Nullness first, Nullness second) {

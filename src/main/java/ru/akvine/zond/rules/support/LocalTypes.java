@@ -21,6 +21,7 @@ import lombok.experimental.UtilityClass;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -37,7 +38,9 @@ import java.util.stream.Collectors;
 public class LocalTypes {
     private static final DataKey<Map<String, List<Node>>> DECLARATIONS = new DataKey<>() {
     };
-
+    private static final ThreadLocal<Map<Expression, Optional<String>>> INFERENCE =
+            ThreadLocal.withInitial(IdentityHashMap::new);
+    private static final int MAX_INFERRED_EXPRESSIONS = 32;
 
     /**
      * Выражение, для которого известен тип места назначения: инициализатор, правая часть присваивания, return
@@ -53,7 +56,39 @@ public class LocalTypes {
         return declaredTypeOf(value)
                 .or(() -> Types.simpleName(value))
                 .or(() -> Lombok.typeName(value))
-                .or(() -> Types.writtenTypeName(value));
+                .or(() -> Types.writtenTypeName(value))
+                .or(() -> inferredType(value));
+    }
+
+    // Учитываем вложенные вызовы и арифметику даже в фрагментах без решателя.
+    // В редактируемом файле инициализатор локальной переменной может ссылаться на себя.
+    public Optional<String> inferredType(Expression value) {
+        if (!value.isMethodCallExpr() && !value.isBinaryExpr() && !value.isUnaryExpr()
+                && !(value instanceof FieldAccessExpr field && field.getNameAsString().equals("length"))) {
+            return Optional.empty();
+        }
+        Map<Expression, Optional<String>> inferred = INFERENCE.get();
+        Optional<String> known = inferred.get(value);
+        if (known != null) {
+            return known;
+        }
+        if (inferred.size() >= MAX_INFERRED_EXPRESSIONS) {
+            return Optional.empty();
+        }
+        boolean root = inferred.isEmpty();
+        inferred.put(value, Optional.empty());
+        try {
+            Optional<String> type = value.isMethodCallExpr() ? JavaApiTypes.resultType(value.asMethodCallExpr())
+                    : NumericTypes.resultType(value);
+            inferred.put(value, type);
+            return type;
+        } finally {
+            // Повторные обращения к одному инициализатору внутри выражения используют общий
+            // результат. После вычисления на потоке не остаётся ссылок на узлы дерева.
+            if (root) {
+                inferred.clear();
+            }
+        }
     }
 
     /**

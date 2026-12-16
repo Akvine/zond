@@ -9,36 +9,26 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.ConstantValues;
+import ru.akvine.zond.rules.support.JavaApiTypes;
+import ru.akvine.zond.rules.support.TestClasses;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
+import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
 
-/**
- * split(".") и replaceAll("|", ...): метод String принимает регулярное выражение, а не строку. Точка - любой
- * символ, и split(".") всегда возвращает пустой массив; | - пустая альтернатива, и split("|") режет по каждому
- * символу; *, + и ? без того, к чему они относятся, - ошибка разбора шаблона во время работы
- */
 @Component
 public class RegexMetacharacterLiteralRule extends AbstractRule {
-    private static final Set<String> REGEX_METHODS = Set.of("split", "replaceAll", "replaceFirst");
-    private static final String STRING = "String";
-
-    // Что выйдет из каждого символа, если записать его как регулярное выражение
+    private static final int MAX_PATTERN_LENGTH = 1024;
+    private static final String PATTERN = "java.util.regex.Pattern";
     private static final Map<String, String> CONSEQUENCES = Map.of(
-            ".", "точка означает любой символ: split(\".\") вернет пустой массив, replaceAll(\".\", ...) заменит"
-                    + " всю строку",
-            "|", "| - пустая альтернатива: совпадение будет между каждой парой символов",
-            "$", "$ - конец строки: разделитель ни разу не найдется",
-            "^", "^ - начало строки: разделитель ни разу не найдется",
-            "*", "* без того, к чему он относится, - ошибка разбора шаблона (PatternSyntaxException)",
-            "+", "+ без того, к чему он относится, - ошибка разбора шаблона (PatternSyntaxException)",
-            "?", "? без того, к чему он относится, - ошибка разбора шаблона (PatternSyntaxException)",
-            "(", "незакрытая скобка - ошибка разбора шаблона (PatternSyntaxException)",
-            "[", "незакрытая скобка - ошибка разбора шаблона (PatternSyntaxException)",
-            "\\", "одиночная обратная косая черта - ошибка разбора шаблона (PatternSyntaxException)");
+            ".", "точка означает любой символ",
+            "|", "пустая альтернатива даёт совпадение между каждой парой символов",
+            "$", "знак доллара означает конец строки",
+            "^", "знак ^ означает начало строки");
 
     @Override
     public String code() {
@@ -47,21 +37,22 @@ public class RegexMetacharacterLiteralRule extends AbstractRule {
 
     @Override
     public String description() {
-        return "Сканирует код и ищет split, replaceAll и replaceFirst со спецсимволом регулярного выражения"
-                + " вместо строки: split(\".\"), split(\"|\")";
+        return "Ищет синтаксические ошибки в постоянных регулярных выражениях и одиночные спецсимволы вместо текста";
     }
 
     @Override
     public List<Violation> check(SourceFile sourceFile) {
-        return sourceFile.nodesOf(MethodCallExpr.class).stream()
-                .filter(call -> REGEX_METHODS.contains(call.getNameAsString()) && !call.getArguments().isEmpty())
-                .filter(this::isCalledOnString)
-                .flatMap(call -> metacharacter(call.getArgument(0)).stream()
-                        .map(symbol -> violation(sourceFile, call,
-                                "'" + call + "': " + call.getNameAsString() + " понимает аргумент как регулярное"
-                                        + " выражение, а " + CONSEQUENCES.get(symbol) + "; экранируйте символ"
-                                        + " (\"\\\\" + symbol + "\") либо оберните строку в Pattern.quote(...)")))
-                .toList();
+        List<Violation> violations = new ArrayList<>();
+        for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
+            if (!acceptsRegex(call)) {
+                continue;
+            }
+            Expression argument = call.getArgument(0);
+            ConstantValues.evaluate(argument).filter(String.class::isInstance).map(String.class::cast)
+                    .flatMap(regex -> problem(call, regex))
+                    .ifPresent(message -> violations.add(violation(sourceFile, call, message)));
+        }
+        return violations;
     }
 
     @Override
@@ -74,27 +65,44 @@ public class RegexMetacharacterLiteralRule extends AbstractRule {
         return ErrorType.LOGICAL;
     }
 
-    private Optional<String> metacharacter(Expression argument) {
-        if (!argument.isStringLiteralExpr()) {
-            return Optional.empty();
-        }
-        String value = argument.asStringLiteralExpr().asString();
-        return CONSEQUENCES.containsKey(value) ? Optional.of(value) : Optional.empty();
+    // Двухаргументный Pattern.compile может принимать LITERAL, COMMENTS и другие
+    // флаги, меняющие синтаксис. Не переносим на него семантику перегрузки без флагов.
+    public boolean acceptsRegex(MethodCallExpr call) {
+        int arity = call.getArguments().size();
+        return switch (call.getNameAsString()) {
+            case "compile" -> arity == 1 && JavaApiTypes.staticOwner(call, PATTERN);
+            case "matches" -> arity == 2 && JavaApiTypes.staticOwner(call, PATTERN)
+                    || arity == 1 && call.getScope().filter(JavaApiTypes::isString).isPresent();
+            case "split" -> (arity == 1 || arity == 2) && call.getScope().filter(JavaApiTypes::isString).isPresent();
+            case "replaceAll", "replaceFirst", "splitWithDelimiters" ->
+                    arity == 2 && call.getScope().filter(JavaApiTypes::isString).isPresent();
+            default -> false;
+        };
     }
 
-    // line.split(".") у строки; StringUtils.split(line, ".") из commons-lang и Splitter.on(".") понимают
-    // разделитель буквально
-    private boolean isCalledOnString(MethodCallExpr call) {
-        Optional<Expression> scope = call.getScope();
-        if (scope.isEmpty()) {
-            return false;
+    public Optional<String> problem(MethodCallExpr call, String regex) {
+        if (regex.length() > MAX_PATTERN_LENGTH || regex.isEmpty()) {
+            return Optional.empty();
         }
-        Optional<String> type = LocalTypes.typeOf(scope.get());
-        if (type.isPresent()) {
-            return STRING.equals(type.get());
+        String method = call.getNameAsString();
+        if (CONSEQUENCES.containsKey(regex) && !method.equals("matches") && !method.equals("compile")
+                && call.getArgument(0).isStringLiteralExpr()) {
+            return Optional.of("Метод " + method + " понимает аргумент как регулярное выражение, а "
+                    + CONSEQUENCES.get(regex) + ". Если нужен сам символ, используйте Pattern.quote(...).");
         }
-        boolean typeName = scope.get().isNameExpr()
-                && Character.isUpperCase(scope.get().asNameExpr().getNameAsString().charAt(0));
-        return !typeName && call.getArguments().size() <= 2;
+        try {
+            // Выполняется только синтаксический разбор. Поиск по входной строке не запускается.
+            Pattern.compile(regex);
+        } catch (PatternSyntaxException error) {
+            if (!TestClasses.isInside(call)) {
+                String position = error.getIndex() < 0 ? "" : " около позиции " + error.getIndex();
+                return Optional.of("Вызов " + method + " выбросит PatternSyntaxException. Ошибка в регулярном"
+                        + " выражении" + position + " (" + error.getDescription() + "). Проверьте экранирование"
+                        + " спецсимволов или используйте Pattern.quote(...) для обычного текста.");
+            }
+        } catch (StackOverflowError tooDeep) {
+            // Глубина допустимого вложения у JDK анализатора и приложения может отличаться.
+        }
+        return Optional.empty();
     }
 }

@@ -12,6 +12,7 @@ import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.NumericTypes;
 import ru.akvine.zond.rules.support.TestClasses;
 
 import java.util.ArrayList;
@@ -27,12 +28,7 @@ import java.util.Set;
  */
 @Component
 public class IntegerDivisionBeforeMultiplyRule extends AbstractRule {
-    private static final Set<String> INTEGER_TYPES =
-            Set.of("int", "long", "short", "byte", "Integer", "Long", "Short", "Byte");
     private static final Set<String> FLOATING_TYPES = Set.of("double", "float", "Double", "Float");
-    // Методы, которые возвращают целое число
-    private static final Set<String> INTEGER_METHODS = Set.of("size", "length", "count");
-    private static final String LENGTH = "length";
 
     @Override
     public String code() {
@@ -105,8 +101,7 @@ public class IntegerDivisionBeforeMultiplyRule extends AbstractRule {
         // amount / 1000 * 10 - выделение разряда: и делитель, и множитель заданы числами, остаток отбрасывают
         // намеренно. 60 / 2 * count - константа, ее значение видно сразу
         boolean deliberate = isLiteral(divisor) && (isLiteral(factor) || isLiteral(division.getLeft()));
-        boolean integer = isInteger(division.getLeft()) && isInteger(divisor);
-        return integer && !roundsDown && !deliberate ? Optional.of(division) : Optional.empty();
+        return !roundsDown && !deliberate && NumericTypes.losesFraction(division) ? Optional.of(division) : Optional.empty();
     }
 
     private boolean isLiteral(Expression expression) {
@@ -114,18 +109,4 @@ public class IntegerDivisionBeforeMultiplyRule extends AbstractRule {
         return value.isIntegerLiteralExpr() || value.isLongLiteralExpr();
     }
 
-    private boolean isInteger(Expression expression) {
-        Expression value = Nodes.unwrap(expression);
-        if (isLiteral(value)) {
-            return true;
-        }
-        if (value.isMethodCallExpr()) {
-            return INTEGER_METHODS.contains(value.asMethodCallExpr().getNameAsString())
-                    && value.asMethodCallExpr().getArguments().isEmpty();
-        }
-        if (value.isFieldAccessExpr() && !value.asFieldAccessExpr().getScope().isThisExpr()) {
-            return LENGTH.equals(value.asFieldAccessExpr().getNameAsString());
-        }
-        return LocalTypes.typeOf(value).filter(INTEGER_TYPES::contains).isPresent();
-    }
 }
