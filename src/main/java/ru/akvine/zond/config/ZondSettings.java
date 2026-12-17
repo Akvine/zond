@@ -27,6 +27,7 @@ public class ZondSettings {
     private static final String TIME_UNIT = "zond.progress.time-unit";
     private static final String TEST_RULES_ONLY = "zond.scan.test-rules-only";
     private static final String CHANGED_ONLY = "zond.scan.changed-only";
+    private static final String BRANCH = "zond.scan.branch";
     private static final String CHANGED_SINCE = "zond.scan.changed-since";
     private static final String SNAPSHOT_DIRECTORY = "zond.scan.snapshot-dir";
     private static final String STATISTIC_PATH = "zond.report.statistic.path";
@@ -151,9 +152,11 @@ public class ZondSettings {
         return Boolean.parseBoolean(environment.getProperty(CHANGED_ONLY, "").trim());
     }
 
-    /**
-     * @return ветка, тег или коммит git, с которым сравнивать; пустая строка - с HEAD, то есть только незакоммиченное
-     */
+    public String branch() {
+        return environment.getProperty(BRANCH, "").trim();
+    }
+
+    /** База сравнения. Для режима ветки пустое значение включает автоматический выбор. */
     public String changedSince() {
         return environment.getProperty(CHANGED_SINCE, "").trim();
     }

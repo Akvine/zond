@@ -96,6 +96,8 @@ class HtmlAndSarifPrinterTest {
                 .contains("<summary>src/main/java/Order.java <span>(3)</span></summary>")
                 .contains("<summary>src/main/java/Item.java <span>(1)</span></summary>")
                 .contains("Не удалось разобрать <span>(1)</span>")
+                // Фильтры находок не должны скрывать строки с ошибками разбора.
+                .contains("document.querySelectorAll('.row[data-level]')")
                 // Разметка из сообщения в страницу не попадает
                 .contains("&lt;script&gt;alert(1)&lt;/script&gt;")
                 .doesNotContain("<script>alert(1)</script>");

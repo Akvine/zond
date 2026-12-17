@@ -68,6 +68,7 @@ class ScanRunnerTest {
     private boolean pageOpened;
     private Path pagePath;
     private int pagePort;
+    private SessionSettings pageSettings;
 
     @BeforeEach
     public void setUp() throws IOException {
@@ -154,8 +155,8 @@ class ScanRunnerTest {
                 "8", "1", "9",                 // миграции БД: не проверять
                 "9", "2",                      // единица времени: секунды
                 "10", "много", "-2", "500", "4", // потоки: неверный ввод спрашивается заново
-                "11", "1",                     // только измененные файлы: включить
-                "2", "не ветка", "origin/main", "3", // с чем сравнивать: неверный ввод спрашивается заново
+                "11", "3",                     // изменения рабочей копии
+                "не ветка", "origin/main",     // с чем сравнивать: неверный ввод спрашивается заново
                 "12",
                 SCAN, EXIT);
 
@@ -172,6 +173,7 @@ class ScanRunnerTest {
                 "zond.scan.skip-tests=true",
                 "zond.scan.threads=4",
                 "zond.scan.changed-only=true",
+                "zond.scan.branch=",
                 "zond.scan.changed-since=origin/main",
                 "zond.scan.exclude=generated, *Dto.java",
                 "zond.scan.sql=false",
@@ -353,6 +355,88 @@ class ScanRunnerTest {
         ScanRunner everything = runner("");
         everything.run(new DefaultApplicationArguments("--path=" + dir));
         assertThat(everything.getExitCode()).isEqualTo(1);
+    }
+
+    @Test
+    public void savedBranchEnablesCommittedFilesAndCliCanReplaceIt() {
+        environment.setProperty("zond.scan.changed-only", "false");
+        environment.setProperty("zond.scan.branch", " feature/orders ");
+        environment.setProperty("zond.scan.changed-since", "main");
+
+        runner("").run(new DefaultApplicationArguments("--ui"));
+        assertThat(pageSettings.isChangedOnly()).isTrue();
+        assertThat(pageSettings.getBranch()).isEqualTo("feature/orders");
+        assertThat(pageSettings.getChangedSince()).isEqualTo("main");
+
+        runner("").run(new DefaultApplicationArguments("--ui", "--branch=origin/заказ+1", "--changed-since=release/2"));
+        assertThat(pageSettings.isChangedOnly()).isTrue();
+        assertThat(pageSettings.getBranch()).isEqualTo("origin/заказ+1");
+        assertThat(pageSettings.getChangedSince()).isEqualTo("release/2");
+    }
+
+    @Test
+    public void branchArgumentSelectsAutomaticBaseUnlessSpecified() {
+        runner("").run(new DefaultApplicationArguments("--ui", "--branch=feature/orders"));
+        assertThat(pageSettings.isChangedOnly()).isTrue();
+        assertThat(pageSettings.getBranch()).isEqualTo("feature/orders");
+        assertThat(pageSettings.getChangedSince()).isEmpty();
+    }
+
+    @Test
+    public void explicitFullScanClearsSavedBranchAndBase() {
+        environment.setProperty("zond.scan.branch", "feature/stale");
+        environment.setProperty("zond.scan.changed-since", "origin/main");
+        environment.setProperty("zond.scan.changed-only", "true");
+
+        runner("").run(new DefaultApplicationArguments("--ui", "--changed-only=false"));
+
+        assertThat(pageSettings.isChangedOnly()).isFalse();
+        assertThat(pageSettings.getBranch()).isEmpty();
+        assertThat(pageSettings.getChangedSince()).isEmpty();
+    }
+
+    @Test
+    public void invalidBranchArgumentNeverSilentlyScansAllFiles() {
+        for (String value : List.of("--branch", "--branch=--help", "--branch=bad branch", "--branch=main~1",
+                "--changed-only=maybe")) {
+            ScanRunner invalid = runner("");
+            invalid.run(new DefaultApplicationArguments("--ui", value));
+            assertThat(invalid.getExitCode()).as(value).isEqualTo(2);
+            assertThat(pageOpened).isFalse();
+        }
+    }
+
+    @Test
+    public void menuCanPickTheRepositoryWhenOpeningBranchSelectionAndPersistBothNames() throws IOException {
+        Assumptions.assumeTrue(GitChangedFiles.run(dir, "--version").isPresent());
+        assertThat(GitChangedFiles.run(dir, "init", "-q")).isPresent();
+        assertThat(GitChangedFiles.run(dir, "symbolic-ref", "HEAD", "refs/heads/main")).isPresent();
+        assertThat(GitChangedFiles.run(dir, "-c", "user.name=Zond", "-c", "user.email=zond@example.org",
+                "commit", "--allow-empty", "--no-gpg-sign", "-m", "base")).isPresent();
+        assertThat(GitChangedFiles.run(dir, "branch", "feature/orders")).isPresent();
+
+        Path report = configDir.resolve("branch.txt");
+        ScanRunner branch = runner(report.toString(), CANCEL, SETTINGS, "11", "2", dir.toString(),
+                "1", "2", "12", SCAN, EXIT);
+        branch.run(new DefaultApplicationArguments());
+
+        assertThat(branch.getExitCode()).isZero();
+        assertThat(report).exists();
+        assertThat(Files.readAllLines(configDir.resolve("app.properties"))).contains(
+                "zond.scan.changed-only=true", "zond.scan.branch=feature/orders", "zond.scan.changed-since=main");
+        assertThat(GitChangedFiles.run(dir, "symbolic-ref", "--short", "HEAD").map(String::trim)).contains("main");
+    }
+
+    @Test
+    public void menuCanReturnFromBranchModeToAllFiles() throws IOException {
+        environment.setProperty("zond.scan.branch", "feature/stale");
+        environment.setProperty("zond.scan.changed-since", "main");
+        ScanRunner full = runner("", dir.toString(), SETTINGS, "11", "1", "12", SCAN, EXIT);
+        full.run(new DefaultApplicationArguments());
+
+        assertThat(full.getExitCode()).isEqualTo(1);
+        assertThat(Files.readAllLines(configDir.resolve("app.properties"))).contains(
+                "zond.scan.changed-only=false", "zond.scan.branch=", "zond.scan.changed-since=");
     }
 
     @Test
@@ -551,6 +635,7 @@ class ScanRunnerTest {
                 pageOpened = true;
                 pagePath = initialPath;
                 pagePort = port;
+                pageSettings = settings;
                 return ScanExecutor.EXIT_OK;
             }
         };

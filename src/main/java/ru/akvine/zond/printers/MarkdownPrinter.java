@@ -58,7 +58,7 @@ public class MarkdownPrinter implements Printer {
         item(markdown, "Версия Zond", ZondVersion.current());
         item(markdown, "Путь", code(result.root().toAbsolutePath().normalize().toString()));
         result.insights().summary().forEach(s -> item(markdown, "Анализ", code(s)));
-        item(markdown, "Файлов проверено",
+        item(markdown, ReportFormatter.filesLabel(result),
                 result.filesCount() + (result.testsSkipped() ? " (каталоги test пропущены)" : ""));
         if (result.changedFilesCount() != null) {
             item(markdown, "Находки показаны только в измененных файлах", String.valueOf(result.changedFilesCount()));

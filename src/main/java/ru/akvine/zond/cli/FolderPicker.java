@@ -1,15 +1,20 @@
 package ru.akvine.zond.cli;
 
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.loaders.ProjectDirectories;
+import ru.akvine.zond.models.MenuPage;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
-import java.util.ArrayList;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.List;
 import java.util.Optional;
-import java.util.stream.Stream;
+import java.util.OptionalInt;
 
 /**
  * Выбор папки в консоли: показывает вложенные папки, позволяет ходить по ним и вводить путь вручную
@@ -17,14 +22,16 @@ import java.util.stream.Stream;
 @Component
 @RequiredArgsConstructor
 public class FolderPicker {
-    private static final String HIDDEN_PREFIX = ".";
     private static final String JAVA_EXTENSION = ".java";
     private static final String PARENT = ".. (на уровень выше)";
 
-    // Больше папок на экране не разобрать - остальные выбираются вводом пути
-    private static final int MAX_LISTED = 40;
-
     private final ConsoleInput input;
+    private int pageSize = MenuPage.DEFAULT_SIZE;
+
+    @Value(MenuPage.SETTING)
+    public void setPageSize(String configured) {
+        pageSize = MenuPage.size(configured);
+    }
 
     /**
      * @param start    с какой папки начать
@@ -38,69 +45,87 @@ public class FolderPicker {
             current = current.getParent();
         }
 
+        List<Path> entries = listEntries(current);
+        Deque<Integer> parentPages = new ArrayDeque<>();
+        int pageNumber = 1;
         while (true) {
-            List<Path> entries = listEntries(current);
-            print(title, current, entries);
-
-            String answer = unquote(input.ask("Номер, путь к папке или пустая строка для отмены: "));
-            if (answer.isEmpty()) {
+            MenuPage<Path> page = MenuPage.of(entries, pageNumber, pageSize);
+            print(title, current, page);
+            String answer = input.ask("Номер, путь к папке или пустая строка для отмены: ");
+            OptionalInt next = ConsoleMenu.pageCommand(answer, page);
+            if (next.isPresent()) {
+                pageNumber = next.getAsInt();
+                continue;
+            }
+            String value = unquote(answer);
+            if (value.isEmpty()) {
                 return Optional.empty();
             }
 
             Optional<Integer> number = parseNumber(answer);
             if (number.isPresent()) {
-                if (number.get() == 0) {
+                int choice = number.get();
+                if (choice == 0) {
                     return Optional.of(current);
                 }
-                if (number.get() >= 1 && number.get() <= entries.size()) {
-                    current = entries.get(number.get() - 1);
+                if (choice == 1 && current.getParent() != null) {
+                    current = current.getParent();
+                    pageNumber = parentPages.isEmpty() ? 1 : parentPages.pop();
                 } else {
-                    System.out.println("Нет пункта с номером " + number.get());
+                    int index = choice - firstFolderNumber(current);
+                    if (index < 0 || index >= page.items().size()) {
+                        System.out.println("Нет пункта с номером " + choice);
+                        continue;
+                    }
+                    parentPages.push(page.number());
+                    current = page.items().get(index);
+                    pageNumber = 1;
                 }
+                entries = listEntries(current);
                 continue;
             }
 
             // Введенный путь выбирается сразу: относительный отсчитывается от показанной папки
-            Path typed = current.resolve(answer).normalize();
-            if (Files.isDirectory(typed) || isJavaFile(typed) || allowNew) {
-                return Optional.of(typed);
+            try {
+                Path typed = current.resolve(value).normalize();
+                if (Files.isDirectory(typed) || isJavaFile(typed) || allowNew) {
+                    return Optional.of(typed);
+                }
+                System.out.println("Папка не найдена: " + typed);
+            } catch (InvalidPathException exception) {
+                System.out.println("Недопустимый путь " + value);
             }
-            System.out.println("Папка не найдена: " + typed);
         }
     }
 
-    private void print(String title, Path current, List<Path> entries) {
+    public int firstFolderNumber(Path current) {
+        return current.getParent() == null ? 1 : 2;
+    }
+
+    public void print(String title, Path current, MenuPage<Path> page) {
         System.out.println();
         System.out.println(title);
         System.out.println("Папка: " + current);
         System.out.println("  0. Выбрать эту папку");
-
-        int listed = Math.min(entries.size(), MAX_LISTED);
-        for (int index = 0; index < listed; index++) {
-            Path entry = entries.get(index);
-            boolean isParent = entry.equals(current.getParent());
-            System.out.println("  " + (index + 1) + ". " + (isParent ? PARENT : entry.getFileName()));
+        if (current.getParent() != null) {
+            System.out.println("  1. " + PARENT);
         }
-        if (entries.size() > listed) {
-            System.out.println("  ... и еще " + (entries.size() - listed) + " - введите номер или путь");
+        int number = firstFolderNumber(current);
+        for (Path entry : page.items()) {
+            System.out.println("  " + number + ". " + entry.getFileName());
+            number++;
         }
+        ConsoleMenu.printNavigation(page);
     }
 
-    // Сначала переход наверх, затем вложенные папки по алфавиту; скрытые и служебные (.git, .idea) не показываются
+    // Один список на открытую папку. Перелистывание не обращается к файловой системе.
     private List<Path> listEntries(Path directory) {
-        List<Path> entries = new ArrayList<>();
-        if (directory.getParent() != null) {
-            entries.add(directory.getParent());
-        }
-        try (Stream<Path> children = Files.list(directory)) {
-            children.filter(Files::isDirectory)
-                    .filter(child -> !child.getFileName().toString().startsWith(HIDDEN_PREFIX))
-                    .sorted()
-                    .forEach(entries::add);
+        try {
+            return ProjectDirectories.list(directory);
         } catch (IOException | RuntimeException exception) {
             System.out.println("Не удалось прочитать содержимое папки: " + exception.getMessage());
+            return List.of();
         }
-        return entries;
     }
 
     private Optional<Integer> parseNumber(String text) {

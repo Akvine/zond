@@ -45,6 +45,12 @@ class UiPage {
               border-radius: 6px; padding: 7px 10px; width: 100%; min-width: 0; }
             .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px 16px;
                     margin-top: 12px; align-items: end; }
+            .scope { padding-block: 12px; border-bottom: 1px solid var(--border); }
+            .scope .grid { margin-top: 0; align-items: start; }
+            .scope select { text-overflow: ellipsis; }
+            .scope .field { min-width: 0; }
+            .scope .message { margin-top: 6px; font-size: 13px; overflow-wrap: anywhere; }
+            #reloadBranches { flex-shrink: 0; }
             .check { display: flex; align-items: center; gap: 8px; padding-bottom: 7px; }
             .actions { display: flex; align-items: center; gap: 12px; margin-top: 16px; }
             .message { color: var(--muted); }
@@ -54,7 +60,12 @@ class UiPage {
                             border-bottom: 1px solid var(--border); }
             .browser-head span { flex: 1; min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
             .dirs { max-height: 260px; overflow-y: auto; padding: 6px; display: flex; flex-wrap: wrap; gap: 6px; }
-            .dirs button { padding: 4px 10px; }
+            .dirs button { padding: 4px 10px; overflow-wrap: anywhere; }
+            .pager { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--muted);
+                     font-size: 13px; font-variant-numeric: tabular-nums; }
+            .pager button { padding: 3px 8px; }
+            .pager input[type="number"] { width: 5em; padding: 3px 4px; }
+            #dirPages { padding: 6px 10px; border-top: 1px solid var(--border); }
             .bar { height: 10px; border-radius: 999px; background: var(--bg); border: 1px solid var(--border);
                    overflow: hidden; }
             #barFill { height: 100%; width: 0; background: var(--accent); transition: width .3s; }
@@ -104,13 +115,38 @@ class UiPage {
             <button type="button" id="choose" class="primary">Выбрать эту папку</button>
             <button type="button" id="closeBrowser">Закрыть</button></div>
             <div id="dirs" class="dirs"></div>
+            <div class="pager" id="dirPages" role="group" aria-label="Страницы папок" hidden></div>
+            </div>
+            <div class="scope">
+            <div class="grid">
+            <label class="field">Область сканирования
+            <select id="scope">
+            <option value="all">Все файлы</option>
+            <option value="branch">Изменения ветки Git</option>
+            <option value="working">Изменения рабочей копии</option>
+            </select></label>
+            <div id="branchField" class="field" hidden>
+            <label for="branch">Проверить ветку</label>
+            <div class="row"><select id="branch" disabled></select>
+            <button type="button" id="reloadBranches" aria-label="Обновить список веток">Обновить</button></div>
+            <div class="pager" id="branchPages" role="group" aria-label="Страницы веток" hidden></div>
+            </div>
+            <div id="baseField" class="field" hidden>
+            <label for="base">Сравнить с веткой, тегом или коммитом</label>
+            <input id="base" list="bases" type="text" autocomplete="off" placeholder="Например, main или origin/main">
+            <datalist id="bases"></datalist>
+            <div class="pager" id="basePages" role="group" aria-label="Страницы баз сравнения" hidden></div>
+            </div>
+            <label id="workingField" class="field" hidden>С чем сравнивать в Git (пусто — с HEAD)
+            <input id="changedSince" type="text" placeholder="main, origin/main, v1.2.0"></label>
+            </div>
+            <div id="scopeHint" class="message" aria-live="polite" hidden></div>
             </div>
             <div class="grid">
             <label class="field">Минимальный уровень<select id="minLevel"></select></label>
             <label class="field">Минимальная уверенность<select id="minConfidence"></select></label>
             <label class="field">Потоки (0 — по числу ядер)<input id="threads" type="number" min="0" max="128"></label>
             <label class="check"><input id="skipTests" type="checkbox">Пропускать каталоги test</label>
-            <label class="check"><input id="changedOnly" type="checkbox">Только изменённые файлы</label>
             </div>
             <div class="grid">
             <label class="field">Только эти правила (пусто — все)
@@ -119,11 +155,9 @@ class UiPage {
             <input id="disabledRules" type="text" placeholder="jr:40, MagicNumberRule"></label>
             <label class="field">Не проверять пути
             <input id="exclude" type="text" placeholder="generated, **/dto/**, *Mapper.java"></label>
-            <label class="field">С чем сравнивать в git (пусто — с HEAD)
-            <input id="changedSince" type="text" placeholder="main, origin/main, v1.2.0"></label>
             </div>
             <div class="actions">
-            <button type="button" id="scan" class="primary">Сканировать</button>
+            <button type="button" id="scan" class="primary" disabled>Сканировать</button>
             <span id="message" class="message"></span>
             </div>
             </div>
@@ -160,8 +194,14 @@ class UiPage {
             const headers = { 'X-Zond-Token': TOKEN };
             let rules = [];
             let browsed = '';
+            let browseRequest = 0;
+            const directoryPages = new Map();
             let stopArmed = false;
             let justScanned = false;
+            let busy = false;
+            let branchRequest = 0;
+            let branchTimer;
+            let suggestedBase = '';
 
             async function request(path, options) {
               const response = await fetch(path, options);
@@ -188,14 +228,164 @@ class UiPage {
                 const option = document.createElement('option');
                 option.value = value.value;
                 option.textContent = value.title;
+                option.hidden = Boolean(value.hidden);
                 option.selected = value.value === chosen;
                 select.appendChild(option);
               }
             }
-            function setBusy(busy) {
-              byId('scan').disabled = busy;
+            function pager(id) {
+              const box = byId(id);
+              const previous = document.createElement('button');
+              const next = document.createElement('button');
+              const number = document.createElement('input');
+              const count = document.createElement('span');
+              previous.type = next.type = 'button';
+              previous.textContent = 'Назад';
+              next.textContent = 'Далее';
+              number.type = 'number';
+              number.min = 1;
+              number.setAttribute('aria-label', 'Номер страницы');
+              number.addEventListener('keydown', event => {
+                if (event.key === 'Enter') { number.blur(); }
+              });
+              count.setAttribute('aria-live', 'polite');
+              box.append(previous, number, count, next);
+              return (page, pages, go) => {
+                box.hidden = pages <= 1;
+                previous.disabled = page <= 1;
+                next.disabled = page >= pages;
+                previous.onclick = () => go(page - 1);
+                next.onclick = () => go(page + 1);
+                number.value = page;
+                number.max = pages;
+                count.textContent = 'из ' + pages;
+                number.onchange = () => {
+                  if (number.value && number.validity.valid) { go(number.valueAsNumber); }
+                  else { number.value = page; }
+                };
+              };
+            }
+            const showDirPages = pager('dirPages');
+            const showBranchPages = pager('branchPages');
+            const showBasePages = pager('basePages');
+
+            function setBusy(scanning) {
+              busy = scanning;
+              refreshScanButton();
               byId('scan').textContent = busy ? 'Идёт сканирование' : 'Сканировать';
               byId('progress').hidden = !busy;
+            }
+
+            function refreshScanButton() {
+              const branch = byId('branch');
+              const base = byId('base').value.trim() || suggestedBase;
+              const ready = byId('scope').value !== 'branch'
+                  || (!branch.disabled && branch.value && base && base !== branch.value);
+              byId('scan').disabled = busy || !ready;
+            }
+            function scopeHint(text, isError = false) {
+              const hint = byId('scopeHint');
+              hint.hidden = !text;
+              hint.textContent = text;
+              hint.className = isError ? 'message error' : 'message';
+              refreshScanButton();
+            }
+            function explainBranch() {
+              const branch = byId('branch');
+              if (branch.disabled) { return; }
+              const base = byId('base').value.trim() || suggestedBase;
+              if (!branch.value) {
+                scopeHint('Выберите ветку для проверки.');
+              } else if (!base) {
+                scopeHint('Укажите ветку, тег или коммит для сравнения.');
+              } else if (branch.value === base) {
+                scopeHint('Выберите другую точку отсчёта для сравнения.', true);
+              } else {
+                scopeHint('Только файлы, изменённые в коммитах ветки «' + branch.value
+                    + '» после расхождения с «' + base + '». Рабочие правки не входят.');
+              }
+            }
+            function changeScope(selected = byId('branch').value) {
+              const scope = byId('scope').value;
+              byId('branchField').hidden = byId('baseField').hidden = scope !== 'branch';
+              byId('workingField').hidden = scope !== 'working';
+              if (scope === 'branch') {
+                loadBranches(selected);
+              } else {
+                clearTimeout(branchTimer);
+                branchRequest++;
+                scopeHint(scope === 'working'
+                    ? 'Включая незакоммиченные правки. Вне Git сравниваем с предыдущим сканированием.' : '');
+              }
+            }
+            function projectChanged(delay) {
+              byId('base').value = '';
+              byId('branch').replaceChildren();
+              if (byId('scope').value === 'branch') {
+                loadBranches('', delay);
+              }
+            }
+            function loadBranches(selected, delay = 0, page, basePage) {
+              clearTimeout(branchTimer);
+              // Путь может измениться до ответа сервера. Не подставляем ветки от предыдущего проекта.
+              const requestId = ++branchRequest;
+              const path = byId('path').value.trim();
+              const branch = byId('branch');
+              const base = byId('base');
+              suggestedBase = '';
+              branch.disabled = base.disabled = true;
+              if (!page) {
+                byId('branchPages').hidden = byId('basePages').hidden = true;
+                byId('bases').replaceChildren();
+              }
+              base.placeholder = 'Например, main или origin/main';
+              if (!path) {
+                scopeHint('Укажите папку проекта с Git.');
+                return;
+              }
+              scopeHint('Загружаем ветки Git…');
+              branchTimer = setTimeout(async () => {
+                try {
+                  const params = new URLSearchParams({ path, branch: selected });
+                  if (page) { params.set('page', page); }
+                  if (basePage) { params.set('basePage', basePage); }
+                  const data = await get('/api/branches?' + params);
+                  if (requestId !== branchRequest) { return; }
+                  if (!data.branches.length) {
+                    branch.replaceChildren();
+                    byId('bases').replaceChildren();
+                    byId('branchPages').hidden = byId('basePages').hidden = true;
+                    scopeHint('В репозитории пока нет веток с коммитами. Выберите режим «Все файлы».');
+                    return;
+                  }
+                  const choice = data.selected;
+                  const option = name => ({
+                    value: name, title: name === data.current ? name + ' (текущая)' : name
+                  });
+                  const options = [{ value: '', title: 'Выберите ветку' }, ...data.branches.map(option)];
+                  // Выбранная ветка остаётся в поле и в запросе сканирования, даже на другой странице.
+                  if (choice && !data.branches.includes(choice)) {
+                    options.push({ ...option(choice), hidden: true });
+                  }
+                  fill(branch, options, choice);
+                  fill(byId('bases'), data.bases.map(option), '');
+                  const requested = choice || selected;
+                  showBranchPages(data.page, data.pages, next => loadBranches(requested, 0, next, data.basePage));
+                  showBasePages(data.basePage, data.basePages, next => loadBranches(requested, 0, data.page, next));
+                  branch.disabled = base.disabled = false;
+                  suggestedBase = data.suggestedBase;
+                  if (suggestedBase) {
+                    base.placeholder = 'Автоматически (' + suggestedBase + ')';
+                  }
+                  if (selected && !choice) {
+                    scopeHint('Ветка «' + selected + '» не найдена. Выберите другую ветку.', true);
+                    return;
+                  }
+                  explainBranch();
+                } catch (error) {
+                  if (requestId === branchRequest) { scopeHint(error.message, true); }
+                }
+              }, delay);
             }
 
             async function loadState() {
@@ -206,18 +396,25 @@ class UiPage {
               fill(byId('minConfidence'), state.confidences, state.settings.minConfidence);
               byId('threads').value = state.settings.threads;
               byId('skipTests').checked = state.settings.skipTests;
-              byId('changedOnly').checked = state.settings.changedOnly;
               byId('onlyRules').value = state.settings.onlyRules;
               byId('disabledRules').value = state.settings.disabledRules;
               byId('exclude').value = state.settings.exclude;
-              byId('changedSince').value = state.settings.changedSince;
+              const { branch, changedOnly, changedSince } = state.settings;
+              byId('scope').value = branch ? 'branch' : changedOnly ? 'working' : 'all';
+              byId(branch ? 'base' : 'changedSince').value = changedSince;
+              changeScope(branch);
             }
 
             // Папки читает сервер: браузер не отдает странице настоящие пути на диске
-            async function browse(path) {
+            async function browse(path, page = directoryPages.get(path) || 1) {
+              const requestId = ++browseRequest;
+              byId('choose').disabled = true;
               try {
-                const data = await get('/api/dirs?path=' + encodeURIComponent(path || ''));
+                const params = new URLSearchParams({ path, page });
+                const data = await get('/api/dirs?' + params);
+                if (requestId !== browseRequest) { return; }
                 browsed = data.path;
+                directoryPages.set(data.path, data.page);
                 byId('browserPath').textContent = data.path;
                 const list = byId('dirs');
                 list.textContent = '';
@@ -231,14 +428,26 @@ class UiPage {
                 if (data.parent) { add('.. (выше)', data.parent); }
                 for (const root of data.roots) { add(root, root); }
                 for (const dir of data.dirs) { add(dir.name, dir.path); }
+                list.scrollTop = 0;
+                showDirPages(data.page, data.pages, next => browse(data.path, next));
                 byId('browser').hidden = false;
               } catch (error) {
-                say(error.message, true);
+                if (requestId === browseRequest) { say(error.message, true); }
+              } finally {
+                if (requestId === browseRequest) { byId('choose').disabled = false; }
               }
+            }
+            function closeBrowser() {
+              browseRequest++;
+              directoryPages.clear();
+              byId('browser').hidden = true;
             }
 
             async function startScan() {
+              if (byId('scan').disabled) { return; }
               say('', false);
+              const scope = byId('scope').value;
+              setBusy(true);
               try {
                 await post('/api/scan', {
                   path: byId('path').value,
@@ -246,18 +455,21 @@ class UiPage {
                   minConfidence: byId('minConfidence').value,
                   threads: byId('threads').value,
                   skipTests: byId('skipTests').checked,
-                  changedOnly: byId('changedOnly').checked,
+                  scope,
+                  changedOnly: scope !== 'all',
+                  branch: scope === 'branch' ? byId('branch').value : '',
                   onlyRules: byId('onlyRules').value,
                   disabledRules: byId('disabledRules').value,
                   exclude: byId('exclude').value,
-                  changedSince: byId('changedSince').value
+                  changedSince: scope === 'branch' ? byId('base').value
+                      : scope === 'working' ? byId('changedSince').value : ''
                 });
                 byId('result').hidden = true;
                 justScanned = true;
-                setBusy(true);
                 show({ running: true, finished: 0, total: 0, rule: '' });
                 setTimeout(poll, POLL_MS);
               } catch (error) {
+                setBusy(false);
                 say(error.message, true);
               }
             }
@@ -286,9 +498,15 @@ class UiPage {
                 say('Ошибка: ' + status.error, true);
               } else if (status.result) {
                 const result = status.result;
-                byId('summary').textContent = 'Найдено проблем: ' + result.violations + ' · файлов проверено: '
-                    + result.files + ' · правил: ' + result.rules + ' · время: ' + result.time + ' · ' + result.path;
-                byId('report').src = '/report?token=' + TOKEN + '&scan=' + status.scan;
+                const files = result.changedFiles === null ? 'файлов проверено: ' + result.files
+                    : 'изменённых файлов проверено: ' + result.changedFiles;
+                byId('summary').textContent = 'Найдено проблем: ' + result.violations + ' · ' + files
+                    + ' · правил: ' + result.rules + ' · время: ' + result.time + ' · ' + result.path;
+                const reportQuery = '?token=' + TOKEN + '&scan=' + status.scan;
+                byId('report').src = '/report' + reportQuery;
+                for (const link of document.querySelectorAll('.exports a')) {
+                  link.href = '/api/export' + reportQuery + '&format=' + link.dataset.format;
+                }
                 byId('result').hidden = false;
                 // Отчет только что готов - показываем его; при простом открытии страницы она остается наверху
                 if (justScanned) {
@@ -377,15 +595,24 @@ class UiPage {
             byId('tabScan').addEventListener('click', () => openTab('scan'));
             byId('tabRules').addEventListener('click', () => openTab('rules'));
             byId('browse').addEventListener('click', () => browse(byId('path').value));
-            byId('choose').addEventListener('click', () => { byId('path').value = browsed; byId('browser').hidden = true; });
-            byId('closeBrowser').addEventListener('click', () => { byId('browser').hidden = true; });
+            byId('choose').addEventListener('click', () => {
+              byId('path').value = browsed;
+              closeBrowser();
+              projectChanged(0);
+            });
+            byId('path').addEventListener('input', () => {
+              closeBrowser();
+              projectChanged(350);
+            });
+            byId('scope').addEventListener('change', () => changeScope());
+            byId('branch').addEventListener('change', () => loadBranches(byId('branch').value));
+            byId('reloadBranches').addEventListener('click', () => loadBranches(byId('branch').value));
+            byId('base').addEventListener('input', explainBranch);
+            byId('closeBrowser').addEventListener('click', closeBrowser);
             byId('scan').addEventListener('click', startScan);
             byId('path').addEventListener('keydown', event => { if (event.key === 'Enter') { startScan(); } });
             byId('ruleSearch').addEventListener('input', renderRules);
             byId('stop').addEventListener('click', stop);
-            for (const link of document.querySelectorAll('.exports a')) {
-              link.href = '/api/export?format=' + link.dataset.format + '&token=' + TOKEN;
-            }
             loadState().then(poll).catch(error => say(error.message, true));
             """;
 

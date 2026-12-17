@@ -2,16 +2,11 @@ package ru.akvine.zond.loaders;
 
 import org.springframework.stereotype.Component;
 
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.LinkedHashSet;
-import java.util.List;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 /**
@@ -22,9 +17,7 @@ import java.util.regex.Pattern;
 public class GitChangedFiles {
     public static final String HEAD = "HEAD";
 
-    private static final String GIT = "git";
     private static final String NAMES_SEPARATOR = "\0";
-    private static final long TIMEOUT_SECONDS = 60;
 
     // Ветка, тег, коммит либо выражение вроде HEAD~3 и origin/main. Начинаться с дефиса имя не может:
     // иначе git принял бы его за свой параметр
@@ -45,8 +38,7 @@ public class GitChangedFiles {
     public static String validate(String reference) {
         String value = reference == null ? "" : reference.trim();
         if (!value.isEmpty() && !REFERENCE.matcher(value).matches()) {
-            throw new IllegalArgumentException("'" + value + "' не похоже на ветку, тег или коммит git:"
-                    + " допустимы буквы, цифры и знаки . / _ - @ ^ ~, например main, origin/main, v1.2.0, HEAD~3");
+            return GitBranches.validate(value);
         }
         return value;
     }
@@ -120,25 +112,6 @@ public class GitChangedFiles {
      * @return вывод команды; пусто, если git завершился с ошибкой, не ответил вовремя либо не установлен
      */
     public static Optional<String> run(Path directory, String... arguments) {
-        // core.quotepath=off: имена с кириллицей приходят как есть, а не кодами
-        List<String> command = new ArrayList<>(List.of(GIT, "-c", "core.quotepath=off"));
-        command.addAll(List.of(arguments));
-        ProcessBuilder builder = new ProcessBuilder(command)
-                .directory(directory.toFile())
-                .redirectError(ProcessBuilder.Redirect.DISCARD);
-        try {
-            Process process = builder.start();
-            byte[] output = process.getInputStream().readAllBytes();
-            if (!process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                process.destroyForcibly();
-                return Optional.empty();
-            }
-            return process.exitValue() == 0 ? Optional.of(new String(output, StandardCharsets.UTF_8)) : Optional.empty();
-        } catch (IOException exception) {
-            return Optional.empty();
-        } catch (InterruptedException exception) {
-            Thread.currentThread().interrupt();
-            return Optional.empty();
-        }
+        return GitCommand.run(directory, arguments);
     }
 }

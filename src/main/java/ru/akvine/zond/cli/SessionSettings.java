@@ -70,7 +70,12 @@ public class SessionSettings {
     private boolean changedOnly;
 
     /**
-     * Ветка, тег или коммит git, с которым сравнивать; пустая строка - HEAD, то есть только незакоммиченное
+     * Ветка, в которой проверяются только зафиксированные изменения. Пустая строка оставляет рабочую копию.
+     */
+    private String branch = "";
+
+    /**
+     * База сравнения. Если не задана, для рабочей копии используется HEAD, а для ветки база выбирается автоматически.
      */
     private String changedSince = "";
 
@@ -113,6 +118,20 @@ public class SessionSettings {
      * Виды файлов помимо Java, которые проверять не нужно
      */
     private final Set<FileKind> skippedKinds = EnumSet.noneOf(FileKind.class);
+
+    public void setBranch(String branch) {
+        this.branch = branch == null ? "" : branch.trim();
+        if (!this.branch.isEmpty()) {
+            changedOnly = true;
+        }
+    }
+
+    public void setChangedOnly(boolean changedOnly) {
+        this.changedOnly = changedOnly;
+        if (!changedOnly) {
+            branch = "";
+        }
+    }
 
     /**
      * @param reportFile    файл отчета либо null для вывода в консоль

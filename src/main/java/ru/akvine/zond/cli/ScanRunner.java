@@ -9,6 +9,7 @@ import ru.akvine.zond.config.ZondSettings;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.DurationUnit;
 import ru.akvine.zond.enums.FileKind;
+import ru.akvine.zond.loaders.GitBranches;
 import ru.akvine.zond.loaders.GitChangedFiles;
 import ru.akvine.zond.models.PathExclusions;
 import ru.akvine.zond.printers.StatisticReportPrinter;
@@ -36,6 +37,7 @@ public class ScanRunner implements ApplicationRunner, ExitCodeGenerator {
     private static final String MIN_CONFIDENCE_OPTION = "min-confidence";
     private static final String TIME_UNIT_OPTION = "time-unit";
     private static final String CHANGED_ONLY_OPTION = "changed-only";
+    private static final String BRANCH_OPTION = "branch";
     private static final String CHANGED_SINCE_OPTION = "changed-since";
     private static final String STATISTIC_REPORT_OPTION = "statistic-report";
     private static final String UI_OPTION = "ui";
@@ -135,10 +137,7 @@ public class ScanRunner implements ApplicationRunner, ExitCodeGenerator {
         String threads = optionValue(args, THREADS_OPTION);
         session.setThreads(SessionSettings.parseThreads(threads == null ? settings.threads() : threads));
 
-        // --changed-since=ветка задает точку отсчета и заодно включает проверку только измененных файлов
-        String changedSince = optionValue(args, CHANGED_SINCE_OPTION);
-        session.setChangedSince(GitChangedFiles.validate(changedSince == null ? settings.changedSince() : changedSince));
-        session.setChangedOnly(resolveChangedOnly(args, changedSince != null));
+        configureScope(args, session);
 
         for (FileKind kind : FileKind.values()) {
             session.setScanned(kind, resolveScanned(args, kind));
@@ -228,14 +227,25 @@ public class ScanRunner implements ApplicationRunner, ExitCodeGenerator {
         return UiServer.parsePort(port == null ? settings.uiPort() : port);
     }
 
-    // --changed-only и --changed-only=true включают, --changed-only=false отключает; без аргумента решает
-    // zond.scan.changed-only
-    private boolean resolveChangedOnly(ApplicationArguments args, boolean sinceGiven) {
-        if (!args.containsOption(CHANGED_ONLY_OPTION)) {
-            return sinceGiven || settings.changedOnly();
+    public void configureScope(ApplicationArguments args, SessionSettings session) {
+        String changedOnly = optionValue(args, CHANGED_ONLY_OPTION);
+        if (changedOnly != null && FALSE.equalsIgnoreCase(changedOnly.trim())) {
+            // Полный запуск из CI должен работать и вне Git, даже если локально сохранена ветка.
+            session.setChangedOnly(false);
+            session.setChangedSince("");
+            return;
         }
-        String value = optionValue(args, CHANGED_ONLY_OPTION);
-        return value == null || value.isBlank() || Boolean.parseBoolean(value.trim());
+        if (changedOnly != null && !changedOnly.isBlank() && !TRUE.equalsIgnoreCase(changedOnly.trim())) {
+            throw new IllegalArgumentException("--changed-only принимает true или false");
+        }
+        String branch = optionValue(args, BRANCH_OPTION);
+        if (args.containsOption(BRANCH_OPTION) && (branch == null || branch.isBlank())) {
+            throw new IllegalArgumentException("Укажите имя ветки, например --branch=feature/orders");
+        }
+        String since = optionValue(args, CHANGED_SINCE_OPTION);
+        session.setChangedOnly(args.containsOption(CHANGED_ONLY_OPTION) || since != null || settings.changedOnly());
+        session.setBranch(GitBranches.validate(branch == null ? settings.branch() : branch));
+        session.setChangedSince(GitChangedFiles.validate(since == null ? settings.changedSince() : since));
     }
 
     private String optionValue(ApplicationArguments args, String name) {

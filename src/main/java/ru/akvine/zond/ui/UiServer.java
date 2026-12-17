@@ -3,6 +3,7 @@ package ru.akvine.zond.ui;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.cli.ScanExecutor;
 import ru.akvine.zond.cli.SessionSettings;
@@ -10,7 +11,10 @@ import ru.akvine.zond.config.ZondVersion;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
+import ru.akvine.zond.loaders.GitBranches;
 import ru.akvine.zond.loaders.GitChangedFiles;
+import ru.akvine.zond.loaders.ProjectDirectories;
+import ru.akvine.zond.models.MenuPage;
 import ru.akvine.zond.models.PathExclusions;
 import ru.akvine.zond.models.RuleInfo;
 import ru.akvine.zond.models.ScanOptions;
@@ -49,8 +53,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.stream.Stream;
 
 /**
  * Страница Zond в браузере вместо консольного меню: маленький веб-сервер на этом компьютере.
@@ -70,7 +72,6 @@ public class UiServer {
     private static final int TOKEN_BYTES = 24;
     private static final int HANDLER_THREADS = 4;
     private static final int MAX_FORM_BYTES = 64 * 1024;
-    private static final int MAX_LISTED_DIRECTORIES = 500;
     private static final String RULES_SEPARATOR = "[,;\\s]+";
     private static final String RULES_DELIMITER = ", ";
     private static final String REPORT_NAME = "zond-report";
@@ -100,9 +101,9 @@ public class UiServer {
     private final RuleCatalog ruleCatalog;
     private final ReportFormatter formatter;
     private final UiScanProgress progress;
+    private int pageSize = MenuPage.DEFAULT_SIZE;
 
     private final AtomicBoolean running = new AtomicBoolean();
-    private final AtomicInteger scanNumber = new AtomicInteger();
 
     private volatile HttpServer server;
     private volatile ExecutorService handlers;
@@ -111,8 +112,17 @@ public class UiServer {
     private volatile String token = "";
     private volatile SessionSettings session;
     private volatile Path path;
-    private volatile ScanResult result;
+    private volatile ScanReport report = new ScanReport(0, null);
     private volatile String error;
+
+    // В другой вкладке могли запустить проверку другой ветки. Номер и отчёт публикуем вместе.
+    public record ScanReport(int number, ScanResult result) {
+    }
+
+    @Value(MenuPage.SETTING)
+    public void setPageSize(String configured) {
+        pageSize = MenuPage.size(configured);
+    }
 
     /**
      * @param value порт как его ввели; пустая строка - порт по умолчанию
@@ -249,12 +259,13 @@ public class UiServer {
         switch (address) {
             case "GET /" -> send(exchange, OK, HTML, UiPage.render(token).getBytes(StandardCharsets.UTF_8));
             case "GET /api/state" -> sendJson(exchange, OK, state());
-            case "GET /api/dirs" -> sendJson(exchange, OK, directories(query.getOrDefault("path", "")));
+            case "GET /api/dirs" -> sendJson(exchange, OK, directories(query));
+            case "GET /api/branches" -> sendJson(exchange, OK, branches(query));
             case "POST /api/scan" -> startScan(exchange);
             case "GET /api/status" -> sendJson(exchange, OK, status());
             case "GET /api/rules" -> sendJson(exchange, OK, rules());
-            case "GET /report" -> sendReport(exchange);
-            case "GET /api/export" -> sendExport(exchange, query.getOrDefault("format", ""));
+            case "GET /report" -> sendReport(exchange, query, false);
+            case "GET /api/export" -> sendReport(exchange, query, true);
             case "POST /api/stop" -> {
                 sendJson(exchange, OK, Json.object("stopped", TRUE));
                 return true;
@@ -300,14 +311,65 @@ public class UiServer {
                         "threads", String.valueOf(session.getThreads()),
                         "skipTests", String.valueOf(session.isSkipTests()),
                         "changedOnly", String.valueOf(session.isChangedOnly()),
+                        "branch", Json.text(session.getBranch()),
                         "onlyRules", Json.text(session.getOnlyRules()),
                         "disabledRules", Json.text(session.disabledRulesAsText()),
                         "exclude", Json.text(String.join(RULES_DELIMITER, session.getExclusions().patterns())),
                         "changedSince", Json.text(session.getChangedSince())));
     }
 
+    public static int pageNumber(Map<String, String> query, String key, int fallback) {
+        String text = query.get(key);
+        if (text == null) {
+            return fallback;
+        }
+        try {
+            int number = Integer.parseInt(text);
+            if (number > 0) {
+                return number;
+            }
+        } catch (NumberFormatException invalid) {
+            // Слишком большой номер и нечисловое значение обрабатываем одинаково.
+        }
+        throw new IllegalArgumentException("Параметр " + key + " должен быть целым числом от 1.");
+    }
+
+    public String branches(Map<String, String> query) {
+        String text = query.getOrDefault("path", "").trim();
+        Path target = text.isEmpty() ? path : toPath(text);
+        if (!Files.exists(target)) {
+            throw new IllegalArgumentException("Нет такой папки или файла: " + target);
+        }
+        GitBranches.Catalog catalog = GitBranches.list(target).orElseThrow(() ->
+                new IllegalArgumentException("Репозиторий не найден или Git недоступен. "
+                        + "Выберите папку репозитория или режим «Все файлы»."));
+        String branch = query.getOrDefault("branch", "").trim();
+        List<String> names = catalog.names();
+        int index = names.indexOf(branch.isEmpty() ? catalog.current() : branch);
+        String selected = index < 0 ? "" : names.get(index);
+        String suggested = index < 0 ? "" : GitBranches.suggestBase(catalog, selected);
+        int initial = MenuPage.containing(index, pageSize);
+        MenuPage<String> branches = MenuPage.of(names, pageNumber(query, "page", initial), pageSize);
+        List<String> alternatives = names.stream().filter(name -> !name.equals(selected)).toList();
+        MenuPage<String> bases = MenuPage.of(alternatives, pageNumber(query, "basePage", 1), pageSize);
+        return Json.object(
+                "branches", Json.array(branches.items().stream().map(Json::text).toList()),
+                "page", String.valueOf(branches.number()),
+                "pages", String.valueOf(branches.pages()),
+                "total", String.valueOf(branches.total()),
+                "selected", Json.text(selected),
+                "bases", Json.array(bases.items().stream().map(Json::text).toList()),
+                "basePage", String.valueOf(bases.number()),
+                "basePages", String.valueOf(bases.pages()),
+                "baseTotal", String.valueOf(bases.total()),
+                "current", Json.text(catalog.current()),
+                "suggestedBase", Json.text(suggested));
+    }
+
     // Вложенные папки для выбора проекта: браузер не отдает странице настоящие пути, поэтому диск читает сервер
-    private String directories(String text) {
+    public String directories(Map<String, String> query) {
+        String text = query.getOrDefault("path", "");
+        int number = pageNumber(query, "page", 1);
         // Путь в поле может быть файлом или еще не дописан: обзор открывается с ближайшей существующей папки
         Path directory = toPath(text.isBlank() ? path.toString() : text);
         while (!Files.isDirectory(directory) && directory.getParent() != null) {
@@ -316,19 +378,14 @@ public class UiServer {
         if (!Files.isDirectory(directory)) {
             throw new IllegalArgumentException("Нет такой папки: " + directory);
         }
-        List<String> children;
-        try (Stream<Path> entries = Files.list(directory)) {
-            children = entries
-                    .filter(entry -> Files.isDirectory(entry) && !entry.getFileName().toString().startsWith("."))
-                    .sorted((left, right) -> left.getFileName().toString()
-                            .compareToIgnoreCase(right.getFileName().toString()))
-                    .limit(MAX_LISTED_DIRECTORIES)
-                    .map(entry -> Json.object(
-                            "name", Json.text(entry.getFileName().toString()), "path", Json.text(entry.toString())))
-                    .toList();
+        MenuPage<Path> page;
+        try {
+            page = MenuPage.of(ProjectDirectories.list(directory), number, pageSize);
         } catch (IOException | UncheckedIOException exception) {
             throw new IllegalArgumentException("Папку не удалось прочитать: " + directory, exception);
         }
+        List<String> children = page.items().stream().map(entry -> Json.object(
+                "name", Json.text(entry.getFileName().toString()), "path", Json.text(entry.toString()))).toList();
         // Другие диски показываются только там, где их несколько: в Windows
         List<String> roots = new ArrayList<>();
         FileSystems.getDefault().getRootDirectories().forEach(root -> roots.add(Json.text(root.toString())));
@@ -336,6 +393,9 @@ public class UiServer {
                 "path", Json.text(directory.toString()),
                 "parent", Json.text(directory.getParent() == null ? null : directory.getParent().toString()),
                 "roots", Json.array(roots.size() > 1 ? roots : List.of()),
+                "page", String.valueOf(page.number()),
+                "pages", String.valueOf(page.pages()),
+                "total", String.valueOf(page.total()),
                 "dirs", Json.array(children));
     }
 
@@ -355,8 +415,8 @@ public class UiServer {
             return;
         }
         try {
-            apply(form);
-        } catch (IllegalArgumentException exception) {
+            apply(target, form);
+        } catch (RuntimeException exception) {
             running.set(false);
             throw exception;
         }
@@ -371,8 +431,8 @@ public class UiServer {
         // Останется, если проверку оборвало не исключение, а ошибка самой JVM вроде нехватки памяти
         String failure = INTERRUPTED;
         try {
-            result = scanExecutor.run(target, session, false);
-            scanNumber.incrementAndGet();
+            ScanResult result = scanExecutor.run(target, session, false);
+            report = new ScanReport(report.number() + 1, result);
             failure = null;
         } catch (RuntimeException exception) {
             failure = describe(exception);
@@ -383,7 +443,7 @@ public class UiServer {
     }
 
     // Поля формы ложатся на те же настройки сеанса, что меняет консольное меню
-    private synchronized void apply(Map<String, String> form) {
+    private synchronized void apply(Path target, Map<String, String> form) {
         String onlyRules = form.getOrDefault("onlyRules", "").trim();
         List<String> unknown = Arrays.stream(onlyRules.split(RULES_SEPARATOR))
                 .filter(rule -> !rule.isBlank() && ruleCatalog.findCode(rule).isEmpty())
@@ -397,12 +457,35 @@ public class UiServer {
         int threads = SessionSettings.parseThreads(form.getOrDefault("threads", ""));
         // Имя ветки уходит в командную строку git, поэтому проверяется до запуска
         String changedSince = GitChangedFiles.validate(form.getOrDefault("changedSince", ""));
+        String branch = GitBranches.validate(form.getOrDefault("branch", ""));
+        String scope = form.getOrDefault("scope", "");
+        boolean changedOnly = switch (scope) {
+            // Старая форма передавала только флажок changedOnly.
+            case "" -> !branch.isEmpty() || TRUE.equals(form.get("changedOnly"));
+            case "all" -> false;
+            case "working", "branch" -> true;
+            default -> throw new IllegalArgumentException("Неизвестная область сканирования");
+        };
+        if (branch.isEmpty() && "branch".equals(scope)) {
+            throw new IllegalArgumentException("Выберите ветку Git для проверки");
+        }
+        if (!branch.isEmpty()) {
+            if (!scope.isEmpty() && !"branch".equals(scope)) {
+                throw new IllegalArgumentException("Выберите режим «Изменения ветки Git» для проверки ветки");
+            }
+            GitBranches.Catalog catalog = GitBranches.list(target).orElseThrow(() ->
+                    new IllegalArgumentException("Репозиторий не найден или Git недоступен"));
+            if (!catalog.names().contains(branch)) {
+                throw new IllegalArgumentException("В проекте нет ветки '" + branch + "'. Обновите список веток.");
+            }
+        }
 
         session.setMinLevel(minLevel);
         session.setMinConfidence(minConfidence);
         session.setThreads(threads);
         session.setSkipTests(TRUE.equals(form.get("skipTests")));
-        session.setChangedOnly(TRUE.equals(form.get("changedOnly")));
+        session.setChangedOnly(changedOnly);
+        session.setBranch(branch);
         session.setChangedSince(changedSince);
         session.setExclusions(PathExclusions.parse(form.getOrDefault("exclude", "")));
         session.setOnlyRules(onlyRules);
@@ -413,18 +496,21 @@ public class UiServer {
     }
 
     private String status() {
+        boolean scanning = running.get();
         UiScanProgress.Snapshot now = progress.snapshot();
-        ScanResult last = result;
+        ScanReport current = report;
+        ScanResult last = current.result();
         return Json.object(
-                "running", String.valueOf(running.get()),
+                "running", String.valueOf(scanning),
                 "finished", String.valueOf(now.finished()),
                 "total", String.valueOf(now.total()),
                 "rule", Json.text(now.rule()),
                 "error", Json.text(error),
-                "scan", String.valueOf(scanNumber.get()),
+                "scan", String.valueOf(current.number()),
                 "result", last == null ? "null" : Json.object(
                         "violations", String.valueOf(last.violations().size()),
                         "files", String.valueOf(last.filesCount()),
+                        "changedFiles", String.valueOf(last.changedFilesCount()),
                         "rules", String.valueOf(last.rulesCount()),
                         "time", Json.text(session.getTimeUnit().format(last.checkNanos())),
                         "path", Json.text(last.root().toAbsolutePath().normalize().toString())));
@@ -445,24 +531,25 @@ public class UiServer {
         return Json.array(rules);
     }
 
-    private void sendReport(HttpExchange exchange) throws IOException {
-        ScanResult last = result;
+    public void sendReport(HttpExchange exchange, Map<String, String> query, boolean download) throws IOException {
+        ScanReport current = report;
+        ScanResult last = current.result();
         if (last == null) {
             sendError(exchange, NOT_FOUND, "Сканирование ещё не запускалось");
             return;
         }
-        send(exchange, OK, HTML, renderHtml(last).getBytes(StandardCharsets.UTF_8));
-    }
-
-    private void sendExport(HttpExchange exchange, String format) throws IOException {
-        ScanResult last = result;
+        if (query.containsKey("scan") && !String.valueOf(current.number()).equals(query.get("scan"))) {
+            sendError(exchange, CONFLICT, "Отчёт устарел. Обновите страницу для просмотра последнего сканирования.");
+            return;
+        }
+        if (!download) {
+            send(exchange, OK, HTML, renderHtml(last).getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        String format = query.getOrDefault("format", "");
         String type = EXPORT_TYPES.get(format);
         if (type == null) {
             throw new IllegalArgumentException("Неизвестный формат отчёта: " + format);
-        }
-        if (last == null) {
-            sendError(exchange, NOT_FOUND, "Сканирование ещё не запускалось");
-            return;
         }
         byte[] content = export(last, format);
         exchange.getResponseHeaders().set(

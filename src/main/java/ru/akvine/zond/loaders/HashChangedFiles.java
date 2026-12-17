@@ -3,7 +3,6 @@ package ru.akvine.zond.loaders;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.config.ZondSettings;
-import ru.akvine.zond.enums.TextFileType;
 import ru.akvine.zond.models.ScanOptions;
 
 import java.io.IOException;
@@ -22,7 +21,6 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -54,8 +52,6 @@ public class HashChangedFiles {
     private static final String SEPARATOR = "  ";
     private static final Pattern ENTRY = Pattern.compile("([0-9a-f]{64}) {2}(.+)");
 
-    private static final String JAVA_EXTENSION = ".java";
-    private static final Pattern CONFIG_NAME = Pattern.compile(".*\\.(properties|ya?ml)");
     // Служебные каталоги: проверяемого кода в них нет, а файлов бывают десятки тысяч
     private static final Set<String> SERVICE_DIRECTORIES = Set.of(".git", ".gradle", ".idea", "node_modules");
     // Что считать каталогом сборки, знает ScanOptions: находки оттуда в отчет не попадают, и хеши их не нужны
@@ -177,7 +173,7 @@ public class HashChangedFiles {
 
                 @Override
                 public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) {
-                    if (attributes.isRegularFile() && isChecked(file) && included.test(file)) {
+                    if (attributes.isRegularFile() && ScanInputs.supported(file) && included.test(file)) {
                         hash(file).ifPresent(hash -> hashes.put(nameOf(root, file), hash));
                     }
                     return FileVisitResult.CONTINUE;
@@ -200,12 +196,6 @@ public class HashChangedFiles {
             return false;
         }
         return SERVICE_DIRECTORIES.contains(visited.getFileName().toString()) || PATHS.isBuildOutput(root, visited);
-    }
-
-    // Те же файлы, что читают загрузчики: код на Java, настройки и то, что может оказаться SQL, сборкой, Docker и прочим
-    private boolean isChecked(Path file) {
-        String name = file.getFileName().toString().toLowerCase(Locale.ROOT);
-        return name.endsWith(JAVA_EXTENSION) || CONFIG_NAME.matcher(name).matches() || TextFileType.isCandidate(file);
     }
 
     private String nameOf(Path root, Path file) {

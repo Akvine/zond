@@ -1,0 +1,27 @@
+package ru.akvine.zond.loaders;
+
+import ru.akvine.zond.enums.TextFileType;
+
+import java.nio.file.Path;
+import java.util.Locale;
+import java.util.Set;
+
+/** Общий отбор входных файлов для сравнения по хешам и чтения снимка Git. */
+public final class ScanInputs {
+    private static final Set<String> CONTEXT_NAMES = Set.of(".gitignore", ".dockerignore", "settings.gradle",
+            "settings.gradle.kts", "libs.versions.toml", "spring.factories", "spring.handlers", "spring.schemas");
+
+    private ScanInputs() {
+    }
+
+    public static boolean supported(Path file) {
+        String name = file.getFileName().toString().toLowerCase(Locale.ROOT);
+        return name.endsWith(".java") || name.endsWith(".properties") || name.endsWith(".yaml")
+                || name.endsWith(".yml") || TextFileType.isCandidate(file);
+    }
+
+    public static boolean forSnapshot(Path relative) {
+        return supported(relative) || CONTEXT_NAMES.contains(relative.getFileName().toString())
+                || relative.toString().replace('\\', '/').contains("META-INF/services/");
+    }
+}

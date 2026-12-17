@@ -42,6 +42,11 @@ public class SettingsMenu {
      * @throws InputClosedException если ввод закончился
      */
     public void open(SessionSettings settings) {
+        open(settings, null);
+    }
+
+    /** Возвращает также папку, если её впервые выбрали при просмотре веток. */
+    public Path open(SessionSettings settings, Path target) {
         while (true) {
             int choice = menu.choose("Настройки (файл: " + store.file() + ")", List.of(
                     "Папка для отчета: " + describeDirectory(settings),
@@ -54,7 +59,7 @@ public class SettingsMenu {
                     "Файлы помимо Java: " + describeKinds(settings),
                     "Единица времени: " + settings.getTimeUnit().getTitle(),
                     "Потоки сканирования: " + describeThreads(settings.getThreads()),
-                    "Только измененные файлы: " + describeChanged(settings),
+                    "Область сканирования — " + describeScope(settings),
                     BACK));
             switch (choice) {
                 case 1 -> chooseReportDirectory(settings);
@@ -67,9 +72,9 @@ public class SettingsMenu {
                 case 8 -> editKinds(settings);
                 case 9 -> chooseTimeUnit(settings);
                 case 10 -> chooseThreads(settings);
-                case 11 -> editChangedOnly(settings);
+                case 11 -> target = chooseScope(settings, target);
                 default -> {
-                    return;
+                    return target;
                 }
             }
         }
@@ -150,28 +155,38 @@ public class SettingsMenu {
                 : String.valueOf(threads);
     }
 
-    private void editChangedOnly(SessionSettings settings) {
-        while (true) {
-            int choice = menu.choose("Только измененные файлы: в репозитории git изменения берутся у git,"
-                    + " в остальных папках - по хешам файлов с прошлой проверки", List.of(
-                    "Показывать находки: " + (settings.isChangedOnly() ? "только в измененных файлах" : "во всех файлах"),
-                    "С чем сравнивать в репозитории git: " + describeSince(settings),
-                    BACK));
-            switch (choice) {
-                case 1 -> {
-                    settings.setChangedOnly(!settings.isChangedOnly());
-                    save(settings);
+    public Path chooseScope(SessionSettings settings, Path target) {
+        int choice = menu.choose("Область сканирования", List.of(
+                "Все файлы",
+                "Изменения ветки Git (только коммиты)",
+                "Изменения рабочей копии (без Git — с прошлой проверки)",
+                BACK));
+        switch (choice) {
+            case 1 -> {
+                settings.setChangedOnly(false);
+                settings.setChangedSince("");
+                save(settings);
+            }
+            case 2 -> {
+                if (target == null) {
+                    target = folderPicker.pick(Path.of(""), "Выберите проект для просмотра веток Git", false).orElse(null);
                 }
-                case 2 -> chooseChangedSince(settings);
-                default -> {
-                    return;
+                if (target != null) {
+                    new BranchMenu(menu, input).choose(target).ifPresent(selection -> {
+                        settings.setBranch(selection.branch());
+                        settings.setChangedSince(selection.base());
+                        save(settings);
+                    });
                 }
             }
+            case 3 -> chooseChangedSince(settings);
+            default -> {
+                return target;
+            }
         }
+        return target;
     }
 
-    // Есть ли такая ветка, покажет только git в папке проекта - она выбирается позже. Здесь проверяется,
-    // что введенное вообще похоже на имя ветки, тега или коммита
     private void chooseChangedSince(SessionSettings settings) {
         System.out.println("Ветка, тег или коммит, с которым сравнивать рабочую копию: main, origin/main, v1.2.0, HEAD~3."
                 + " Без него сравнение идет с HEAD - изменено то, что еще не закоммичено."
@@ -183,6 +198,8 @@ public class SettingsMenu {
             }
             try {
                 settings.setChangedSince(CLEAR.equals(answer) ? "" : GitChangedFiles.validate(answer));
+                settings.setBranch("");
+                settings.setChangedOnly(true);
                 break;
             } catch (IllegalArgumentException exception) {
                 System.out.println(exception.getMessage());
@@ -191,16 +208,16 @@ public class SettingsMenu {
         save(settings);
     }
 
-    private String describeChanged(SessionSettings settings) {
-        return settings.isChangedOnly()
-                ? "да, в git сравнение с " + describeSince(settings) + ", без git - с прошлой проверкой"
-                : "нет, проверяется все";
-    }
-
-    private String describeSince(SessionSettings settings) {
-        return settings.getChangedSince().isEmpty()
-                ? GitChangedFiles.HEAD + " (незакоммиченные изменения)"
-                : settings.getChangedSince();
+    public String describeScope(SessionSettings settings) {
+        if (!settings.isChangedOnly()) {
+            return "все файлы";
+        }
+        String base = settings.getChangedSince();
+        if (!settings.getBranch().isEmpty()) {
+            return "ветка " + settings.getBranch() + ", база " + (base.isEmpty() ? "автоматически" : base);
+        }
+        return "рабочая копия относительно " + (base.isEmpty() ? GitChangedFiles.HEAD : base)
+                + ", без Git — с прошлой проверки";
     }
 
     private void chooseTimeUnit(SessionSettings settings) {

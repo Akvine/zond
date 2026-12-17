@@ -84,7 +84,7 @@ public class HtmlPrinter implements Printer {
             """;
 
     private static final String SCRIPT = """
-            const rows = [...document.querySelectorAll('.row')];
+            const rows = [...document.querySelectorAll('.row[data-level]')];
             const files = [...document.querySelectorAll('details.file')];
             const levels = [...document.querySelectorAll('.level input')];
             // Отборы кнопками: по типу правила и по уверенности. Пока в отборе ни одна кнопка не нажата,
@@ -186,7 +186,8 @@ public class HtmlPrinter implements Printer {
     private void appendStats(StringBuilder html, ScanResult result) {
         html.append("<div class=\"stats\">");
         stat(html, "Версия Zond", ZondVersion.current());
-        stat(html, "Файлов проверено", result.filesCount() + (result.testsSkipped() ? " (каталоги test пропущены)" : ""));
+        stat(html, ReportFormatter.filesLabel(result),
+                result.filesCount() + (result.testsSkipped() ? " (каталоги test пропущены)" : ""));
         if (result.changedFilesCount() != null) {
             stat(html, "Находки только в измененных файлах", String.valueOf(result.changedFilesCount()));
         }

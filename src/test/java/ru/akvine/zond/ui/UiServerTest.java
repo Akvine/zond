@@ -1,6 +1,7 @@
 package ru.akvine.zond.ui;
 
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -47,6 +48,7 @@ class UiServerTest {
     private static final int BAD_REQUEST = 400;
     private static final int FORBIDDEN = 403;
     private static final int NOT_FOUND = 404;
+    private static final int CONFLICT = 409;
     private static final int SOCKET_TIMEOUT_MS = 5_000;
     private static final long SCAN_TIMEOUT_MS = 60_000;
     private static final long POLL_MS = 50;
@@ -103,12 +105,14 @@ class UiServerTest {
         HttpResponse<String> page = getWithoutKey("/?token=" + server.token());
 
         assertThat(page.statusCode()).isEqualTo(OK);
-        assertThat(page.body()).contains("<title>Zond</title>", server.token());
+        assertThat(page.body()).contains("<title>Zond</title>", server.token(),
+                "id=\"dirPages\"", "id=\"branchPages\"", "id=\"basePages\"");
         assertThat(page.headers().firstValue("X-Frame-Options").orElse("")).isEqualTo("SAMEORIGIN");
         assertThat(getWithoutKey("/").statusCode()).isEqualTo(FORBIDDEN);
         assertThat(getWithoutKey("/?token=" + "0".repeat(server.token().length())).statusCode()).isEqualTo(FORBIDDEN);
         assertThat(getWithoutKey("/api/state").statusCode()).isEqualTo(FORBIDDEN);
         assertThat(getWithoutKey("/api/dirs?path=").statusCode()).isEqualTo(FORBIDDEN);
+        assertThat(getWithoutKey("/api/branches?path=").statusCode()).isEqualTo(FORBIDDEN);
     }
 
     // Чужое имя узла при верном ключе - признак подмены адреса: по такому запросу страница не отдается
@@ -132,6 +136,8 @@ class UiServerTest {
     public void stateCarriesPathAndSettingsOfTheSession() throws Exception {
         session.setMinLevel(ErrorLevel.MAJOR);
         session.setThreads(4);
+        session.setBranch("feature/refactoring");
+        session.setChangedSince("origin/main");
         session.getDisabledRules().add("jr:40");
 
         String state = get("/api/state").body();
@@ -141,8 +147,198 @@ class UiServerTest {
                 "\"minLevel\":\"MAJOR\"",
                 "\"minConfidence\":\"SUSPICION\"",
                 "\"threads\":4",
+                "\"branch\":\"feature/refactoring\"",
+                "\"changedSince\":\"origin/main\"",
                 "\"disabledRules\":\"jr:40\"",
                 "\"title\":\"Подтверждено\"");
+    }
+
+    @Test
+    public void listsBranchesForTheChosenProjectWithoutChangingTheSession() throws Exception {
+        initializeRepository();
+        git("branch", "feature/refactoring");
+        git("update-ref", "refs/remotes/origin/staging", "HEAD");
+
+        HttpResponse<String> reply = get("/api/branches?path=" + encode(dir.toString())
+                + "&branch=" + encode("feature/refactoring"));
+
+        assertThat(reply.statusCode()).isEqualTo(OK);
+        assertThat(reply.body()).contains("\"current\":\"main\"", "\"feature/refactoring\"",
+                "\"origin/staging\"", "\"suggestedBase\":\"main\"");
+        assertThat(get("/api/branches?path=" + encode(configDir.resolve("missing").toString())).statusCode())
+                .isEqualTo(BAD_REQUEST);
+        assertThat(session.getBranch()).isEmpty();
+        assertThat(git("branch", "--show-current").trim()).isEqualTo("main");
+    }
+
+    @Test
+    public void opensTheSelectedBranchPageAndPagesBasesSeparately() throws Exception {
+        initializeRepository();
+        server.setPageSize("2");
+        for (String name : List.of("a", "b", "c", "z")) {
+            git("branch", name);
+        }
+
+        String current = get("/api/branches").body();
+        assertThat(current).contains("\"branches\":[\"c\",\"main\"]", "\"page\":2", "\"pages\":3",
+                "\"total\":5", "\"selected\":\"main\"", "\"bases\":[\"a\",\"b\"]", "\"baseTotal\":4");
+
+        String chosen = get("/api/branches?branch=z&basePage=2").body();
+        assertThat(chosen).contains("\"branches\":[\"z\"]", "\"page\":3", "\"bases\":[\"c\",\"main\"]",
+                "\"basePage\":2", "\"basePages\":2", "\"selected\":\"z\"", "\"suggestedBase\":\"main\"");
+        String otherPage = get("/api/branches?branch=z&page=1&basePage=2").body();
+        assertThat(otherPage).contains("\"branches\":[\"a\",\"b\"]", "\"selected\":\"z\"",
+                "\"bases\":[\"c\",\"main\"]", "\"basePage\":2", "\"suggestedBase\":\"main\"");
+        assertThat(session.getBranch()).isEmpty();
+        assertThat(git("branch", "--show-current").trim()).isEqualTo("main");
+    }
+
+    @Test
+    public void handlesRemovedBranchesAndEmptyBaseLists() throws Exception {
+        initializeRepository();
+        String onlyMain = get("/api/branches?page=99&basePage=99").body();
+        assertThat(onlyMain).contains("\"branches\":[\"main\"]", "\"page\":1", "\"pages\":1",
+                "\"bases\":[]", "\"basePage\":1", "\"basePages\":1", "\"baseTotal\":0");
+        String missing = get("/api/branches?branch=removed").body();
+        assertThat(missing).contains("\"selected\":\"\"", "\"suggestedBase\":\"\"", "\"current\":\"main\"");
+        assertThat(get("/api/branches?basePage=-1").statusCode()).isEqualTo(BAD_REQUEST);
+        assertThat(get("/api/branches?page=abc").statusCode()).isEqualTo(BAD_REQUEST);
+    }
+
+    @Test
+    public void reportsFilesOnlyOnTheChosenBranchAndCanReturnToAllFiles() throws Exception {
+        initializeRepository();
+        git("checkout", "-q", "-b", "feature/report");
+        Files.writeString(dir.resolve("Feature.java"), """
+                class Feature {
+                    @Transactional
+                    private void saveFeature() {}
+                }
+                """);
+        git("add", "Feature.java");
+        commit();
+        git("checkout", "-q", "main");
+
+        assertThat(post("/api/scan", Map.of(
+                "path", dir.toString(), "scope", "branch", "branch", "feature/report", "changedSince", "main"))
+                .statusCode()).isEqualTo(OK);
+        assertThat(waitForScan()).contains("\"changedFiles\":1", "\"violations\":1", "\"error\":null");
+        assertThat(session.isChangedOnly()).isTrue();
+        assertThat(get("/api/state").body()).contains("\"branch\":\"feature/report\"", "\"changedSince\":\"main\"");
+        assertThat(get("/report?scan=1").body()).contains("Feature.java", "feature/report").doesNotContain("Bad.java");
+        assertThat(get("/api/export?format=sarif&scan=1").body()).contains("Feature.java").doesNotContain("Bad.java");
+        assertThat(git("branch", "--show-current").trim()).isEqualTo("main");
+        assertThat(dir.resolve("Feature.java")).doesNotExist();
+
+        assertThat(post("/api/scan", Map.of("path", dir.toString(), "scope", "all")).statusCode()).isEqualTo(OK);
+        assertThat(waitForScan()).contains("\"changedFiles\":null", "\"scan\":2", "\"error\":null");
+        assertThat(get("/report?scan=1").statusCode()).isEqualTo(CONFLICT);
+        assertThat(get("/api/export?format=sarif&scan=1").statusCode()).isEqualTo(CONFLICT);
+        assertThat(get("/api/export?format=sarif&scan=2").body()).contains("Bad.java").doesNotContain("Feature.java");
+        assertThat(get("/report").body()).contains("Bad.java").doesNotContain("Feature.java", "feature/report");
+        assertThat(session.getBranch()).isEmpty();
+        assertThat(session.isChangedOnly()).isFalse();
+    }
+
+    @Test
+    public void workingCopyIncludesUncommittedFilesAndClearsPreviousBranch() throws Exception {
+        initializeRepository();
+        session.setBranch("main");
+        Files.writeString(dir.resolve("Draft.java"), """
+                class Draft {
+                    @Transactional
+                    private void saveDraft() {}
+                }
+                """);
+
+        assertThat(post("/api/scan", Map.of(
+                "path", dir.toString(), "scope", "working", "changedSince", "main")).statusCode()).isEqualTo(OK);
+        assertThat(waitForScan()).contains("\"changedFiles\":1", "\"violations\":1", "\"error\":null");
+        assertThat(get("/report").body()).contains("Draft.java").doesNotContain("Bad.java");
+        assertThat(session.isChangedOnly()).isTrue();
+        assertThat(session.getBranch()).isEmpty();
+        assertThat(session.getChangedSince()).isEqualTo("main");
+    }
+
+    @Test
+    public void rejectsStaleOrMissingBranchWithoutFallingBackToAllFiles() throws Exception {
+        initializeRepository();
+        session.setBranch("main");
+        for (String invalid : List.of("", "--output=x", "missing/branch")) {
+            HttpResponse<String> response = post("/api/scan", Map.of(
+                    "path", dir.toString(), "scope", "branch", "branch", invalid, "minLevel", "CRITICAL"));
+            assertThat(response.statusCode()).isEqualTo(BAD_REQUEST);
+            assertThat(session.getBranch()).isEqualTo("main");
+            assertThat(session.getMinLevel()).isEqualTo(ErrorLevel.INFO);
+            assertThat(get("/api/status").body()).contains("\"running\":false", "\"result\":null");
+        }
+        assertThat(post("/api/scan", Map.of("path", dir.toString(), "scope", "all", "branch", "main"))
+                .statusCode()).isEqualTo(BAD_REQUEST);
+        assertThat(post("/api/scan", Map.of("path", dir.toString(), "scope", "invalid"))
+                .statusCode()).isEqualTo(BAD_REQUEST);
+    }
+
+    @Test
+    public void canScanAllFilesWhenGitIsUnavailable() throws Exception {
+        Assumptions.assumeTrue(new GitChangedFiles().find(dir, "").isEmpty(), "Временная папка внутри Git");
+        assertThat(get("/api/branches?path=" + encode(dir.toString())).statusCode()).isEqualTo(BAD_REQUEST);
+        assertThat(post("/api/scan", Map.of("path", dir.toString(), "scope", "branch", "branch", "main"))
+                .statusCode()).isEqualTo(BAD_REQUEST);
+        assertThat(post("/api/scan", Map.of("path", dir.toString(), "scope", "all")).statusCode()).isEqualTo(OK);
+        assertThat(waitForScan()).contains("\"violations\":1", "\"error\":null");
+    }
+
+    public void initializeRepository() {
+        Assumptions.assumeTrue(GitChangedFiles.run(dir, "--version").isPresent(), "Git не установлен");
+        git("init", "-q");
+        git("symbolic-ref", "HEAD", "refs/heads/main");
+        git("add", "Bad.java");
+        commit();
+    }
+
+    public void commit() {
+        git("-c", "user.name=zond", "-c", "user.email=zond@example.org", "-c", "commit.gpgsign=false",
+                "commit", "-q", "-m", "test");
+    }
+
+    public String git(String... arguments) {
+        return GitChangedFiles.run(dir, arguments)
+                .orElseThrow(() -> new AssertionError("Ошибка git " + String.join(" ", arguments)));
+    }
+
+    @Test
+    public void canReachDirectoriesBeyondTheFormerLimitAndClampAfterRemoval() throws Exception {
+        for (int i = 1; i <= 501; i++) {
+            Files.createDirectory(dir.resolve("project-%03d".formatted(i)));
+        }
+        Files.createDirectory(dir.resolve(".hidden"));
+        String first = get("/api/dirs").body();
+        assertThat(first).contains("\"page\":1,", "\"pages\":51,", "\"total\":501,",
+                "\"name\":\"project-001\"", "\"name\":\"project-010\"")
+                .doesNotContain("project-011", "project-501", ".hidden", "Bad.java");
+        String last = get("/api/dirs?page=51").body();
+        assertThat(last).contains("\"page\":51,", "\"name\":\"project-501\"")
+                .doesNotContain("project-500", "project-001");
+
+        Files.delete(dir.resolve("project-501"));
+        String reduced = get("/api/dirs?page=51").body();
+        assertThat(reduced).contains("\"page\":50,", "\"pages\":50,", "\"total\":500,",
+                "\"name\":\"project-500\"").doesNotContain("project-501", "project-490");
+    }
+
+    @Test
+    public void paginatesOnlyChildDirectoriesAndRejectsBadNumbers() throws Exception {
+        server.setPageSize("1");
+        Files.createDirectory(dir.resolve("Zulu"));
+        Path alpha = Files.createDirectory(dir.resolve("alpha"));
+        String page = get("/api/dirs?page=2").body();
+        assertThat(page).contains("\"name\":\"Zulu\"", "\"pages\":2,", "\"total\":2,",
+                "\"parent\":" + Json.text(dir.getParent().toString())).doesNotContain("\"name\":\"alpha\"");
+        String empty = get("/api/dirs?path=" + encode(alpha.toString())).body();
+        assertThat(empty).contains("\"page\":1,", "\"pages\":1,", "\"total\":0,", "\"dirs\":[]");
+        for (String invalid : List.of("0", "-2", "xyz", "2147483648")) {
+            assertThat(get("/api/dirs?page=" + invalid).statusCode()).isEqualTo(BAD_REQUEST);
+        }
     }
 
     @Test

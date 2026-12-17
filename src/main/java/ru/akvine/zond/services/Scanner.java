@@ -70,13 +70,22 @@ public class Scanner {
     }
 
     public ScanResult scan(Path root, ScanOptions options) {
+        Path cache = incremental && !cacheDir.isBlank() ? Path.of(cacheDir) : null;
+        return scanWithCache(root, options, cache);
+    }
+
+    public ScanResult scanSnapshot(Path root, ScanOptions options) {
+        // Временный каталог уникален для запуска. Файл кеша с таким ключом никогда не будет прочитан.
+        return scanWithCache(root, options, null);
+    }
+
+    public ScanResult scanWithCache(Path root, ScanOptions options, Path cache) {
         return ParserSession.run(() -> {
             ConfidenceCalibration calibration = ConfidenceCalibration.load(labels);
             LoadResult loaded = sourceLoader.load(
                     root, file -> options.includes(root, file), options.classpath(), options.threadCount());
             ScanContext context = loadContext(root, loaded, options);
             ScanContext local = context.forLocalRules(options);
-            Path cache = incremental && !cacheDir.isBlank() ? Path.of(cacheDir) : null;
             MethodStore store = new MethodStore(root, cache, memoryMb);
             AnalysisRun analysis = new AnalysisRun(loaded.sources(), store, memoryMb, insights);
             analysis.coverage().inputs(loaded, options.missingDependencies());

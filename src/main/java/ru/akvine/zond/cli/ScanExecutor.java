@@ -2,9 +2,14 @@ package ru.akvine.zond.cli;
 
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.loaders.GitBranches;
 import ru.akvine.zond.loaders.GitChangedFiles;
+import ru.akvine.zond.loaders.GitComparison;
+import ru.akvine.zond.loaders.GitSnapshot;
 import ru.akvine.zond.loaders.HashChangedFiles;
 import ru.akvine.zond.loaders.MavenClasspathResolver;
+import ru.akvine.zond.loaders.ScanInputs;
+import ru.akvine.zond.models.ScanInsights;
 import ru.akvine.zond.models.ScanOptions;
 import ru.akvine.zond.models.ScanResult;
 import ru.akvine.zond.printers.PrinterFactory;
@@ -13,6 +18,7 @@ import ru.akvine.zond.services.Failures;
 import ru.akvine.zond.services.Scanner;
 
 import java.io.UncheckedIOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -20,6 +26,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Запускает сканирование с настройками сеанса и выводит результат туда, куда они указывают
@@ -47,10 +54,10 @@ public class ScanExecutor {
      * @param files    измененные файлы; null - проверять весь проект
      * @param snapshot хеши файлов, которые нужно запомнить после проверки; null - изменения дал git
      */
-    private record Changed(Set<Path> files, HashChangedFiles.Snapshot snapshot) {
+    public record Changed(Set<Path> files, HashChangedFiles.Snapshot snapshot) {
         private static final Changed WHOLE_PROJECT = new Changed(null, null);
 
-        private boolean isNothing() {
+        public boolean isNothing() {
             return files != null && files.isEmpty();
         }
     }
@@ -79,11 +86,54 @@ public class ScanExecutor {
      * @return результат сканирования
      */
     public ScanResult run(Path target, SessionSettings settings, boolean reportToConsole) {
+        if (!settings.getBranch().isEmpty()) {
+            ScanResult result = scanBranch(target, settings);
+            return publish(result, settings, reportToConsole, Changed.WHOLE_PROJECT);
+        }
         Changed changed = changedFilesOf(target, settings);
         // Изменений нет - проверять нечего: проект даже не читаем, но отчет пишем, чтобы его было видно
         ScanResult result = changed.isNothing()
-                ? new ScanResult(target, 0, 0, 0, List.of(), 0, settings.isSkipTests(), List.of(), 0, List.of(), 0, 0)
+                ? emptyResult(target, settings)
                 : scanner.scan(target, optionsOf(target, settings).withChangedFiles(changed.files()));
+        return publish(result, settings, reportToConsole, changed);
+    }
+
+    public ScanResult scanBranch(Path target, SessionSettings settings) {
+        GitComparison selection = GitComparison.between(target, settings.getBranch(), settings.getChangedSince());
+        Path directory = GitBranches.directoryOf(target);
+        ScanOptions options = settings.toScanOptions();
+        Set<Path> changed = selection.files().stream().filter(ScanInputs::supported)
+                .filter(name -> options.includes(directory, directory.resolve(name))).collect(Collectors.toSet());
+        if (settings.reportFile() != null) {
+            System.out.println(selection.description());
+        }
+        if (changed.isEmpty()) {
+            return emptyResult(target, settings, selection.description());
+        }
+        // Неизменённые исходники из того же коммита нужны для разрешения ссылок и проектных правил.
+        boolean singleFile = Files.isRegularFile(target);
+        try (GitSnapshot snapshot = GitSnapshot.open(directory, selection.commit(),
+                path -> singleFile ? changed.contains(path) : ScanInputs.forSnapshot(path)
+                        && options.includes(directory, directory.resolve(path)))) {
+            Path root = snapshot.root();
+            Set<Path> included = changed.stream().map(root::resolve).filter(Files::isRegularFile)
+                    .collect(Collectors.toSet());
+            if (included.isEmpty()) {
+                return emptyResult(target, settings, selection.description());
+            }
+            Path input = singleFile ? root.resolve(target.getFileName()) : root;
+            ScanOptions branchOptions = optionsOf(input, settings).withChangedFiles(included);
+            ScanResult scan = scanner.scanSnapshot(input, branchOptions);
+            return new BranchReport(root, directory).restore(scan, target, selection.description());
+        }
+    }
+
+    public ScanResult emptyResult(Path target, SessionSettings settings, String... description) {
+        return new ScanResult(target, 0, 0, 0, List.of(), 0, settings.isSkipTests(), List.of(), 0, List.of(), 0, 0,
+                ScanInsights.EMPTY.withSummary(List.of(description)));
+    }
+
+    public ScanResult publish(ScanResult result, SessionSettings settings, boolean reportToConsole, Changed changed) {
         if (settings.reportFile() != null || reportToConsole) {
             printerFactory.create(settings.reportFile()).print(result);
         }

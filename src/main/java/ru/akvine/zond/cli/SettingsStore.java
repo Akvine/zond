@@ -29,6 +29,7 @@ public class SettingsStore {
     private static final String TIME_UNIT = "zond.progress.time-unit";
     private static final String THREADS = "zond.scan.threads";
     private static final String CHANGED_ONLY = "zond.scan.changed-only";
+    private static final String BRANCH = "zond.scan.branch";
     private static final String CHANGED_SINCE = "zond.scan.changed-since";
     private static final String LIST_DELIMITER = ", ";
 
@@ -57,6 +58,7 @@ public class SettingsStore {
         values.put(SKIP_TESTS, String.valueOf(settings.isSkipTests()));
         values.put(THREADS, String.valueOf(settings.getThreads()));
         values.put(CHANGED_ONLY, String.valueOf(settings.isChangedOnly()));
+        values.put(BRANCH, settings.getBranch());
         values.put(CHANGED_SINCE, settings.getChangedSince());
         values.put(EXCLUDE, String.join(LIST_DELIMITER, settings.getExclusions().patterns()));
         for (FileKind kind : FileKind.values()) {

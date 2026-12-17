@@ -34,13 +34,17 @@ public class ReportFormatter {
         return showConfidence;
     }
 
+    public static String filesLabel(ScanResult result) {
+        return result.changedFilesCount() == null ? "Файлов проверено" : "Файлов разобрано для анализа";
+    }
+
     public String format(ScanResult result) {
         String newLine = System.lineSeparator();
         StringBuilder report = new StringBuilder();
         report.append("Zond: отчет о сканировании").append(newLine);
         report.append("Версия Zond: ").append(ZondVersion.current()).append(newLine);
         report.append("Путь: ").append(result.root().toAbsolutePath().normalize()).append(newLine);
-        report.append("Файлов проверено: ").append(result.filesCount());
+        report.append(filesLabel(result)).append(": ").append(result.filesCount());
         if (result.testsSkipped()) {
             report.append(" (каталоги test пропущены)");
         }

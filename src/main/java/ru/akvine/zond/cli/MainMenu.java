@@ -34,7 +34,8 @@ public class MainMenu {
 
             while (true) {
                 int choice = menu.choose("Главное меню (" + ZondVersion.title() + ")", List.of(
-                        "Сканировать (" + (target == null ? NOT_CHOSEN : target) + ")",
+                        "Сканировать (" + (target == null ? NOT_CHOSEN : target) + ") — "
+                                + settingsMenu.describeScope(settings),
                         "Выбрать другую папку",
                         "Настройки",
                         "Список правил",
@@ -49,7 +50,7 @@ public class MainMenu {
                         }
                     }
                     case 2 -> target = chooseTarget(target);
-                    case 3 -> settingsMenu.open(settings);
+                    case 3 -> target = settingsMenu.open(settings, target);
                     case 4 -> rulesMenu.open(settings);
                     default -> {
                         return exitCode;
