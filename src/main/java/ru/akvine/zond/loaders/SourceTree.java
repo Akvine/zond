@@ -5,6 +5,7 @@ import com.github.javaparser.ParseStart;
 import com.github.javaparser.ParserConfiguration;
 import com.github.javaparser.Providers;
 import com.github.javaparser.ast.CompilationUnit;
+import com.github.javaparser.ast.body.TypeDeclaration;
 import ru.akvine.zond.models.SourceFile;
 
 import java.io.IOException;
@@ -17,6 +18,7 @@ import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -42,13 +44,13 @@ final class SourceTree {
      * @param javaFiles   файлы .java в том порядке, в котором их отдает файловая система
      * @param directories вложенные каталоги
      */
-    private record Listing(Set<Path> javaFiles, Set<Path> directories) {
+    public record Listing(Set<Path> javaFiles, Set<Path> directories) {
     }
 
     private final JavaParser parser;
     private final Map<Path, Optional<Listing>> listings = new ConcurrentHashMap<>();
     private final Map<Path, Optional<CompilationUnit>> units = new ConcurrentHashMap<>();
-    private final Map<Path, List<CompilationUnit>> directoryUnits = new ConcurrentHashMap<>();
+    private final Map<Path, Map<String, List<CompilationUnit>>> directoryTypes = new ConcurrentHashMap<>();
 
     public SourceTree(List<SourceFile> loaded, ParserConfiguration configuration) {
         parser = new JavaParser(configuration);
@@ -91,16 +93,28 @@ final class SourceTree {
     }
 
     /**
-     * @return разобранные файлы .java каталога в том порядке, в котором их отдает файловая система
+     * Поиск по имени файла не находит дополнительные типы из того же файла.
+     * При первом таком запросе строим индекс каталога, не повторяя обход для каждого неизвестного типа.
      */
-    public List<CompilationUnit> units(Path directory) {
-        return directoryUnits.computeIfAbsent(directory, key -> {
-            List<CompilationUnit> found = new ArrayList<>();
-            for (Path file : listing(key).map(Listing::javaFiles).orElse(Set.of())) {
-                unit(file).ifPresent(found::add);
+    public List<CompilationUnit> unitsDeclaring(Path directory, String outerType) {
+        return directoryTypes.computeIfAbsent(directory, this::indexByType).getOrDefault(outerType, List.of());
+    }
+
+    public Map<String, List<CompilationUnit>> indexByType(Path directory) {
+        Map<String, List<CompilationUnit>> byType = new HashMap<>();
+        for (Path file : listing(directory).map(Listing::javaFiles).orElse(Set.of())) {
+            Optional<CompilationUnit> parsed = unit(file);
+            if (parsed.isEmpty()) {
+                continue;
             }
-            return found;
-        });
+            CompilationUnit unit = parsed.get();
+            for (TypeDeclaration<?> type : unit.getTypes()) {
+                // Одноимённые классы могут объявлять разные вложенные типы. Важен исходный порядок.
+                byType.computeIfAbsent(type.getNameAsString(), ignored -> new ArrayList<>(1)).add(unit);
+            }
+        }
+        byType.replaceAll((name, declarations) -> List.copyOf(declarations));
+        return Map.copyOf(byType);
     }
 
     /**

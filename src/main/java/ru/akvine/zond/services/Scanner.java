@@ -6,7 +6,6 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import ru.akvine.zond.config.RuleSettings;
-import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.FileKind;
 import ru.akvine.zond.loaders.ConfigLoader;
 import ru.akvine.zond.loaders.ParserSession;
@@ -21,12 +20,7 @@ import ru.akvine.zond.models.ScanInsights;
 import ru.akvine.zond.models.ScanOptions;
 import ru.akvine.zond.models.ScanResult;
 import ru.akvine.zond.models.TextFile;
-import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.Rule;
-import ru.akvine.zond.rules.AbstractUnusedDeclarationRule;
-import ru.akvine.zond.rules.codesmell.UnusedCodeRule;
-import ru.akvine.zond.rules.support.ApplicationEntrypoints;
-import ru.akvine.zond.rules.support.SpringConditions;
 
 @Service
 @RequiredArgsConstructor
@@ -90,30 +84,14 @@ public class Scanner {
             AnalysisRun analysis = new AnalysisRun(loaded.sources(), store, memoryMb, insights);
             analysis.coverage().inputs(loaded, options.missingDependencies());
 
-            List<Rule> enabled = rules.stream().filter(Rule::enabled).toList();
-            List<Rule> active = enabled.stream()
-                    .filter(rule -> options.allows(rule.code(), rule.name(), levelOf(rule)))
-                    .sorted(RuleCatalog.BY_CODE)
-                    .toList();
-            FindingFilters filters = new FindingFilters(options, active);
-            progressListener.onScanStarted(active, options);
-
-            // Время анализа не включает загрузку исходников и подготовку отчёта.
-            long started = System.nanoTime();
-            List<ScanContext> parts = ProjectParts.split(context);
-            SpringConditions.install(parts);
-            if (active.stream().anyMatch(rule -> rule instanceof AbstractUnusedDeclarationRule || rule instanceof UnusedCodeRule)) {
-                parts.forEach(part -> ApplicationEntrypoints.install(part.sources()));
-            }
-            RuleEvaluator evaluator = new RuleEvaluator(parts, local, active, ruleSettings);
-            RuleExecutor.Result result = new RuleExecutor(progressListener, !quality.isBlank())
-                    .run(active, options.threadCount(), evaluator::evaluate);
-            List<Violation> assessed = new FindingAssessment(analysis.coverage(), calibration)
-                    .apply(filters.assess(result.violations(), parts));
-            long checkNanos = System.nanoTime() - started;
-
-            FindingFilters.Result report = filters.select(assessed, context);
+            RulePlan plan = RulePlan.select(rules, ruleSettings, options);
+            progressListener.onScanStarted(plan.active(), options);
+            RulePlan.Result result = plan.run(context, local,
+                    new RuleExecutor(progressListener, !quality.isBlank()),
+                    new FindingAssessment(analysis.coverage(), calibration));
             store.save();
+
+            FindingFilters.Result report = result.findings();
             ScanInsights details = FindingsReview.build(
                     context,
                     report.violations(),
@@ -121,7 +99,7 @@ public class Scanner {
                     insights,
                     baseline,
                     saveBaseline,
-                    active,
+                    plan.active(),
                     options,
                     loaded.failedFiles().isEmpty() && !analysis.partial(),
                     ruleSettings.analysisKey() + "|" + targetJava + calibration.signature());
@@ -133,16 +111,16 @@ public class Scanner {
             ScanResult scan = new ScanResult(
                     root,
                     files,
-                    active.size(),
-                    enabled.size() - active.size(),
+                    plan.active().size(),
+                    plan.disabled(),
                     report.violations(),
                     report.suppressedCount(),
                     options.skipTests(),
                     loaded.failedFiles(),
                     report.lowConfidenceCount(),
                     result.timings(),
-                    checkNanos,
-                    options.changedOnly() ? changedCount(options, loaded, context.configFiles(), context.textFiles()) : null,
+                    result.checkNanos(),
+                    changedCount(options, loaded, local),
                     details);
             if (!quality.isBlank()) {
                 RuleQualityReport.write(Path.of(quality), scan, calibration.metrics());
@@ -161,23 +139,13 @@ public class Scanner {
         return new ScanContext(root, loaded.sources(), configFiles, textFiles);
     }
 
-    // Сколько из прочитанных файлов изменено: по ним и показаны находки
-    private int changedCount(
-            ScanOptions options, LoadResult loaded, List<ConfigFile> configFiles, List<TextFile> textFiles) {
-        long sources = loaded.sources().stream()
-                        .filter(source -> options.isChanged(source.path()))
-                        .count()
-                + loaded.copies().stream().filter(options::isChanged).count();
-        long configs = configFiles.stream()
-                .filter(file -> options.isChanged(file.path()))
-                .count();
-        long texts = textFiles.stream()
-                .filter(file -> options.isChanged(file.path()))
-                .count();
-        return (int) (sources + configs + texts);
-    }
-
-    private ErrorLevel levelOf(Rule rule) {
-        return ruleSettings.level(rule.code(), rule.name()).orElseGet(rule::errorLevel);
+    // Списки локальных исходников и конфигураций уже отфильтрованы для правил.
+    public Integer changedCount(ScanOptions options, LoadResult loaded, ScanContext local) {
+        if (!options.changedOnly()) {
+            return null;
+        }
+        long copies = loaded.copies().stream().filter(options::isChanged).count();
+        long texts = local.textFiles().stream().filter(file -> options.isChanged(file.path())).count();
+        return Math.toIntExact(local.sources().size() + (long) local.configFiles().size() + texts + copies);
     }
 }

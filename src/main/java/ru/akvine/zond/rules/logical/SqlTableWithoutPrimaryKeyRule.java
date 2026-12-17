@@ -57,7 +57,7 @@ public class SqlTableWithoutPrimaryKeyRule extends AbstractContextRule {
                             + " изменить или удалить, возможны полные дубликаты, а логическая репликация таких"
                             + " таблиц не работает; добавьте первичный ключ"));
         }
-        return MigrationHistory.soften(context.root(), violations);
+        return MigrationHistory.soften(context, violations);
     }
 
     @Override

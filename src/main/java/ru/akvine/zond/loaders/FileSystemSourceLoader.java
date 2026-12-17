@@ -55,35 +55,43 @@ public class FileSystemSourceLoader implements SourceLoader {
         // Разрешение типов ленивое: деревья получают ссылку на решатель, а считается тип только когда его спросит
         // правило
         ProjectTypeSolver typeSolver = new ProjectTypeSolver(classpath);
-        ParserConfiguration configuration = configuration();
-
-        List<Path> files = findJavaFiles(root, included);
-        Set<Path> reusable = incremental ? cache.plan(files) : Set.of();
-        SourceBatchParser batch = new SourceBatchParser(() -> {
-            JavaParser parser = new JavaParser(configuration);
-            return file -> parse(file, parser, typeSolver.solver(), reusable.contains(file));
-        });
-        LoadResult loaded = batch.parse(files, threads);
+        LoadResult loaded = parseFiles(findJavaFiles(root, included), typeSolver.solver(), threads);
         List<SourceFile> sources = loaded.sources();
         List<Path> copies = GeneratedImplementations.merge(root, sources);
         copies.addAll(separateCopies(root, sources));
+        attachIndexes(sources, typeSolver);
+
+        // Файлы, которые решатель разбирает сам, тоже должны уметь разрешать свои типы
+        typeSolver.addSources(sources, configuration().setSymbolResolver(new JavaSymbolSolver(typeSolver.solver())));
+        return new LoadResult(sources, loaded.failedFiles(), copies, typeSolver.failedLibraries());
+    }
+
+    public LoadResult parseFiles(List<Path> files, TypeSolver solver, int threads) {
+        ParserConfiguration configuration = configuration();
+        Set<Path> reusable = incremental ? cache.plan(files) : Set.of();
+        SourceBatchParser batch = new SourceBatchParser(() -> {
+            JavaParser parser = new JavaParser(configuration);
+            return file -> parse(file, parser, solver, reusable.contains(file));
+        });
+        return batch.parse(files, threads);
+    }
+
+    public void attachIndexes(List<SourceFile> sources, ProjectTypeSolver typeSolver) {
         List<CompilationUnit> parsed = sources.stream().map(SourceFile::unit).toList();
-        ProjectSubtypes subtypes = ProjectSubtypes.of(parsed);
-        ProjectDeclarations declarations = ProjectDeclarations.of(parsed);
+        List<ProjectDeclarations.Declaration> types = ProjectDeclarations.collect(parsed);
+        ProjectSubtypes subtypes = ProjectSubtypes.ofDeclarations(types);
+        ProjectDeclarations declarations = ProjectDeclarations.ofDeclarations(types);
         Types.shareHierarchies(parsed);
         List<Path> jars = typeSolver.jars();
         BytecodeContracts bytecode = jars.isEmpty() ? null : new BytecodeContracts(typeSolver::jarForClass);
         sources.forEach(source -> {
+            TypeImports.install(source.unit());
             if (bytecode != null) {
                 source.unit().setData(BytecodeContracts.KEY, bytecode);
             }
             source.unit().setData(ProjectSubtypes.KEY, subtypes);
             source.unit().setData(ProjectDeclarations.KEY, declarations);
         });
-
-        // Файлы, которые решатель разбирает сам, тоже должны уметь разрешать свои типы
-        typeSolver.addSources(sources, configuration().setSymbolResolver(new JavaSymbolSolver(typeSolver.solver())));
-        return new LoadResult(sources, loaded.failedFiles(), copies, typeSolver.failedLibraries());
     }
 
     // У Spotless внутри build ещё раз встречается src/main/java. В индексе не должно

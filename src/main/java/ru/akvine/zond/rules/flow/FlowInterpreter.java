@@ -85,7 +85,6 @@ import ru.akvine.zond.rules.support.Guards;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.Nodes;
-import ru.akvine.zond.rules.support.StreamChains;
 import ru.akvine.zond.rules.support.Types;
 
 /**
@@ -112,7 +111,6 @@ public final class FlowInterpreter {
     private static final String IS_NULL = "isNull";
     private static final String NON_NULL = "nonNull";
     private static final Set<String> EQUALS_METHODS = Set.of("equals", "equalsIgnoreCase", "contentEquals");
-    private static final Set<String> INDEX_SEARCH = Set.of("indexOf", "lastIndexOf");
     private static final Set<String> SIZE_METHODS = Set.of("size", "length");
     // value.isEmpty(), StringUtils.isBlank(value), Strings.isNullOrEmpty(value)
     private static final Set<String> EMPTINESS_CHECKS = Set.of("isEmpty", "isBlank", "isNullOrEmpty");
@@ -133,14 +131,7 @@ public final class FlowInterpreter {
     // ArrayList, HashMap, LinkedHashSet, ConcurrentLinkedQueue и массивы
     private static final Pattern SIZED_SUFFIX = Pattern.compile("(List|Set|Map|Queue|Deque|Collection|\\[])$");
     private static final Set<String> INDEX_CONSUMERS = Set.of("charAt", "substring");
-    private static final List<String> SEARCH_GUARDS = List.of(".contains(", ".startsWith(", ".endsWith(", ".matches(");
-    private static final Set<String> SEARCH_CHECKS = Set.of("contains", "startsWith", "endsWith", "matches");
-    // pos == INDEX_NOT_FOUND, idx != NOT_FOUND: константа, с которой сверяют результат поиска, равна -1
-    private static final Pattern NOT_FOUND_CONSTANT =
-            Pattern.compile("(?i).*(not_?found|missing|absent|none|no_?index|no_?match|minus_?one|npos).*");
     private static final String OR_ELSE = "orElse";
-    private static final String FILTER = "filter";
-    private static final Set<BinaryExpr.Operator> LOGICAL = Set.of(BinaryExpr.Operator.AND, BinaryExpr.Operator.OR);
     private static final Set<BinaryExpr.Operator> CHECK_OPERATORS = Set.of(
             BinaryExpr.Operator.AND,
             BinaryExpr.Operator.OR,
@@ -162,13 +153,6 @@ public final class FlowInterpreter {
     private static final Pattern ADVANCING_CALL = Pattern.compile(
             "(next|poll|pop|read|take|remove|pull|advance|skip|generate|random|increment|decrement|getAnd|peek)\\w*"
                     + "|\\w+AndGet");
-    // orderBy >= 0, index > -1, position != -1
-    private static final Pattern INDEX_COMPARISON = Pattern.compile("\\w+\\s*(>=\\s*0|>\\s*-1|!=\\s*-1)");
-    private static final String INDEX_SEARCH_REASON = "результат поиска";
-    // Верхняя граница индекса, выше которой она не найдена, а получена из неизвестной величины: i < data.length
-    // при неизвестной длине дает "до Integer.MAX_VALUE - 1" - это не улика
-    private static final long UNBOUNDED_FROM = FlowValue.MAX / 2;
-    private static final String GROUP = "group";
     private static final String IS_EMPTY = "isEmpty";
     private static final String IS_PRESENT = "isPresent";
     private static final String SIZE = "size";
@@ -252,7 +236,7 @@ public final class FlowInterpreter {
     /**
      * Состояния после условия: когда оно истинно и когда ложно. null - такой исход невозможен
      */
-    private record Branches(FlowState whenTrue, FlowState whenFalse) {
+    public record Branches(FlowState whenTrue, FlowState whenFalse) {
 
         public Branches swapped() {
             return new Branches(whenFalse, whenTrue);
@@ -266,6 +250,7 @@ public final class FlowInterpreter {
 
     private final Host host;
     private final boolean reporting;
+    private final FlowExpressionText expressionText = new FlowExpressionText();
     private final SmtSession smt;
     private final SmtFormula formulas = new SmtFormula();
     private final ExpressionValues<MethodCallExpr, SmtFormula.Comparison> callPredicates = new ExpressionValues<>();
@@ -2558,11 +2543,11 @@ public final class FlowInterpreter {
         return FlowValue.floating(result);
     }
 
-    private static int floatingCheck(MethodCallExpr call) {
+    public int floatingCheck(MethodCallExpr call) {
         if (call.getArguments().size() != 1 || call.getScope().isEmpty()) {
             return 0;
         }
-        return FloatingValue.check(call.getScope().get().toString(), call.getNameAsString());
+        return FloatingValue.check(expressionText.typeName(call.getScope().get()), call.getNameAsString());
     }
 
     private FlowValue numericLimit(FieldAccessExpr access, FlowState state) {
@@ -2703,247 +2688,11 @@ public final class FlowInterpreter {
         return safe.verdict() != Verdict.UNKNOWN;
     }
 
-    /**
-     * @param length длина массива либо NO_LENGTH, если она неизвестна
-     */
-    // У абсолютного пути java.io.File есть системный разделитель. Для относительного
-    // getPath(), произвольного символа и поиска со смещением такой гарантии нет.
-    private boolean absolutePathSeparator(MethodCallExpr search) {
-        if (search.getArguments().size() != 1
-                || !(Nodes.unwrap(search.getArgument(0)) instanceof FieldAccessExpr f)
-                || !Set.of("separator", "separatorChar").contains(f.getNameAsString())
-                || !Set.of("File", "java.io.File").contains(f.getScope().toString())
-                || !(search.getScope().map(Nodes::unwrap).orElse(null) instanceof MethodCallExpr path)
-                || !Set.of("getCanonicalPath", "getAbsolutePath").contains(path.getNameAsString())
-                || !path.getArguments().isEmpty()
-                || LocalTypes.findDeclaration(f.getScope()).isPresent()) {
-            return false;
+    public void checkIndex(FlowValue index, long length, Node place) {
+        // Проверка диапазона не уточняет состояние. В проходе для построения сводки не ищем защиты в AST.
+        if (canReport()) {
+            IndexBounds.violation(index, length, place).ifPresent(findings::add);
         }
-        if (f.getScope() instanceof NameExpr name
-                && Types.resolveTypeName(name)
-                        .filter(t -> t.isReferenceType()
-                                && t.asReferenceType().getQualifiedName().equals("java.io.File"))
-                        .isEmpty()) {
-            return false;
-        }
-        return path.getScope()
-                .flatMap(Types::resolve)
-                .filter(t -> t.isReferenceType()
-                        && t.asReferenceType().getQualifiedName().equals("java.io.File"))
-                .isPresent();
-    }
-
-    private void checkIndex(FlowValue index, long length, Node place) {
-        if (!index.numeric()) {
-            return;
-        }
-        String subject = place instanceof MethodCallExpr ? "списка" : "массива";
-        if (index.max() < 0) {
-            report(
-                    FlowAnalysis.Kind.INDEX_OUT_OF_BOUNDS,
-                    place,
-                    "Индекс здесь всегда отрицательный (" + range(index) + "): обращение завершится исключением",
-                    Confidence.CONFIRMED);
-        } else if (index.min() == -1
-                && INDEX_SEARCH_REASON.equals(index.reason())
-                && !isSearchGuarded(place, searchedText(index))
-                && !isFoundEarlier(place, index)
-                && !isGuardedAtOrigin(index)) {
-            report(
-                    FlowAnalysis.Kind.INDEX_OUT_OF_BOUNDS,
-                    place,
-                    "Индекс - " + INDEX_SEARCH_REASON + " (indexOf), а он равен -1, когда ничего не найдено:"
-                            + " обращение завершится исключением; сначала проверьте, что индекс не отрицательный");
-        } else if (length != FlowValue.NO_LENGTH
-                && (length == 0 || !index.range().overlaps(IntegralRange.of(0, length - 1, false)))) {
-            report(
-                    FlowAnalysis.Kind.INDEX_OUT_OF_BOUNDS,
-                    place,
-                    "Индекс " + range(index) + " выходит за границы " + subject + " длины " + length,
-                    Confidence.CONFIRMED);
-        } else if (length != FlowValue.NO_LENGTH
-                && index.max() < UNBOUNDED_FROM
-                && index.max() >= length
-                && !index.range().equals(IntegralRange.type("byte"))
-                && !index.range().equals(IntegralRange.type("short"))
-                && !index.range().equals(IntegralRange.type("char"))) {
-            report(
-                    FlowAnalysis.Kind.INDEX_OUT_OF_BOUNDS,
-                    place,
-                    "Индекс может достигать " + index.max() + ", а длина " + subject + " - " + length
-                            + ": допустимы индексы от 0 до " + (length - 1)
-                            + "; проверьте границу, обычно это <= вместо <");
-        }
-    }
-
-    // url.substring(0, url.contains("?") ? url.indexOf("?") : url.length()): проверка стоит не вокруг места, где
-    // индекс используют, а вокруг самого поиска
-    private boolean isGuardedAtOrigin(FlowValue index) {
-        return index.origin() != null && isSearchGuarded(index.origin(), searchedText(index));
-    }
-
-    // if (text.contains(":")) { text.substring(text.indexOf(':')) }: наличие искомого уже проверено.
-    // То же - сравнение поиска по той же строке: if (path.indexOf(SymbolConstant.AND) > -1),
-    // name.indexOf(".") == -1 ? name : name.substring(0, name.lastIndexOf("."))
-    private boolean isSearchGuarded(Node place, Optional<String> searched) {
-        if (searched.filter(text -> isRegexMatch(place, text)).isPresent()) {
-            return true;
-        }
-        Node current = place.getParentNode().orElse(null);
-        while (current != null && !(current instanceof CallableDeclaration)) {
-            // boolean sorted = orderBy >= 0; ... sorted ? text.substring(0, orderBy) : text - проверка спрятана в флаге
-            String condition = conditionAround(current, place);
-            String checked = condition + flagConditions(current) + ownPredicates(current, condition);
-            if (SEARCH_GUARDS.stream().anyMatch(checked::contains)
-                    || searched.filter(text -> INDEX_SEARCH.stream()
-                                    .anyMatch(method -> checked.contains(text + "." + method + "(")))
-                            .isPresent()) {
-                return true;
-            }
-            current = current.getParentNode().orElse(null);
-        }
-        return searched.filter(text -> isFilteredEarlier(place, text)).isPresent();
-    }
-
-    // if (name == null || !name.contains(".")) { return false; } ... name.substring(0, name.lastIndexOf('.')):
-    // то же самое искомое в той же строке проверено раньше, и без него метод уже вышел. Проверка другого
-    // искомого (wkt.startsWith("POLYGON") перед wkt.indexOf(")")) о позиции ничего не говорит
-    private boolean isFoundEarlier(Node place, FlowValue index) {
-        if (!(index.origin() instanceof MethodCallExpr search)
-                || search.getScope().isEmpty()
-                || search.getArguments().isEmpty()) {
-            return false;
-        }
-        String text = search.getScope().get().toString();
-        String needle = needleOf(search.getArgument(0));
-        return Guards.isGuarded(
-                place,
-                check -> check instanceof MethodCallExpr call
-                        && SEARCH_CHECKS.contains(call.getNameAsString())
-                        && call.getArguments().size() == 1
-                        && call.getScope()
-                                .filter(scope -> scope.toString().equals(text))
-                                .isPresent()
-                        && needleOf(call.getArgument(0)).equals(needle));
-    }
-
-    // "." и '.' - одно и то же искомое
-    private String needleOf(Expression argument) {
-        Expression value = unwrap(argument);
-        if (value instanceof StringLiteralExpr string) {
-            return string.getValue();
-        }
-        return value instanceof CharLiteralExpr character ? character.getValue() : value.toString();
-    }
-
-    // Условие, под которым выполняется место: if, ?: либо левая часть && и ||
-    private String conditionAround(Node current, Node place) {
-        if (current instanceof IfStmt statement) {
-            return statement.getCondition().toString();
-        }
-        if (current instanceof ConditionalExpr conditional) {
-            return conditional.getCondition().toString();
-        }
-        // text.contains(":") && text.substring(text.indexOf(':')).isBlank(): правая часть идет после левой
-        boolean afterLeft = current instanceof BinaryExpr binary
-                && LOGICAL.contains(binary.getOperator())
-                && !Nodes.isInside(place, binary.getLeft())
-                && binary.getLeft() != place;
-        return afterLeft ? ((BinaryExpr) current).getLeft().toString() : "";
-    }
-
-    // if (isGenericType(name)) { name.substring(0, name.indexOf("<")) }, где isGenericType - свой метод из одной
-    // строки "return name.contains("<")": проверка спрятана в нем
-    private String ownPredicates(Node branching, String condition) {
-        if (condition.isEmpty() || !(branching instanceof IfStmt || branching instanceof ConditionalExpr)) {
-            return "";
-        }
-        Expression expression = branching instanceof IfStmt statement
-                ? statement.getCondition()
-                : ((ConditionalExpr) branching).getCondition();
-        Optional<TypeDeclaration<?>> owner =
-                branching.findAncestor(TypeDeclaration.class).map(type -> (TypeDeclaration<?>) type);
-        if (owner.isEmpty()) {
-            return "";
-        }
-        StringBuilder bodies = new StringBuilder();
-        for (MethodCallExpr call : expression.findAll(MethodCallExpr.class)) {
-            if (call.getScope().filter(scope -> !scope.isThisExpr()).isPresent()) {
-                continue;
-            }
-            for (MethodDeclaration method : owner.get().getMethodsByName(call.getNameAsString())) {
-                method.getBody()
-                        .filter(body -> body.getStatements().size() == 1
-                                && body.getStatement(0).isReturnStmt())
-                        .flatMap(body -> body.getStatement(0).asReturnStmt().getExpression())
-                        .ifPresent(returned -> bodies.append(' ').append(returned));
-            }
-        }
-        return bodies.toString();
-    }
-
-    // Условия, которыми заданы логические переменные из условия if или ?:
-    private String flagConditions(Node branching) {
-        Expression condition = null;
-        if (branching instanceof IfStmt statement) {
-            condition = statement.getCondition();
-        } else if (branching instanceof ConditionalExpr conditional) {
-            condition = conditional.getCondition();
-        }
-        if (condition == null) {
-            return "";
-        }
-        StringBuilder flags = new StringBuilder();
-        for (NameExpr flag : condition.findAll(NameExpr.class)) {
-            LocalTypes.findInitializer(flag)
-                    .filter(value -> value.isBinaryExpr() || value.isUnaryExpr() || value.isMethodCallExpr())
-                    .ifPresent(value -> flags.append(' ').append(value));
-        }
-        // Сравнение самого индекса с нулем или с -1 - такая же проверка, как contains
-        return INDEX_COMPARISON.matcher(flags).find() ? flags + SEARCH_GUARDS.get(0) : flags.toString();
-    }
-
-    // lines.filter(line -> line.contains("=")).forEach(line -> line.substring(0, line.indexOf('='))): наличие проверил
-    // filter
-    private boolean isFilteredEarlier(Node place, String searched) {
-        Optional<MethodCallExpr> operation = place.findAncestor(LambdaExpr.class)
-                .flatMap(Node::getParentNode)
-                .filter(parent -> parent instanceof MethodCallExpr)
-                .map(parent -> (MethodCallExpr) parent);
-        if (operation.isEmpty()) {
-            return false;
-        }
-        for (MethodCallExpr step : StreamChains.callsBefore(operation.get())) {
-            String arguments = step.getArguments().toString();
-            if (FILTER.equals(step.getNameAsString())
-                    && SEARCH_GUARDS.stream().anyMatch(guard -> arguments.contains(searched + guard))) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    // Строка, в которой ищут: для path.indexOf("&") - path
-    private Optional<String> searchedText(FlowValue index) {
-        return Optional.ofNullable(index.origin())
-                .filter(origin -> origin instanceof MethodCallExpr)
-                .flatMap(origin -> ((MethodCallExpr) origin).getScope())
-                .map(Expression::toString);
-    }
-
-    // String var = matcher.group(): в найденном по шаблону куске есть то, что шаблон требует, - ${, }
-    private boolean isRegexMatch(Node place, String searched) {
-        return place.findAncestor(CallableDeclaration.class).stream()
-                .flatMap(callable -> ((Node) callable).findAll(VariableDeclarator.class).stream())
-                .filter(variable -> variable.getNameAsString().equals(searched))
-                .anyMatch(variable -> variable.getInitializer()
-                        .filter(initializer ->
-                                initializer instanceof MethodCallExpr call && GROUP.equals(call.getNameAsString()))
-                        .isPresent());
-    }
-
-    private String range(FlowValue value) {
-        return value.range().toString();
     }
 
     private FlowValue evaluateArrayCreation(ArrayCreationExpr creation, FlowState state) {
@@ -3169,7 +2918,7 @@ public final class FlowInterpreter {
         return FlowValue.notNull("объект создан через Lombok @Builder", call);
     }
 
-    private FlowValue modeledCall(
+    public FlowValue modeledCall(
             MethodCallExpr call, FlowState state, FlowValue owner, Sequence source, List<FlowValue> arguments) {
         Expression scope = call.getScope().orElse(null);
         if (scope == null) {
@@ -3194,14 +2943,15 @@ public final class FlowInterpreter {
                 return result.scalar();
             }
         }
+        String ownerType = name == null ? expressionText.typeName(scope) : "";
         if (source == null
-                && name == null
+                && !ownerType.isEmpty()
                 && method.equals("of")
-                && Set.of("Map", "java.util.Map", "Set", "java.util.Set").contains(scope.toString())) {
+                && Set.of("Map", "java.util.Map", "Set", "java.util.Set").contains(ownerType)) {
             Sequence map = Containers.factory(call, arguments);
             if (map != null) {
                 sequences.put(call, map);
-                return FlowValue.notNull(scope + ".of", call);
+                return FlowValue.notNull(ownerType + ".of", call);
             }
         }
         if (source != null && (source.collection() || source.kind() == Sequence.Kind.MAP)) {
@@ -3227,16 +2977,16 @@ public final class FlowInterpreter {
                 return null;
             }
         }
-        if (name == null) {
-            FlowValue contract = LibraryContracts.evaluate(call, scope.toString(), arguments);
+        if (!ownerType.isEmpty()) {
+            FlowValue contract = LibraryContracts.evaluate(call, ownerType, arguments);
             if (contract != null) {
                 return contract;
             }
             boolean future = method.equals("supplyAsync")
                     && Set.of("CompletableFuture", "java.util.concurrent.CompletableFuture")
-                            .contains(scope.toString());
+                            .contains(ownerType);
             boolean mono = Set.of("fromSupplier", "fromCallable").contains(method)
-                    && Set.of("Mono", "reactor.core.publisher.Mono").contains(scope.toString());
+                    && Set.of("Mono", "reactor.core.publisher.Mono").contains(ownerType);
             if ((future || mono) && !arguments.isEmpty()) {
                 SequenceOps.Result mapped = applyMapper(call.getArgument(0), null, state);
                 if (mapped != null
@@ -3282,9 +3032,9 @@ public final class FlowInterpreter {
                 }
             }
         }
-        if (name == null && arguments.size() == 1) {
+        if (!ownerType.isEmpty() && arguments.size() == 1) {
             FlowValue argument = arguments.getFirst();
-            int check = floatingCheck(call);
+            int check = FloatingValue.check(ownerType, method);
             if (check != 0 && argument.fp() != null) {
                 FloatingValue fp = argument.fp();
                 if (fp.refine(check, true) == null || fp.refine(check, false) == null) {
@@ -3293,9 +3043,9 @@ public final class FlowInterpreter {
                 }
                 return FlowValue.bool();
             }
-            if (MATH_TYPES.contains(scope.toString()) && (argument.numeric() || argument.fp() != null)) {
+            if ("sqrt".equals(method) && MATH_TYPES.contains(ownerType) && (argument.numeric() || argument.fp() != null)) {
                 Double number = FloatingValue.convert(argument, false).exact();
-                if (number != null && "sqrt".equals(method)) {
+                if (number != null) {
                     return floatingResult(call, FloatingValue.of(Math.sqrt(number), false), argument, argument);
                 }
             }
@@ -3338,8 +3088,8 @@ public final class FlowInterpreter {
                 && name == null
                 && arguments.size() == 1
                 && (method.equals("of") || method.equals("just"))
-                && !scope.toString().endsWith("Optional")
-                && !scope.toString().endsWith("Mono")
+                && !ownerType.endsWith("Optional")
+                && !ownerType.endsWith("Mono")
                 && (arguments.getFirst().length() != FlowValue.NO_LENGTH
                         || LocalTypes.typeOf(call.getArgument(0))
                                 .filter(t -> t.endsWith("[]"))
@@ -3347,7 +3097,7 @@ public final class FlowInterpreter {
             return null;
         }
         SequenceOps.Result result = source == null && name == null && (scope.isNameExpr() || scope.isFieldAccessExpr())
-                ? SequenceOps.factory(scope.toString(), method, arguments)
+                ? SequenceOps.factory(ownerType, method, arguments)
                 : SequenceOps.call(source, call, arguments, (fn, element) -> applyMapper(fn, element, state));
         if (result == null) {
             return null;
@@ -3371,11 +3121,11 @@ public final class FlowInterpreter {
         }
     }
 
-    private FlowValue evaluateCall(MethodCallExpr call, FlowState state) {
+    public FlowValue evaluateCall(MethodCallExpr call, FlowState state) {
         String method = call.getNameAsString();
         // if (context.tracer().getSpan() == null) return; context.tracer().getSpan().id(): значение цепочки уже
         // проверено, а ее повторное вычисление (вызов tracer()) само стерло бы этот факт
-        String chain = isRepeatableChain(call) ? call.toString() : null;
+        String chain = state.hasFacts() && isRepeatableChain(call) ? expressionText.render(call) : null;
         FlowValue checkedEarlier = chain == null ? null : state.fact(chain);
         formulas.known.remove(call);
         callPredicates.remove(call);
@@ -3451,10 +3201,10 @@ public final class FlowInterpreter {
                 }
                 if (modeled == null && meta.nullable()) {
                     modeled = FlowValue.maybeNull("контракт @Nullable из JAR", call);
-                    if (meta.read() != BytecodeContracts.Read.NONE
+                    if (state.hasFacts() && meta.read() != BytecodeContracts.Read.NONE
                             && receiverOf(call).isPresent()
                             && isRepeatableRead(call)) {
-                        FlowValue prior = state.fact(call.toString());
+                        FlowValue prior = state.fact(expressionText.render(call));
                         // У интерфейса нет тела. Используем только явную проверку значения,
                         // предыдущее обращение само по себе контракт не усиливает.
                         if (prior != null
@@ -3759,10 +3509,13 @@ public final class FlowInterpreter {
 
     // То же выражение уже проверено на null либо к нему уже обращались: user.getName() после
     // if (user.getName() != null). Считаем, что между проверкой и использованием значение не менялось
-    private FlowValue known(Expression expression, FlowValue value, FlowState state) {
-        FlowValue fact = state.fact(expression.toString());
+    public FlowValue known(Expression expression, FlowValue value, FlowState state) {
         // О значении, которое и так точно не null, факт ничего не добавит; для числа факт уточняет диапазон
-        return fact == null || value.isNotNull() && !value.numeric() ? value : fact;
+        if (!state.hasFacts() || value.isNotNull() && !value.numeric()) {
+            return value;
+        }
+        FlowValue fact = state.fact(expressionText.render(expression));
+        return fact == null ? value : fact;
     }
 
     private void reportCallError(MethodCallExpr call, FlowAnalysis.Finding error) {
@@ -4100,10 +3853,10 @@ public final class FlowInterpreter {
         };
     }
 
-    private FlowValue libraryCall(MethodCallExpr call, String method, List<FlowValue> arguments, FlowState state) {
+    public FlowValue libraryCall(MethodCallExpr call, String method, List<FlowValue> arguments, FlowState state) {
         if (call.getScope().isPresent()
                 && key(call.getScope().get(), state) == null
-                && MATH_TYPES.contains(call.getScope().get().toString())) {
+                && MATH_TYPES.contains(expressionText.typeName(call.getScope().get()))) {
             return mathCall(method, arguments);
         }
         if (FlowLibrary.assertsNotNull(method) && isStaticStyle(call, state) && !arguments.isEmpty()) {
@@ -4136,11 +3889,8 @@ public final class FlowInterpreter {
         if (OR_ELSE.equals(method) && arguments.size() == 1 && arguments.get(0).isNull()) {
             return FlowValue.maybeNull("orElse(null) возвращает null, когда значения нет", call);
         }
-        if (INDEX_SEARCH.contains(method) && call.getScope().isPresent()) {
-            if (absolutePathSeparator(call)) {
-                return FlowValue.number(0, FlowValue.MAX);
-            }
-            return FlowValue.number(-1, FlowValue.MAX).withReason(INDEX_SEARCH_REASON, call);
+        if (SearchIndex.appliesTo(call)) {
+            return SearchIndex.resultOf(call);
         }
         if (SIZE_METHODS.contains(method)
                 && arguments.isEmpty()
@@ -4327,19 +4077,22 @@ public final class FlowInterpreter {
      * Разбирает условие: возвращает состояния для случаев "истинно" и "ложно", уточненные самим условием.
      * Если один из исходов невозможен, условие всегда истинно либо всегда ложно - об этом сообщается
      */
-    private Branches branch(Expression rawCondition, FlowState state) {
+    public Branches branch(Expression rawCondition, FlowState state) {
         Expression condition = unwrap(rawCondition);
         Branches branches = split(condition, state);
-        String text = condition.toString();
-        if (branches.whenTrue() != null) {
-            branches.whenTrue().applyCondition(text, true);
-            branches.whenTrue().selectAlternatives();
-        }
-        if (branches.whenFalse() != null) {
-            branches.whenFalse().applyCondition(text, false);
-            branches.whenFalse().selectAlternatives();
-        }
+        refineBranch(branches.whenTrue(), condition, true);
+        refineBranch(branches.whenFalse(), condition, false);
         return branches;
+    }
+
+    public void refineBranch(FlowState state, Expression condition, boolean truth) {
+        if (state == null) {
+            return;
+        }
+        if (state.hasCorrelations()) {
+            state.applyCondition(expressionText.render(condition), truth);
+        }
+        state.selectAlternatives();
     }
 
     private Branches split(Expression condition, FlowState state) {
@@ -4472,7 +4225,7 @@ public final class FlowInterpreter {
         return name != null && !primitiveTypes.containsKey(name);
     }
 
-    private Branches splitComparison(BinaryExpr comparison, FlowState state) {
+    public Branches splitComparison(BinaryExpr comparison, FlowState state) {
         Expression leftExpression = unwrap(comparison.getLeft());
         Expression rightExpression = unwrap(comparison.getRight());
         FlowValue left = evaluate(leftExpression, state);
@@ -4491,9 +4244,9 @@ public final class FlowInterpreter {
             reportConstant(comparison, truth, "следует из значений операндов с плавающей точкой");
             return truth ? new Branches(state, null) : new Branches(null, state);
         }
-        if (isNotFoundConstant(rightExpression, right, left)) {
+        if (SearchIndex.isNotFoundConstant(rightExpression, right, left)) {
             right = FlowValue.number(-1, -1);
-        } else if (isNotFoundConstant(leftExpression, left, right)) {
+        } else if (SearchIndex.isNotFoundConstant(leftExpression, left, right)) {
             left = FlowValue.number(-1, -1);
         }
         if (!left.numeric() || !right.numeric()) {
@@ -4576,18 +4329,6 @@ public final class FlowInterpreter {
             reportConstant(comparison, whenFalse == null, reason);
         }
         return new Branches(whenTrue, whenFalse);
-    }
-
-    // final int pos = str.indexOf(find); if (pos == INDEX_NOT_FOUND) { return str; }: значение константы из другого
-    // класса неизвестно, но результат indexOf сравнивают на равенство только с -1
-    private boolean isNotFoundConstant(Expression expression, FlowValue value, FlowValue other) {
-        if (value.numeric() || !other.numeric() || other.min() != -1 || !INDEX_SEARCH_REASON.equals(other.reason())) {
-            return false;
-        }
-        String name = expression instanceof NameExpr constant
-                ? constant.getNameAsString()
-                : expression instanceof FieldAccessExpr access ? access.getNameAsString() : "";
-        return NOT_FOUND_CONSTANT.matcher(name).matches();
     }
 
     // if ((pos = line.indexOf(':')) < 0), while ((line = reader.readLine()) != null): сравнивают значение, которое
@@ -4701,8 +4442,8 @@ public final class FlowInterpreter {
         }
     }
 
-    private String describeRange(FlowValue value) {
-        return value.isConstant() ? "всегда равно " + value.min() : "в диапазоне " + range(value);
+    public String describeRange(FlowValue value) {
+        return value.isConstant() ? "всегда равно " + value.min() : "в диапазоне " + value.range();
     }
 
     private BinaryExpr.Operator negate(BinaryExpr.Operator operator) {
@@ -5026,8 +4767,12 @@ public final class FlowInterpreter {
         report(kind, node, message, confidence, null);
     }
 
-    private void report(FlowAnalysis.Kind kind, Node node, String message, Confidence confidence, Node origin) {
-        if (reporting && silent == 0 && (context == null || lambdaDepth == 0)) {
+    public boolean canReport() {
+        return reporting && silent == 0 && (context == null || lambdaDepth == 0);
+    }
+
+    public void report(FlowAnalysis.Kind kind, Node node, String message, Confidence confidence, Node origin) {
+        if (canReport()) {
             findings.add(new FlowAnalysis.Finding(kind, node, message, confidence, null, origin));
         }
     }

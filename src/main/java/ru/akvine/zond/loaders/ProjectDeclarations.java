@@ -2,7 +2,6 @@ package ru.akvine.zond.loaders;
 
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.DataKey;
-import com.github.javaparser.ast.ImportDeclaration;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.AnnotationDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
@@ -44,7 +43,7 @@ public final class ProjectDeclarations {
     private static final int MAX_ANCESTORS = 30;
     private static final String PACKAGE_SEPARATOR = ".";
 
-    private final Map<String, List<TypeDeclaration<?>>> byName = new HashMap<>();
+    private final Map<String, List<Declaration>> byName = new HashMap<>();
     private final Set<String> annotationNames = new HashSet<>();
     private final Map<AnnotationDeclaration, List<AnnotationExpr>> metaAnnotations = new IdentityHashMap<>();
     private final Map<TypeDeclaration<?>, List<TypeDeclaration<?>>> knownAncestors = new IdentityHashMap<>();
@@ -53,13 +52,27 @@ public final class ProjectDeclarations {
     }
 
     public static ProjectDeclarations of(List<CompilationUnit> units) {
-        ProjectDeclarations declarations = new ProjectDeclarations();
+        units.forEach(TypeImports::install);
+        return ofDeclarations(collect(units));
+    }
+
+    /** Одна выборка в порядке исходников для поиска объявлений и их наследников. */
+    public static List<Declaration> collect(List<CompilationUnit> units) {
+        List<Declaration> types = new ArrayList<>(units.size());
         for (CompilationUnit unit : units) {
-            for (TypeDeclaration<?> type : unit.findAll(TypeDeclaration.class)) {
-                declarations.byName.computeIfAbsent(type.getNameAsString(), name -> new ArrayList<>()).add(type);
-                if (type instanceof AnnotationDeclaration) {
-                    declarations.annotationNames.add(type.getNameAsString());
-                }
+            unit.walk(TypeDeclaration.class, type -> types.add(Declaration.of(unit, type)));
+        }
+        return types;
+    }
+
+    public static ProjectDeclarations ofDeclarations(List<Declaration> types) {
+        ProjectDeclarations declarations = new ProjectDeclarations();
+        for (Declaration declaration : types) {
+            TypeDeclaration<?> type = declaration.type();
+            String simpleName = type.getNameAsString();
+            declarations.byName.computeIfAbsent(simpleName, name -> new ArrayList<>(1)).add(declaration);
+            if (type instanceof AnnotationDeclaration) {
+                declarations.annotationNames.add(simpleName);
             }
         }
         return declarations;
@@ -100,18 +113,26 @@ public final class ProjectDeclarations {
      */
     public Optional<TypeDeclaration<?>> find(String name, Node usage) {
         String simpleName = name.substring(name.lastIndexOf(PACKAGE_SEPARATOR) + 1);
-        List<TypeDeclaration<?>> candidates = byName.getOrDefault(simpleName, List.of());
+        List<Declaration> candidates = byName.getOrDefault(simpleName, List.of());
         if (candidates.isEmpty()) {
             return Optional.empty();
         }
-        Optional<CompilationUnit> unit = usage.findCompilationUnit();
+        CompilationUnit unit = usage.findCompilationUnit().orElse(null);
+        if (unit == null) {
+            return Optional.empty();
+        }
+        TypeImports imports = TypeImports.of(unit);
+        int separator = name.indexOf(PACKAGE_SEPARATOR);
         TypeDeclaration<?> best = null;
         int bestRank = Integer.MAX_VALUE;
-        for (TypeDeclaration<?> candidate : candidates) {
-            int rank = rank(candidate, name, unit.orElse(null));
+        for (Declaration candidate : candidates) {
+            int rank = candidate.rank(name, separator, unit, imports);
             if (rank < bestRank) {
-                best = candidate;
+                best = candidate.type();
                 bestRank = rank;
+                if (rank == 0) {
+                    break;
+                }
             }
         }
         return Optional.ofNullable(best);
@@ -207,57 +228,47 @@ public final class ProjectDeclarations {
         }
     }
 
-    // Чем меньше, тем точнее имя указывает на объявление; Integer.MAX_VALUE - не указывает вовсе
-    private int rank(TypeDeclaration<?> candidate, String name, CompilationUnit unit) {
-        CompilationUnit declaredIn = candidate.findCompilationUnit().orElse(null);
-        if (unit == null || declaredIn == null) {
-            return Integer.MAX_VALUE;
+    /** Полное имя и владелец неизменны в рамках проверки. Вычисляем их один раз при загрузке. */
+    public record Declaration(TypeDeclaration<?> type, CompilationUnit unit, String qualifiedName, String owner) {
+        public static Declaration of(CompilationUnit unit, TypeDeclaration<?> type) {
+            String qualified = type.getFullyQualifiedName().orElse("");
+            int lastDot = qualified.lastIndexOf(PACKAGE_SEPARATOR);
+            return new Declaration(type, unit, qualified, lastDot < 0 ? "" : qualified.substring(0, lastDot));
         }
-        // У класса, объявленного внутри метода, полного имени нет: он виден только в своем файле
-        Optional<String> known = candidate.getFullyQualifiedName();
-        if (known.isEmpty()) {
-            return unit == declaredIn ? 1 : Integer.MAX_VALUE;
-        }
-        String qualifiedName = known.get();
-        boolean isQualified = name.contains(PACKAGE_SEPARATOR);
-        if (isQualified && qualifiedName.equals(name)) {
-            return 0;
-        }
-        if (isQualified && !qualifiedName.endsWith(PACKAGE_SEPARATOR + name)) {
-            return Integer.MAX_VALUE;
-        }
-        if (unit == declaredIn) {
-            return 1;
-        }
-        // Outer.Inner: импортирован либо лежит рядом внешний класс
-        String imported = isQualified
-                ? qualifiedName.substring(0, qualifiedName.length() - name.length()) + firstPart(name)
-                : qualifiedName;
-        String owner = imported.contains(PACKAGE_SEPARATOR)
-                ? imported.substring(0, imported.lastIndexOf(PACKAGE_SEPARATOR))
-                : "";
-        boolean wildcard = false;
-        for (ImportDeclaration declaration : unit.getImports()) {
-            if (declaration.isStatic()) {
-                continue;
+
+        /** Чем меньше число, тем точнее имя указывает на объявление. */
+        public int rank(String name, int firstDot, CompilationUnit usage, TypeImports imports) {
+            // Локальный класс внутри метода виден только в своём файле.
+            if (qualifiedName.isEmpty()) {
+                return unit == usage ? 1 : Integer.MAX_VALUE;
             }
-            if (!declaration.isAsterisk() && declaration.getNameAsString().equals(imported)) {
+            if (firstDot >= 0) {
+                if (qualifiedName.equals(name)) {
+                    return 0;
+                }
+                if (!qualifiedName.endsWith(PACKAGE_SEPARATOR + name)) {
+                    return Integer.MAX_VALUE;
+                }
+            }
+            if (unit == usage) {
+                return 1;
+            }
+            if (firstDot < 0) {
+                return importRank(qualifiedName, owner, imports);
+            }
+            // Для Outer.Inner ищем импорт внешнего класса Outer либо его пакета.
+            int start = qualifiedName.length() - name.length();
+            return importRank(qualifiedName.substring(0, start + firstDot), qualifiedName.substring(0, start - 1), imports);
+        }
+
+        public static int importRank(String imported, String owner, TypeImports imports) {
+            if (imports.explicit().contains(imported)) {
                 return 2;
             }
-            wildcard |= declaration.isAsterisk() && declaration.getNameAsString().equals(owner);
+            if (imports.packageName().equals(owner)) {
+                return 3;
+            }
+            return imports.wildcards().contains(owner) ? 4 : Integer.MAX_VALUE;
         }
-        if (packageOf(unit).equals(owner)) {
-            return 3;
-        }
-        return wildcard ? 4 : Integer.MAX_VALUE;
-    }
-
-    private String firstPart(String name) {
-        int end = name.indexOf(PACKAGE_SEPARATOR);
-        return end < 0 ? name : name.substring(0, end);
-    }
-
-    private String packageOf(CompilationUnit unit) {
-        return unit.getPackageDeclaration().map(declaration -> declaration.getNameAsString()).orElse("");
     }
 }

@@ -85,7 +85,7 @@ public class SqlBreakingChangeRule extends AbstractContextRule {
                 }
             }
         }
-        return MigrationHistory.soften(context.root(), violations);
+        return MigrationHistory.soften(context, violations);
     }
 
     @Override

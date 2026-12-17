@@ -21,7 +21,7 @@ public class PersistenceFacts {
 
     public Optional<DbSchema.Table> table(Review scan, ClassOrInterfaceDeclaration entity) {
         return EntityMapping.tableName(entity, scan.classes())
-                .flatMap(DbSchema.of(scan.context()).visibleFrom(entity)::find)
+                .flatMap(name -> DbSchema.of(scan.context()).visibleFrom(entity).find(name))
                 .filter(t -> !t.isOpaque() && !t.isAmbiguous());
     }
 

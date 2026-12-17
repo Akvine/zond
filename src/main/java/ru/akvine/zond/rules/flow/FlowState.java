@@ -234,6 +234,10 @@ public final class FlowState {
         }
     }
 
+    public boolean hasFacts() {
+        return !facts.isEmpty();
+    }
+
     /**
      * @return известное о выражении с таким текстом либо null
      */
@@ -343,6 +347,10 @@ public final class FlowState {
                 correlate(new Correlation(fact.variable(), destination, fact.truth(), fact.value(), Set.of(destination)));
             }
         }
+    }
+
+    public boolean hasCorrelations() {
+        return !correlations.isEmpty();
     }
 
     /**

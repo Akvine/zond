@@ -7,15 +7,17 @@ import ru.akvine.zond.models.Violation;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 
 /** Пути в отчёте принадлежат проекту, даже если его ветка читалась из временного каталога. */
 public record BranchReport(Path snapshot, Path project) {
     public ScanResult restore(ScanResult scan, Path target, String description) {
-        List<Violation> findings = new ArrayList<>();
-        Map<Violation, ScanInsights.Detail> details = new LinkedHashMap<>();
+        List<Violation> findings = new ArrayList<>(scan.violations().size());
+        // Равные по значению находки могут иметь разные номера вхождений и отпечатки.
+        Map<Violation, ScanInsights.Detail> details = new IdentityHashMap<>(scan.insights().details().size());
         for (Violation original : scan.violations()) {
             Violation finding = restore(original);
             findings.add(finding);
@@ -26,8 +28,8 @@ public record BranchReport(Path snapshot, Path project) {
         }
         List<String> summary = new ArrayList<>();
         summary.add(description);
-        summary.addAll(scan.insights().summary());
-        ScanInsights insights = new ScanInsights(List.copyOf(summary), Map.copyOf(details),
+        scan.insights().summary().forEach(line -> summary.add(restore(line)));
+        ScanInsights insights = new ScanInsights(List.copyOf(summary), Collections.unmodifiableMap(details),
                 scan.insights().absent(), scan.insights().partial());
         return new ScanResult(target, scan.filesCount(), scan.rulesCount(), scan.disabledRulesCount(),
                 List.copyOf(findings), scan.suppressedCount(), scan.testsSkipped(),
@@ -36,7 +38,7 @@ public record BranchReport(Path snapshot, Path project) {
     }
 
     public Violation restore(Violation original) {
-        List<Violation.Step> steps = original.steps().stream()
+        List<Violation.Step> steps = original.steps().isEmpty() ? List.of() : original.steps().stream()
                 .map(step -> new Violation.Step(restore(step.file()), step.line(), step.action(), step.task())).toList();
         FindingEvidence evidence = original.evidence();
         if (!evidence.origins().isEmpty()) {
@@ -46,11 +48,15 @@ public record BranchReport(Path snapshot, Path project) {
                     evidence.explanation(), origins);
         }
         return new Violation(original.errorLevel(), original.errorType(), original.ruleCode(), original.ruleName(),
-                restore(original.file()), original.line(), original.message().replace(snapshot.toString(), project.toString()),
+                restore(original.file()), original.line(), restore(original.message()),
                 original.confidence(), steps, evidence);
     }
 
     public Path restore(Path file) {
         return file.startsWith(snapshot) ? project.resolve(snapshot.relativize(file)) : file;
+    }
+
+    public String restore(String text) {
+        return text.replace(snapshot.toString(), project.toString());
     }
 }

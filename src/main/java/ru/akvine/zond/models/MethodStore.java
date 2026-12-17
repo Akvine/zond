@@ -1,55 +1,41 @@
 package ru.akvine.zond.models;
 
-import java.io.BufferedWriter;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.*;
-import java.security.*;
-import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
+import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.function.IntSupplier;
-import java.util.stream.Stream;
 
 /** Между запусками хранятся хеши и целочисленные сводки. Ни AST, ни Java-сериализации. */
 public final class MethodStore {
-    private static final String VERSION = "zond-4";
+    private static final int DEFAULT_LIMIT = 50_000;
+    private static final int MAX_ENTRIES = 100_000;
+    private static final int ENTRIES_PER_MB = 512;
+    private static final int MAX_PROOFS = 4096;
+
+    // Предыдущие результаты после загрузки только читаются, в том числе из параллельных правил.
     private final Map<String, Integer> previous = new HashMap<>();
-    private final Map<String, Integer> current = new ConcurrentHashMap<>();
     private final Map<String, String> previousProofs = new HashMap<>();
-    private final Map<String, String> proofs = new ConcurrentHashMap<>();
-    private final Path file;
+    private final Map<String, Integer> current = new HashMap<>();
+    private final Map<String, String> proofs = new HashMap<>();
+    private final MethodCacheFile cache;
     private final int limit;
-    private final java.util.concurrent.atomic.LongAdder reused = new java.util.concurrent.atomic.LongAdder();
-    private final java.util.concurrent.atomic.LongAdder cleanFiles = new java.util.concurrent.atomic.LongAdder();
-    private boolean failed;
+    private final int proofLimit;
+    private final LongAdder reused = new LongAdder();
+    private final LongAdder cleanFiles = new LongAdder();
+    private volatile boolean failed;
 
     public MethodStore(Path root, Path directory, int memoryMb) {
-        file = directory == null
-                ? null
-                : directory.resolve(hash(root.toAbsolutePath().normalize().toString()) + ".zcache");
-        limit = memoryMb > 0 ? (int) Math.min(100_000L, memoryMb * 512L) : 50_000;
-        if (file == null || !Files.isRegularFile(file)) {
+        cache = directory == null ? null : new MethodCacheFile(root, directory);
+        limit = memoryMb > 0 ? (int) Math.min(MAX_ENTRIES, (long) memoryMb * ENTRIES_PER_MB) : DEFAULT_LIMIT;
+        proofLimit = Math.min(MAX_PROOFS, limit / 4);
+        if (cache == null) {
             return;
         }
         try {
-            if (Files.size(file) > 16_000_000) {
-                return;
-            }
-            try (Stream<String> lines = Files.lines(file)) {
-                lines.limit(limit).forEach(line -> {
-                    String[] fields = line.split(" ");
-                    if (fields.length == 3
-                            && fields[0].matches("[a-f0-9]{64}")
-                            && fields[2].equals(hash(fields[0] + " " + fields[1]))) {
-                        if (fields[1].startsWith("P") && fields[1].length() < 1024) {
-                            previousProofs.put(fields[0], fields[1].substring(1));
-                        } else {
-                            previous.put(fields[0], Integer.valueOf(fields[1]));
-                        }
-                    }
-                });
-            }
-        } catch (IOException | RuntimeException unreadable) {
+            cache.read(previous, previousProofs, limit, proofLimit);
+        } catch (IOException | SecurityException unreadable) {
             previous.clear();
             previousProofs.clear();
             failed = true;
@@ -57,17 +43,11 @@ public final class MethodStore {
     }
 
     public static String hash(String value) {
-        try {
-            return HexFormat.of()
-                    .formatHex(MessageDigest.getInstance("SHA-256")
-                            .digest((VERSION + "\n" + value).getBytes(StandardCharsets.UTF_8)));
-        } catch (NoSuchAlgorithmException impossible) {
-            throw new IllegalStateException(impossible);
-        }
+        return MethodCacheFile.hash(value);
     }
 
     public boolean enabled() {
-        return file != null;
+        return cache != null;
     }
 
     public long hits() {
@@ -88,9 +68,7 @@ public final class MethodStore {
     }
 
     public void rememberClean(String key) {
-        if (current.size() < limit) {
-            current.put(key, 0);
-        }
+        rememberSummary(key, 0);
     }
 
     public boolean failed() {
@@ -101,9 +79,16 @@ public final class MethodStore {
         return previousProofs.get(key);
     }
 
-    public void rememberProof(String key, String result) {
-        if (proofs.size() < Math.min(4096, limit / 4)) {
+    // Проверка лимита и добавление неделимы. Сам расчёт правила не удерживает монитор.
+    public synchronized void rememberProof(String key, String result) {
+        if (enabled() && proofs.size() < proofLimit && MethodCacheFile.supportsProof(result)) {
             proofs.put(key, result);
+        }
+    }
+
+    public synchronized void rememberSummary(String key, int result) {
+        if (enabled() && current.size() < limit) {
+            current.put(key, result);
         }
     }
 
@@ -113,46 +98,18 @@ public final class MethodStore {
             reused.increment();
         }
         int result = cached == null ? calculate.getAsInt() : cached;
-        if (current.size() < limit) {
-            current.put(key, result);
-        }
+        rememberSummary(key, result);
         return result;
     }
 
-    public void save() {
-        if (file == null || current.isEmpty() && proofs.isEmpty()) {
+    public synchronized void save() {
+        if (cache == null || current.isEmpty() && proofs.isEmpty()) {
             return;
         }
-        Path tmp = null;
         try {
-            Files.createDirectories(file.getParent());
-            tmp = Files.createTempFile(file.getParent(), "analysis-", ".tmp");
-            try (BufferedWriter out = Files.newBufferedWriter(tmp)) {
-                for (String key : new TreeSet<>(proofs.keySet())) {
-                    String payload = key + " P" + proofs.get(key);
-                    out.write(payload + " " + hash(payload));
-                    out.newLine();
-                }
-                int remaining = limit - proofs.size();
-                for (String key : new TreeSet<>(current.keySet())) {
-                    if (remaining-- <= 0) {
-                        break;
-                    }
-                    String payload = key + " " + current.get(key);
-                    out.write(payload + " " + hash(payload));
-                    out.newLine();
-                }
-            }
-            Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            cache.save(current, proofs, limit);
         } catch (IOException | SecurityException cannotSave) {
             failed = true;
-        } finally {
-            if (tmp != null) {
-                try {
-                    Files.deleteIfExists(tmp);
-                } catch (IOException ignored) {
-                }
-            }
         }
     }
 }

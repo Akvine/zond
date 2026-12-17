@@ -92,24 +92,29 @@ public class FileBytesInResponseRule extends AbstractRule implements ProjectRule
         return ErrorType.PERFORMANCE;
     }
 
-    private void check(SourceFile sourceFile, MethodDeclaration method, ProjectClasses classes,
-                       List<Violation> violations) {
+    public void check(SourceFile sourceFile, MethodDeclaration method, ProjectClasses classes,
+                      List<Violation> violations) {
+        String returnType = method.getType().asString();
+        List<Expression> sites = sites(method, returnType);
+        // Печать всего метода нужна только при передаче массива в ответ или возврате byte[].
+        if (sites.isEmpty() && !BYTES_RETURN.matcher(returnType).matches()) {
+            return;
+        }
         boolean fileResponse = FILE_RESPONSE.matcher(method.toString()).find();
-        List<Expression> sites = sites(method);
+        if (sites.isEmpty() && isDownloadHandler(method, classes, fileResponse)) {
+            violations.add(violation(sourceFile, method.getName(),
+                    message("Обработчик '" + method.getNameAsString() + "' возвращает " + returnType)));
+        }
         for (Expression site : sites) {
             Node place = site instanceof MethodCallExpr call ? call.getName() : site;
+            String text = shown(site);
             // Заголовки файла могут задаваться в другом методе - тогда судим по названию самих данных
             if (fileResponse) {
-                violations.add(violation(sourceFile, place, message("'" + shown(site) + "'")));
-            } else if (InMemoryFiles.hasFileWord(shown(site))) {
-                violations.add(violation(sourceFile, place, message("'" + shown(site) + "'"))
+                violations.add(violation(sourceFile, place, message("'" + text + "'")));
+            } else if (InMemoryFiles.hasFileWord(text)) {
+                violations.add(violation(sourceFile, place, message("'" + text + "'"))
                         .withConfidence(Confidence.SUSPICION));
             }
-        }
-        if (sites.isEmpty() && BYTES_RETURN.matcher(method.getType().asString()).matches()
-                && isDownloadHandler(method, classes, fileResponse)) {
-            violations.add(violation(sourceFile, method.getName(),
-                    message("Обработчик '" + method.getNameAsString() + "' возвращает " + method.getType().asString())));
         }
     }
 
@@ -126,9 +131,9 @@ public class FileBytesInResponseRule extends AbstractRule implements ProjectRule
                 || DOWNLOAD_NAME.matcher(handler.get().mapping().toString()).find();
     }
 
-    private List<Expression> sites(MethodDeclaration method) {
+    public List<Expression> sites(MethodDeclaration method, String returnType) {
         List<Expression> sites = new ArrayList<>();
-        boolean respondsWithEntity = RESPONSE_TYPE.matcher(method.getType().asString()).find();
+        boolean respondsWithEntity = RESPONSE_TYPE.matcher(returnType).find();
         for (MethodCallExpr call : method.findAll(MethodCallExpr.class)) {
             if (respondsWithEntity && isBytesBody(call) || writesToResponse(call, method)) {
                 sites.add(call);

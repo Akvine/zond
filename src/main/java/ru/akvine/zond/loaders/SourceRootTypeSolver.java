@@ -61,31 +61,42 @@ final class SourceRootTypeSolver implements TypeSolver {
     public SymbolReference<ResolvedReferenceTypeDeclaration> tryToSolveType(String name) {
         String[] parts = name.split(PACKAGE_SEPARATOR);
         List<Path> directories = tree.directories(root, parts);
-        for (int length = parts.length; length > 0; length--) {
-            // Каталога нет - нет в нем и файлов
-            if (length > directories.size()) {
-                continue;
-            }
-            Path directory = directories.get(length - 1);
-            String typeName = String.join(NESTED_SEPARATOR, Arrays.copyOfRange(parts, length - 1, parts.length));
-
-            Optional<TypeDeclaration<?>> found = tree.javaFile(directory, parts[length - 1])
-                    .flatMap(tree::unit)
-                    .flatMap(unit -> Navigator.findType(unit, typeName));
-            // Класс может быть объявлен и в файле с другим именем
-            if (found.isEmpty()) {
-                for (CompilationUnit unit : tree.units(directory)) {
-                    found = Navigator.findType(unit, typeName);
-                    if (found.isPresent()) {
-                        break;
-                    }
-                }
-            }
+        for (int index = Math.min(directories.size(), parts.length) - 1; index >= 0; index--) {
+            Optional<TypeDeclaration<?>> found = findInDirectory(directories.get(index), parts, index);
             if (found.isPresent()) {
                 return SymbolReference.solved(JavaParserFacade.get(this).getTypeDeclaration(found.get()));
             }
         }
         return SymbolReference.unsolved();
+    }
+
+    public Optional<TypeDeclaration<?>> findInDirectory(Path directory, String[] parts, int outerIndex) {
+        String outer = parts[outerIndex];
+        Optional<CompilationUnit> direct = tree.javaFile(directory, outer).flatMap(tree::unit);
+        // При точном совпадении файла остальные исходники каталога можно не загружать.
+        if (direct.isPresent()) {
+            Optional<TypeDeclaration<?>> type = Navigator.findType(direct.get(), relativeName(parts, outerIndex));
+            if (type.isPresent()) {
+                return type;
+            }
+        }
+        for (CompilationUnit candidate : tree.unitsDeclaring(directory, outer)) {
+            if (candidate == direct.orElse(null)) {
+                continue;
+            }
+            Optional<TypeDeclaration<?>> type = Navigator.findType(candidate, relativeName(parts, outerIndex));
+            if (type.isPresent()) {
+                return type;
+            }
+        }
+        return Optional.empty();
+    }
+
+    public static String relativeName(String[] parts, int outerIndex) {
+        if (outerIndex == parts.length - 1) {
+            return parts[outerIndex];
+        }
+        return String.join(NESTED_SEPARATOR, Arrays.copyOfRange(parts, outerIndex, parts.length));
     }
 
     @Override

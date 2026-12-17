@@ -33,6 +33,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -234,6 +235,25 @@ public class GitBranchScanTest {
         assertThat(GitBranches.list(temp)).isEmpty();
         assertThatThrownBy(() -> GitComparison.between(temp, FEATURE, "main"))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("Git");
+    }
+
+    @Test
+    public void keepsSeparateFingerprintsForEqualFindingsAndRestoresSummaryPaths() {
+        Path staging = temp.resolve("snapshot");
+        Path file = staging.resolve("Repeated.java");
+        Violation first = new Violation(ErrorLevel.MAJOR, ErrorType.LOGICAL, "jr:1", "probe", file, 1, "same");
+        Violation second = first.withLevel(first.errorLevel());
+        Map<Violation, ScanInsights.Detail> details = new IdentityHashMap<>();
+        details.put(first, new ScanInsights.Detail("first", "new", "", "", ""));
+        details.put(second, new ScanInsights.Detail("second", "known", "", "", ""));
+        ScanInsights insights = new ScanInsights(List.of("Лимит " + file), details, List.of(), true);
+        ScanResult scan = new ScanResult(staging, 1, 1, 0, List.of(first, second), 0, false, List.of(), 0,
+                List.of(), 0, 1, insights);
+        ScanResult result = new BranchReport(staging, module).restore(scan, module, "feature");
+        assertThat(result.insights().partial()).isTrue();
+        assertThat(result.insights().summary()).containsExactly("feature", "Лимит " + module.resolve("Repeated.java"));
+        assertThat(result.violations()).extracting(finding -> result.insights().details().get(finding).fingerprint())
+                .containsExactly("first", "second");
     }
 
     @Test

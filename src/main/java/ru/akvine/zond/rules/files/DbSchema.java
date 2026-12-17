@@ -9,6 +9,7 @@ import ru.akvine.zond.rules.support.Modules;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -184,7 +185,7 @@ public final class DbSchema {
         }
 
         public Collection<Column> columns() {
-            return columns.values();
+            return Collections.unmodifiableCollection(columns.values());
         }
 
         public boolean hasPrimaryKey() {
@@ -288,13 +289,20 @@ public final class DbSchema {
     }
 
     public static DbSchema of(ScanContext context) {
-        DbSchema schema = of(migrations(context));
-        schema.allMigrations = migrations(context);
-        schema.modules = Modules.of(context.sources());
+        return context.indexes().module(DbSchema.class, () -> build(context));
+    }
+
+    public static DbSchema build(ScanContext context) {
+        List<TextFile> migrations = migrations(context);
+        DbSchema schema = of(migrations);
+        schema.allMigrations = migrations;
+        if (!migrations.isEmpty()) {
+            schema.modules = Modules.of(context.sources());
+        }
         return schema;
     }
 
-    private static DbSchema of(List<TextFile> migrations) {
+    public static DbSchema of(List<TextFile> migrations) {
         DbSchema schema = new DbSchema();
         for (TextFile file : migrations) {
             for (SqlStatements.Statement statement : SqlStatements.of(file)) {
@@ -303,6 +311,9 @@ public final class DbSchema {
                 }
             }
         }
+        // Восстановление завершено. Для запросов правил нужна только итоговая схема.
+        schema.pending.clear();
+        schema.dropped.clear();
         return schema;
     }
 
@@ -314,8 +325,11 @@ public final class DbSchema {
      * @param code сущность, запрос или другой узел кода, для которого нужна схема
      */
     public synchronized DbSchema visibleFrom(Node code) {
+        if (modules == null || !modules.hasSeveralApplications()) {
+            return this;
+        }
         Optional<Path> file = Modules.fileOf(code);
-        if (modules == null || !modules.hasSeveralApplications() || file.isEmpty()) {
+        if (file.isEmpty()) {
             return this;
         }
         Optional<Path> module = modules.moduleOf(file.get());
@@ -346,7 +360,7 @@ public final class DbSchema {
     }
 
     public Collection<Table> tables() {
-        return tables.values();
+        return Collections.unmodifiableCollection(tables.values());
     }
 
     public Optional<Table> find(String tableName) {

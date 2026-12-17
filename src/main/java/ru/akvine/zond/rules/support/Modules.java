@@ -30,6 +30,7 @@ import java.util.stream.Stream;
  * нет вовсе (проверяют один каталог исходников), все файлы считаются частью одного приложения
  */
 public final class Modules {
+    private static final PerSources<Modules> INDEX = new PerSources<>();
     private static final Set<String> BUILD_FILES = Set.of("pom.xml", "build.gradle", "build.gradle.kts");
     private static final Set<String> APPLICATION_ANNOTATIONS = Set.of("SpringBootApplication", "EnableAutoConfiguration");
     private static final String MAIN = "main";
@@ -43,6 +44,10 @@ public final class Modules {
     }
 
     public static Modules of(List<SourceFile> sources) {
+        return INDEX.get(sources, Modules::build);
+    }
+
+    public static Modules build(List<SourceFile> sources) {
         Modules modules = new Modules();
         for (SourceFile source : sources) {
             boolean application = source.unit().getTypes().stream().anyMatch(Modules::isApplicationEntry);

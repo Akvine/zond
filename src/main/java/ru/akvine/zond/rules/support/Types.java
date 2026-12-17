@@ -3,7 +3,6 @@ package ru.akvine.zond.rules.support;
 import com.github.javaparser.Position;
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.DataKey;
-import com.github.javaparser.ast.ImportDeclaration;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.AnnotationDeclaration;
 import com.github.javaparser.ast.body.BodyDeclaration;
@@ -40,6 +39,7 @@ import com.github.javaparser.symbolsolver.javaparsermodel.declarations.JavaParse
 import com.github.javaparser.symbolsolver.javaparsermodel.declarations.JavaParserVariableDeclaration;
 import lombok.experimental.UtilityClass;
 import ru.akvine.zond.loaders.FileSystemSourceLoader;
+import ru.akvine.zond.loaders.TypeImports;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -178,22 +178,21 @@ public class Types {
 
     // Ищем класс так же, как компилятор: по импортам, в своем файле и пакете, затем в java.lang.
     // Дерево при этом не меняется - его в это время могут читать другие потоки
-    private Optional<ResolvedType> solveTypeName(CompilationUnit unit, String name) {
+    public synchronized Optional<ResolvedType> solveTypeName(CompilationUnit unit, String name) {
         TypeSolver solver = unit.getData(FileSystemSourceLoader.TYPE_SOLVER);
-        String packageName = unit.getPackageDeclaration().map(declaration -> declaration.getNameAsString() + ".").orElse("");
+        TypeImports imports = TypeImports.of(unit);
+        String packageName = imports.packageName().isEmpty() ? "" : imports.packageName() + ".";
 
         List<String> candidates = new ArrayList<>();
-        for (ImportDeclaration importDeclaration : unit.getImports()) {
-            if (!importDeclaration.isStatic() && !importDeclaration.isAsterisk()
-                    && importDeclaration.getName().getIdentifier().equals(name)) {
-                candidates.add(importDeclaration.getNameAsString());
+        String suffix = "." + name;
+        for (String imported : imports.explicit()) {
+            if (imported.equals(name) || imported.endsWith(suffix)) {
+                candidates.add(imported);
             }
         }
         candidates.add(packageName + name);
-        for (ImportDeclaration importDeclaration : unit.getImports()) {
-            if (!importDeclaration.isStatic() && importDeclaration.isAsterisk()) {
-                candidates.add(importDeclaration.getNameAsString() + "." + name);
-            }
+        for (String owner : imports.wildcards()) {
+            candidates.add(owner + suffix);
         }
         candidates.add(JAVA_LANG + name);
 

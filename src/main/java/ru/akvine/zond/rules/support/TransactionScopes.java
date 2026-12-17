@@ -1,5 +1,6 @@
 package ru.akvine.zond.rules.support;
 
+import com.github.javaparser.ast.DataKey;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
@@ -27,6 +28,7 @@ import ru.akvine.zond.loaders.ProjectDeclarations;
  */
 @UtilityClass
 public class TransactionScopes {
+    private static final DataKey<Boolean> MANUAL_TRANSACTION = new DataKey<>() {};
     private static final int CALLER_DEPTH = 4;
 
     private static final Set<String> TEMPLATE_TYPES =
@@ -216,7 +218,22 @@ public class TransactionScopes {
                 .matches());
     }
 
-    private boolean hasManualTransaction(MethodDeclaration method) {
+    public boolean hasManualTransaction(MethodDeclaration method) {
+        // Один и тот же вызывающий метод встречается на многих путях графа вызовов.
+        // Результат принадлежит его дереву и не переносится на следующий запуск.
+        synchronized (method) {
+            if (method.containsData(MANUAL_TRANSACTION)) {
+                return method.getData(MANUAL_TRANSACTION);
+            }
+        }
+        boolean manual = findManualTransaction(method);
+        synchronized (method) {
+            method.setData(MANUAL_TRANSACTION, manual);
+        }
+        return manual;
+    }
+
+    public boolean findManualTransaction(MethodDeclaration method) {
         for (MethodCallExpr call : method.findAll(MethodCallExpr.class)) {
             String name = call.getNameAsString();
             if (!MANUAL_START.contains(name) && !SET_AUTO_COMMIT.equals(name) && !BEGIN.equals(name)) {

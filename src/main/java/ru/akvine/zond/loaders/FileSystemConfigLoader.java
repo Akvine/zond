@@ -21,7 +21,6 @@ import java.util.Set;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Stream;
 
 @Component
 public class FileSystemConfigLoader implements ConfigLoader {
@@ -48,42 +47,40 @@ public class FileSystemConfigLoader implements ConfigLoader {
     /**
      * Ключ YAML на пути к текущей строке вместе с его отступом
      */
-    private record YamlKey(int indent, String name) {
+    public record YamlKey(int indent, String name) {
     }
 
     @Override
     public List<ConfigFile> load(Path root, Predicate<Path> included, Set<String> customNames) {
-        if (!Files.exists(root)) {
-            return List.of();
-        }
-
         Predicate<String> custom = customName(customNames);
+        List<Path> paths = ResourceFiles.list(root, BUILD_DIRECTORIES,
+                file -> isConfig(file, custom) && included.test(file));
         List<ConfigFile> files = new ArrayList<>();
-        try (Stream<Path> paths = Files.walk(root)) {
-            for (Path path : paths.filter(Files::isRegularFile).filter(path -> isConfig(root, path, custom)).filter(included)
-                    .sorted().toList()) {
-                List<String> lines = Files.readAllLines(path, StandardCharsets.UTF_8);
-                boolean isProperties = path.getFileName().toString().endsWith(PROPERTIES_EXTENSION);
-                Set<Integer> profileLines = new HashSet<>();
-                List<ConfigProperty> properties = isProperties
-                        ? parseProperties(lines, profileLines)
-                        : parseYaml(lines, profileLines);
-                files.add(new ConfigFile(path, properties, Set.copyOf(profileLines)));
+        for (Path path : paths) {
+            try {
+                files.add(read(path));
+            } catch (IOException failure) {
+                // Ошибка кодировки в одном файле не должна скрывать настройки остальных модулей.
+                System.err.println("Не удалось прочитать " + path + ": " + failure.getMessage());
             }
-        } catch (IOException exception) {
-            // Нечитаемый файл настроек не должен ронять проверку кода
-            return files;
         }
         return files;
     }
 
-    private boolean isConfig(Path root, Path path, Predicate<String> custom) {
-        for (Path part : root.relativize(path)) {
-            if (BUILD_DIRECTORIES.contains(part.toString())) {
-                return false;
-            }
-        }
+    public ConfigFile read(Path path) throws IOException {
+        List<String> lines = Files.readAllLines(path, StandardCharsets.UTF_8);
+        Set<Integer> profileLines = new HashSet<>();
+        List<ConfigProperty> properties = path.getFileName().toString().endsWith(PROPERTIES_EXTENSION)
+                ? parseProperties(lines, profileLines)
+                : parseYaml(lines, profileLines);
+        return new ConfigFile(path, properties, Set.copyOf(profileLines));
+    }
+
+    public boolean isConfig(Path path, Predicate<String> custom) {
         String name = path.getFileName().toString();
+        if (!name.endsWith(PROPERTIES_EXTENSION) && !name.endsWith(".yml") && !name.endsWith(".yaml")) {
+            return false;
+        }
         return CONFIG_NAME.matcher(name).matches() || custom.test(name);
     }
 

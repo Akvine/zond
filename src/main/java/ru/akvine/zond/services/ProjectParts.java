@@ -138,8 +138,8 @@ final class ProjectParts {
         for (Part part : parts.values()) {
             // Общий модуль, файлы которого розданы частям под ним, своей части не образует
             if (!part.sources.isEmpty() || !part.configs.isEmpty() || !part.texts.isEmpty()) {
-                result.add(new ScanContext(context.root(), List.copyOf(part.sources), List.copyOf(part.configs),
-                        List.copyOf(part.texts), context.folderFiles()));
+                result.add(context.forModule(List.copyOf(part.sources), List.copyOf(part.configs),
+                        List.copyOf(part.texts)));
             }
         }
         return result.size() < 2 ? List.of(context) : result;
@@ -151,7 +151,7 @@ final class ProjectParts {
         return nested == null ? Set.of(find(module)) : nested;
     }
 
-    private static final class Part {
+    public static final class Part {
         private final List<SourceFile> sources = new ArrayList<>();
         private final List<ConfigFile> configs = new ArrayList<>();
         private final List<TextFile> texts = new ArrayList<>();
