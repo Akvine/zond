@@ -38,7 +38,8 @@ public class LiquibaseDuplicateChangeSetRule extends AbstractContextRule {
     public List<Violation> checkContext(ScanContext context) {
         List<Violation> violations = new ArrayList<>();
         for (TextFile file : context.textFiles()) {
-            if (file.type() != TextFileType.LIQUIBASE_XML && file.type() != TextFileType.LIQUIBASE_YAML) {
+            if (file.type() != TextFileType.LIQUIBASE_XML && file.type() != TextFileType.LIQUIBASE_YAML
+                    && !Liquibase.isFormattedSql(file)) {
                 continue;
             }
             // Liquibase различает наборы по id, автору и файлу: в разных файлах повтор допустим, в одном - нет

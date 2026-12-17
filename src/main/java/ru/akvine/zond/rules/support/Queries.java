@@ -9,37 +9,43 @@ import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import lombok.experimental.UtilityClass;
 
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Запросы Spring Data: аннотация @Query на методе репозитория и ее настройки
  */
 @UtilityClass
 public class Queries {
-    private static final String QUERY = "Query";
+    private static final String NATIVE_ANNOTATION = "NativeQuery";
+    private static final Set<String> QUERY_ANNOTATIONS = Set.of("Query", NATIVE_ANNOTATION);
     private static final String VALUE = "value";
     private static final String NATIVE_QUERY = "nativeQuery";
-    private static final String TRUE = "true";
     private static final String REPOSITORY_SUFFIX = "Repository";
     private static final String REPOSITORY_DEFINITION = "RepositoryDefinition";
     // Глубина цепочки своих базовых интерфейсов репозитория
     private static final int MAX_DEPTH = 5;
 
     public Optional<AnnotationExpr> find(MethodDeclaration method) {
-        return Annotations.find(method, QUERY);
+        return Annotations.find(method, QUERY_ANNOTATIONS);
     }
 
     /**
-     * @return текст запроса; пусто, если он задан константой или выражением и по коду неизвестен
+     * @return текст запроса, если все его части известны
      */
     public Optional<String> text(AnnotationExpr query) {
         Optional<Expression> value = query.isSingleMemberAnnotationExpr()
                 ? Optional.of(query.asSingleMemberAnnotationExpr().getMemberValue())
                 : member(query, VALUE);
-        return value.flatMap(StringLiterals::textOf);
+        return value.flatMap(QueryTexts::constant);
+    }
+
+    public Optional<String> countQuery(AnnotationExpr query) {
+        return member(query, "countQuery").flatMap(QueryTexts::constant).filter(text -> !text.isBlank());
     }
 
     public boolean isNative(AnnotationExpr query) {
-        return member(query, NATIVE_QUERY).filter(value -> TRUE.equals(value.toString())).isPresent();
+        return NATIVE_ANNOTATION.equals(query.getName().getIdentifier())
+                || member(query, NATIVE_QUERY).flatMap(ConstantValues::condition).orElse(false);
     }
 
     public Optional<Expression> member(AnnotationExpr annotation, String name) {

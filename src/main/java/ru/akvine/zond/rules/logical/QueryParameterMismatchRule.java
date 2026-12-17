@@ -3,6 +3,8 @@ package ru.akvine.zond.rules.logical;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.expr.AnnotationExpr;
+import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
@@ -13,7 +15,9 @@ import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Queries;
-import ru.akvine.zond.rules.support.StringLiterals;
+import ru.akvine.zond.rules.support.QueryParameters;
+import ru.akvine.zond.rules.support.QueryTexts;
+import ru.akvine.zond.rules.support.RepositoryBindings;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -22,29 +26,20 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 @Component
 public class QueryParameterMismatchRule extends AbstractRule {
     private static final String PARAM = "Param";
-
-    // :name, но не ::text (приведение типа в PostgreSQL) и не :#{...} (SpEL)
-    private static final Pattern NAMED_PARAMETER = Pattern.compile("(?<![:\\w]):([A-Za-z_]\\w*)");
-    // Не больше четырех цифр: номер заведомо помещается в int
-    private static final Pattern POSITIONAL_PARAMETER = Pattern.compile("\\?(\\d{1,4})");
-    private static final Pattern ZERO_PARAMETER = Pattern.compile("\\?0(?!\\d)");
     private static final Pattern DOCUMENT_QUERY = Pattern.compile("^\\s*[{\\[]");
     private static final Pattern CYPHER_QUERY =
             Pattern.compile("(?i)\\b(match|merge|create)\\s*\\(|^\\s*(unwind|call)\\b");
-    private static final String IN_PREFIX = "\\bin\\s*\\(?\\s*";
-    private static final String EQUALS_PREFIX = "(=|<>|!=)\\s*";
-
-    // Эти параметры Spring Data обрабатывает сам - в текст запроса они не подставляются
-    private static final Set<String> SPECIAL_TYPES = Set.of("Pageable", "Sort", "PageRequest", "Limit");
+    private static final Pattern IN_PREFIX = Pattern.compile("(?i)\\bin\\s*$");
+    private static final Pattern EQUALS_PREFIX = Pattern.compile("(?:=|<>|!=)\\s*$");
+    private static final Set<String> SPECIAL_TYPES = Set.of(
+            "Pageable", "Sort", "PageRequest", "Limit", "ScrollPosition", "OffsetScrollPosition", "KeysetScrollPosition");
     private static final Set<String> COLLECTION_TYPES = Set.of(
             "Collection", "List", "Set", "Iterable", "ArrayList", "HashSet", "LinkedList", "SortedSet", "TreeSet");
-    private static final String ARRAY_SUFFIX = "[]";
 
     @Override
     public String code() {
@@ -53,20 +48,20 @@ public class QueryParameterMismatchRule extends AbstractRule {
 
     @Override
     public String description() {
-        return "Сканирует код и ищет несовпадение параметров @Query и метода: имена, номера, коллекция в IN";
+        return "Сверяет имена, номера и типы параметров @Query, @NativeQuery и countQuery с сигнатурой метода";
     }
 
     @Override
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
         for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
-            Optional<String> query = Queries.find(method).flatMap(Queries::text);
+            Optional<AnnotationExpr> query = Queries.find(method);
             if (query.isEmpty()) {
                 continue;
             }
             for (String problem : findProblems(query.get(), method)) {
                 violations.add(violation(sourceFile, method,
-                        "Запрос метода '" + method.getNameAsString() + "': " + problem));
+                        "Запрос метода '" + method.getNameAsString() + "' — " + problem));
             }
         }
         return violations;
@@ -82,78 +77,148 @@ public class QueryParameterMismatchRule extends AbstractRule {
         return ErrorType.LOGICAL;
     }
 
-    private List<String> findProblems(String query, MethodDeclaration method) {
-        // Имя в запросе -> параметр метода; Pageable и Sort в запрос не подставляются
-        Map<String, Parameter> parameters = new LinkedHashMap<>();
-        for (Parameter parameter : method.getParameters()) {
-            if (!SPECIAL_TYPES.contains(LocalTypes.typeName(parameter.getType()))) {
-                parameters.put(nameInQuery(parameter), parameter);
-            }
+    public record Signature(List<Parameter> bindable, Map<String, Integer> byName, boolean namesKnown,
+                            boolean nativeSql, boolean jpa) {
+    }
+
+    public Set<String> findProblems(AnnotationExpr query, MethodDeclaration method) {
+        Set<String> problems = new LinkedHashSet<>();
+        List<Parameter> bindable = method.getParameters().stream()
+                .filter(parameter -> !isSpecial(parameter, method)).toList();
+        Optional<String> value = Queries.text(query);
+        Optional<String> count = Queries.countQuery(query);
+        if (value.isEmpty() && count.isEmpty()) {
+            return problems;
+        }
+        // В JSON и Cypher свои правила связывания. Здесь проверяем только выход номера за границы.
+        if (value.filter(text -> DOCUMENT_QUERY.matcher(text).find() || CYPHER_QUERY.matcher(text).find()).isPresent()) {
+            RepositoryBindings.documentProblems(value.get(), bindable.size(), problems);
+            return problems;
         }
 
-        List<String> problems = new ArrayList<>();
-        // { 'name': ?0 } у MongoDB и Elasticsearch, MATCH (p:Person) у Neo4j: двоеточие там - часть языка запроса,
-        // а не имя параметра
-        boolean namesApply = !DOCUMENT_QUERY.matcher(query).find() && !CYPHER_QUERY.matcher(query).find();
-        Matcher named = NAMED_PARAMETER.matcher(namesApply ? query : "");
-        Set<String> used = new LinkedHashSet<>();
-        while (named.find()) {
-            used.add(named.group(1));
+        Signature signature = signature(method, bindable, Queries.isNative(query), problems);
+        Set<Integer> used = new LinkedHashSet<>();
+        if (value.isPresent()) {
+            checkBindings(value.get(), signature, used, problems);
         }
-        for (String name : used) {
-            if (!parameters.containsKey(name)) {
-                problems.add("параметра ':" + name + "' нет среди параметров метода - запрос упадет при вызове;"
-                        + " проверьте имя и @Param");
+        if (count.isPresent()) {
+            Set<String> countProblems = new LinkedHashSet<>();
+            checkBindings(count.get(), signature, used, countProblems);
+            for (String problem : countProblems) {
+                if (!problems.contains(problem)) {
+                    problems.add("countQuery — " + problem);
+                }
             }
         }
-        // #{#name} - обращение к параметру из SpEL
-        parameters.forEach((name, parameter) -> {
-            if (namesApply && Annotations.has(parameter, PARAM) && !used.contains(name)
-                    && !query.contains("#" + name)) {
-                problems.add("параметр @Param(\"" + name + "\") в запросе не используется - условие по нему"
-                        + " забыли либо в имени опечатка");
-            }
-        });
-
-        // В JPQL и SQL номера идут с ?1; в запросах MongoDB, Cassandra, Couchbase и Elasticsearch - с ?0
-        int first = ZERO_PARAMETER.matcher(query).find() ? 0 : 1;
-        Matcher positional = POSITIONAL_PARAMETER.matcher(query);
-        while (positional.find()) {
-            int number = Integer.parseInt(positional.group(1));
-            if (number < first || number >= first + parameters.size()) {
-                problems.add("параметра '?" + number + "' нет: у метода " + parameters.size() + " параметров");
-            }
+        // Запрос подсчёта может не использовать параметры сортировки или проекции основного запроса.
+        if (value.isPresent() && (count.isPresent() || Queries.member(query, "countQuery").isEmpty())) {
+            signature.byName().forEach((name, index) -> {
+                if (Annotations.has(bindable.get(index), PARAM) && !used.contains(index)) {
+                    problems.add("параметр @Param(\"" + name + "\") в запросе не используется — условие по нему"
+                            + " забыли либо в имени опечатка");
+                }
+            });
         }
-
-        parameters.forEach((name, parameter) -> describeCollectionMisuse(query, name, parameter).ifPresent(problems::add));
         return problems;
     }
 
-    // IN ждет набор значений, а сравнение через = - одно значение
-    private Optional<String> describeCollectionMisuse(String query, String name, Parameter parameter) {
-        String type = LocalTypes.typeName(parameter.getType());
-        boolean isCollection = COLLECTION_TYPES.contains(type) || type.endsWith(ARRAY_SUFFIX);
-        String reference = ":" + Pattern.quote(name) + "\\b";
-        if (!isCollection && matches(query, IN_PREFIX + reference)) {
-            return Optional.of("параметр ':" + name + "' стоит в IN, а объявлен как " + type + ": в IN передается"
-                    + " набор значений; объявите параметр коллекцией");
+    public Signature signature(MethodDeclaration method, List<Parameter> bindable, boolean nativeSql, Set<String> problems) {
+        Map<String, Integer> byName = new LinkedHashMap<>();
+        boolean namesKnown = true;
+        for (int index = 0; index < bindable.size(); index++) {
+            Optional<String> name = nameInQuery(bindable.get(index));
+            if (name.isEmpty()) {
+                namesKnown = false;
+            } else if (byName.putIfAbsent(name.get(), index) != null) {
+                problems.add("несколько параметров метода связаны с одним именем ':" + name.get() + "'");
+            }
         }
-        if (isCollection && matches(query, EQUALS_PREFIX + reference)) {
-            return Optional.of("параметр ':" + name + "' - коллекция, а сравнивается через '=': запрос упадет;"
-                    + " используйте IN");
+        return new Signature(bindable, byName, namesKnown, nativeSql, nativeSql || RepositoryBindings.isJpa(method));
+    }
+
+    public void checkBindings(String text, Signature signature, Set<Integer> used, Set<String> problems) {
+        RepositoryBindings bindings = RepositoryBindings.parse(text);
+        if (signature.jpa() && !signature.nativeSql() && bindings.mixesNamedAndPositional()) {
+            problems.add("в одном JPQL смешаны именованные и позиционные параметры. Выберите один способ привязки");
+        }
+        // Cassandra, MongoDB и некоторые другие хранилища нумеруют параметры с нуля.
+        int first = !signature.jpa() && bindings.containsZero() ? 0 : 1;
+        for (QueryParameters.Token token : bindings.tokens()) {
+            int index;
+            String value = token.value();
+            if (value.startsWith(":")) {
+                index = signature.byName().getOrDefault(value.substring(1), -1);
+                if (index < 0) {
+                    if (signature.namesKnown()) {
+                        problems.add("параметра '" + value + "' нет среди параметров метода — запрос упадет при вызове."
+                                + " Проверьте имя и @Param");
+                    }
+                    continue;
+                }
+            } else if (!value.equals("?")) {
+                index = RepositoryBindings.index(value, first);
+                if (index < 0 || index >= signature.bindable().size()) {
+                    problems.add(RepositoryBindings.invalidNumber(value, signature.bindable().size()));
+                    continue;
+                }
+            } else {
+                // В нативном SQL знак вопроса может быть оператором PostgreSQL.
+                used.addAll(signature.byName().values());
+                continue;
+            }
+            used.add(index);
+            describeCollectionMisuse(bindings.masked(), token, signature.bindable().get(index), signature.nativeSql())
+                    .ifPresent(problems::add);
+        }
+        signature.byName().forEach((name, index) -> {
+            if (bindings.references(name, index)) {
+                used.add(index);
+            }
+        });
+    }
+
+    public Optional<String> describeCollectionMisuse(String query, QueryParameters.Token token,
+                                                      Parameter parameter, boolean nativeSql) {
+        String type = LocalTypes.typeName(parameter.getType());
+        boolean array = parameter.getType().isArrayType() || parameter.isVarArgs();
+        boolean collection = COLLECTION_TYPES.contains(type) || array;
+        String reference = token.value();
+        // IN (:id, :other) допускает отдельные скаляры, а IN :ids требует набор.
+        if (!collection && IN_PREFIX.matcher(query).region(0, token.offset()).find()) {
+            return Optional.of("параметр '" + reference + "' стоит в IN, а объявлен как " + type
+                    + ". Для IN без скобок нужен набор значений");
+        }
+        // byte[] и массивы SQL сравниваются как единое значение.
+        if (collection && !array && !nativeSql && EQUALS_PREFIX.matcher(query).region(0, token.offset()).find()) {
+            return Optional.of("параметр '" + reference + "' — коллекция, а сравнивается через '='. Используйте IN");
         }
         return Optional.empty();
     }
 
-    private boolean matches(String query, String pattern) {
-        return Pattern.compile(pattern, Pattern.CASE_INSENSITIVE).matcher(query).find();
+    public boolean isSpecial(Parameter parameter, MethodDeclaration method) {
+        String type = LocalTypes.typeName(parameter.getType());
+        if (SPECIAL_TYPES.contains(type)) {
+            return true;
+        }
+        if (!type.equals("Class") || Annotations.has(parameter, PARAM)) {
+            return false;
+        }
+        // <T> List<T> findByName(String name, Class<T> projection)
+        return method.getTypeParameters().stream().anyMatch(variable ->
+                parameter.getType().asString().equals("Class<" + variable.getNameAsString() + ">")
+                        && method.getType().findAll(ClassOrInterfaceType.class).stream()
+                        .anyMatch(result -> result.getNameAsString().equals(variable.getNameAsString())));
     }
 
-    // @Param("id") Long userId -> id; без @Param - имя параметра
-    private String nameInQuery(Parameter parameter) {
-        return Annotations.find(parameter, PARAM)
-                .filter(AnnotationExpr::isSingleMemberAnnotationExpr)
-                .flatMap(annotation -> StringLiterals.textOf(annotation.asSingleMemberAnnotationExpr().getMemberValue()))
-                .orElse(parameter.getNameAsString());
+    public Optional<String> nameInQuery(Parameter parameter) {
+        Optional<AnnotationExpr> param = Annotations.find(parameter, PARAM);
+        if (param.isEmpty()) {
+            return Optional.of(parameter.getNameAsString());
+        }
+        AnnotationExpr annotation = param.get();
+        Optional<Expression> value = annotation.isSingleMemberAnnotationExpr()
+                ? Optional.of(annotation.asSingleMemberAnnotationExpr().getMemberValue())
+                : Queries.member(annotation, "value");
+        return value.flatMap(QueryTexts::constant);
     }
 }

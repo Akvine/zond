@@ -1,8 +1,10 @@
 package ru.akvine.zond.rules.logical;
 
-import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
+import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.AnnotationExpr;
+import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.MethodCallExpr;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
@@ -11,41 +13,22 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.support.Annotations;
-import ru.akvine.zond.rules.support.JpaProperties;
+import ru.akvine.zond.rules.support.JpqlPaths;
+import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.ProjectClasses;
 import ru.akvine.zond.rules.support.Queries;
+import ru.akvine.zond.rules.support.QueryTexts;
 
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
-import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 @Component
 public class UnknownFieldInQueryRule extends AbstractRule implements ProjectRule {
-    private static final String ENTITY = "Entity";
-    private static final Pattern STRING_LITERAL = Pattern.compile("'(?:[^']|'')*'");
-
-    // from Order o, update Order o, delete from Order o, а также второй корень через запятую
-    private static final Pattern ROOT = Pattern.compile(
-            "(?:\\bfrom|\\bupdate|,)\\s+([A-Z]\\w*)\\s+(?:as\\s+)?([A-Za-z_]\\w*)", Pattern.CASE_INSENSITIVE);
-    // join o.items i, left join fetch o.customer c
-    private static final Pattern JOIN = Pattern.compile(
-            "\\bjoin\\s+(?:fetch\\s+)?([A-Za-z_]\\w*)\\.([\\w.]+)\\s+(?:as\\s+)?([A-Za-z_]\\w*)", Pattern.CASE_INSENSITIVE);
-    // o.customer.name; двоеточие перед именем - это параметр, точка - продолжение другого пути
-    private static final Pattern PATH = Pattern.compile("(?<![:.\\w#])([A-Za-z_]\\w*)\\.([A-Za-z_]\\w*(?:\\.[A-Za-z_]\\w*)*)\\b(?!\\s*\\()");
-
-    // Слова, которые могут стоять сразу после имени сущности и псевдонимом не являются
-    private static final Set<String> KEYWORDS = Set.of(
-            "where", "join", "left", "right", "inner", "outer", "cross", "full", "on", "set", "order", "group",
-            "having", "fetch", "union", "limit", "with", "as", "and", "or");
+    private static final Set<String> FACTORY_METHODS = Set.of("createQuery", "createSelectionQuery", "createMutationQuery");
+    private static final Set<String> FACTORIES = Set.of("EntityManager", "Session", "StatelessSession", "SharedSessionContract");
+    private static final Set<String> FACTORY_ACCESSORS = Set.of("getEntityManager", "getCurrentSession", "openSession");
 
     @Override
     public String code() {
@@ -54,29 +37,51 @@ public class UnknownFieldInQueryRule extends AbstractRule implements ProjectRule
 
     @Override
     public String description() {
-        return "Сканирует запросы JPQL в @Query и ищет обращения к полям, которых нет у сущности";
+        return "Проверяет пути к полям сущностей в JPQL и HQL репозиториев, именованных запросов и DAO";
     }
 
     @Override
     public List<Violation> checkProject(List<SourceFile> sourceFiles) {
-        ProjectClasses classes = ProjectClasses.of(sourceFiles);
+        JpqlPaths paths = new JpqlPaths(ProjectClasses.of(sourceFiles));
         List<Violation> violations = new ArrayList<>();
-        for (SourceFile sourceFile : sourceFiles) {
-            for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
-                Optional<AnnotationExpr> query = Queries.find(method).filter(annotation -> !Queries.isNative(annotation));
-                Optional<String> text = query.flatMap(Queries::text);
-                if (text.isEmpty()) {
-                    continue;
+        for (SourceFile source : sourceFiles) {
+            for (MethodDeclaration method : source.nodesOf(MethodDeclaration.class)) {
+                Queries.find(method).filter(annotation -> !Queries.isNative(annotation)).ifPresent(query -> {
+                    String label = "Запрос метода '" + method.getNameAsString() + "'";
+                    Queries.text(query).ifPresent(text -> check(paths, source, method, label, text, violations));
+                    Queries.countQuery(query).ifPresent(text ->
+                            check(paths, source, method, "countQuery метода '" + method.getNameAsString() + "'", text, violations));
+                });
+            }
+            for (AnnotationExpr annotation : source.nodesOf(AnnotationExpr.class)) {
+                if (annotation.getName().getIdentifier().equals("NamedQuery")) {
+                    Queries.member(annotation, "query").flatMap(QueryTexts::constant)
+                            .ifPresent(text -> check(paths, source, annotation, "@NamedQuery", text, violations));
                 }
-                for (String missing : findMissing(text.get(), classes)) {
-                    violations.add(violation(sourceFile, method,
-                            "Запрос метода '" + method.getNameAsString() + "' обращается к полю '" + missing
-                                    + "', которого у сущности нет: запрос не пройдет проверку при запуске приложения;"
-                                    + " исправьте имя поля"));
+            }
+            for (MethodCallExpr call : source.nodesOf(MethodCallExpr.class)) {
+                if (FACTORY_METHODS.contains(call.getNameAsString()) && !call.getArguments().isEmpty()
+                        && call.getScope().filter(this::isPersistenceFactory).isPresent()) {
+                    QueryTexts.constant(call.getArgument(0)).ifPresent(text ->
+                            check(paths, source, call, "Запрос в " + call.getNameAsString() + "()", text, violations));
                 }
             }
         }
         return violations;
+    }
+
+    public boolean isPersistenceFactory(Expression scope) {
+        return LocalTypes.typeOf(scope).map(FACTORIES::contains)
+                .orElseGet(() -> scope instanceof MethodCallExpr call && FACTORY_ACCESSORS.contains(call.getNameAsString()));
+    }
+
+    public void check(JpqlPaths paths, SourceFile source, Node location, String label, String text, List<Violation> violations) {
+        Optional<MethodDeclaration> method = location instanceof MethodDeclaration declaration
+                ? Optional.of(declaration) : Optional.empty();
+        for (String missing : paths.missing(text, method)) {
+            violations.add(violation(source, location, label + " обращается к полю '" + missing
+                    + "', которого у сущности нет. Исправьте имя свойства в запросе"));
+        }
     }
 
     @Override
@@ -87,35 +92,5 @@ public class UnknownFieldInQueryRule extends AbstractRule implements ProjectRule
     @Override
     public ErrorType errorType() {
         return ErrorType.LOGICAL;
-    }
-
-    private Set<String> findMissing(String query, ProjectClasses classes) {
-        String text = STRING_LITERAL.matcher(query).replaceAll("''");
-
-        // Псевдоним -> класс сущности; null - псевдоним есть, но его класс неизвестен
-        Map<String, ClassOrInterfaceDeclaration> aliases = new LinkedHashMap<>();
-        Matcher root = ROOT.matcher(text);
-        while (root.find()) {
-            String alias = root.group(2);
-            if (!KEYWORDS.contains(alias.toLowerCase(Locale.ROOT))) {
-                aliases.put(alias, classes.find(root.group(1)).filter(type -> Annotations.has(type, ENTITY)).orElse(null));
-            }
-        }
-        Matcher join = JOIN.matcher(text);
-        while (join.find()) {
-            ClassOrInterfaceDeclaration owner = aliases.get(join.group(1));
-            aliases.put(join.group(3), owner == null ? null
-                    : JpaProperties.typeOf(owner, Arrays.asList(join.group(2).split("\\.")), classes).orElse(null));
-        }
-
-        Set<String> missing = new LinkedHashSet<>();
-        Matcher path = PATH.matcher(text);
-        while (path.find()) {
-            ClassOrInterfaceDeclaration owner = aliases.get(path.group(1));
-            if (owner != null) {
-                JpaProperties.findMissing(owner, Arrays.asList(path.group(2).split("\\.")), classes).ifPresent(missing::add);
-            }
-        }
-        return missing;
     }
 }

@@ -9,46 +9,30 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractContextRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.files.SqlStatements;
-import ru.akvine.zond.rules.files.TextFiles;
+import ru.akvine.zond.rules.files.DbSchema;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 @Component
 public class SqlForeignKeyWithoutIndexRule extends AbstractContextRule {
-    private static final Pattern NAME_QUOTES = Pattern.compile("[\"`\\[\\]]");
-    private static final Pattern CREATE_TABLE = Pattern.compile(
-            "^create\\s+table\\s+(?:if\\s+not\\s+exists\\s+)?(\\S+?)\\s*\\((.*)\\).*", Pattern.CASE_INSENSITIVE);
-    private static final Pattern ALTER_TABLE = Pattern.compile(
-            "^alter\\s+table\\s+(?:only\\s+)?(?:if\\s+exists\\s+)?(\\S+)\\s+(.*)", Pattern.CASE_INSENSITIVE);
-    private static final Pattern CREATE_INDEX = Pattern.compile(
-            "^create\\s+(?:unique\\s+)?index\\s+.*?\\bon\\s+(?:only\\s+)?(\\S+?)\\s*(?:using\\s+\\w+\\s*)?\\(\\s*([^,)\\s]+).*",
-            Pattern.CASE_INSENSITIVE);
+    private static final Pattern FOREIGN_KEY = Pattern.compile(
+            "(?i)(?:constraint\\s+(\\S+)\\s+)?foreign\\s+key\\s*\\(\\s*([^,)\\s]+)");
+    private static final Pattern REFERENCE = Pattern.compile("(?i)(?:constraint\\s+(\\S+)\\s+)?\\breferences\\b");
+    private static final Pattern ADD_COLUMN = Pattern.compile(
+            "(?i)^add\\s+(?:column\\s+)?(?:if\\s+not\\s+exists\\s+)?(\\S+)\\s+(.+)$");
+    private static final Pattern ALTER = Pattern.compile("(?i)^alter\\s+table\\s+(?:if\\s+exists\\s+)?(?:only\\s+)?(\\S+)\\s+(.+)$");
 
-    // foreign key (customer_id) references ...
-    private static final Pattern FOREIGN_KEY = Pattern.compile("foreign\\s+key\\s*\\(\\s*([^,)\\s]+)", Pattern.CASE_INSENSITIVE);
-
-    // primary key (id, ...), unique (code): по первой колонке такого ограничения база строит индекс сама
-    private static final Pattern KEY_CONSTRAINT =
-            Pattern.compile("(?:primary\\s+key|unique)\\s*\\(\\s*([^,)\\s]+)", Pattern.CASE_INSENSITIVE);
-
-    // customer_id bigint references customers(id); id bigint primary key
-    private static final Pattern COLUMN = Pattern.compile("^([^\\s(]+)\\s+\\S+.*", Pattern.CASE_INSENSITIVE);
-    private static final Pattern INLINE_REFERENCE = Pattern.compile(".*\\breferences\\b.*", Pattern.CASE_INSENSITIVE);
-    private static final Pattern INLINE_KEY = Pattern.compile(".*\\b(primary\\s+key|unique)\\b.*", Pattern.CASE_INSENSITIVE);
-    private static final Pattern CONSTRAINT_START =
-            Pattern.compile("^(constraint|primary|foreign|unique|check|index|key)\\b.*", Pattern.CASE_INSENSITIVE);
-
-    /**
-     * Внешний ключ: таблица, колонка и место, где он объявлен
-     */
-    private record ForeignKey(String table, String column, Path file, int line) {
+    /** Для составного ключа проверяется первая колонка. Индекс с другой ведущей колонкой не подходит. */
+    public record Key(String table, String column, String name, Path file, int line, boolean foreign) {
+        public Key rename(String table, String column) {
+            return new Key(table, column, name, file, line, foreign);
+        }
     }
 
     @Override
@@ -63,20 +47,22 @@ public class SqlForeignKeyWithoutIndexRule extends AbstractContextRule {
 
     @Override
     public List<Violation> checkContext(ScanContext context) {
-        // Индекс может быть создан в другой миграции - сначала собираем их по всем файлам
-        List<ForeignKey> foreignKeys = new ArrayList<>();
-        Set<String> indexed = new HashSet<>();
-        for (TextFile file : context.textFiles()) {
-            if (!TextFiles.isMigration(file)) {
-                continue;
-            }
+        List<Key> keys = new ArrayList<>();
+        DbSchema schema = DbSchema.of(context);
+        for (TextFile file : schema.orderedMigrations()) {
             for (SqlStatements.Statement statement : SqlStatements.of(file)) {
-                collect(statement, file.path(), foreignKeys, indexed);
+                collect(statement, file.path(), keys);
             }
         }
-
-        return foreignKeys.stream()
+        Set<String> indexed = new HashSet<>();
+        for (Key key : keys) {
+            if (!key.foreign()) {
+                indexed.add(key.table() + "." + key.column());
+            }
+        }
+        return keys.stream().filter(Key::foreign)
                 .filter(key -> !indexed.contains(key.table() + "." + key.column()))
+                .filter(key -> schema.findDeclaredTable(key.table()).map(table -> !table.isOpaque()).orElse(true))
                 .map(key -> violation(key.file(), key.line(),
                         "Внешний ключ по колонке '" + key.table() + "." + key.column() + "' без индекса:"
                                 + " соединения по этой колонке и удаление строк из родительской таблицы будут"
@@ -94,82 +80,77 @@ public class SqlForeignKeyWithoutIndexRule extends AbstractContextRule {
         return ErrorType.PERFORMANCE;
     }
 
-    private void collect(SqlStatements.Statement statement, Path file, List<ForeignKey> foreignKeys, Set<String> indexed) {
-        Matcher index = CREATE_INDEX.matcher(statement.text());
-        if (index.matches()) {
-            indexed.add(name(index.group(1)) + "." + name(index.group(2)));
-            return;
-        }
-
-        Matcher create = CREATE_TABLE.matcher(statement.text());
-        Matcher alter = ALTER_TABLE.matcher(statement.text());
-        if (create.matches()) {
-            String table = name(create.group(1));
-            for (String part : splitTopLevel(create.group(2))) {
-                collectDefinition(part.trim(), table, statement, file, foreignKeys, indexed);
-            }
-        } else if (alter.matches()) {
-            collectConstraints(alter.group(2), name(alter.group(1)), statement, file, foreignKeys, indexed);
-        }
-    }
-
-    // Одно определение из скобок create table: колонка либо ограничение
-    private void collectDefinition(
-            String definition, String table, SqlStatements.Statement statement, Path file,
-            List<ForeignKey> foreignKeys, Set<String> indexed) {
-        if (CONSTRAINT_START.matcher(definition).matches()) {
-            collectConstraints(definition, table, statement, file, foreignKeys, indexed);
-            return;
-        }
-        Matcher column = COLUMN.matcher(definition);
-        if (!column.matches()) {
-            return;
-        }
-        String name = name(column.group(1));
-        if (INLINE_KEY.matcher(definition).matches()) {
-            indexed.add(table + "." + name);
-        }
-        if (INLINE_REFERENCE.matcher(definition).matches()) {
-            foreignKeys.add(new ForeignKey(table, name, file, statement.line()));
-        }
-    }
-
-    private void collectConstraints(
-            String text, String table, SqlStatements.Statement statement, Path file,
-            List<ForeignKey> foreignKeys, Set<String> indexed) {
-        Matcher foreignKey = FOREIGN_KEY.matcher(text);
-        while (foreignKey.find()) {
-            foreignKeys.add(new ForeignKey(table, name(foreignKey.group(1)), file, statement.line()));
-        }
-        Matcher key = KEY_CONSTRAINT.matcher(text);
-        while (key.find()) {
-            indexed.add(table + "." + name(key.group(1)));
-        }
-    }
-
-    // Запятые внутри скобок (numeric(10, 2), primary key (a, b)) определения не разделяют
-    private List<String> splitTopLevel(String body) {
-        List<String> parts = new ArrayList<>();
-        int depth = 0;
-        int start = 0;
-        for (int index = 0; index < body.length(); index++) {
-            char symbol = body.charAt(index);
-            if (symbol == '(') {
-                depth++;
-            } else if (symbol == ')') {
-                depth--;
-            } else if (symbol == ',' && depth == 0) {
-                parts.add(body.substring(start, index));
-                start = index + 1;
+    public void collect(SqlStatements.Statement statement, Path file, List<Key> keys) {
+        String sql = statement.text();
+        int line = statement.line();
+        for (DbSchema.Change change : DbSchema.changes(sql)) {
+            String table = change.table();
+            switch (change.kind()) {
+                case DROP_TABLE -> keys.removeIf(key -> key.table().equals(table));
+                case DROP_COLUMN -> keys.removeIf(key -> key.table().equals(table) && key.column().equals(change.column()));
+                case DROP_KEY -> keys.removeIf(key -> (table.isEmpty() || key.table().equals(table))
+                        && change.value().equals(key.name()));
+                case RENAME_TABLE -> keys.replaceAll(key -> key.table().equals(table)
+                        ? key.rename(change.value(), key.column()) : key);
+                case RENAME_COLUMN -> keys.replaceAll(key -> key.table().equals(table) && key.column().equals(change.column())
+                        ? key.rename(table, change.value()) : key);
+                case ADD_UNIQUE, ADD_INDEX -> {
+                    String first = change.column().split(",", 2)[0];
+                    keys.add(new Key(table, first, change.value(), file, line, false));
+                }
+                default -> {
+                    // В именованных внешних ключах нужны имена ограничений из исходного DDL.
+                }
             }
         }
-        parts.add(body.substring(start));
-        return parts;
+        if (sql.regionMatches(true, 0, "create", 0, 6)) {
+            DbSchema.definitionOf(sql).filter(table -> !table.opaque()).ifPresent(table -> {
+                for (String part : table.parts()) {
+                    String definition = part.trim();
+                    if (DbSchema.isConstraint(definition)) {
+                        addConstraint(definition, table.table(), file, line, keys);
+                    } else {
+                        addColumn(definition, table.table(), file, line, keys);
+                    }
+                }
+            });
+        } else if (sql.regionMatches(true, 0, "alter", 0, 5)) {
+            Matcher alter = ALTER.matcher(DbSchema.ddl(sql));
+            if (alter.matches()) {
+                String table = DbSchema.name(alter.group(1));
+                for (String action : DbSchema.actions(alter.group(2))) {
+                    if (addConstraint(action, table, file, line, keys)) {
+                        continue;
+                    }
+                    Matcher column = ADD_COLUMN.matcher(action);
+                    if (column.matches()) {
+                        addColumn(column.group(1) + " " + column.group(2), table, file, line, keys);
+                    }
+                }
+            }
+        }
     }
 
-    // "public"."Orders" -> orders
-    private String name(String raw) {
-        String cleaned = NAME_QUOTES.matcher(raw).replaceAll("").toLowerCase(Locale.ROOT);
-        return cleaned.substring(cleaned.lastIndexOf('.') + 1);
+    public boolean addConstraint(String definition, String table, Path file, int line, List<Key> keys) {
+        Matcher foreign = FOREIGN_KEY.matcher(definition);
+        if (!foreign.find()) {
+            return false;
+        }
+        String name = foreign.group(1) == null ? null : DbSchema.name(foreign.group(1));
+        keys.add(new Key(table, DbSchema.name(foreign.group(2)), name, file, line, true));
+        return true;
+    }
+
+    public void addColumn(String definition, String table, Path file, int line, List<Key> keys) {
+        int end = DbSchema.nameEnd(definition);
+        if (end < 0) {
+            return;
+        }
+        Matcher reference = REFERENCE.matcher(definition.substring(end));
+        if (reference.find()) {
+            String name = reference.group(1) == null ? null : DbSchema.name(reference.group(1));
+            String column = DbSchema.name(definition.substring(0, end));
+            keys.add(new Key(table, column, name, file, line, true));
+        }
     }
 }

@@ -15,6 +15,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -30,6 +31,12 @@ public class Liquibase {
     private static final String ID = "id";
     // --changeset автор:id в SQL-файле формата Liquibase
     private static final Pattern SQL_CHANGE_SET = Pattern.compile("^\\s*--\\s*changeset\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern FORMATTED_SQL = Pattern.compile(
+            "(?i)^\\s*\\uFEFF?\\s*--\\s*liquibase\\s+formatted\\s+sql\\b.*");
+    private static final Pattern CHANGE_SET_ID = Pattern.compile(
+            "(?i)^\\s*--\\s*changeset\\s+([^\\s:]+):([^\\s]+)");
+    private static final Pattern SQL_CONDITION = Pattern.compile(
+            "(?i)\\s+(context|contextFilter|dbms|labels|logicalFilePath):\\s*(\"[^\"]*\"|\\S+)");
     private static final String AUTHOR = "author";
     // Атрибуты, от которых зависит, выполнится ли набор при этом запуске
     private static final List<String> CONDITIONS = List.of("context", "contextFilter", "dbms", "labels");
@@ -110,6 +117,19 @@ public class Liquibase {
 
     public List<ChangeSet> changeSets(TextFile file) {
         List<ChangeSet> changeSets = new ArrayList<>();
+        if (file.type() == TextFileType.SQL) {
+            if (isFormattedSql(file)) {
+                SqlStatements.parse(file.lines(), line -> {
+                    String directive = file.lines().get(line - 1);
+                    Matcher identifier = CHANGE_SET_ID.matcher(directive);
+                    if (identifier.find()) {
+                        changeSets.add(new ChangeSet(identifier.group(2), identifier.group(1),
+                                sqlCondition(directive), line));
+                    }
+                });
+            }
+            return changeSets;
+        }
         if (file.type() == TextFileType.LIQUIBASE_XML) {
             XmlParser.parse(file.lines()).ifPresent(root -> root.descendants(CHANGE_SET).forEach(changeSet ->
                     changeSets.add(new ChangeSet(changeSet.attribute(ID), changeSet.attribute(AUTHOR),
@@ -126,6 +146,21 @@ public class Liquibase {
             }
         }
         return changeSets;
+    }
+
+    public boolean isFormattedSql(TextFile file) {
+        return file.type() == TextFileType.SQL && file.lines().stream()
+                .filter(line -> !line.isBlank()).findFirst().filter(line -> FORMATTED_SQL.matcher(line).matches())
+                .isPresent();
+    }
+
+    public String sqlCondition(String directive) {
+        Map<String, String> conditions = new LinkedHashMap<>();
+        Matcher matcher = SQL_CONDITION.matcher(directive);
+        while (matcher.find()) {
+            conditions.put(matcher.group(1).toLowerCase(Locale.ROOT), matcher.group(2).toLowerCase(Locale.ROOT));
+        }
+        return conditions.isEmpty() ? "" : conditions.toString();
     }
 
     // context="mysql", dbms="postgresql": условия запуска набора одной строкой
@@ -230,6 +265,12 @@ public class Liquibase {
         switch (change.name()) {
             case "dropTable" -> add(statements, change, "DROP TABLE " + table);
             case "dropColumn" -> dropColumns(change, table, statements);
+            case "dropForeignKeyConstraint" -> add(statements, change,
+                    "ALTER TABLE " + change.get("baseTableName") + " DROP CONSTRAINT " + change.get("constraintName"));
+            case "dropUniqueConstraint" -> add(statements, change,
+                    "ALTER TABLE " + table + " DROP CONSTRAINT " + change.get("constraintName"));
+            case "dropIndex" -> add(statements, change,
+                    "DROP INDEX " + change.get("indexName") + (table.isBlank() ? "" : " ON " + table));
             case "addColumn" -> addColumns(change, table, statements);
             case "createTable" -> add(statements, change, "CREATE TABLE " + table + " (" + definitions(change) + ")");
             case "createIndex" -> add(statements, change,
@@ -296,14 +337,25 @@ public class Liquibase {
     }
 
     // Определения колонок в том же виде, что и в CREATE TABLE
-    private String definitions(Change change) {
-        return change.columns().stream()
-                .map(column -> column.get(NAME) + " " + typeOf(column)
-                        + (FALSE.equalsIgnoreCase(column.get(NULLABLE)) ? " NOT NULL" : "")
-                        + (TRUE.equalsIgnoreCase(column.get(PRIMARY_KEY)) ? " PRIMARY KEY" : "")
-                        + (TRUE.equalsIgnoreCase(column.get(UNIQUE)) ? " UNIQUE" : "")
-                        + (column.references() ? " REFERENCES " + column.referenced() : ""))
+    public String definitions(Change change) {
+        // Несколько колонок с primaryKey="true" образуют один составной первичный ключ.
+        String primary = change.columns().stream()
+                .filter(column -> TRUE.equalsIgnoreCase(column.get(PRIMARY_KEY)))
+                .map(column -> column.get(NAME))
                 .collect(Collectors.joining(", "));
+        String columns = change.columns().stream()
+                .map(column -> column.get(NAME) + " " + typeOf(column)
+                        + (FALSE.equalsIgnoreCase(column.get(NULLABLE))
+                        || TRUE.equalsIgnoreCase(column.get(PRIMARY_KEY)) ? " NOT NULL" : "")
+                        + (TRUE.equalsIgnoreCase(column.get(UNIQUE)) ? " UNIQUE" : "")
+                        + (column.references() ? reference(column) : ""))
+                .collect(Collectors.joining(", "));
+        return primary.isEmpty() ? columns : columns + ", PRIMARY KEY (" + primary + ")";
+    }
+
+    public String reference(Column column) {
+        String name = column.get("foreignKeyName");
+        return (name.isBlank() ? "" : " CONSTRAINT " + name) + " REFERENCES " + column.referenced();
     }
 
     private boolean isKey(Column column) {

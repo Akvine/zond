@@ -22,7 +22,7 @@ public class DeleteWithoutWhereRule extends AbstractSqlWithoutWhereRule {
 
     @Override
     public String description() {
-        return "Сканирует код и ищет запросы DELETE без WHERE";
+        return "Сканирует код и ищет запросы DELETE без ограничивающего условия WHERE";
     }
 
     @Override
@@ -42,7 +42,7 @@ public class DeleteWithoutWhereRule extends AbstractSqlWithoutWhereRule {
 
     @Override
     protected String message(String sql) {
-        return "DELETE без WHERE в '" + sql + "': запрос удалит все строки таблицы; добавьте условие, а если"
+        return "DELETE без ограничивающего условия WHERE в '" + sql + "': запрос удалит все строки таблицы; добавьте условие, а если"
                 + " очистка всей таблицы задумана - сделайте это явно (TRUNCATE, deleteAllInBatch)";
     }
 }

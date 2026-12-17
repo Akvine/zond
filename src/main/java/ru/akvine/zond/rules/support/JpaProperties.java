@@ -1,6 +1,10 @@
 package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
+import com.github.javaparser.ast.body.FieldDeclaration;
+import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.type.ClassOrInterfaceType;
+import com.github.javaparser.ast.type.Type;
 import lombok.experimental.UtilityClass;
 
 import java.util.List;
@@ -58,10 +62,13 @@ public class JpaProperties {
             if (!properties.complete() || IMPLICIT.contains(segment)) {
                 return Optional.empty();
             }
-            if (!properties.has(segment)) {
+            if (!properties.has(segment) && getter(current, segment, classes).isEmpty()) {
                 return Optional.of(current.getNameAsString() + "." + segment);
             }
-            Optional<ClassOrInterfaceDeclaration> nested = typeOf(properties, segment, classes);
+            if (notPersistent(current, segment)) {
+                return Optional.of(current.getNameAsString() + "." + segment);
+            }
+            Optional<ClassOrInterfaceDeclaration> nested = propertyType(current, properties, segment, classes);
             if (nested.isEmpty()) {
                 return Optional.empty();
             }
@@ -80,9 +87,57 @@ public class JpaProperties {
             if (current.isEmpty()) {
                 return current;
             }
-            current = typeOf(classes.properties(current.get()), segment, classes);
+            current = propertyType(current.get(), classes.properties(current.get()), segment, classes);
         }
         return current;
+    }
+
+    // У сущности с доступом через поля Hibernate не видит transient и @Transient.
+    // Если стратегия доступа неясна, отказываемся от предположений.
+    public boolean notPersistent(ClassOrInterfaceDeclaration type, String segment) {
+        Optional<FieldDeclaration> field = type.getFieldByName(segment);
+        if (field.isEmpty() || Annotations.has(field.get(), "Access") || Annotations.has(type, "Access")) {
+            return false;
+        }
+        return (field.get().isTransient() || Annotations.has(field.get(), "Transient"))
+                && type.getFields().stream().anyMatch(value -> Annotations.has(value, "Id")
+                        || Annotations.has(value, "EmbeddedId"));
+    }
+
+    public Optional<ClassOrInterfaceDeclaration> propertyType(ClassOrInterfaceDeclaration owner,
+            ProjectClasses.Properties fields, String name, ProjectClasses classes) {
+        if (fields.has(name)) {
+            return typeOf(fields, name, classes);
+        }
+        return getter(owner, name, classes).map(MethodDeclaration::getType)
+                .filter(Type::isClassOrInterfaceType).map(Type::asClassOrInterfaceType)
+                .flatMap(type -> classes.resolve(elementType(type)));
+    }
+
+    public ClassOrInterfaceType elementType(ClassOrInterfaceType type) {
+        return type.getTypeArguments().filter(arguments -> !arguments.isEmpty())
+                .flatMap(arguments -> arguments.getLast()).filter(Type::isClassOrInterfaceType)
+                .map(Type::asClassOrInterfaceType).orElse(type);
+    }
+
+    public Optional<MethodDeclaration> getter(ClassOrInterfaceDeclaration type, String name, ProjectClasses classes) {
+        if (name.isEmpty()) {
+            return Optional.empty();
+        }
+        String suffix = Character.toUpperCase(name.charAt(0)) + name.substring(1);
+        ClassOrInterfaceDeclaration current = type;
+        Set<ClassOrInterfaceDeclaration> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        while (current != null && seen.add(current)) {
+            for (MethodDeclaration method : current.getMethods()) {
+                if (!method.isStatic() && method.getParameters().isEmpty() && !method.getType().isVoidType()
+                        && (method.getNameAsString().equals("get" + suffix) || method.getNameAsString().equals("is" + suffix))
+                        && !Annotations.has(method, "Transient")) {
+                    return Optional.of(method);
+                }
+            }
+            current = classes.parent(current).orElse(null);
+        }
+        return Optional.empty();
     }
 
     private Optional<ClassOrInterfaceDeclaration> typeOf(

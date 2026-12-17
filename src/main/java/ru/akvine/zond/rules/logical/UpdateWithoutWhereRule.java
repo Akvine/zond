@@ -21,7 +21,7 @@ public class UpdateWithoutWhereRule extends AbstractSqlWithoutWhereRule {
 
     @Override
     public String description() {
-        return "Сканирует код и ищет запросы UPDATE без WHERE";
+        return "Сканирует код и ищет запросы UPDATE без ограничивающего условия WHERE";
     }
 
     @Override
@@ -41,6 +41,6 @@ public class UpdateWithoutWhereRule extends AbstractSqlWithoutWhereRule {
 
     @Override
     protected String message(String sql) {
-        return "UPDATE без WHERE в '" + sql + "': запрос изменит все строки таблицы; добавьте условие";
+        return "UPDATE без ограничивающего условия WHERE в '" + sql + "': запрос изменит все строки таблицы; добавьте условие";
     }
 }

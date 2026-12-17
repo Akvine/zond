@@ -714,4 +714,12 @@ public class RuleCodes {
     public final static String PROTECTED_MUTABLE_STATE_RULE_CODE = "jr:705";
     public final static String REDUNDANT_DELEGATE_THROWS_RULE_CODE = "jr:706";
     public final static String FLOAT_BEFORE_DOUBLE_CALL_RULE_CODE = "jr:707";
+    public static final String INVALID_TABLE_DEFINITION_RULE_CODE = "jr:708";
+    public static final String DUPLICATE_FLYWAY_VERSION_RULE_CODE = "jr:709";
+    public static final String DAO_QUERY_PARAMETER_MISMATCH_RULE_CODE = "jr:710";
+    public static final String SQL_WRITE_SHAPE_RULE_CODE = "jr:711";
+    public static final String SQL_NULL_COMPARISON_RULE_CODE = "jr:712";
+    public static final String QUERY_EXECUTION_MODE_RULE_CODE = "jr:713";
+    public static final String JPQL_PROJECTION_CONSTRUCTOR_RULE_CODE = "jr:714";
+    public static final String OBSOLETE_SQL_TABLE_RULE_CODE = "jr:715";
 }

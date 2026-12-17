@@ -11,9 +11,12 @@ import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.files.DbSchema;
 import ru.akvine.zond.rules.files.SqlStatements;
 import ru.akvine.zond.rules.files.TextFiles;
+import ru.akvine.zond.rules.support.SqlTokens;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.List;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -21,14 +24,13 @@ import java.util.regex.Pattern;
 
 @Component
 public class SqlChangeWithoutWhereRule extends AbstractContextRule {
-    private static final Pattern SET_CLAUSE = Pattern.compile("\\s+set\\s+|\\s*$");
-    private static final Pattern CHANGE = Pattern.compile("^(update|delete\\s+from)\\b.*", Pattern.CASE_INSENSITIVE);
+    private static final Pattern SET_CLAUSE = Pattern.compile("\\s+set\\s+|\\s*$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern CHANGE = Pattern.compile("^(update|delete\\s+from|with)\\b.*", Pattern.CASE_INSENSITIVE);
     private static final Pattern UPDATE = Pattern.compile("^update\\s+(\\S+)\\s+set\\s+(.+)$", Pattern.CASE_INSENSITIVE);
     private static final Pattern DELETE = Pattern.compile("^delete\\s+from\\s+(\\S+)\\s*$", Pattern.CASE_INSENSITIVE);
     private static final Pattern INSERT = Pattern.compile("^insert\\s+into\\s+([^\\s(]+).*$", Pattern.CASE_INSENSITIVE);
     // Имя колонки слева от знака равенства: в начале списка либо после запятой
     private static final Pattern ASSIGNMENT = Pattern.compile("(?:^|,)\\s*([\\w\"`.]+)\\s*=");
-    private static final Pattern WHERE = Pattern.compile(".*\\bwhere\\b.*", Pattern.CASE_INSENSITIVE);
 
     @Override
     public String code() {
@@ -50,16 +52,22 @@ public class SqlChangeWithoutWhereRule extends AbstractContextRule {
             // Колонки, которые добавлены раньше в этом же файле: их заполняют сразу во всех строках
             Set<String> addedHere = new HashSet<>();
             List<SqlStatements.Statement> statements = SqlStatements.of(file);
-            Set<String> filled = insertedTables(statements);
-            for (SqlStatements.Statement statement : statements) {
+            Map<String, Integer> lastInsert = lastInsertPositions(statements);
+            for (int i = 0; i < statements.size(); i++) {
+                SqlStatements.Statement statement = statements.get(i);
                 String text = statement.text();
                 for (DbSchema.Change change : DbSchema.changes(text)) {
                     change.columns().forEach(column -> addedHere.add(change.table() + "." + column.name()));
                 }
-                if (CHANGE.matcher(text).matches() && !WHERE.matcher(text).matches() && !isBackfill(text, addedHere)
-                        && !isReload(text, filled)) {
+                if (!CHANGE.matcher(text).matches()) {
+                    continue;
+                }
+                SqlTokens tokens = SqlTokens.parse(text);
+                if (tokens.unrestrictedChange() && !isBackfill(text, addedHere) && !isReload(text, lastInsert, i)) {
+                    String change = text.substring(tokens.tokens().get(tokens.command()).start());
+                    String condition = tokens.find(0, 0, "where") < 0 ? "без WHERE" : "с заведомо истинным WHERE";
                     violations.add(violation(file.path(), statement.line(),
-                            "'" + SET_CLAUSE.split(text)[0] + "' без WHERE затрагивает все строки таблицы:"
+                            "'" + SET_CLAUSE.split(change, 2)[0] + "' " + condition + " затрагивает все строки таблицы:"
                                     + " на большой таблице это долгая блокировка и огромная транзакция; если так"
                                     + " и задумано, обрабатывайте строки пачками"));
                 }
@@ -71,17 +79,17 @@ public class SqlChangeWithoutWhereRule extends AbstractContextRule {
     // update orders set region = 'RU' сразу после alter table orders add region: новой колонке задают
     // значение во всех строках - для того UPDATE без WHERE и написан
     // DELETE FROM data_policy; INSERT INTO data_policy ...: справочник загружается заново целиком
-    private boolean isReload(String statement, Set<String> filled) {
+    public boolean isReload(String statement, Map<String, Integer> lastInsert, int position) {
         Matcher delete = DELETE.matcher(statement);
-        return delete.matches() && filled.contains(DbSchema.name(delete.group(1)));
+        return delete.matches() && lastInsert.getOrDefault(delete.group(1).toLowerCase(java.util.Locale.ROOT), -1) > position;
     }
 
-    private Set<String> insertedTables(List<SqlStatements.Statement> statements) {
-        Set<String> tables = new HashSet<>();
-        for (SqlStatements.Statement statement : statements) {
-            Matcher insert = INSERT.matcher(statement.text());
+    public Map<String, Integer> lastInsertPositions(List<SqlStatements.Statement> statements) {
+        Map<String, Integer> tables = new HashMap<>();
+        for (int i = 0; i < statements.size(); i++) {
+            Matcher insert = INSERT.matcher(statements.get(i).text());
             if (insert.matches()) {
-                tables.add(DbSchema.name(insert.group(1)));
+                tables.put(insert.group(1).toLowerCase(java.util.Locale.ROOT), i);
             }
         }
         return tables;

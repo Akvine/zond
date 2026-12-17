@@ -5,12 +5,18 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.EnclosedExpr;
+import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MemberValuePair;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
+import ru.akvine.zond.rules.support.SqlLexer;
+import ru.akvine.zond.rules.support.SqlSources;
+import ru.akvine.zond.rules.support.SqlTokens;
 import ru.akvine.zond.rules.support.StringLiterals;
 
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -18,17 +24,17 @@ import java.util.stream.Stream;
 
 /**
  * SQL / JPQL-запрос на изменение данных без условия WHERE.
- * Проверяются только строки, собранные из одних литералов: если к запросу приклеивается переменная,
+ * Проверяются только строки, известные целиком. Если к запросу приклеивается переменная,
  * условие может дописываться в ней.
  */
 public abstract class AbstractSqlWithoutWhereRule extends AbstractRule {
-    private static final Pattern WHERE = Pattern.compile("\\bwhere\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern WHITESPACE = Pattern.compile("\\s+");
 
-    private static final Set<String> QUERY_ANNOTATIONS = Set.of("Query", "NamedQuery", "NamedNativeQuery", "SQLDelete");
+    private static final Set<String> QUERY_ANNOTATIONS = Set.of("Query", "NativeQuery", "NamedQuery", "NamedNativeQuery",
+            "Update", "Delete", "SQLUpdate", "SQLDelete", "SQLDeleteAll");
     private static final Set<String> QUERY_METHODS = Set.of(
             "update", "batchUpdate", "execute", "executeUpdate", "executeQuery", "addBatch", "prepareStatement",
-            "createQuery", "createNativeQuery", "query");
+            "createQuery", "createNativeQuery", "createMutationQuery", "createNativeMutationQuery", "query", "sql");
     private static final Set<String> MIGRATION_TYPES = Set.of(
             "CustomTaskChange", "CustomSqlChange", "BaseJavaMigration", "JavaMigration", "AbstractTaskChange");
     private static final Pattern QUERY_VARIABLE = Pattern.compile(".*(sql|query|hql|jpql).*", Pattern.CASE_INSENSITIVE);
@@ -45,14 +51,39 @@ public abstract class AbstractSqlWithoutWhereRule extends AbstractRule {
 
     @Override
     public List<Violation> check(SourceFile sourceFile) {
-        return StringLiterals.findComplete(sourceFile.unit()).stream()
-                .filter(literal -> isSqlContext(literal.node()) && !isJavaMigration(literal.node()))
-                .filter(literal -> {
-                    String sql = normalize(literal.text());
-                    return statement().matcher(sql).matches() && !WHERE.matcher(sql).find();
-                })
-                .map(literal -> violation(sourceFile, literal.node(), message(normalize(literal.text()))))
-                .toList();
+        List<Violation> findings = new ArrayList<>();
+        Set<String> declarations = new HashSet<>();
+        for (StringLiterals.LiteralText literal : StringLiterals.findComplete(sourceFile.unit())) {
+            if (isSqlContext(literal.node()) && !isJavaMigration(literal.node()) && unrestricted(literal.text())) {
+                findings.add(violation(sourceFile, literal.node(), message(normalize(literal.text()))));
+                if (literal.node().findAncestor(VariableDeclarator.class).isPresent()) {
+                    declarations.add(literal.text());
+                }
+            }
+        }
+        // Константа из другого класса или составной запрос из констант. Литералы уже проверены выше.
+        for (SqlSources.Query query : SqlSources.javaQueries(sourceFile)) {
+            Node use = query.node().orElseThrow();
+            if (use instanceof Expression value
+                    && StringLiterals.textOf(value).isEmpty() && !declarations.contains(query.text())
+                    && !isJavaMigration(use) && unrestricted(query.text())) {
+                findings.add(violation(sourceFile, use, message(normalize(query.text()))));
+            }
+        }
+        return findings;
+    }
+
+    public boolean unrestricted(String sql) {
+        SqlTokens tokens = SqlTokens.parse(sql);
+        if (!tokens.unrestrictedChange()) {
+            return false;
+        }
+        int start = tokens.tokens().get(tokens.command()).start();
+        int where = tokens.find(tokens.command() + 1, 0, "where");
+        int boundary = where >= 0 ? where : tokens.find(tokens.command() + 1, 0, "returning");
+        int end = boundary < 0 ? sql.length() : tokens.tokens().get(boundary).start();
+        String command = normalize(SqlLexer.maskLiterals(sql.substring(start, end)));
+        return statement().matcher(command).matches();
     }
 
     /**

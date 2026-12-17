@@ -3,9 +3,11 @@ package ru.akvine.zond.rules.files;
 import lombok.experimental.UtilityClass;
 import ru.akvine.zond.enums.TextFileType;
 import ru.akvine.zond.models.TextFile;
+import ru.akvine.zond.rules.support.SqlLexer;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.IntConsumer;
 import java.util.regex.Pattern;
 
 /**
@@ -19,7 +21,6 @@ public class SqlStatements {
     private static final String HASH_COMMENT = "#";
     private static final String BLOCK_COMMENT_START = "/*";
     private static final String BLOCK_COMMENT_END = "*/";
-    private static final String DOLLAR_QUOTE = "$$";
     // --changeset author:id в SQL-журнале Liquibase и GO в скриптах SQL Server
     private static final Pattern BATCH_SEPARATOR =
             Pattern.compile("^\\s*(--\\s*changeset\\b.*|go\\s*)$", Pattern.CASE_INSENSITIVE);
@@ -42,68 +43,123 @@ public class SqlStatements {
     }
 
     public List<Statement> parse(List<String> lines) {
+        return parse(lines, null);
+    }
+
+    /** Директивы Liquibase учитываются только за пределами строк, комментариев и тела функции. */
+    public List<Statement> parse(List<String> lines, IntConsumer onChangeSet) {
         List<Statement> statements = new ArrayList<>();
         StringBuilder current = new StringBuilder();
+        ScriptCursor cursor = new ScriptCursor();
         int startLine = 0;
-        boolean inBlockComment = false;
-        boolean inString = false;
-        boolean inDollarQuote = false;
-
         for (int lineIndex = 0; lineIndex < lines.size(); lineIndex++) {
             String line = lines.get(lineIndex);
-            // В формате Liquibase каждый changeset - отдельный пакет: команда перед ним могла остаться без ';'
-            if (!inBlockComment && !inString && !inDollarQuote && BATCH_SEPARATOR.matcher(line).matches()) {
+            if (lineIndex == 0 && line.startsWith("\uFEFF")) {
+                line = line.substring(1);
+            }
+            if (cursor.inSql() && BATCH_SEPARATOR.matcher(line).matches()) {
                 add(statements, current, startLine);
+                if (onChangeSet != null && line.stripLeading().startsWith(LINE_COMMENT)) {
+                    onChangeSet.accept(lineIndex + 1);
+                }
                 continue;
             }
-            // # DEPLOY_TIME_ in ACT_RE_DEPLOYMENT - строчный комментарий MySQL. Только в начале строки: в
-            // PostgreSQL # внутри выражения - оператор
-            if (!inBlockComment && !inString && !inDollarQuote && line.stripLeading().startsWith(HASH_COMMENT)) {
+            // В PostgreSQL # внутри выражения является оператором. Учитываем комментарий MySQL в начале строки.
+            if (cursor.inSql() && line.stripLeading().startsWith(HASH_COMMENT)) {
                 continue;
             }
             for (int index = 0; index < line.length(); index++) {
-                if (inBlockComment) {
-                    if (line.startsWith(BLOCK_COMMENT_END, index)) {
-                        inBlockComment = false;
-                        index++;
-                    }
-                    continue;
-                }
                 char symbol = line.charAt(index);
-                if (!inString && !inDollarQuote && line.startsWith(LINE_COMMENT, index)) {
-                    break;
-                }
-                if (!inString && !inDollarQuote && line.startsWith(BLOCK_COMMENT_START, index)) {
-                    inBlockComment = true;
-                    index++;
-                    continue;
-                }
-                if (!inString && line.startsWith(DOLLAR_QUOTE, index)) {
-                    inDollarQuote = !inDollarQuote;
-                } else if (!inDollarQuote && symbol == '\'') {
-                    inString = !inString;
-                }
-
-                if (symbol == ';' && !inString && !inDollarQuote) {
+                if (cursor.inSql() && symbol == ';') {
                     add(statements, current, startLine);
                     continue;
                 }
-                if (current.isEmpty()) {
-                    // Пробелы и переводы строк перед командой не копятся, иначе ее строка определится неверно
+                if (cursor.inSql() && line.startsWith(LINE_COMMENT, index)) {
+                    break;
+                }
+                if (cursor.inSql() && current.isEmpty()) {
                     if (Character.isWhitespace(symbol)) {
                         continue;
                     }
                     startLine = lineIndex + 1;
                 }
-                current.append(symbol);
+                index = cursor.consume(line, index, current);
             }
             if (!current.isEmpty()) {
                 current.append(' ');
             }
         }
-        // Последняя команда может быть без точки с запятой
         add(statements, current, startLine);
         return statements;
+    }
+
+    /** Лексическое состояние между строками. Только верхний уровень содержит разделители команд. */
+    public static final class ScriptCursor {
+        private int commentDepth;
+        private char quote;
+        private String dollarTag;
+
+        public boolean inSql() {
+            return commentDepth == 0 && quote == 0 && dollarTag == null;
+        }
+
+        public int consume(String line, int index, StringBuilder current) {
+            if (commentDepth > 0) {
+                if (line.startsWith(BLOCK_COMMENT_END, index)) {
+                    commentDepth--;
+                    return index + 1;
+                }
+                if (line.startsWith(BLOCK_COMMENT_START, index)) {
+                    commentDepth++;
+                    return index + 1;
+                }
+                return index;
+            }
+            if (dollarTag != null) {
+                if (line.startsWith(dollarTag, index)) {
+                    current.append(dollarTag);
+                    int end = index + dollarTag.length() - 1;
+                    dollarTag = null;
+                    return end;
+                }
+                current.append(line.charAt(index));
+                return index;
+            }
+            char symbol = line.charAt(index);
+            if (quote != 0) {
+                current.append(symbol);
+                if (symbol == quote) {
+                    if (index + 1 < line.length() && line.charAt(index + 1) == quote) {
+                        current.append(quote);
+                        return index + 1;
+                    }
+                    quote = 0;
+                } else if (symbol == '\\' && quote == '\'' && index + 1 < line.length()) {
+                    current.append(line.charAt(index + 1));
+                    return index + 1;
+                }
+                return index;
+            }
+            if (line.startsWith(BLOCK_COMMENT_START, index)) {
+                commentDepth = 1;
+                // CREATE/* пояснение */TABLE должно остаться двумя словами.
+                if (!current.isEmpty()) {
+                    current.append(' ');
+                }
+                return index + 1;
+            }
+            if (symbol == '$' && (index == 0 || !SqlLexer.word(line.charAt(index - 1)))) {
+                dollarTag = SqlLexer.dollarDelimiter(line, index);
+                if (dollarTag != null) {
+                    current.append(dollarTag);
+                    return index + dollarTag.length() - 1;
+                }
+            } else if (symbol == '\'' || symbol == '"' || symbol == '`' || symbol == '[') {
+                quote = symbol == '[' ? ']' : symbol;
+            }
+            current.append(symbol);
+            return index;
+        }
     }
 
     private void add(List<Statement> statements, StringBuilder current, int line) {

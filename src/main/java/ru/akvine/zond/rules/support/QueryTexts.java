@@ -1,6 +1,7 @@
 package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.expr.Expression;
 import lombok.experimental.UtilityClass;
 import ru.akvine.zond.enums.TextFileType;
 import ru.akvine.zond.models.ScanContext;
@@ -32,7 +33,18 @@ public class QueryTexts {
     public record QueryText(Path file, int line, String text, Optional<Node> node) {
     }
 
+    public record Index(List<QueryText> queries) {
+    }
+
+    public Optional<String> constant(Expression expression) {
+        return new QueryConstants().resolve(expression);
+    }
+
     public List<QueryText> of(ScanContext context) {
+        return context.indexes().module(Index.class, () -> new Index(collect(context))).queries();
+    }
+
+    public List<QueryText> collect(ScanContext context) {
         List<QueryText> queries = new ArrayList<>();
         for (SourceFile sourceFile : context.sources()) {
             if (TestPaths.isTest(sourceFile.path())) {
@@ -51,7 +63,7 @@ public class QueryTexts {
                 queries.addAll(statements(file));
             }
         }
-        return queries;
+        return List.copyOf(queries);
     }
 
     // <select id="..."> ... </select>: текст оператора целиком, строка - его начало

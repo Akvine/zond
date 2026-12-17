@@ -5,6 +5,7 @@ import ru.akvine.zond.models.ScanContext;
 import ru.akvine.zond.models.TestPaths;
 import ru.akvine.zond.models.TextFile;
 import ru.akvine.zond.rules.support.Modules;
+import ru.akvine.zond.rules.support.SqlLexer;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -39,7 +40,7 @@ public final class DbSchema {
             "^create\\s+((?:global\\s+|local\\s+)?(?:temporary|temp)\\s+|unlogged\\s+)?table\\s+"
                     + "(?:if\\s+not\\s+exists\\s+)?([^\\s(]+)\\s*(.*)$", FLAGS);
     private static final Pattern ALTER_TABLE = Pattern.compile(
-            "^alter\\s+table\\s+(?:only\\s+)?(?:if\\s+exists\\s+)?(\\S+)\\s+(.*)$", FLAGS);
+            "^alter\\s+table\\s+(?:if\\s+exists\\s+)?(?:only\\s+)?(\\S+)\\s+(.*)$", FLAGS);
     private static final Pattern DROP_TABLE = Pattern.compile(
             "^drop\\s+table\\s+(?:if\\s+exists\\s+)?(.+?)(?:\\s+(?:cascade|restrict))?$", FLAGS);
     private static final Pattern RENAME_TABLE = Pattern.compile("^rename\\s+table\\s+(\\S+)\\s+to\\s+(\\S+)$", FLAGS);
@@ -59,7 +60,7 @@ public final class DbSchema {
             "^drop\\s+index\\s+(?:concurrently\\s+)?(?:if\\s+exists\\s+)?(\\S+?)(?:\\s+on\\s+(\\S+))?"
                     + "(?:\\s+(?:cascade|restrict))?$", FLAGS);
     private static final Pattern DROP_CONSTRAINT = Pattern.compile(
-            "^drop\\s+(?:constraint|index|key)\\s+(?:if\\s+exists\\s+)?(\\S+).*$", FLAGS);
+            "^drop\\s+(?:constraint|index|key|foreign\\s+key)\\s+(?:if\\s+exists\\s+)?(\\S+).*$", FLAGS);
     private static final Pattern CONSTRAINT_NAME = Pattern.compile("\\bconstraint\\s+(\\S+)\\s+(?:unique|primary)\\b", FLAGS);
     private static final String UNKNOWN_TABLE = "";
     // unique (a, b), unique key uq_name (a), primary key (a, b) - отдельным ограничением таблицы
@@ -73,6 +74,7 @@ public final class DbSchema {
 
     private static final Pattern CONSTRAINT_START = Pattern.compile(
             "^(constraint|primary|foreign|unique|check|index|key|exclude|like)\\b.*", FLAGS);
+    private static final Pattern COPIED_COLUMNS = Pattern.compile("^(like\\s+|inherits\\s*\\(|as\\s+select\\b)", FLAGS);
     private static final Pattern COLUMN_TYPE = Pattern.compile("(varchar2?|nvarchar2?|char|nchar|character|text|clob|"
             + "nclob|blob|int|integer|bigint|smallint|tinyint|number|numeric|decimal|boolean|bool|bit|timestamp|"
             + "timestamptz|date|datetime2?|time|uuid|json|jsonb|bytea|double|float|real|serial|bigserial|money)(\\(.*)?",
@@ -93,6 +95,7 @@ public final class DbSchema {
             "^add\\s+(?:constraint\\s+\\S+\\s+)?(?:primary\\s+key|foreign\\s+key|unique|check|index|key|exclude)\\b.*", FLAGS);
     private static final Pattern ADD_COLUMN = Pattern.compile(
             "^add\\s+(?:column\\s+)?(?:if\\s+not\\s+exists\\s+)?(\\S+)\\s+(.+)$", FLAGS);
+    private static final Pattern ADD_GROUP = Pattern.compile("^add\\s*(?:column\\s*)?\\((.+)\\)$", FLAGS);
     private static final Pattern DROP_COLUMN = Pattern.compile(
             "^drop\\s+(?:column\\s+)?(?:if\\s+exists\\s+)?(\\S+).*$", FLAGS);
     private static final Pattern RENAME_TO = Pattern.compile("^rename\\s+to\\s+(\\S+)$", FLAGS);
@@ -267,6 +270,11 @@ public final class DbSchema {
             String wanted = loose(NAME_QUOTES.matcher(columnName).replaceAll(""));
             return columns.values().stream().filter(column -> loose(column.name()).equals(wanted)).findFirst();
         }
+
+        /** В SQL нет преобразования по стратегии именования Hibernate. userId и user_id различаются. */
+        public Optional<Column> findDeclaredColumn(String columnName) {
+            return Optional.ofNullable(columns.get(DbSchema.name(columnName)));
+        }
     }
 
     private final Map<String, Table> tables = new LinkedHashMap<>();
@@ -279,6 +287,16 @@ public final class DbSchema {
     // Удаленные таблицы: если таблицу с тем же именем создадут снова, прежний состав колонок станет вторым
     // ее определением
     private final Map<String, Table> dropped = new HashMap<>();
+    private final Map<String, RemovedTable> removedTables = new HashMap<>();
+    private static final Pattern VIEW = Pattern.compile(
+            "(?i)^create\\s+(?:or\\s+replace\\s+)?(?:materialized\\s+)?(?:view|synonym)\\s+(?:if\\s+not\\s+exists\\s+)?([^\\s(]+)");
+
+    public record RemovedTable(Path file, int line, String replacement) {
+    }
+
+    public Optional<RemovedTable> removedTable(String tableName) {
+        return Optional.ofNullable(removedTables.get(name(tableName)));
+    }
 
     // Заполнены только у схемы всего проекта: по ним строятся схемы отдельных приложений
     private List<TextFile> allMigrations = List.of();
@@ -303,10 +321,27 @@ public final class DbSchema {
     }
 
     public static DbSchema of(List<TextFile> migrations) {
+        return replay(migrations, (file, statement, schema, changes) -> {});
+    }
+
+    /** Схема действительна на момент вызова. Ссылку на неё нельзя хранить между операторами. */
+    @FunctionalInterface
+    public interface StatementVisitor {
+        public void before(TextFile file, SqlStatements.Statement statement, DbSchema schema, List<Change> changes);
+    }
+
+    public static DbSchema replay(List<TextFile> migrations, StatementVisitor visitor) {
         DbSchema schema = new DbSchema();
         for (TextFile file : migrations) {
             for (SqlStatements.Statement statement : SqlStatements.of(file)) {
-                for (Change change : changes(statement.text())) {
+                // После переименования нередко создают совместимое представление под прежним именем.
+                Matcher view = VIEW.matcher(statement.text());
+                if (view.find()) {
+                    schema.removedTables.remove(name(view.group(1)));
+                }
+                List<Change> changes = changes(statement.text());
+                visitor.before(file, statement, schema, changes);
+                for (Change change : changes) {
                     schema.apply(change, file.path(), statement.line());
                 }
             }
@@ -347,12 +382,17 @@ public final class DbSchema {
     public static List<TextFile> migrations(ScanContext context) {
         List<TextFile> found = context.textFiles().stream()
                 .filter(TextFiles::isMigration)
+                .filter(file -> !FlywayVersion.isUndo(file))
                 .sorted(Comparator.comparing((TextFile file) -> file.path().toString(), DbSchema::compareNaturally))
                 .toList();
         // src/test/resources/import.sql и schema.sql для тестов описывают базу, которую поднимают тесты: она
         // бывает урезанной и устаревшей. Когда у проекта есть настоящие миграции, схему задают только они
         List<TextFile> production = found.stream().filter(file -> !TestPaths.isTest(file.path())).toList();
-        return production.isEmpty() ? found : production;
+        return LiquibaseOrder.order(FlywayVersion.order(production.isEmpty() ? found : production));
+    }
+
+    public List<TextFile> orderedMigrations() {
+        return allMigrations;
     }
 
     public boolean isEmpty() {
@@ -368,10 +408,16 @@ public final class DbSchema {
         return tables.values().stream().filter(table -> loose(table.name()).equals(wanted)).findFirst();
     }
 
+    /** Поиск из нативного SQL без преобразования подчёркиваний. */
+    public Optional<Table> findDeclaredTable(String tableName) {
+        return Optional.ofNullable(tables.get(name(tableName)));
+    }
+
     /**
      * @return изменения схемы, которые делает команда; пустой список, если команда схему не меняет либо не понята
      */
     public static List<Change> changes(String statement) {
+        statement = ddl(statement);
         Matcher create = CREATE_TABLE.matcher(statement);
         if (create.matches()) {
             // Временная таблица живет до конца сеанса: частью схемы она не становится
@@ -380,8 +426,9 @@ public final class DbSchema {
             }
             String created = name(create.group(2));
             List<Change> changes = new ArrayList<>();
-            changes.add(createTable(created, create.group(3)));
-            keysOf(create.group(3)).forEach(key -> changes.add(Change.of(
+            Definition definition = definition(created, create.group(3));
+            changes.add(createTable(definition));
+            keysOf(definition.parts()).forEach(key -> changes.add(Change.of(
                     key.unique() ? Kind.ADD_UNIQUE : Kind.ADD_INDEX, created, key.columns(), key.name())));
             return changes;
         }
@@ -418,10 +465,83 @@ public final class DbSchema {
         }
         String table = name(alter.group(1));
         List<Change> changes = new ArrayList<>();
-        for (String action : splitTopLevel(alter.group(2))) {
-            alterAction(table, action.trim(), changes);
+        for (String action : actions(alter.group(2))) {
+            alterAction(table, action, changes);
         }
         return changes;
+    }
+
+    /** Строки DEFAULT и COMMENT не определяют колонки и ограничения, даже если в них есть SQL. */
+    public static String ddl(String statement) {
+        if (statement.regionMatches(true, 0, "create", 0, 6)
+                || statement.regionMatches(true, 0, "alter", 0, 5)) {
+            return SqlLexer.maskLiterals(statement);
+        }
+        return statement;
+    }
+
+    public record Definition(String table, List<String> parts, boolean opaque) {
+    }
+
+    public static Optional<Definition> definitionOf(String statement) {
+        if (!statement.regionMatches(true, 0, "create", 0, 6)) {
+            return Optional.empty();
+        }
+        Matcher create = CREATE_TABLE.matcher(ddl(statement));
+        if (!create.matches()) {
+            return Optional.empty();
+        }
+        return Optional.of(definition(name(create.group(2)), create.group(3)));
+    }
+
+    public static Definition definition(String table, String rest) {
+        int end = rest.startsWith("(") ? closingParenthesis(rest) : -1;
+        if (end < 0) {
+            return new Definition(table, List.of(), true);
+        }
+        List<String> parts = splitTopLevel(rest.substring(1, end));
+        boolean opaque = COPIED_COLUMNS.matcher(rest.substring(end + 1).stripLeading()).find()
+                || parts.stream().anyMatch(part -> COPIED_COLUMNS.matcher(part.stripLeading()).find());
+        return new Definition(table, parts, opaque);
+    }
+
+    public record AddedColumn(String table, String column, String definition) {
+    }
+
+    /** Каждая секция ADD имеет собственное значение DEFAULT. */
+    public static List<AddedColumn> addedColumns(String statement) {
+        if (!statement.regionMatches(true, 0, "alter", 0, 5)) {
+            return List.of();
+        }
+        Matcher alter = ALTER_TABLE.matcher(ddl(statement));
+        if (!alter.matches()) {
+            return List.of();
+        }
+        List<AddedColumn> columns = new ArrayList<>();
+        for (String action : actions(alter.group(2))) {
+            Matcher column = ADD_COLUMN.matcher(action);
+            if (!ADD_CONSTRAINT.matcher(action).matches() && column.matches()) {
+                columns.add(new AddedColumn(name(alter.group(1)), column.group(1), column.group(2)));
+            }
+        }
+        return columns;
+    }
+
+    public static List<String> actions(String clause) {
+        List<String> actions = new ArrayList<>();
+        for (String part : splitTopLevel(clause)) {
+            String action = part.trim();
+            Matcher group = ADD_GROUP.matcher(action);
+            if (group.matches()) {
+                // Oracle и MySQL допускают ADD (x INT, y NUMBER(8, 2)).
+                for (String definition : splitTopLevel(group.group(1))) {
+                    actions.add("ADD " + definition.trim());
+                }
+            } else {
+                actions.add(action);
+            }
+        }
+        return actions;
     }
 
     /**
@@ -436,19 +556,11 @@ public final class DbSchema {
         return name.toLowerCase(Locale.ROOT).replace("_", "");
     }
 
-    private static Change createTable(String table, String rest) {
-        if (!rest.startsWith("(")) {
-            return new Change(Kind.CREATE_TABLE, table, null, null, List.of(), false, true);
-        }
-        int end = closingParenthesis(rest);
-        if (end < 0) {
-            return new Change(Kind.CREATE_TABLE, table, null, null, List.of(), false, true);
-        }
-
+    public static Change createTable(Definition declaration) {
         List<Column> columns = new ArrayList<>();
         Set<String> referencing = new LinkedHashSet<>();
         boolean primaryKey = false;
-        for (String part : splitTopLevel(rest.substring(1, end))) {
+        for (String part : declaration.parts()) {
             String definition = part.trim();
             if (definition.isEmpty()) {
                 continue;
@@ -468,12 +580,12 @@ public final class DbSchema {
         List<Column> resolved = columns.stream()
                 .map(column -> referencing.contains(column.name()) ? withReference(column) : column)
                 .toList();
-        return new Change(Kind.CREATE_TABLE, table, null, null, resolved, primaryKey, false);
+        return new Change(Kind.CREATE_TABLE, declaration.table(), null, null, resolved, primaryKey, declaration.opaque());
     }
 
     // Строка таблицы - ограничение или индекс, а не колонка. KEY VARCHAR(255) - колонка с именем-ключевым словом,
     // а KEY idx (a) - индекс MySQL: различаются тем, стоит ли вторым словом тип
-    private static boolean isConstraint(String definition) {
+    public static boolean isConstraint(String definition) {
         if (!CONSTRAINT_START.matcher(definition).matches()) {
             return false;
         }
@@ -482,13 +594,9 @@ public final class DbSchema {
     }
 
     // Ключи создаваемой таблицы: объявленные у колонки, отдельным ограничением и обычные индексы
-    private static List<DeclaredKey> keysOf(String rest) {
+    public static List<DeclaredKey> keysOf(List<String> parts) {
         List<DeclaredKey> keys = new ArrayList<>();
-        int end = rest.startsWith("(") ? closingParenthesis(rest) : -1;
-        if (end < 0) {
-            return keys;
-        }
-        for (String part : splitTopLevel(rest.substring(1, end))) {
+        for (String part : parts) {
             String definition = part.trim();
             if (definition.isEmpty()) {
                 continue;
@@ -521,7 +629,7 @@ public final class DbSchema {
      * @param columns колонки ключа через запятую
      * @param unique  ключ уникальный
      */
-    private record DeclaredKey(String name, String columns, boolean unique) {
+    public record DeclaredKey(String name, String columns, boolean unique) {
     }
 
     // constraint uq_email unique (email) -> uq_email
@@ -653,7 +761,7 @@ public final class DbSchema {
 
     // Где кончается имя колонки: у имени в кавычках - на закрывающей кавычке (`id`INT NOT NULL пишут и без
     // пробела), у обычного - на первом пробеле. Возвращается место, после которого идет тип
-    private static int nameEnd(String definition) {
+    public static int nameEnd(String definition) {
         if (!definition.isEmpty() && NAME_OPENINGS.indexOf(definition.charAt(0)) >= 0) {
             char closing = NAME_CLOSINGS.charAt(NAME_OPENINGS.indexOf(definition.charAt(0)));
             int end = definition.indexOf(closing, 1);
@@ -695,6 +803,7 @@ public final class DbSchema {
         Table table = tables.get(change.table());
         switch (change.kind()) {
             case CREATE_TABLE -> {
+                removedTables.remove(change.table());
                 // create table if not exists для уже известной таблицы ее не меняет, но ее состав запоминается:
                 // второе определение с другими колонками делает таблицу неоднозначной
                 if (table != null && !change.opaque() && !change.columns().isEmpty()) {
@@ -725,15 +834,23 @@ public final class DbSchema {
                 Table removed = tables.remove(change.table());
                 if (removed != null) {
                     dropped.put(change.table(), removed);
+                    if (!removed.isOpaque()) {
+                        removedTables.put(change.table(), new RemovedTable(file, line, ""));
+                    }
                 }
             }
             // Индекс удаляют по имени, не называя таблицу: ищем его во всех
             case DROP_KEY -> (table == null ? tables.values() : List.of(table))
                     .forEach(found -> found.keys.removeIf(key -> change.value().equals(key.name())));
             case RENAME_TABLE -> {
+                removedTables.remove(change.value());
                 if (table != null) {
+                    if (!table.isOpaque()) {
+                        removedTables.put(change.table(), new RemovedTable(file, line, change.value()));
+                    }
                     tables.remove(change.table());
                     Table renamed = new Table(change.value(), table.file, table.line);
+                    renamed.otherDefinitions.addAll(table.otherDefinitions);
                     renamed.columns.putAll(table.columns);
                     renamed.foreignKeys.addAll(table.foreignKeys);
                     renamed.keys.addAll(table.keys);
@@ -815,13 +932,15 @@ public final class DbSchema {
     }
 
     // Запятые внутри скобок (numeric(10, 2), primary key (a, b)) части не разделяют
-    private static List<String> splitTopLevel(String body) {
+    public static List<String> splitTopLevel(String body) {
         List<String> parts = new ArrayList<>();
         int depth = 0;
         int start = 0;
         for (int index = 0; index < body.length(); index++) {
             char symbol = body.charAt(index);
-            if (symbol == '(') {
+            if (NAME_OPENINGS.indexOf(symbol) >= 0) {
+                index = endOfName(body, index);
+            } else if (symbol == '(') {
                 depth++;
             } else if (symbol == ')') {
                 depth--;
@@ -835,17 +954,25 @@ public final class DbSchema {
     }
 
     // Позиция скобки, закрывающей ту, с которой начинается текст
-    private static int closingParenthesis(String text) {
+    public static int closingParenthesis(String text) {
         int depth = 0;
         for (int index = 0; index < text.length(); index++) {
             char symbol = text.charAt(index);
-            if (symbol == '(') {
+            if (NAME_OPENINGS.indexOf(symbol) >= 0) {
+                index = endOfName(text, index);
+            } else if (symbol == '(') {
                 depth++;
             } else if (symbol == ')' && --depth == 0) {
                 return index;
             }
         }
         return -1;
+    }
+
+    public static int endOfName(String text, int start) {
+        char closing = NAME_CLOSINGS.charAt(NAME_OPENINGS.indexOf(text.charAt(start)));
+        int end = SqlLexer.quotedEnd(text, start, closing);
+        return end < 0 ? text.length() - 1 : end - 1;
     }
 
     // Числа внутри имен сравниваются как числа: иначе V10 оказалась бы раньше V2
