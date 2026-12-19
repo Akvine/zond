@@ -59,6 +59,7 @@ tasks.register('accuracyTest', Test) {
 	classpath = sourceSets.test.runtimeClasspath
 	useJUnitPlatform()
 	include '**/*Precision*Test.class', '**/*FalsePositive*Test.class', '**/*Accuracy*Test.class',
+			'**/*ReviewRegressionTest.class',
 			'**/FindingAssessmentTest.class', '**/ReceiverEffectsTest.class', '**/WitnessAndSliceTest.class',
 			'**/CompletionStageOrderingTest.class', '**/IterationBoundsTest.class', '**/InsightsTest.class'
 	shouldRunAfter test

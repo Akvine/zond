@@ -2,6 +2,8 @@ package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.DataKey;
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MemberValuePair;
@@ -17,7 +19,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** Точки выполнения запросов. Значение константы проверяется в месте её использования. */
@@ -33,9 +34,6 @@ public final class SqlSources {
             "Insert", "Delete", "SQLDelete", "SQLInsert", "SQLUpdate", "SQLDeleteAll");
     private static final Set<String> QUERY_MEMBERS = Set.of("value", "query", "countQuery", "sql");
     private static final Pattern COMMAND = Pattern.compile("(?is)^\\s*(select|update|delete|insert|with|from)\\b");
-    private static final Pattern MAPPER = Pattern.compile(
-            "(?is)<(select|insert|update|delete)\\b[^>]*>(.*?)</\\1\\s*>");
-    private static final Pattern DYNAMIC = Pattern.compile("(?i)<\\s*/?\\s*[a-z]+\\b|\\$\\{");
 
     private SqlSources() {
     }
@@ -59,7 +57,7 @@ public final class SqlSources {
         }
         for (TextFile file : context.textFiles()) {
             if (file.type() == TextFileType.MYBATIS_MAPPER && !TestPaths.isTest(file.path())) {
-                collectMapper(file, queries);
+                MyBatisQueries.collect(file, queries);
             }
         }
         return List.copyOf(queries);
@@ -138,52 +136,25 @@ public final class SqlSources {
     }
 
     public static void add(List<Query> queries, Path file, Expression expression, boolean nativeSql) {
-        Optional<String> value = QueryTexts.constant(expression);
-        if (value.isEmpty() || TestClasses.isInside(expression)) {
+        if (TestClasses.isInside(expression)) {
             return;
         }
-        String text = value.get();
-        if (COMMAND.matcher(SqlLexer.mask(text)).find() && !text.contains("${")) {
-            int line = expression.getBegin().map(position -> position.line).orElse(1);
-            queries.add(new Query(file, line, text, Optional.of(expression), nativeSql));
+        for (String text : QueryVariants.resolve(expression)) {
+            if (COMMAND.matcher(SqlLexer.mask(text)).find() && !text.contains("${")) {
+                int line = expression.getBegin().map(position -> position.line).orElse(1);
+                queries.add(new Query(file, line, text, Optional.of(expression), nativeSql));
+            }
         }
     }
 
-    public static String withoutXmlComments(String xml) {
-        int start = xml.indexOf("<!--");
-        if (start < 0) {
-            return xml;
+    /** Инициализатор локальной переменной может быть только началом команды. Проверим результат в DAO. */
+    public static boolean usedFragment(Node node) {
+        VariableDeclarator variable = node.findAncestor(VariableDeclarator.class).orElse(null);
+        if (variable == null) {
+            return false;
         }
-        char[] result = xml.toCharArray();
-        while (start >= 0) {
-            int end = xml.indexOf("-->", start + 4);
-            int limit = end < 0 ? xml.length() : end + 3;
-            for (int i = start; i < limit; i++) {
-                if (!SqlLexer.lineBreak(result[i])) {
-                    result[i] = ' ';
-                }
-            }
-            start = xml.indexOf("<!--", limit);
-        }
-        return new String(result);
-    }
-
-    public static void collectMapper(TextFile file, List<Query> target) {
-        String xml = withoutXmlComments(String.join("\n", file.lines()));
-        Matcher matcher = MAPPER.matcher(xml);
-        int line = 1;
-        int previous = 0;
-        while (matcher.find()) {
-            for (int i = previous; i < matcher.start(); i++) {
-                if (xml.charAt(i) == '\n') {
-                    line++;
-                }
-            }
-            previous = matcher.start();
-            String sql = matcher.group(2).replace("<![CDATA[", "").replace("]]>", "");
-            if (!DYNAMIC.matcher(sql).find() && !sql.contains("<!--")) {
-                target.add(new Query(file.path(), line, sql, Optional.empty(), true));
-            }
-        }
+        return Nodes.enclosingCallable(variable).flatMap(scope -> scope.findFirst(NameExpr.class,
+                name -> name.getNameAsString().equals(variable.getNameAsString())
+                        && LocalTypes.findDeclaration(name).orElse(null) == variable)).isPresent();
     }
 }

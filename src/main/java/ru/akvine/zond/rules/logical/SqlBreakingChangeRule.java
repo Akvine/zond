@@ -10,8 +10,9 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractContextRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.files.DbSchema;
-import ru.akvine.zond.rules.files.Liquibase;
+import ru.akvine.zond.rules.files.MigrationCursor;
 import ru.akvine.zond.rules.files.SqlStatements;
+import ru.akvine.zond.rules.files.StringColumnHistory;
 import ru.akvine.zond.rules.support.MigrationHistory;
 
 import java.util.ArrayList;
@@ -42,15 +43,16 @@ public class SqlBreakingChangeRule extends AbstractContextRule {
             // Таблицу и колонку, созданные в этой же миграции, прежняя версия приложения еще не читает.
             // В журнале Liquibase миграция - это набор изменений: один файл копит их за все время
             Set<String> createdHere = new HashSet<>();
-            List<Integer> changeSetLines = Liquibase.changeSetLines(file);
-            long currentChangeSet = -1;
-            for (SqlStatements.Statement statement : SqlStatements.of(file)) {
-                long changeSet = changeSetLines.stream().filter(line -> line <= statement.line()).count();
-                if (changeSet != currentChangeSet) {
+            MigrationCursor cursor = new MigrationCursor(file);
+            StringColumnHistory history = new StringColumnHistory(file);
+            for (SqlStatements.Statement statement : cursor.statements()) {
+                if (cursor.advanceTo(statement.line())) {
                     createdHere.clear();
-                    currentChangeSet = changeSet;
                 }
-                for (DbSchema.Change change : DbSchema.changes(statement.text())) {
+                List<DbSchema.Change> changes = DbSchema.changes(statement.text());
+                history.beginStatement(statement.text(), !changes.isEmpty());
+                for (DbSchema.Change change : changes) {
+                    boolean widening = history.apply(change, statement.text(), !cursor.condition().isEmpty());
                     String column = change.table() + "." + change.column();
                     switch (change.kind()) {
                         case CREATE_TABLE -> createdHere.add(change.table());
@@ -69,8 +71,7 @@ public class SqlBreakingChangeRule extends AbstractContextRule {
                             }
                         }
                         case CHANGE_TYPE -> {
-                            if (!createdHere.contains(change.table()) && !createdHere.contains(column)) {
-                                // Расширение типа безопасно, сужение - нет; по одной команде их не различить
+                            if (!widening && !createdHere.contains(change.table()) && !createdHere.contains(column)) {
                                 violations.add(violation(file.path(), statement.line(),
                                         "У колонки '" + column + "' меняется тип на '" + change.value() + "': на большой"
                                                 + " таблице это долгая блокировка, а несовместимый тип сломает версию"

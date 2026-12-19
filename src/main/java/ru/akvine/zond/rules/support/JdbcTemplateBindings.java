@@ -14,6 +14,7 @@ import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
 import java.util.function.BiConsumer;
+import java.util.function.Predicate;
 
 /** Аргументы перегруженных методов Spring JDBC. Параметры запроса отделены от типов, мапперов и callback. */
 public final class JdbcTemplateBindings {
@@ -25,7 +26,8 @@ public final class JdbcTemplateBindings {
     private JdbcTemplateBindings() {
     }
 
-    public static void named(MethodCallExpr call, QueryParameters parameters, BiConsumer<Node, String> report) {
+    public static void named(MethodCallExpr call, QueryParameters parameters, BiConsumer<Node, String> report,
+                             Predicate<Node> reachable) {
         Set<String> missing = new LinkedHashSet<>();
         for (QueryParameters.Token token : parameters.tokens()) {
             if (token.value().startsWith(":")) {
@@ -36,7 +38,7 @@ public final class JdbcTemplateBindings {
             return;
         }
         if (call.getArguments().size() > 1) {
-            Optional<Set<String>> supplied = NamedParameterKeys.of(call.getArgument(1));
+            Optional<Set<String>> supplied = NamedParameterKeys.of(call.getArgument(1), reachable);
             if (supplied.isEmpty()) {
                 return;
             }
@@ -49,10 +51,11 @@ public final class JdbcTemplateBindings {
         }
     }
 
-    public static void positional(MethodCallExpr call, QueryParameters parameters, BiConsumer<Node, String> report) {
+    public static void positional(MethodCallExpr call, QueryParameters parameters, BiConsumer<Node, String> report,
+                             Predicate<Node> reachable) {
         Optional<LambdaExpr> setter = setter(call);
         if (setter.isPresent()) {
-            new StatementBindings(parameters, true, report).checkSetter(setter.get());
+            new StatementBindings(parameters, true, report, reachable).checkSetter(setter.get());
             return;
         }
         OptionalInt count = count(call);

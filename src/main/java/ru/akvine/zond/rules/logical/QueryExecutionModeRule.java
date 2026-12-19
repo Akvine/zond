@@ -13,7 +13,7 @@ import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.DaoApi;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
-import ru.akvine.zond.rules.support.QueryTexts;
+import ru.akvine.zond.rules.support.QueryVariants;
 import ru.akvine.zond.rules.support.SqlTokens;
 
 import java.util.ArrayList;
@@ -59,9 +59,9 @@ public class QueryExecutionModeRule extends AbstractRule {
                     && !DaoApi.jpaExecution(name)) {
                 continue;
             }
-            query(call).flatMap(QueryTexts::constant)
-                    .flatMap(sql -> mismatch(SqlTokens.parse(sql), name))
-                    .ifPresent(message -> violations.add(violation(sourceFile, call.getName(), message)));
+            query(call).stream().flatMap(value -> QueryVariants.resolve(value).stream())
+                    .flatMap(sql -> mismatch(SqlTokens.parse(sql), name).stream()).distinct()
+                    .forEach(message -> violations.add(violation(sourceFile, call.getName(), message)));
         }
         return violations;
     }

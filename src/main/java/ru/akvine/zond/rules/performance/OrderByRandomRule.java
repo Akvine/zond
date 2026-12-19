@@ -47,7 +47,7 @@ public class OrderByRandomRule extends AbstractContextRule {
                                     + " либо используйте TABLESAMPLE или выборку по случайному смещению ключа"))
                             : Stream.empty();
                 })
-                .toList();
+                .distinct().toList();
     }
 
     @Override

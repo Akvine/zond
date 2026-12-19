@@ -324,12 +324,11 @@ public class RepeatedQueryAcrossCallsRule extends AbstractRule implements Projec
                 boolean exact = (!first.indirect() || summaries.graph.isExact(first.site()))
                         && (!second.indirect() || summaries.graph.isExact(second.site()));
                 Violation violation = violation(sourceFile, second.site(),
-                        "'" + title(second.site()) + "' выполняет запрос '" + query.title() + "' "
+                        "'" + title(second.site()) + "' может повторить запрос '" + query.title() + "' "
                                 + (variables.size() == 1 ? "с тем же '" : "с теми же '")
-                                + String.join("', '", variables) + "', что уже выполнен в '" + title(first.site())
-                                + "' (строка " + line(first.site()) + "), а данные между вызовами не менялись:"
-                                + " это лишний запрос к базе; получите значение один раз и передайте его в оба"
-                                + " метода")
+                                + String.join("', '", variables) + "', что и '" + title(first.site())
+                                + "' (строка " + line(first.site()) + "). Если оба вызова читают одни и те же"
+                                + " данные и обновлять их не требуется, передайте результат первого чтения.")
                         .withLevel(BY_KEY.contains(query.name()) ? ErrorLevel.INFO : errorLevel());
                 // Цель вызова угадана по именам: тот ли метод выполнится, анализ не уверен
                 violations.add(exact ? violation : violation.withConfidence(Confidence.SUSPICION));

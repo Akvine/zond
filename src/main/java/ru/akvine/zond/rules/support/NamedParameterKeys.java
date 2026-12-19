@@ -12,20 +12,21 @@ import com.github.javaparser.ast.stmt.ExpressionStmt;
 import java.util.HashSet;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /** Все возможные ключи Map или MapSqlParameterSource до передачи в NamedParameterJdbcTemplate. */
 public final class NamedParameterKeys {
     private static final Set<String> EMPTY_MAP_TYPES = Set.of("HashMap", "LinkedHashMap", "TreeMap");
     private final Set<String> names = new HashSet<>();
 
-    public static Optional<Set<String>> of(Expression argument) {
+    public static Optional<Set<String>> of(Expression argument, Predicate<Node> reachable) {
         NamedParameterKeys keys = new NamedParameterKeys();
         Expression value = Nodes.unwrap(argument);
-        boolean known = value instanceof NameExpr name ? keys.local(name) : keys.initial(value, 0);
+        boolean known = value instanceof NameExpr name ? keys.local(name, reachable) : keys.initial(value, 0);
         return known ? Optional.of(keys.names) : Optional.empty();
     }
 
-    public boolean local(NameExpr usage) {
+    public boolean local(NameExpr usage, Predicate<Node> reachable) {
         VariableDeclarator variable = LocalTypes.stableLocal(usage).orElse(null);
         if (variable == null || variable.getInitializer().isEmpty() || !initial(variable.getInitializer().get(), 0)) {
             return false;
@@ -39,7 +40,7 @@ public final class NamedParameterKeys {
             if (use == usage) {
                 return true;
             }
-            if (LocalTypes.findDeclaration(use).orElse(null) != variable) {
+            if (LocalTypes.findDeclaration(use).orElse(null) != variable || !reachable.test(use)) {
                 continue;
             }
             // При передаче во вспомогательный метод или присваивании другому имени ключи могут измениться.

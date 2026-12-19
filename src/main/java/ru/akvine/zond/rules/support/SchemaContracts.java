@@ -68,7 +68,7 @@ public final class SchemaContracts {
             DbSchema visible = query.node().map(schema::visibleFrom).orElse(schema);
             check(query, visible, false);
         }
-        return new Index(List.copyOf(problems));
+        return new Index(problems.stream().distinct().toList());
     }
 
     public void migration(TextFile file, SqlStatements.Statement statement, DbSchema schema, List<DbSchema.Change> changes) {

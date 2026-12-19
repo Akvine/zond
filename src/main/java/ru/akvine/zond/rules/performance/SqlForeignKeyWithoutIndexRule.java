@@ -3,13 +3,16 @@ package ru.akvine.zond.rules.performance;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
+import ru.akvine.zond.models.ConfigFile;
+import ru.akvine.zond.models.ConfigProperty;
 import ru.akvine.zond.models.ScanContext;
 import ru.akvine.zond.models.TextFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractContextRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.files.SqlStatements;
 import ru.akvine.zond.rules.files.DbSchema;
+import ru.akvine.zond.rules.files.JdbcDatabases;
+import ru.akvine.zond.rules.files.SqlStatements;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -21,6 +24,7 @@ import java.util.regex.Pattern;
 
 @Component
 public class SqlForeignKeyWithoutIndexRule extends AbstractContextRule {
+    private static final Set<String> DATASOURCE_URLS = Set.of("spring.datasource.url", "spring.datasource.jdbc-url");
     private static final Pattern FOREIGN_KEY = Pattern.compile(
             "(?i)(?:constraint\\s+(\\S+)\\s+)?foreign\\s+key\\s*\\(\\s*([^,)\\s]+)");
     private static final Pattern REFERENCE = Pattern.compile("(?i)(?:constraint\\s+(\\S+)\\s+)?\\breferences\\b");
@@ -47,8 +51,11 @@ public class SqlForeignKeyWithoutIndexRule extends AbstractContextRule {
 
     @Override
     public List<Violation> checkContext(ScanContext context) {
-        List<Key> keys = new ArrayList<>();
         DbSchema schema = DbSchema.of(context);
+        if (schema.orderedMigrations().isEmpty() || usesOnlyH2(context)) {
+            return List.of();
+        }
+        List<Key> keys = new ArrayList<>();
         for (TextFile file : schema.orderedMigrations()) {
             for (SqlStatements.Statement statement : SqlStatements.of(file)) {
                 collect(statement, file.path(), keys);
@@ -64,10 +71,27 @@ public class SqlForeignKeyWithoutIndexRule extends AbstractContextRule {
                 .filter(key -> !indexed.contains(key.table() + "." + key.column()))
                 .filter(key -> schema.findDeclaredTable(key.table()).map(table -> !table.isOpaque()).orElse(true))
                 .map(key -> violation(key.file(), key.line(),
-                        "Внешний ключ по колонке '" + key.table() + "." + key.column() + "' без индекса:"
-                                + " соединения по этой колонке и удаление строк из родительской таблицы будут"
-                                + " читать таблицу целиком; создайте индекс"))
+                        "В миграциях нет индекса с ведущей колонкой внешнего ключа '" + key.table() + "." + key.column()
+                                + "'. Соединения и удаление родительских строк могут потребовать полного чтения"
+                                + " таблицы. Проверьте план запроса и необходимость индекса"))
                 .toList();
+    }
+
+    /** H2 создаёт недостающий индекс при объявлении внешнего ключа. Тестового профиля для такого вывода мало. */
+    public boolean usesOnlyH2(ScanContext context) {
+        boolean configured = false;
+        for (ConfigFile file : context.configFiles()) {
+            for (ConfigProperty property : file.productionProperties()) {
+                if (!DATASOURCE_URLS.contains(property.key())) {
+                    continue;
+                }
+                if (!property.value().startsWith("jdbc:h2:")) {
+                    return false;
+                }
+                configured = true;
+            }
+        }
+        return configured && JdbcDatabases.of(context).equals(Set.of("h2"));
     }
 
     @Override

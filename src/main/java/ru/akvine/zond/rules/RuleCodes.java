@@ -722,4 +722,7 @@ public class RuleCodes {
     public static final String QUERY_EXECUTION_MODE_RULE_CODE = "jr:713";
     public static final String JPQL_PROJECTION_CONSTRUCTOR_RULE_CODE = "jr:714";
     public static final String OBSOLETE_SQL_TABLE_RULE_CODE = "jr:715";
+    public static final String MYBATIS_UNRESTRICTED_CHANGE_RULE_CODE = "jr:716";
+    public static final String DUPLICATE_SQL_INDEX_RULE_CODE = "jr:717";
+    public static final String FOREIGN_KEY_SET_NULL_CONFLICT_RULE_CODE = "jr:718";
 }

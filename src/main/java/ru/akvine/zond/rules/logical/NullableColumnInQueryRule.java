@@ -20,6 +20,7 @@ import ru.akvine.zond.rules.support.JpaProperties;
 import ru.akvine.zond.rules.support.ProjectClasses;
 import ru.akvine.zond.rules.support.Queries;
 import ru.akvine.zond.rules.support.QueryTexts;
+import ru.akvine.zond.rules.support.SqlLexer;
 import ru.akvine.zond.rules.support.RepositoryEntities;
 
 import java.util.ArrayList;
@@ -69,9 +70,10 @@ public class NullableColumnInQueryRule extends AbstractContextRule {
             "\\bnot\\s+in\\s*\\(\\s*select\\s+(?:distinct\\s+)?" + PATH + "\\s+from\\b", Pattern.CASE_INSENSITIVE);
     // status = NULL, status <> null: но не >= и не jdbcType=NULL из MyBatis
     private static final Pattern NULL_COMPARISON = Pattern.compile(
-            "([\\w.]+)\\s*(?<![<>!=])(=|<>|!=)\\s*null\\b", Pattern.CASE_INSENSITIVE);
-    private static final Pattern CLAUSE = Pattern.compile("\\b(set|update|where|on|having|when)\\b", Pattern.CASE_INSENSITIVE);
-    private static final Set<String> ASSIGNMENT_CLAUSES = Set.of("set", "update");
+            "(?<![\\w.])([\\w.]+)\\s*(?<![<>!=])(=|<>|!=)\\s*null\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern CLAUSE = Pattern.compile(
+            "\\b(set|update|select|where|on|having|when|then|values)\\b|;", Pattern.CASE_INSENSITIVE);
+    private static final Set<String> PREDICATES = Set.of("where", "on", "having", "when");
     private static final String JDBC_TYPE = "jdbctype";
     // Динамический SQL MyBatis: в <if test="status != null"> сравнивают параметр в Java, а не колонку в базе
     private static final Pattern MYBATIS_TAG = Pattern.compile(
@@ -182,7 +184,7 @@ public class NullableColumnInQueryRule extends AbstractContextRule {
                             + " не выполняется ни для одной строки, и запрос молча ничего не находит; проверяйте"
                             + " через IS NULL / IS NOT NULL").withConfidence(Confidence.CONFIRMED)));
         }
-        return violations;
+        return violations.stream().distinct().toList();
     }
 
     @Override
@@ -340,18 +342,21 @@ public class NullableColumnInQueryRule extends AbstractContextRule {
     /**
      * @return текст сравнения с NULL в условии запроса; присваивание в UPDATE ... SET сравнением не является
      */
-    private Optional<String> findNullComparison(String query) {
+    public Optional<String> findNullComparison(String query) {
         String plain = MYBATIS_TAG.matcher(query).replaceAll(" ");
-        String text = SPACES.matcher(STRING_LITERAL.matcher(plain).replaceAll("''")).replaceAll(" ");
+        String text = SPACES.matcher(SqlLexer.mask(plain)).replaceAll(" ");
         Matcher comparison = NULL_COMPARISON.matcher(text);
+        Matcher clauses = CLAUSE.matcher(text);
+        boolean hasClause = clauses.find();
+        String clause = "";
         while (comparison.find()) {
-            String clause = "";
-            Matcher clauses = CLAUSE.matcher(text.substring(0, comparison.start()));
-            while (clauses.find()) {
-                clause = clauses.group(1).toLowerCase(Locale.ROOT);
+            // В T-SQL SELECT @variable = NULL начинает новую команду даже без точки с запятой.
+            while (hasClause && clauses.start() < comparison.start()) {
+                clause = clauses.group().toLowerCase(Locale.ROOT);
+                hasClause = clauses.find();
             }
             boolean parameterType = comparison.group(1).toLowerCase(Locale.ROOT).endsWith(JDBC_TYPE);
-            if (!clause.isEmpty() && !ASSIGNMENT_CLAUSES.contains(clause) && !parameterType) {
+            if (PREDICATES.contains(clause) && !parameterType) {
                 return Optional.of(comparison.group());
             }
         }

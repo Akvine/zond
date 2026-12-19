@@ -279,7 +279,9 @@ public class Liquibase {
             case "addForeignKeyConstraint" -> add(statements, change,
                     "ALTER TABLE " + change.get("baseTableName") + " ADD CONSTRAINT "
                             + orUnnamed(change.get("constraintName")) + " FOREIGN KEY (" + change.get("baseColumnNames")
-                            + ") REFERENCES " + change.get(REFERENCED_TABLE) + " (" + change.get("referencedColumnNames") + ")");
+                            + ") REFERENCES " + change.get(REFERENCED_TABLE) + " (" + change.get("referencedColumnNames") + ")"
+                            + referentialAction("DELETE", change.get("onDelete"))
+                            + referentialAction("UPDATE", change.get("onUpdate")));
             case "addPrimaryKey" -> add(statements, change,
                     "ALTER TABLE " + table + " ADD CONSTRAINT " + orUnnamed(change.get("constraintName"))
                             + " PRIMARY KEY (" + change.get(COLUMN_NAMES) + ")");
@@ -381,6 +383,13 @@ public class Liquibase {
 
     private String orUnnamed(String name) {
         return name.isEmpty() ? UNNAMED : name;
+    }
+
+    public String referentialAction(String operation, String value) {
+        return switch (value.strip().toUpperCase(Locale.ROOT)) {
+            case "SET NULL", "SET DEFAULT", "NO ACTION", "CASCADE", "RESTRICT" -> " ON " + operation + " " + value.strip();
+            default -> "";
+        };
     }
 
     // Текст <sql> разбирается как обычный SQL-файл; строки считаются от строки самого изменения

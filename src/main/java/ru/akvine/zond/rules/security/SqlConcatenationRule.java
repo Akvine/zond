@@ -4,24 +4,34 @@ import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.EnclosedExpr;
 import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.MethodCallExpr;
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractTaintRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.QueryVariants;
 import ru.akvine.zond.rules.support.Taint;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 @Component
 public class SqlConcatenationRule extends AbstractTaintRule {
     private static final String PLACEHOLDER = "?";
+    private static final String RECOMMENDATION = " Передавайте значения через параметры, а имена таблиц и колонок"
+            + " выбирайте из разрешённого списка.";
 
     // Строка должна именно начинаться как запрос, иначе под правило попадут сообщения логов со словами select / from.
     // {call proc(?)} и {? = call proc(?)} - вызов хранимой процедуры в синтаксисе JDBC
@@ -37,12 +47,13 @@ public class SqlConcatenationRule extends AbstractTaintRule {
 
     @Override
     public String description() {
-        return "Сканирует код и ищет SQL-запросы, в текст которых конкатенацией попадают данные извне";
+        return "Ищет внешние данные в тексте SQL и JPQL при конкатенации, форматировании и сборке запроса";
     }
 
     @Override
-    protected List<Violation> check(SourceFile sourceFile, Taint taint) {
+    public List<Violation> check(SourceFile sourceFile, Taint taint) {
         List<Violation> violations = new ArrayList<>();
+        Set<Expression> reported = Collections.newSetFromMap(new IdentityHashMap<>());
         for (BinaryExpr concatenation : sourceFile.nodesOf(BinaryExpr.class)) {
             if (concatenation.getOperator() != BinaryExpr.Operator.PLUS || isPartOfConcatenation(concatenation)) {
                 continue;
@@ -66,20 +77,61 @@ public class SqlConcatenationRule extends AbstractTaintRule {
             }
             List<String> clientData = new ArrayList<>();
             for (Expression operand : operands) {
-                boolean literal = operand.isStringLiteralExpr() || operand.isTextBlockLiteralExpr() || operand.isLiteralExpr();
-                // Инъекция возможна, только если значением управляет клиент. Имя таблицы из константы,
-                // значение из настроек или посчитанное в коде нарушителю недоступно
-                Optional<Taint.Source> source = literal ? Optional.empty() : taint.findSource(operand);
-                source.ifPresent(found -> clientData.add(operand + " (" + found.describe() + ")"));
+                // Лишний аргумент String.format или выбор между константами не меняет текст произвольно.
+                if (!operand.isLiteralExpr() && !constantFormat(operand)) {
+                    taint.findSource(operand).ifPresent(found -> clientData.add(operand + " (" + found.describe() + ")"));
+                }
             }
             if (!clientData.isEmpty()) {
+                reported.add(concatenation);
                 violations.add(violation(sourceFile, concatenation,
-                        "В SQL-запрос конкатенацией попадает " + String.join(", ", clientData)
-                                + ": тот, кто управляет этим значением, может дописать к запросу свой SQL; передавайте значения"
-                                + " параметрами запроса"));
+                        "В SQL-запрос конкатенацией попадает " + String.join(", ", clientData) + "." + RECOMMENDATION));
+            }
+        }
+        for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
+            if (!DynamicQueryInputs.accepts(call)) {
+                continue;
+            }
+            Expression query = Nodes.unwrap(call.getArgument(0));
+            if (alreadyReported(query, reported)) {
+                continue;
+            }
+            Set<String> inputs = new LinkedHashSet<>();
+            Node owner = Nodes.enclosingCallable(query).orElse(null);
+            boolean localSource = false;
+            for (Expression part : new DynamicQueryInputs().usedIn(query)) {
+                if (!alreadyReported(part, reported)) {
+                    Optional<Taint.Source> origin = taint.findSource(part).filter(Taint.Source::isDirectInput);
+                    if (origin.isPresent()) {
+                        inputs.add(origin.get().describe());
+                        localSource |= owner != null && owner == origin.get().callable();
+                    }
+                }
+            }
+            if (!inputs.isEmpty()) {
+                Violation finding = violation(sourceFile, query,
+                        "В текст запроса могут попасть внешние данные (" + String.join(", ", inputs) + ")." + RECOMMENDATION);
+                // На пути из другого метода могли проверять отдельные поля переданного объекта.
+                violations.add(!localSource && finding.confidence() == Confidence.CONFIRMED
+                        ? finding.withConfidence(Confidence.PROBABLE) : finding);
+            } else {
+                taint.takeConfidence();
             }
         }
         return violations;
+    }
+
+    public boolean constantFormat(Expression operand) {
+        return operand instanceof MethodCallExpr call
+                && ("format".equals(call.getNameAsString()) || "formatted".equals(call.getNameAsString()))
+                && !QueryVariants.resolve(operand).isEmpty();
+    }
+
+    public boolean alreadyReported(Expression expression, Set<Expression> reported) {
+        return !reported.isEmpty() && (reported.contains(expression)
+                || expression.findAncestor(BinaryExpr.class).filter(reported::contains).isPresent()
+                || expression.isNameExpr() && LocalTypes.findInitializer(expression)
+                        .map(Nodes::unwrap).filter(reported::contains).isPresent());
     }
 
     // Данные попадают в запрос к базе: экранирование для другого места их не обезвреживает

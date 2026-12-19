@@ -14,6 +14,7 @@ import com.github.javaparser.ast.stmt.TryStmt;
 import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.function.BiConsumer;
+import java.util.function.Predicate;
 
 /**
  * Привязка параметров одного PreparedStatement или Query. Имя переменной недостаточно для различения
@@ -33,9 +34,16 @@ public final class StatementBindings {
     private final Set<String> supplied = new LinkedHashSet<>();
     private final boolean jdbc;
     private final BiConsumer<Node, String> report;
+    private final Predicate<Node> reachable;
     private boolean complete = true;
 
     public StatementBindings(QueryParameters parameters, boolean jdbc, BiConsumer<Node, String> report) {
+        this(parameters, jdbc, report, ignored -> true);
+    }
+
+    public StatementBindings(QueryParameters parameters, boolean jdbc, BiConsumer<Node, String> report,
+                             Predicate<Node> reachable) {
+        this.reachable = reachable;
         this.jdbc = jdbc;
         this.report = report;
         int position = 1;
@@ -71,7 +79,7 @@ public final class StatementBindings {
 
     public void inspectUses(Node scope, Node declaration, String name) {
         for (NameExpr use : scope.findAll(NameExpr.class, reference -> reference.getNameAsString().equals(name))) {
-            if (LocalTypes.findDeclaration(use).orElse(null) != declaration) {
+            if (LocalTypes.findDeclaration(use).orElse(null) != declaration || !reachable.test(use)) {
                 continue;
             }
             // Запрос уходит в произвольный код, захватывается отложенным действием либо заменяется.

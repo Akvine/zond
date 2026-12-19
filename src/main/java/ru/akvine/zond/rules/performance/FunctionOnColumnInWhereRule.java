@@ -11,6 +11,7 @@ import ru.akvine.zond.rules.AbstractContextRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.files.DbSchema;
 import ru.akvine.zond.rules.support.QueryTexts;
+import ru.akvine.zond.rules.support.SqlLexer;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -23,7 +24,7 @@ import java.util.regex.Pattern;
 
 /**
  * Функция над колонкой в условии: WHERE LOWER(email) = ?, DATE(created_at) = ?. Обычный индекс хранит значения
- * колонки как есть, и для такого сравнения база его не использует - читает таблицу целиком. Если в миграциях
+ * колонки как есть, и для такого сравнения его может быть недостаточно. Если в миграциях
  * есть индекс по выражению (CREATE INDEX ... ON users (lower(email))), находки нет.
  */
 @Component
@@ -55,7 +56,7 @@ public class FunctionOnColumnInWhereRule extends AbstractContextRule {
     @Override
     public String description() {
         return "Сканирует запросы в коде и мапперах MyBatis и ищет функции над колонкой в условии WHERE"
-                + " (LOWER(email) = ?), из-за которых индекс по колонке не используется";
+                + " (LOWER(email) = ?), которые могут помешать поиску по индексу";
     }
 
     // Есть ли индекс по колонке, по таблицам не разобрать: запрос в строке, а схема - в миграциях
@@ -71,12 +72,11 @@ public class FunctionOnColumnInWhereRule extends AbstractContextRule {
         for (QueryTexts.QueryText query : QueryTexts.of(context)) {
             findFunctionOnColumn(query.text(), expressionIndexes).ifPresent(found -> violations.add(violation(
                     query.file(), query.line(),
-                    "Функция '" + found + "' над колонкой в условии: обычный индекс хранит значения колонки как есть,"
-                            + " и для такого сравнения база его не использует - читает таблицу целиком; сравнивайте"
-                            + " колонку без функции (храните данные уже в нужном виде, для дат - диапазон"
-                            + " created_at >= :from AND created_at < :to) либо создайте индекс по выражению")));
+                    "Функция '" + found + "' в условии может помешать поиску по обычному индексу колонки."
+                            + " Проверьте план запроса. При необходимости сравнивайте колонку без функции"
+                            + " или создайте индекс по выражению.")));
         }
-        return violations;
+        return violations.stream().distinct().toList();
     }
 
     @Override
@@ -90,17 +90,18 @@ public class FunctionOnColumnInWhereRule extends AbstractContextRule {
     }
 
     private Optional<String> findFunctionOnColumn(String text, Set<String> expressionIndexes) {
-        Matcher where = WHERE.matcher(text);
+        String masked = SqlLexer.scan(text, false).text();
+        Matcher where = WHERE.matcher(masked);
         if (!where.find()) {
             return Optional.empty();
         }
-        Matcher matcher = FUNCTION_ON_COLUMN.matcher(text.substring(where.end()));
+        Matcher matcher = FUNCTION_ON_COLUMN.matcher(masked).region(where.end(), masked.length());
         while (matcher.find()) {
             String function = matcher.group(1).toLowerCase(Locale.ROOT);
             String qualified = matcher.group(2).toLowerCase(Locale.ROOT);
             String column = qualified.substring(qualified.lastIndexOf('.') + 1);
             if (NOT_COLUMNS.contains(column) || expressionIndexes.contains(function + "|" + column)
-                    || isSubstringSearch(matcher, text.substring(where.end()), function)) {
+                    || isSubstringSearch(matcher, text, function)) {
                 continue;
             }
             return Optional.of(matcher.group(1) + "(" + matcher.group(2) + ")");
@@ -114,7 +115,8 @@ public class FunctionOnColumnInWhereRule extends AbstractContextRule {
         if (!LIKE.equalsIgnoreCase(matcher.group(3))) {
             return false;
         }
-        return CAST.equals(function) || LEADING_WILDCARD.matcher(condition.substring(matcher.end())).lookingAt();
+        return CAST.equals(function)
+                || LEADING_WILDCARD.matcher(condition).region(matcher.end(), condition.length()).lookingAt();
     }
 
     // lower|email для CREATE INDEX ... (lower(email)); оператор может занимать несколько строк

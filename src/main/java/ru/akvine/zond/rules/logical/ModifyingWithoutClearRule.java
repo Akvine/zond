@@ -1,9 +1,11 @@
 package ru.akvine.zond.rules.logical;
 
-import com.github.javaparser.Position;
 import com.github.javaparser.ast.body.MethodDeclaration;
-import com.github.javaparser.ast.body.VariableDeclarator;
-import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.AnnotationExpr;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
@@ -14,31 +16,16 @@ import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Annotations;
-import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.CallGraph;
+import ru.akvine.zond.rules.support.ConstantValues;
 import ru.akvine.zond.rules.support.ProjectClasses;
-import ru.akvine.zond.rules.support.Repositories;
-import ru.akvine.zond.rules.support.RepositoryEntities;
+import ru.akvine.zond.rules.support.Queries;
+import ru.akvine.zond.rules.support.SqlTokens;
 
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Optional;
-import java.util.regex.Pattern;
-
-/**
- * {@code @Modifying}-запрос без clearAutomatically меняет строки в обход контекста Hibernate: сущности, загруженные
- * до него, остаются со старыми значениями. Мешает это только там, где такая сущность в контексте уже есть,
- * поэтому находка увереннее, когда вызывающий метод перед запросом читал или сохранял сущность того же типа.
- */
+/** Массовое изменение строк может оставить ранее загруженные сущности со старыми значениями. */
 @Component
 public class ModifyingWithoutClearRule extends AbstractRule implements ProjectRule {
-    private static final String MODIFYING = "Modifying";
-    private static final String CLEAR_AUTOMATICALLY = "clearAutomatically = true";
-    // Вызовы, после которых сущность лежит в контексте
-    private static final Pattern LOADING = Pattern.compile("(find|get|read|query|search|load|fetch|select|save)\\w*");
-    private static final String NOT_LOADED = ". Там, где этот метод вызывают, сущность перед ним не загружают, поэтому"
-            + " устаревших объектов в контексте сейчас нет";
+    private static final Set<String> CHANGES_EXISTING = Set.of("update", "delete", "merge", "replace");
 
     @Override
     public String code() {
@@ -47,32 +34,73 @@ public class ModifyingWithoutClearRule extends AbstractRule implements ProjectRu
 
     @Override
     public String description() {
-        return "Сканирует код и ищет @Modifying-запросы без clearAutomatically";
+        return "Ищет @Modifying-запросы, после которых в контексте JPA могут остаться устаревшие сущности";
     }
 
     @Override
     public List<Violation> checkProject(List<SourceFile> sourceFiles) {
-        ProjectClasses classes = ProjectClasses.of(sourceFiles);
-        Map<String, List<MethodCallExpr>> calls = callsByName(sourceFiles);
         List<Violation> violations = new ArrayList<>();
         for (SourceFile sourceFile : sourceFiles) {
             for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
-                if (Annotations.find(method, MODIFYING)
-                        .filter(annotation -> !annotation.toString().contains(CLEAR_AUTOMATICALLY))
-                        .isEmpty()) {
+                if (!needsCheck(method)) {
                     continue;
                 }
-                String text = "@Modifying на методе '" + method.getNameAsString() + "' без clearAutomatically = true:"
-                        + " запрос меняет строки в обход контекста Hibernate, и уже загруженные сущности"
-                        + " остаются со старыми значениями; добавьте clearAutomatically = true";
-                boolean stale = calls.getOrDefault(method.getNameAsString(), List.of()).stream()
-                        .anyMatch(call -> isCallOf(call, method, classes) && hasLoadedEntity(call, classes));
-                violations.add(stale
-                        ? violation(sourceFile, method, text)
-                        : violation(sourceFile, method, text + NOT_LOADED).withConfidence(Confidence.SUSPICION));
+                BulkQueryContext context =
+                        new BulkQueryContext(method, CallGraph.of(sourceFiles), ProjectClasses.of(sourceFiles));
+                BulkQueryContext.Evidence evidence = context.inspect();
+                if (evidence == BulkQueryContext.Evidence.CLEAN) {
+                    continue;
+                }
+                String text = "@Modifying на методе '" + method.getNameAsString() + "' без clearAutomatically = true."
+                        + " Запрос меняет строки в обход контекста JPA.";
+                if (evidence == BulkQueryContext.Evidence.LOADED) {
+                    violations.add(violation(sourceFile, method, text + " До вызова могли загрузить затронутые сущности."
+                            + " Перед повторным использованием обновите их или очистите контекст,"
+                            + " предварительно сохранив отложенные изменения."));
+                } else {
+                    violations.add(violation(sourceFile, method, text + " Путь вызова или границы транзакции неизвестны."
+                                    + " Проверьте, используются ли после запроса ранее загруженные сущности.")
+                            .withConfidence(Confidence.SUSPICION));
+                }
             }
         }
         return violations;
+    }
+
+    public boolean needsCheck(MethodDeclaration method) {
+        Optional<AnnotationExpr> modifying = Annotations.find(method, "Modifying");
+        if (modifying.isEmpty() || Queries.member(modifying.get(), "clearAutomatically")
+                .flatMap(ConstantValues::condition)
+                .orElse(false)) {
+            return false;
+        }
+        String annotation = modifying.get().getNameAsString();
+        if (otherStore(annotation) || method.findCompilationUnit().stream()
+                .flatMap(unit -> unit.getImports().stream())
+                .anyMatch(entry -> !annotation.contains(".") && entry.getNameAsString().endsWith(".Modifying")
+                        && otherStore(entry.getNameAsString()))) {
+            return false;
+        }
+        return !Queries.find(method).flatMap(Queries::text).map(this::insertOnly).orElse(false);
+    }
+
+    public boolean otherStore(String name) {
+        return name.startsWith("org.springframework.data.") && !name.startsWith("org.springframework.data.jpa.");
+    }
+
+    // ON CONFLICT DO NOTHING оставляет существующие строки без изменений.
+    // Проверяем все уровни запроса, так как изменяющая операция может быть внутри CTE.
+    public boolean insertOnly(String query) {
+        SqlTokens tokens = SqlTokens.parse(query);
+        if (!tokens.singleStatement() || !tokens.is(tokens.command(), "insert")) {
+            return false;
+        }
+        for (int i = 0; i < tokens.size(); i++) {
+            if (CHANGES_EXISTING.contains(tokens.symbol(i))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     @Override
@@ -83,52 +111,5 @@ public class ModifyingWithoutClearRule extends AbstractRule implements ProjectRu
     @Override
     public ErrorType errorType() {
         return ErrorType.LOGICAL;
-    }
-
-    // У методов репозитория нет тела, и в граф вызовов они не попадают: вызовы ищутся по имени и получателю
-    private Map<String, List<MethodCallExpr>> callsByName(List<SourceFile> sourceFiles) {
-        Map<String, List<MethodCallExpr>> calls = new HashMap<>();
-        for (SourceFile sourceFile : sourceFiles) {
-            for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
-                if (call.getScope().isPresent()) {
-                    calls.computeIfAbsent(call.getNameAsString(), key -> new ArrayList<>()).add(call);
-                }
-            }
-        }
-        return calls;
-    }
-
-    private boolean isCallOf(MethodCallExpr call, MethodDeclaration method, ProjectClasses classes) {
-        return call.getArguments().size() == method.getParameters().size()
-                && RepositoryEntities.repositoryOf(call.getScope().orElseThrow(), classes)
-                .filter(repository -> method.getParentNode().filter(owner -> owner == repository).isPresent())
-                .isPresent();
-    }
-
-    // До запроса вызывающий метод читал или сохранял через тот же репозиторий либо держит сущность его типа
-    private boolean hasLoadedEntity(MethodCallExpr site, ProjectClasses classes) {
-        Optional<Position> begin = site.getBegin();
-        Optional<MethodDeclaration> caller = site.findAncestor(MethodDeclaration.class);
-        if (caller.isEmpty() || begin.isEmpty()) {
-            return false;
-        }
-        String repository = site.getScope().orElseThrow().toString();
-        boolean readEarlier = caller.get().findAll(MethodCallExpr.class).stream()
-                .filter(other -> other.getBegin().filter(position -> position.isBefore(begin.get())).isPresent())
-                .anyMatch(other -> Repositories.isRepositoryCall(other)
-                        && LOADING.matcher(other.getNameAsString()).matches()
-                        && other.getScope().filter(scope -> scope.toString().equals(repository)).isPresent());
-        return readEarlier || RepositoryEntities.entityOf(site.getScope().orElseThrow(), classes)
-                .filter(entity -> holds(caller.get(), entity.getNameAsString(), begin.get()))
-                .isPresent();
-    }
-
-    // Параметр или переменная с типом сущности, объявленные до запроса
-    private boolean holds(MethodDeclaration caller, String entity, Position before) {
-        boolean passed = caller.getParameters().stream()
-                .anyMatch(parameter -> entity.equals(LocalTypes.typeName(parameter.getType())));
-        return passed || caller.findAll(VariableDeclarator.class).stream()
-                .anyMatch(variable -> entity.equals(LocalTypes.typeName(variable.getType()))
-                        && variable.getBegin().filter(position -> position.isBefore(before)).isPresent());
     }
 }

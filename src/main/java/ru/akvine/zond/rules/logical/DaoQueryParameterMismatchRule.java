@@ -12,13 +12,15 @@ import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.DaoApi;
 import ru.akvine.zond.rules.support.JdbcTemplateBindings;
 import ru.akvine.zond.rules.support.QueryParameters;
-import ru.akvine.zond.rules.support.QueryTexts;
+import ru.akvine.zond.rules.support.QueryFragments;
+import ru.akvine.zond.rules.support.QueryVariants;
 import ru.akvine.zond.rules.support.SqlLexer;
 import ru.akvine.zond.rules.support.StatementBindings;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BiConsumer;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 /** Сопоставляет параметры известного запроса с фактическими вызовами JDBC, Spring JDBC и JPA. */
@@ -55,13 +57,19 @@ public class DaoQueryParameterMismatchRule extends AbstractRule {
             if (call.getArguments().isEmpty() || call.getScope().isEmpty() || !DaoApi.accepts(call.getNameAsString())) {
                 continue;
             }
-            QueryTexts.constant(call.getArgument(0))
-                    .ifPresent(sql -> DaoApi.of(call).ifPresent(api -> inspect(api, call, sql, report)));
+            DaoApi.of(call).ifPresent(api -> {
+                QueryVariants engine = new QueryVariants();
+                QueryFragments variants = engine.alternatives(call.getArgument(0));
+                for (QueryFragments.Variant variant : variants.variants()) {
+                    inspect(api, call, variant.text(), report, node -> engine.feasible(variant, node));
+                }
+            });
         }
-        return violations;
+        return violations.stream().distinct().toList();
     }
 
-    public void inspect(DaoApi api, MethodCallExpr call, String sql, BiConsumer<Node, String> report) {
+    public void inspect(DaoApi api, MethodCallExpr call, String sql, BiConsumer<Node, String> report,
+                        Predicate<Node> reachable) {
         SqlLexer.Result masked = SqlLexer.scan(sql, false);
         if (!masked.complete()) {
             return;
@@ -79,9 +87,9 @@ public class DaoQueryParameterMismatchRule extends AbstractRule {
             }
         }
         switch (api) {
-            case PREPARED, JPA -> new StatementBindings(parameters, api == DaoApi.PREPARED, report).check(call);
-            case TEMPLATE -> JdbcTemplateBindings.positional(call, parameters, report);
-            case NAMED_TEMPLATE -> JdbcTemplateBindings.named(call, parameters, report);
+            case PREPARED, JPA -> new StatementBindings(parameters, api == DaoApi.PREPARED, report, reachable).check(call);
+            case TEMPLATE -> JdbcTemplateBindings.positional(call, parameters, report, reachable);
+            case NAMED_TEMPLATE -> JdbcTemplateBindings.named(call, parameters, report, reachable);
         }
     }
 
