@@ -1,6 +1,7 @@
 package ru.akvine.zond.rules.logical;
 
 import com.github.javaparser.Position;
+import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
@@ -115,7 +116,9 @@ public final class BulkQueryContext {
             if (!shared && transactionKnown && parents.isEmpty() && Annotations.has(caller, "Scheduled")) {
                 continue;
             }
-            if ((depth == 0 || shared) && loadsBefore(caller, call.site().getBegin(), MAX_HELPER_DEPTH)) {
+            Set<Node> removed = depth == 0 && entity.isPresent()
+                    ? new AggregateRemoval(classes, this).consumed(query, entity.get(), caller, call.site()) : Set.of();
+            if ((depth == 0 || shared) && loadsBefore(caller, call.site().getBegin(), MAX_HELPER_DEPTH, removed)) {
                 return Evidence.LOADED;
             }
             if (requiresNew(caller) && parents.stream()
@@ -170,7 +173,7 @@ public final class BulkQueryContext {
                 .isPresent();
     }
 
-    public boolean loadsBefore(MethodDeclaration method, Optional<Position> before, int depth) {
+    public boolean loadsBefore(MethodDeclaration method, Optional<Position> before, int depth, Set<Node> removed) {
         if (--remainingMethods < 0) {
             return false;
         }
@@ -181,12 +184,15 @@ public final class BulkQueryContext {
             if (before.isPresent() && variable.getBegin().filter(pos -> pos.isBefore(before.get())).isEmpty()) {
                 continue;
             }
-            if (holdsEntity(variable.getType())) {
+            if (!removed.contains(variable) && holdsEntity(variable.getType())) {
                 return true;
             }
         }
         for (MethodCallExpr call : method.findAll(MethodCallExpr.class)) {
             if (before.isPresent() && call.getBegin().filter(pos -> pos.isBefore(before.get())).isEmpty()) {
+                continue;
+            }
+            if (removed.contains(call)) {
                 continue;
             }
             if (loadsEntity(call)) {
@@ -196,7 +202,7 @@ public final class BulkQueryContext {
                 for (MethodDeclaration target : graph.targetsOf(call)) {
                     if (target.getBody().isPresent()
                             && !(requiresNew(target) && TransactionScopes.throughProxy(call, target))
-                            && loadsBefore(target, Optional.empty(), depth - 1)) {
+                            && loadsBefore(target, Optional.empty(), depth - 1, Set.of())) {
                         return true;
                     }
                 }

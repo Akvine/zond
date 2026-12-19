@@ -19,6 +19,7 @@ import ru.akvine.zond.rules.support.ProjectClasses;
 import ru.akvine.zond.rules.support.Queries;
 import ru.akvine.zond.rules.support.QueryTexts;
 import ru.akvine.zond.rules.support.QueryVariants;
+import ru.akvine.zond.rules.support.SqlSources;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -61,7 +62,7 @@ public class UnknownFieldInQueryRule extends AbstractRule implements ProjectRule
                 }
             }
             for (MethodCallExpr call : source.nodesOf(MethodCallExpr.class)) {
-                if (FACTORY_METHODS.contains(call.getNameAsString()) && !call.getArguments().isEmpty()
+                if (SqlSources.jmixQuery(call) || FACTORY_METHODS.contains(call.getNameAsString()) && !call.getArguments().isEmpty()
                         && call.getScope().filter(this::isPersistenceFactory).isPresent()) {
                     QueryVariants.resolve(call.getArgument(0)).forEach(text ->
                             check(paths, source, call, "Запрос в " + call.getNameAsString() + "()", text, violations));

@@ -11,6 +11,8 @@ import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.files.DbSchema;
 import ru.akvine.zond.rules.files.SqlStatements;
 import ru.akvine.zond.rules.support.MigrationHistory;
+import ru.akvine.zond.rules.support.SqlSources;
+import ru.akvine.zond.rules.support.SqlTokens;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -55,6 +57,9 @@ public class SqlTableWithoutPrimaryKeyRule extends AbstractContextRule {
         // Смотрим на итог всех миграций: ключ могли добавить отдельной командой позже
         DbSchema schema = DbSchema.of(context);
         Set<String> constantTables = constantRowTables(schema);
+        if (!constantTables.isEmpty()) {
+            removeApplicationWrites(context, constantTables);
+        }
         for (DbSchema.Table table : schema.tables()) {
             // У таблицы-связки многие-ко-многим строку определяет пара внешних ключей: отдельный ключ ей не обязателен
             // Уникальный индекс на обязательной колонке определяет строку так же, как первичный ключ
@@ -68,6 +73,27 @@ public class SqlTableWithoutPrimaryKeyRule extends AbstractContextRule {
                             + " которые трудно обновить или удалить по отдельности. Проверьте необходимость ключа"));
         }
         return MigrationHistory.soften(context, violations);
+    }
+
+    /** Проверяем и записи, сделанные после старта приложения, когда миграции уже применены. */
+    public void removeApplicationWrites(ScanContext context, Set<String> constantTables) {
+        for (SqlSources.Query query : SqlSources.of(context)) {
+            if (!query.nativeSql()) {
+                continue;
+            }
+            SqlTokens sql = SqlTokens.parse(query.text());
+            int command = sql.command();
+            if (!(sql.is(command, "insert") || sql.is(command, "update") || sql.is(command, "delete"))) {
+                continue;
+            }
+            int target = command + 1;
+            if (sql.is(target, "into") || sql.is(target, "from")) {
+                target++;
+            }
+            if (sql.identifier(target)) {
+                constantTables.remove(sql.name(sql.qualifiedNameEnd(target)));
+            }
+        }
     }
 
     /** Аналог DUAL содержит одну строку DUMMY = 'X'. При других записях в эту таблицу ключ снова важен. */
@@ -122,7 +148,7 @@ public class SqlTableWithoutPrimaryKeyRule extends AbstractContextRule {
     }
 
     // Текст CREATE TABLE от его строки до точки с запятой
-    private boolean hasOwnKeyModel(TextFile file, int line) {
+    public boolean hasOwnKeyModel(TextFile file, int line) {
         if (file == null || line < 1 || line > file.lines().size()) {
             return false;
         }

@@ -203,6 +203,10 @@ public final class JpqlPaths {
             }
         }
 
+        public Optional<ClassOrInterfaceDeclaration> alias(String name) {
+            return aliases.getOrDefault(name.toLowerCase(Locale.ROOT), Optional.empty());
+        }
+
         public void bindAliases(JpqlPaths paths) {
             int depth = 0;
             boolean from = false;

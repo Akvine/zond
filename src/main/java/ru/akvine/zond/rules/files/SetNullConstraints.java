@@ -21,6 +21,7 @@ public final class SetNullConstraints {
             "(?i)^(?:use |set (?:local |session )?(?:search_path|schema)\\b|alter session set current_schema\\b)");
     private static final Pattern ADD = Pattern.compile("(?i)^add (?:column )?(?:if not exists )?");
     private static final Pattern REDEFINE = Pattern.compile("(?i)^(modify|alter) (?:column )?(\\S+) (.+)$");
+    private static final Pattern RENAME = Pattern.compile("(?i)^rename to ([^ ]+)$");
     private static final Pattern MODIFY_GROUP = Pattern.compile("(?i)^modify\\s*\\((.+)\\)$");
     private static final Pattern NULL = Pattern.compile("(?i)\\bnull\\b");
 
@@ -59,7 +60,14 @@ public final class SetNullConstraints {
             Table table = tables.get(name);
             if (table != null) {
                 for (String action : DbSchema.actions(alter.group(2))) {
-                    table.alter(file, statement.line(), name, action);
+                    Matcher rename = RENAME.matcher(action);
+                    if (rename.matches()) {
+                        tables.remove(name);
+                        name = TableDefinitionChecks.identifier(rename.group(1));
+                        tables.put(name, table);
+                    } else {
+                        table.alter(file, statement.line(), name, action);
+                    }
                 }
             }
         } else if (drop.matches()) {
@@ -206,6 +214,10 @@ public final class SetNullConstraints {
             }
             String column = name.tokens().getFirst().value();
             SqlTokens sql = SqlTokens.parse(redefine.group(3));
+            if (sql.is(0, "set") && sql.is(1, "default") || sql.is(0, "drop") && sql.is(1, "default")) {
+                // DEFAULT NULL не снимает NOT NULL, даже когда действия записаны рядом.
+                return true;
+            }
             if (sql.is(0, "drop") && sql.is(1, "not") && sql.is(2, "null")) {
                 mandatory.remove(column);
             } else if (redefine.group(1).equalsIgnoreCase("modify") || sql.find(0, 0, "null") >= 0) {

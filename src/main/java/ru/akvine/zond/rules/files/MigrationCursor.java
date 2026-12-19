@@ -46,4 +46,8 @@ public final class MigrationCursor {
     public String condition() {
         return next == 0 ? "" : boundaries.get(next - 1).condition();
     }
+
+    public int boundaryLine() {
+        return next == 0 ? 0 : boundaries.get(next - 1).line();
+    }
 }

@@ -932,6 +932,7 @@ public final class Taint {
         }
         return truth && value instanceof MethodCallExpr call
                 && (VALIDATION_METHODS.contains(call.getNameAsString()) || isSanitizer(call.getNameAsString()))
+                && (sink.get() != Sink.SQL || SqlInputChecks.checksValue(call, variable))
                 && mentions(call, variable);
     }
 

@@ -5,16 +5,14 @@ import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.ScanContext;
-import ru.akvine.zond.models.TextFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractContextRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.files.DbSchema;
 import ru.akvine.zond.rules.support.QueryTexts;
 import ru.akvine.zond.rules.support.SqlLexer;
+import ru.akvine.zond.rules.support.SqlTokens;
 
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -41,10 +39,6 @@ public class FunctionOnColumnInWhereRule extends AbstractContextRule {
     // '%x', concat('%', :x), lower(concat('%', ...)), %:x, %?
     private static final Pattern LEADING_WILDCARD = Pattern.compile(
             "(?i)\\s*((lower|upper)\\s*\\(\\s*)?('%|concat\\s*\\(\\s*'%'|%\\s*[:?])");
-    // CREATE INDEX ... (lower(email)), (lower((email)::text)), ON users USING btree (date(created_at))
-    private static final Pattern CREATE_INDEX = Pattern.compile("(?i)\\bcreate\\s+(unique\\s+)?index\\b");
-    private static final Pattern INDEXED_EXPRESSION = Pattern.compile(
-            "(?i)(\\w+)\\s*\\(\\s*\\(?\\s*\"?([a-z_]\\w*)\"?\\s*(?:\\)|::|,)");
     // Ключевые слова и литералы, которые регулярное выражение может принять за колонку
     private static final Set<String> NOT_COLUMNS = Set.of("null", "true", "false", "current_date", "current_timestamp", "now");
 
@@ -59,7 +53,7 @@ public class FunctionOnColumnInWhereRule extends AbstractContextRule {
                 + " (LOWER(email) = ?), которые могут помешать поиску по индексу";
     }
 
-    // Есть ли индекс по колонке, по таблицам не разобрать: запрос в строке, а схема - в миграциях
+    // Применимость индекса зависит также от статистики и выбранного плана выполнения.
     @Override
     public Confidence confidence() {
         return Confidence.SUSPICION;
@@ -67,10 +61,10 @@ public class FunctionOnColumnInWhereRule extends AbstractContextRule {
 
     @Override
     public List<Violation> checkContext(ScanContext context) {
-        Set<String> expressionIndexes = expressionIndexes(DbSchema.migrations(context));
+        QueryIndexLookup lookup = new QueryIndexLookup(context);
         List<Violation> violations = new ArrayList<>();
         for (QueryTexts.QueryText query : QueryTexts.of(context)) {
-            findFunctionOnColumn(query.text(), expressionIndexes).ifPresent(found -> violations.add(violation(
+            findFunctionOnColumn(query, lookup).ifPresent(found -> violations.add(violation(
                     query.file(), query.line(),
                     "Функция '" + found + "' в условии может помешать поиску по обычному индексу колонки."
                             + " Проверьте план запроса. При необходимости сравнивайте колонку без функции"
@@ -89,22 +83,30 @@ public class FunctionOnColumnInWhereRule extends AbstractContextRule {
         return ErrorType.PERFORMANCE;
     }
 
-    private Optional<String> findFunctionOnColumn(String text, Set<String> expressionIndexes) {
+    public Optional<String> findFunctionOnColumn(QueryTexts.QueryText query, QueryIndexLookup lookup) {
+        String text = query.text();
         String masked = SqlLexer.scan(text, false).text();
         Matcher where = WHERE.matcher(masked);
         if (!where.find()) {
             return Optional.empty();
         }
         Matcher matcher = FUNCTION_ON_COLUMN.matcher(masked).region(where.end(), masked.length());
+        SqlTokens tokens = SqlTokens.parse(text);
         while (matcher.find()) {
             String function = matcher.group(1).toLowerCase(Locale.ROOT);
             String qualified = matcher.group(2).toLowerCase(Locale.ROOT);
             String column = qualified.substring(qualified.lastIndexOf('.') + 1);
-            if (NOT_COLUMNS.contains(column) || expressionIndexes.contains(function + "|" + column)
+            if (NOT_COLUMNS.contains(column) || !QueryIndexLookup.inWhere(tokens, matcher.start())
                     || isSubstringSearch(matcher, text, function)) {
                 continue;
             }
-            return Optional.of(matcher.group(1) + "(" + matcher.group(2) + ")");
+            Optional<QueryIndexLookup.Column> mapped = lookup.resolve(query, masked, tokens, matcher.group(2));
+            if (mapped.isPresent() && masked.substring(matcher.end(2), matcher.start(3)).strip().equals(")")
+                    && lookup.covers(query, mapped.get(), function)) {
+                continue;
+            }
+            String target = mapped.map(value -> " [" + value.reference() + "]").orElse("");
+            return Optional.of(matcher.group(1) + "(" + matcher.group(2) + ")" + target);
         }
         return Optional.empty();
     }
@@ -119,21 +121,4 @@ public class FunctionOnColumnInWhereRule extends AbstractContextRule {
                 || LEADING_WILDCARD.matcher(condition).region(matcher.end(), condition.length()).lookingAt();
     }
 
-    // lower|email для CREATE INDEX ... (lower(email)); оператор может занимать несколько строк
-    private Set<String> expressionIndexes(List<TextFile> migrations) {
-        Set<String> indexes = new HashSet<>();
-        for (TextFile migration : migrations) {
-            String text = String.join(" ", migration.lines());
-            Matcher create = CREATE_INDEX.matcher(text);
-            while (create.find()) {
-                int end = text.indexOf(';', create.end());
-                String statement = text.substring(create.end(), end < 0 ? text.length() : end);
-                Matcher expression = INDEXED_EXPRESSION.matcher(statement);
-                while (expression.find()) {
-                    indexes.add(expression.group(1).toLowerCase(Locale.ROOT) + "|" + expression.group(2).toLowerCase(Locale.ROOT));
-                }
-            }
-        }
-        return indexes;
-    }
 }

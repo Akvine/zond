@@ -24,6 +24,7 @@ import java.util.regex.Pattern;
 /** Точки выполнения запросов. Значение константы проверяется в месте её использования. */
 public final class SqlSources {
     private static final DataKey<List<Query>> JAVA_QUERIES = new DataKey<>() {};
+    private static final Set<String> MANAGERS = Set.of("DataManager", "UnconstrainedDataManager");
     private static final Set<String> JDBC = Set.of("query", "queryForList", "queryForObject", "queryForMap",
             "queryForStream", "queryForRowSet", "update", "batchUpdate", "execute", "executeQuery", "executeUpdate",
             "executeLargeUpdate", "addBatch", "sql");
@@ -100,6 +101,10 @@ public final class SqlSources {
                 continue;
             }
             String name = call.getNameAsString();
+            if (jmixQuery(call)) {
+                add(queries, source.path(), call.getArgument(0), false);
+                continue;
+            }
             if (DaoApi.accepts(name) && !DaoApi.templateMethod(name) && call.getScope().isPresent()) {
                 String type = Evidence.receiverType(call);
                 if (!type.isEmpty() && DaoApi.of(call).isEmpty()
@@ -120,6 +125,18 @@ public final class SqlSources {
             }
         }
         return queries;
+    }
+
+    public static boolean jmixQuery(MethodCallExpr call) {
+        if (call.getArguments().isEmpty() || call.getScope().isEmpty()) {
+            return false;
+        }
+        String method = call.getNameAsString();
+        if (method.equals("loadValue") || method.equals("loadValues")) {
+            return MANAGERS.contains(Evidence.receiverType(call));
+        }
+        return method.equals("query") && call.getScope().get() instanceof MethodCallExpr load
+                && load.getNameAsString().equals("load") && MANAGERS.contains(Evidence.receiverType(load));
     }
 
     public static boolean jdbc(MethodCallExpr call) {

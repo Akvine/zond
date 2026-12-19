@@ -27,7 +27,7 @@ public class QueryTexts {
     /**
      * @param node литерал в Java-коде; пусто для запроса из маппера MyBatis
      */
-    public record QueryText(Path file, int line, String text, Optional<Node> node) {
+    public record QueryText(Path file, int line, String text, Optional<Node> node, boolean nativeSql) {
     }
 
     public record Index(List<QueryText> queries) {
@@ -55,13 +55,13 @@ public class QueryTexts {
                         && !SqlSources.usedFragment(literal.node())) {
                     int line = literal.node().getBegin().map(position -> position.line).orElse(1);
                     queries.put(new Location(source.path(), line, literal.text()),
-                            new QueryText(source.path(), line, literal.text(), Optional.of(literal.node())));
+                            new QueryText(source.path(), line, literal.text(), Optional.of(literal.node()), true));
                 }
             }
         }
         for (SqlSources.Query query : executed) {
             queries.put(new Location(query.file(), query.line(), query.text()),
-                    new QueryText(query.file(), query.line(), query.text(), query.node()));
+                    new QueryText(query.file(), query.line(), query.text(), query.node(), query.nativeSql()));
         }
         return List.copyOf(queries.values());
     }

@@ -15,7 +15,7 @@ import ru.akvine.zond.rules.AbstractTaintRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
-import ru.akvine.zond.rules.support.QueryVariants;
+import ru.akvine.zond.rules.support.SqlInputChecks;
 import ru.akvine.zond.rules.support.Taint;
 
 import java.util.ArrayList;
@@ -78,7 +78,7 @@ public class SqlConcatenationRule extends AbstractTaintRule {
             List<String> clientData = new ArrayList<>();
             for (Expression operand : operands) {
                 // Лишний аргумент String.format или выбор между константами не меняет текст произвольно.
-                if (!operand.isLiteralExpr() && !constantFormat(operand)) {
+                if (!operand.isLiteralExpr() && !SqlInputChecks.predefined(operand)) {
                     taint.findSource(operand).ifPresent(found -> clientData.add(operand + " (" + found.describe() + ")"));
                 }
             }
@@ -100,7 +100,7 @@ public class SqlConcatenationRule extends AbstractTaintRule {
             Node owner = Nodes.enclosingCallable(query).orElse(null);
             boolean localSource = false;
             for (Expression part : new DynamicQueryInputs().usedIn(query)) {
-                if (!alreadyReported(part, reported)) {
+                if (!alreadyReported(part, reported) && !SqlInputChecks.predefined(part)) {
                     Optional<Taint.Source> origin = taint.findSource(part).filter(Taint.Source::isDirectInput);
                     if (origin.isPresent()) {
                         inputs.add(origin.get().describe());
@@ -119,12 +119,6 @@ public class SqlConcatenationRule extends AbstractTaintRule {
             }
         }
         return violations;
-    }
-
-    public boolean constantFormat(Expression operand) {
-        return operand instanceof MethodCallExpr call
-                && ("format".equals(call.getNameAsString()) || "formatted".equals(call.getNameAsString()))
-                && !QueryVariants.resolve(operand).isEmpty();
     }
 
     public boolean alreadyReported(Expression expression, Set<Expression> reported) {

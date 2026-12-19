@@ -12,6 +12,7 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractContextRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.files.DbSchema;
+import ru.akvine.zond.rules.files.ExpressionIndexes;
 import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.DerivedQueries;
 import ru.akvine.zond.rules.support.EntityMapping;
@@ -62,6 +63,7 @@ public class QueryWithoutIndexRule extends AbstractContextRule {
         if (schema.isEmpty()) {
             return violations;
         }
+        ExpressionIndexes expressions = ExpressionIndexes.of(context);
         ProjectClasses classes = ProjectClasses.of(context.sources());
         for (SourceFile sourceFile : context.sources()) {
             for (ClassOrInterfaceDeclaration type : sourceFile.nodesOf(ClassOrInterfaceDeclaration.class)) {
@@ -76,7 +78,7 @@ public class QueryWithoutIndexRule extends AbstractContextRule {
                         .filter(found -> !found.isOpaque());
                 List<EntityMapping.MappedField> fields = EntityMapping.fields(entity.get(), classes);
                 for (MethodDeclaration method : type.getMethods()) {
-                    table.flatMap(found -> describe(method, fields, found)).ifPresent(problem ->
+                    table.flatMap(found -> describe(method, fields, found, expressions.visibleFrom(sourceFile.path()))).ifPresent(problem ->
                             violations.add(violation(sourceFile, method.getName(), problem)));
                 }
             }
@@ -97,30 +99,30 @@ public class QueryWithoutIndexRule extends AbstractContextRule {
     /**
      * @return текст находки, если метод ищет по колонкам, ни с одной из которых не начинается ни один индекс
      */
-    private Optional<String> describe(MethodDeclaration method, List<EntityMapping.MappedField> fields, DbSchema.Table table) {
+    public Optional<String> describe(MethodDeclaration method, List<EntityMapping.MappedField> fields,
+                                     DbSchema.Table table, ExpressionIndexes expressions) {
         // Запрос, написанный вручную, или метод с собственным кодом из имени не читается.
         // Условия через Or: каждому нужен свой индекс, и одной колонкой запрос не описать
         Optional<List<String>> columns = DerivedQueries.parse(method.getNameAsString())
                 .filter(query -> Queries.find(method).isEmpty() && method.getBody().isEmpty() && !query.alternatives())
-                .flatMap(query -> searchedColumns(query, fields, table));
+                .flatMap(query -> searchedColumns(query, fields, table, expressions));
         if (columns.isEmpty() || columns.get().isEmpty() || table.hasIndexOn(columns.get())) {
             return Optional.empty();
         }
         List<String> names = columns.get();
-        String where = names.size() == 1
-                ? "по колонке '" + names.get(0) + "', а индекса, который начинается с нее,"
-                : "по колонкам " + String.join(", ", names) + ", а индекса, который начинается с одной из них,";
-        return Optional.of("Метод '" + method.getNameAsString() + "' ищет " + where + " в таблице '" + table.name()
-                + "' нет: база просматривает таблицу целиком, и с ростом числа строк запрос будет замедляться;"
-                + " добавьте индекс, если таблица большая или метод вызывается часто");
+        String target = names.size() == 1 ? "колонки '" + names.getFirst() + "'" : "колонок " + String.join(", ", names);
+        return Optional.of("Метод '" + method.getNameAsString() + "' использует фильтр для " + target
+                + " таблицы '" + table.name() + "'. В миграциях нет индекса, начинающегося с одной из этих колонок."
+                + " На большой таблице проверьте план и избирательность фильтра перед созданием индекса");
     }
 
     /**
      * @return колонки, поиску по которым помог бы индекс; пусто, если судить о запросе нельзя либо индекс
      * ему не нужен
      */
-    private Optional<List<String>> searchedColumns(
-            DerivedQueries.Query query, List<EntityMapping.MappedField> fields, DbSchema.Table table) {
+    public Optional<List<String>> searchedColumns(
+            DerivedQueries.Query query, List<EntityMapping.MappedField> fields, DbSchema.Table table,
+            ExpressionIndexes expressions) {
         List<String> columns = new ArrayList<>();
         for (DerivedQueries.Part part : query.parts()) {
             Optional<EntityMapping.MappedField> field = DerivedQueries.fieldOf(fields, part.property());
@@ -129,12 +131,18 @@ public class QueryWithoutIndexRule extends AbstractContextRule {
             if (field.isEmpty() || Annotations.hasAny(field.get().field(), KEY_ANNOTATIONS)) {
                 return Optional.empty();
             }
+            String declared = field.get().column();
+            String column = table.find(declared).map(DbSchema.Column::name).orElse(declared);
+            // Spring Data JPA строит UPPER(property) для сравнения строк с IgnoreCase.
+            if (part.ignoreCase() && (part.operator() == DerivedQueries.Operator.EQUALS
+                    || part.operator() == DerivedQueries.Operator.IN) && expressions.covers(table.name(), column, "upper")) {
+                return Optional.empty();
+            }
             boolean usable = INDEXABLE.contains(part.operator()) && !part.ignoreCase()
                     && !BOOLEAN_TYPES.contains(LocalTypes.typeName(field.get().variable().getType()));
             if (usable) {
                 // Имя берется таким, как оно записано в миграциях, а не в @Column
-                String declared = field.get().column();
-                columns.add(table.find(declared).map(DbSchema.Column::name).orElse(declared));
+                columns.add(column);
             }
         }
         return Optional.of(columns);

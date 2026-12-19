@@ -94,7 +94,12 @@ public class RepeatedQueryAcrossCallsRule extends AbstractRule implements Projec
     /**
      * Запрос вместе с тем, откуда берутся все его аргументы
      */
-    public record Use(Query query, List<String> arguments) {
+    public record Use(Query query, List<String> arguments, ReadConditions conditions) {
+        public Use alternative(Use other) {
+            Query lookup = other.query().identityLookup() ? query : query.separateContext();
+            return new Use(lookup, arguments, conditions.alternative(other.conditions()));
+        }
+
         public String key() {
             return query.id() + "(" + String.join(", ", arguments) + ")";
         }
@@ -117,8 +122,8 @@ public class RepeatedQueryAcrossCallsRule extends AbstractRule implements Projec
     public final class Summaries {
         private final CallGraph graph;
         private final ProjectClasses classes;
-        private final Map<MethodDeclaration, List<Use>> reads = new IdentityHashMap<>();
-        private final Map<MethodDeclaration, Boolean> writes = new IdentityHashMap<>();
+        private final Map<MethodDeclaration, Map<Integer, List<Use>>> reads = new IdentityHashMap<>();
+        private final Map<MethodDeclaration, Map<Integer, Boolean>> writes = new IdentityHashMap<>();
 
         public Summaries(CallGraph graph, ProjectClasses classes) {
             this.graph = graph;
@@ -132,14 +137,15 @@ public class RepeatedQueryAcrossCallsRule extends AbstractRule implements Projec
         /**
          * @return запросы метода, у которых каждый аргумент - параметр метода как есть либо постоянное значение
          */
-        private List<Use> readsOf(MethodDeclaration method, int depth) {
-            List<Use> known = reads.get(method);
+        public List<Use> readsOf(MethodDeclaration method, int depth) {
+            Map<Integer, List<Use>> levels = reads.computeIfAbsent(method, ignored -> new HashMap<>());
+            List<Use> known = levels.get(depth);
             if (known != null) {
                 return known;
             }
             List<Use> result = new ArrayList<>();
-            // Запись до обхода: метод, который вызывает сам себя, второй раз не разбирается
-            reads.put(method, result);
+            // Глубина убывает при каждом вызове. Короткий обход не заменяет полную сводку.
+            levels.put(depth, result);
             Map<String, Integer> parameters = new HashMap<>();
             for (int index = 0; index < method.getParameters().size(); index++) {
                 String name = method.getParameter(index).getNameAsString();
@@ -158,6 +164,9 @@ public class RepeatedQueryAcrossCallsRule extends AbstractRule implements Projec
                 return fixedValue(value);
             };
             for (MethodCallExpr call : method.findAll(MethodCallExpr.class)) {
+                if (call.findAncestor(MethodDeclaration.class).orElse(null) != method) {
+                    continue;
+                }
                 for (Use use : usesAt(call, depth, naming)) {
                     if (use.arguments().stream().anyMatch(argument -> argument.startsWith(PARAMETER))) {
                         result.add(use);
@@ -171,11 +180,13 @@ public class RepeatedQueryAcrossCallsRule extends AbstractRule implements Projec
          * @param naming как обозначить аргумент в месте вызова; пусто - значение по коду не назвать
          * @return запросы, которые выполняет вызов, с аргументами в обозначениях вызывающего кода
          */
-        private List<Use> usesAt(MethodCallExpr call, int depth, Function<Expression, Optional<String>> naming) {
+        public List<Use> usesAt(MethodCallExpr call, int depth, Function<Expression, Optional<String>> naming) {
             List<MethodDeclaration> targets = bodies(call);
             if (targets.isEmpty()) {
                 return directQuery(call, this)
-                        .flatMap(query -> name(queryArguments(call), naming).map(names -> new Use(query, names)))
+                        .flatMap(query -> name(queryArguments(call), naming)
+                                .map(names -> new Use(query, names, ReadConditions.at(call, naming))))
+                        .filter(use -> use.conditions().possible())
                         .map(List::of)
                         .orElse(List.of());
             }
@@ -189,7 +200,12 @@ public class RepeatedQueryAcrossCallsRule extends AbstractRule implements Projec
                 return List.of();
             }
             List<Use> uses = new ArrayList<>();
-            for (Use inner : readsOf(target, depth - 1)) {
+            List<Use> innerReads = readsOf(target, depth - 1);
+            if (innerReads.isEmpty()) {
+                return List.of();
+            }
+            ReadConditions outer = ReadConditions.at(call, naming);
+            for (Use inner : innerReads) {
                 List<String> names = new ArrayList<>();
                 for (String argument : inner.arguments()) {
                     Optional<String> name = argument.startsWith(PARAMETER)
@@ -207,18 +223,21 @@ public class RepeatedQueryAcrossCallsRule extends AbstractRule implements Projec
                             || !TransactionFacts.namedManager(target).isBlank() || invalidatesContext(target))) {
                         query = query.separateContext();
                     }
-                    uses.add(new Use(query, names));
+                    ReadConditions conditions = inner.conditions().bind(call, naming).and(outer);
+                    if (conditions.possible()) {
+                        uses.add(new Use(query, names, conditions));
+                    }
                 }
             }
             return uses;
         }
 
-        private boolean writesIn(MethodDeclaration method, int depth) {
-            Boolean known = writes.get(method);
+        public boolean writesIn(MethodDeclaration method, int depth) {
+            Map<Integer, Boolean> levels = writes.computeIfAbsent(method, ignored -> new HashMap<>());
+            Boolean known = levels.get(depth);
             if (known != null) {
                 return known;
             }
-            writes.put(method, false);
             boolean result = false;
             for (MethodCallExpr call : method.findAll(MethodCallExpr.class)) {
                 if (isWrite(call) || depth > 0 && bodies(call).stream().anyMatch(target -> writesIn(target, depth - 1))) {
@@ -226,7 +245,7 @@ public class RepeatedQueryAcrossCallsRule extends AbstractRule implements Projec
                     break;
                 }
             }
-            writes.put(method, result);
+            levels.put(depth, result);
             return result;
         }
 
@@ -287,7 +306,7 @@ public class RepeatedQueryAcrossCallsRule extends AbstractRule implements Projec
             for (Use use : summaries.usesAt(call, CALL_DEPTH, this::variableOrFixedValue)) {
                 // Запрос из одних постоянных значений от переменных метода не зависит - сравнивать нечего
                 if (!use.variables().isEmpty()) {
-                    uses.putIfAbsent(use.key(), use);
+                    uses.merge(use.key(), use, Use::alternative);
                 }
             }
             if (!uses.isEmpty()) {
@@ -305,6 +324,8 @@ public class RepeatedQueryAcrossCallsRule extends AbstractRule implements Projec
                 }
                 Optional<Use> repeat = second.uses().entrySet().stream()
                         .filter(entry -> first.uses().containsKey(entry.getKey()))
+                        .filter(entry -> first.uses().get(entry.getKey()).conditions()
+                                .compatible(entry.getValue().conditions()))
                         .map(Map.Entry::getValue)
                         .findFirst();
                 if (repeat.isEmpty() || !runOneAfterAnother(first.site(), second.site())
@@ -323,15 +344,20 @@ public class RepeatedQueryAcrossCallsRule extends AbstractRule implements Projec
                 List<String> variables = repeat.get().variables();
                 boolean exact = (!first.indirect() || summaries.graph.isExact(first.site()))
                         && (!second.indirect() || summaries.graph.isExact(second.site()));
+                String guard = repeat.get().conditions().guard();
+                if (guard.isEmpty()) {
+                    guard = first.uses().get(repeat.get().key()).conditions().guard();
+                }
+                String condition = guard.isEmpty() ? "" : " Чтение зависит от проверки в " + guard + ".";
                 Violation violation = violation(sourceFile, second.site(),
                         "'" + title(second.site()) + "' может повторить запрос '" + query.title() + "' "
                                 + (variables.size() == 1 ? "с тем же '" : "с теми же '")
                                 + String.join("', '", variables) + "', что и '" + title(first.site())
-                                + "' (строка " + line(first.site()) + "). Если оба вызова читают одни и те же"
+                                + "' (строка " + line(first.site()) + ")." + condition + " Если оба вызова читают одни и те же"
                                 + " данные и обновлять их не требуется, передайте результат первого чтения.")
                         .withLevel(BY_KEY.contains(query.name()) ? ErrorLevel.INFO : errorLevel());
                 // Цель вызова угадана по именам: тот ли метод выполнится, анализ не уверен
-                violations.add(exact ? violation : violation.withConfidence(Confidence.SUSPICION));
+                violations.add(exact && guard.isEmpty() ? violation : violation.withConfidence(Confidence.SUSPICION));
             }
         }
     }
