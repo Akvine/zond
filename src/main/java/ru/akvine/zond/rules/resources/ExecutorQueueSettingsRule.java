@@ -67,16 +67,18 @@ public class ExecutorQueueSettingsRule extends AbstractContextRule {
     public List<Violation> checkContext(ScanContext context) {
         List<Violation> violations = new ArrayList<>();
         for (SourceFile sourceFile : context.sources()) {
-            boolean handlesRejection = handlesRejection(sourceFile);
+            RejectionHandling handling = new RejectionHandling(sourceFile);
             for (ObjectCreationExpr creation : sourceFile.nodesOf(ObjectCreationExpr.class)) {
+                String type = creation.getType().getNameAsString();
+                if (!TASK_EXECUTOR.equals(type) && !THREAD_POOL_EXECUTOR.equals(type)) {
+                    continue;
+                }
                 if (TestClasses.isInside(creation)) {
                     continue;
                 }
-                String type = creation.getType().getNameAsString();
                 if (TASK_EXECUTOR.equals(type)) {
-                    checkTaskExecutor(sourceFile, creation, handlesRejection, violations);
-                }
-                if (THREAD_POOL_EXECUTOR.equals(type) && !handlesRejection && isBoundedWithoutHandler(creation)) {
+                    checkTaskExecutor(sourceFile, creation, handling, violations);
+                } else if (isBoundedWithoutHandler(creation) && !handling.present()) {
                     violations.add(violation(sourceFile, creation,
                             "new ThreadPoolExecutor(...) с ограниченной очередью без политики отказа: когда очередь"
                                     + " и все потоки заняты, очередная задача отклоняется - execute() и submit()"
@@ -107,14 +109,26 @@ public class ExecutorQueueSettingsRule extends AbstractContextRule {
         return ErrorType.RESOURCE;
     }
 
-    private boolean handlesRejection(SourceFile sourceFile) {
-        String text = sourceFile.text();
-        return REJECTION_HANDLING.stream().anyMatch(text::contains);
+    /** Обоим видам пулов достаточно одной проверки текста при первом кандидате в файле. */
+    public static final class RejectionHandling {
+        private final SourceFile source;
+        private Boolean found;
+
+        public RejectionHandling(SourceFile source) {
+            this.source = source;
+        }
+
+        public boolean present() {
+            if (found == null) {
+                found = REJECTION_HANDLING.stream().anyMatch(source.text()::contains);
+            }
+            return found;
+        }
     }
 
     // ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor(); executor.setMaxPoolSize(50); ...
-    private void checkTaskExecutor(
-            SourceFile sourceFile, ObjectCreationExpr creation, boolean handlesRejection, List<Violation> violations) {
+    private void checkTaskExecutor(SourceFile sourceFile, ObjectCreationExpr creation,
+                                   RejectionHandling handling, List<Violation> violations) {
         Optional<String> name = creation.getParentNode()
                 .filter(parent -> parent instanceof VariableDeclarator)
                 .map(parent -> ((VariableDeclarator) parent).getNameAsString());
@@ -135,7 +149,7 @@ public class ExecutorQueueSettingsRule extends AbstractContextRule {
                     "'" + Nodes.text(max.get()) + "' без setQueueCapacity(...)" + MAX_IGNORED
                             + name.get() + ".setQueueCapacity(...)"));
         }
-        if (!unboundedQueue && setter(setters, SET_HANDLER).isEmpty() && !handlesRejection) {
+        if (!unboundedQueue && setter(setters, SET_HANDLER).isEmpty() && !handling.present()) {
             violations.add(violation(sourceFile, queue.get(),
                     "'" + Nodes.text(queue.get()) + "' без setRejectedExecutionHandler(...): когда очередь и все"
                             + " потоки заняты, очередная задача отклоняется - отправитель получает"

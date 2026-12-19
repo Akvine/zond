@@ -7,9 +7,11 @@ import java.lang.ref.SoftReference;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
 
@@ -24,8 +26,6 @@ public final class SourceFile {
     private final Path path;
     private final CompilationUnit unit;
 
-    // Тип, о котором спросили, -> его узлы в порядке обхода дерева. Заполняется из нескольких потоков
-    private final Map<Class<?>, List<? extends Node>> nodesByType = new ConcurrentHashMap<>();
     // Все узлы файла в том порядке, в каком их обходит unit.findAll(...)
     private volatile NodeIndex index;
     // Текст занимает память, сравнимую с самим файлом: когда ее не хватает, он освобождается и печатается заново
@@ -88,15 +88,11 @@ public final class SourceFile {
     /** Общий список только для чтения. Для сортировки или удаления узлов используйте {@link #findAll(Class)}. */
     @SuppressWarnings("unchecked")
     public <N extends Node> List<N> nodesOf(Class<N> type) {
-        return (List<N>) nodesByType.computeIfAbsent(type, this::collect);
-    }
-
-    private List<Node> collect(Class<?> type) {
         NodeIndex current = index;
         if (current == null) {
             current = buildIndex();
         }
-        return current.lookup(type);
+        return (List<N>) current.lookup(type);
     }
 
     private synchronized NodeIndex buildIndex() {
@@ -105,7 +101,7 @@ public final class SourceFile {
             Map<Class<?>, List<Node>> groups = new HashMap<>();
             unit.walk(Node.TreeTraversal.PREORDER, node -> {
                 ordered.add(node);
-                groups.computeIfAbsent(node.getClass(), key -> new ArrayList<>()).add(node);
+                groups.computeIfAbsent(node.getClass(), key -> new ArrayList<>(2)).add(node);
             });
             groups.replaceAll((key, group) -> List.copyOf(group));
             index = new NodeIndex(List.copyOf(ordered), Map.copyOf(groups));
@@ -114,17 +110,46 @@ public final class SourceFile {
     }
 
     /** Для конкретного класса достаточно его группы. Для общего предка сохраняем порядок обхода дерева. */
-    public record NodeIndex(List<Node> ordered, Map<Class<?>, List<Node>> groups) {
-        public List<Node> lookup(Class<?> type) {
-            if (type == Node.class) {
-                return ordered;
-            }
+    public static final class NodeIndex {
+        private final List<Node> ordered;
+        private final Map<Class<?>, List<Node>> groups;
+        private final Set<Class<?>> parents;
+        private final Map<Class<?>, List<Node>> inherited = new ConcurrentHashMap<>(4);
+
+        public NodeIndex(List<Node> ordered, Map<Class<?>, List<Node>> groups) {
+            this.ordered = ordered;
+            this.groups = groups;
+            Set<Class<?>> ancestors = new HashSet<>();
             for (Class<?> actual : groups.keySet()) {
-                if (actual != type && type.isAssignableFrom(actual)) {
-                    return ordered.stream().filter(type::isInstance).toList();
+                Class<?> parent = actual.getSuperclass();
+                while (parent != null && parent != Node.class && ancestors.add(parent)) {
+                    parent = parent.getSuperclass();
                 }
             }
-            return groups.getOrDefault(type, List.of());
+            parents = Set.copyOf(ancestors);
+        }
+
+        public List<Node> ordered() {
+            return ordered;
+        }
+
+        public Map<Class<?>, List<Node>> groups() {
+            return groups;
+        }
+
+        public List<Node> lookup(Class<?> type) {
+            if (type == Node.class || type == Object.class) {
+                return ordered;
+            }
+            // Не дублируем готовые группы в кеше и не создаём записи для отсутствующих в файле типов.
+            if (!parents.contains(type) && !type.isInterface()) {
+                return groups.getOrDefault(type, List.of());
+            }
+            return inherited.computeIfAbsent(type, this::collect);
+        }
+
+        private List<Node> collect(Class<?> type) {
+            return ordered.stream().filter(type::isInstance).toList();
         }
     }
 

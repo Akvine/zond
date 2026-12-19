@@ -5,6 +5,8 @@ import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.function.IntConsumer;
 import java.util.function.Supplier;
 
@@ -14,12 +16,18 @@ public final class ParallelWork {
     }
 
     public static void forEach(int count, int threads, Supplier<IntConsumer> workerFactory) {
+        forEachCancellable(count, threads, cancelled -> workerFactory.get());
+    }
+
+    /** Для составных задач позволяет проверять отмену между шагами, даже если библиотека сбросила interrupt. */
+    public static void forEachCancellable(
+            int count, int threads, Function<BooleanSupplier, IntConsumer> workerFactory) {
         if (count == 0) {
             return;
         }
         int workers = Math.min(count, Math.max(1, threads));
         if (workers == 1) {
-            IntConsumer worker = workerFactory.get();
+            IntConsumer worker = workerFactory.apply(() -> false);
             for (int index = 0; index < count; index++) {
                 checkInterrupted();
                 worker.accept(index);
@@ -33,7 +41,7 @@ public final class ParallelWork {
             try {
                 for (int worker = 0; worker < workers; worker++) {
                     tasks.submit(() -> {
-                        IntConsumer action = workerFactory.get();
+                        IntConsumer action = workerFactory.apply(pool::isShutdown);
                         while (!pool.isShutdown()) {
                             checkInterrupted();
                             int index = next.getAndIncrement();

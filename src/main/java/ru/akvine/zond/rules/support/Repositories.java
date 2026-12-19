@@ -10,6 +10,7 @@ import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import lombok.experimental.UtilityClass;
 import ru.akvine.zond.loaders.ProjectSubtypes;
+import ru.akvine.zond.loaders.TypeImports;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -153,7 +154,7 @@ public class Repositories {
             return true;
         }
         boolean looksLikeRepository = Types.matches(scope, type -> REPOSITORY.matcher(type).matches())
-                .orElseGet(() -> !isLibraryType(scope) && isRepository(MethodCalls.receiverName(scope))
+                .orElseGet(() -> isRepository(MethodCalls.receiverName(scope)) && !isLibraryType(scope)
                         && !isDeclaredAsOtherType(scope)
                         && (!Nodes.unwrap(scope).isMethodCallExpr() || isPersistenceFile(scope)));
         // Дорогие проверки - только для того, что уже похоже на репозиторий
@@ -264,11 +265,13 @@ public class Repositories {
         Optional<String> declared = LocalTypes.findDeclaration(scope)
                 .flatMap(LocalTypes::declaredType)
                 .filter(type -> !REPOSITORY.matcher(type).matches());
-        Optional<CompilationUnit> unit = scope.findCompilationUnit();
-        return declared.isPresent() && unit.isPresent() && unit.get().getImports().stream()
-                .filter(declaration -> !declaration.isAsterisk() && !declaration.isStatic())
-                .map(ImportDeclaration::getNameAsString)
-                .anyMatch(name -> name.endsWith(PACKAGE_SEPARATOR + declared.get()));
+        if (declared.isEmpty()) {
+            return false;
+        }
+        String suffix = PACKAGE_SEPARATOR + declared.get();
+        return scope.findCompilationUnit().map(TypeImports::of)
+                .filter(imports -> imports.explicit().stream().anyMatch(name -> name.endsWith(suffix)))
+                .isPresent();
     }
 
     // label.getRepository().getName() в Bazel - внешний репозиторий кода, а не таблица. Результат вызова
@@ -299,17 +302,27 @@ public class Repositories {
         if (declared.isEmpty() || unit.isEmpty() || REPOSITORY.matcher(declared.get()).matches()) {
             return false;
         }
-        String own = unit.get().getPackageDeclaration().map(declaration -> rootOf(declaration.getNameAsString())).orElse("");
-        return !own.isEmpty() && unit.get().getImports().stream()
-                .filter(declaration -> !declaration.isAsterisk() && !declaration.isStatic())
-                .map(ImportDeclaration::getNameAsString)
-                .filter(name -> name.endsWith(PACKAGE_SEPARATOR + declared.get()))
-                .anyMatch(name -> !name.startsWith(own + PACKAGE_SEPARATOR));
+        TypeImports imports = TypeImports.of(unit.get());
+        String own = rootOf(imports.packageName());
+        if (own.isEmpty()) {
+            return false;
+        }
+        String suffix = PACKAGE_SEPARATOR + declared.get();
+        for (String name : imports.explicit()) {
+            if (name.endsWith(suffix) && !name.startsWith(own)) {
+                return true;
+            }
+        }
+        return false;
     }
 
-    // ru.akvine.zond.rules -> ru.akvine: первые две части имени пакета принадлежат проекту
+    // ru.akvine.zond.rules -> ru.akvine. Точка в конце отделяет ru.akvine от ru.akvine2.
     private String rootOf(String packageName) {
-        String[] parts = packageName.split("\\.");
-        return parts.length < 2 ? "" : parts[0] + PACKAGE_SEPARATOR + parts[1];
+        int first = packageName.indexOf('.');
+        if (first < 0) {
+            return "";
+        }
+        int second = packageName.indexOf('.', first + 1);
+        return second < 0 ? packageName + PACKAGE_SEPARATOR : packageName.substring(0, second + 1);
     }
 }

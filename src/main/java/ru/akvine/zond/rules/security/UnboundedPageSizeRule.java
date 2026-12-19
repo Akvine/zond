@@ -70,8 +70,11 @@ public class UnboundedPageSizeRule extends AbstractRule implements ProjectRule {
         for (SourceFile sourceFile : sourceFiles) {
             for (MethodCallExpr page : sourceFile.nodesOf(MethodCallExpr.class)) {
                 Optional<Expression> size = sizeOf(page);
+                if (size.isEmpty()) {
+                    continue;
+                }
                 Optional<MethodDeclaration> method = page.findAncestor(MethodDeclaration.class);
-                if (size.isPresent() && method.isPresent()) {
+                if (method.isPresent()) {
                     check(sourceFile, page, Nodes.unwrap(size.get()), method.get(), classes, graph, files, violations);
                 }
             }
@@ -144,16 +147,18 @@ public class UnboundedPageSizeRule extends AbstractRule implements ProjectRule {
      * @return выражение с размером страницы, если вызов - PageRequest.of(page, size) или Pageable.ofSize(size)
      */
     private Optional<Expression> sizeOf(MethodCallExpr call) {
-        boolean onPage = call.getScope().filter(scope -> PAGE_TYPES.contains(scope.toString())).isPresent();
-        if (!onPage) {
+        String method = call.getNameAsString();
+        int index;
+        if (OF.equals(method) && call.getArguments().size() > SIZE_ARGUMENT) {
+            index = SIZE_ARGUMENT;
+        } else if (OF_SIZE.equals(method) && call.getArguments().size() == 1) {
+            index = 0;
+        } else {
             return Optional.empty();
         }
-        if (OF.equals(call.getNameAsString()) && call.getArguments().size() > SIZE_ARGUMENT) {
-            return Optional.of(call.getArgument(SIZE_ARGUMENT));
-        }
-        return OF_SIZE.equals(call.getNameAsString()) && call.getArguments().size() == 1
-                ? Optional.of(call.getArgument(0))
-                : Optional.empty();
+        return call.getScope()
+                .filter(scope -> PAGE_TYPES.contains(scope.toString()))
+                .map(scope -> call.getArgument(index));
     }
 
     private boolean isLimited(Parameter parameter, MethodDeclaration method, Optional<Handlers.Handler> handler) {

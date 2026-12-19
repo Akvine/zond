@@ -1,6 +1,5 @@
 package ru.akvine.zond.rules.logical;
 
-import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.AnnotationExpr;
@@ -17,6 +16,7 @@ import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.files.BuildFiles;
 import ru.akvine.zond.rules.files.SpringVersions;
+import ru.akvine.zond.rules.support.SourceMarkers;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -49,7 +49,7 @@ public class MissingEnableAnnotationRule extends AbstractRule implements Project
     private static final String SPRING_CLOUD_STARTER = "spring-cloud-starter-circuitbreaker";
     private static final int JAKARTA_BOOT = 3;
     // Аспекты, собранные в проекте своими руками: аннотации работают и без автонастройки
-    private static final List<String> OWN_ASPECTS = List.of(
+    private static final SourceMarkers OWN_ASPECTS = new SourceMarkers(
             "RateLimiterAspect", "CircuitBreakerAspect", "RetryAspect", "BulkheadAspect", "TimeLimiterAspect",
             "resilience4j.springboot3", "ConfigurationOnMissingBean");
 
@@ -83,10 +83,8 @@ public class MissingEnableAnnotationRule extends AbstractRule implements Project
     public List<Violation> checkProject(List<SourceFile> sourceFiles) {
         Set<String> typeAnnotations = new HashSet<>();
         for (SourceFile sourceFile : sourceFiles) {
-            for (Node node : sourceFile.nodesOf(Node.class)) {
-                if (node instanceof TypeDeclaration<?> type) {
-                    type.getAnnotations().forEach(annotation -> typeAnnotations.add(nameOf(annotation)));
-                }
+            for (TypeDeclaration<?> type : sourceFile.nodesOf(TypeDeclaration.class)) {
+                type.getAnnotations().forEach(annotation -> typeAnnotations.add(nameOf(annotation)));
             }
         }
 
@@ -128,9 +126,10 @@ public class MissingEnableAnnotationRule extends AbstractRule implements Project
      * стартера записана в spring.factories, третья версия Boot ее оттуда не читает, и аспект не создается
      */
     private List<Violation> checkResilience(ScanContext context) {
-        boolean jakarta = !SpringVersions.boot(context.textFiles()).isEmpty()
-                && SpringVersions.boot(context.textFiles()).stream()
-                .allMatch(version -> version.major() >= JAKARTA_BOOT);
+        List<SpringVersions.Version> versions = SpringVersions.boot(context.textFiles());
+        if (versions.isEmpty() || versions.stream().anyMatch(version -> version.major() < JAKARTA_BOOT)) {
+            return List.of();
+        }
         Set<String> starters = new HashSet<>();
         for (TextFile file : context.textFiles()) {
             BuildFiles.dependencies(file, context.folderFiles()).stream()
@@ -140,44 +139,43 @@ public class MissingEnableAnnotationRule extends AbstractRule implements Project
                             || dependency.artifact().startsWith(SPRING_CLOUD_STARTER))
                     .forEach(dependency -> starters.add(dependency.artifact()));
         }
-        boolean ownAspects = context.sources().stream()
-                .anyMatch(source -> OWN_ASPECTS.stream().anyMatch(source.text()::contains));
-        if (!jakarta || !starters.equals(Set.of(BOOT2_STARTER)) || ownAspects) {
+        if (!starters.equals(Set.of(BOOT2_STARTER))) {
             return List.of();
         }
-        long annotated = context.sources().stream()
-                .flatMap(source -> source.nodesOf(MethodDeclaration.class).stream())
-                .filter(this::isResilient)
-                .count();
+        long annotated = 0;
+        MethodDeclaration first = null;
+        SourceFile firstSource = null;
         for (SourceFile sourceFile : context.sources()) {
+            if (sourceFile.unit().getImports().stream()
+                    .noneMatch(declaration -> declaration.getNameAsString().startsWith(RESILIENCE_PACKAGE))) {
+                continue;
+            }
             for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
-                if (!isResilient(method)) {
-                    continue;
+                if (method.getAnnotations().stream().map(this::nameOf).anyMatch(RESILIENCE_ANNOTATIONS::contains)) {
+                    annotated++;
+                    if (first == null) {
+                        first = method;
+                        firstSource = sourceFile;
+                    }
                 }
-                String annotation = method.getAnnotations().stream()
-                        .map(this::nameOf)
-                        .filter(RESILIENCE_ANNOTATIONS::contains)
-                        .findFirst()
-                        .orElseThrow();
-                // Об одной причине сообщаем один раз, на первом методе
-                return List.of(violation(sourceFile, method,
-                        "@" + annotation + " на методе '" + method.getNameAsString() + "' не работает: в сборке"
-                                + " стартер " + BOOT2_STARTER + ", а приложение на Spring Boot 3 - автонастройку"
-                                + " этого стартера третья версия не подхватывает, аспект аннотаций не создается,"
-                                + " и метод выполняется без защиты (таких методов в проекте: " + annotated + ");"
-                                + " подключите resilience4j-spring-boot3 и spring-boot-starter-aop")
-                        .withLevel(ErrorLevel.MAJOR));
             }
         }
-        return List.of();
-    }
-
-    private boolean isResilient(MethodDeclaration method) {
-        boolean imported = method.findCompilationUnit().stream()
-                .flatMap(unit -> unit.getImports().stream())
-                .anyMatch(importDeclaration -> importDeclaration.getNameAsString().startsWith(RESILIENCE_PACKAGE));
-        return imported
-                && method.getAnnotations().stream().map(this::nameOf).anyMatch(RESILIENCE_ANNOTATIONS::contains);
+        if (first == null || context.sources().stream().anyMatch(OWN_ASPECTS::matches)) {
+            return List.of();
+        }
+        String annotation = first.getAnnotations().stream()
+                .map(this::nameOf)
+                .filter(RESILIENCE_ANNOTATIONS::contains)
+                .findFirst()
+                .orElseThrow();
+        // Об одной причине сообщаем один раз, на первом методе
+        return List.of(violation(firstSource, first,
+                "@" + annotation + " на методе '" + first.getNameAsString() + "' не работает: в сборке"
+                        + " стартер " + BOOT2_STARTER + ", а приложение на Spring Boot 3 - автонастройку"
+                        + " этого стартера третья версия не подхватывает, аспект аннотаций не создается,"
+                        + " и метод выполняется без защиты (таких методов в проекте: " + annotated + ");"
+                        + " подключите resilience4j-spring-boot3 и spring-boot-starter-aop")
+                .withLevel(ErrorLevel.MAJOR));
     }
 
     private String nameOf(AnnotationExpr annotation) {

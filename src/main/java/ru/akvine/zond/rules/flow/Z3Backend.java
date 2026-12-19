@@ -17,11 +17,13 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiFunction;
 
 /** Знаковые битовые векторы JVM. Нативные объекты существуют только в пределах одного анализа. */
 final class Z3Backend implements SmtBackend {
     private final SmtOptions options;
     private final Context ctx = new Context();
+    private final BiFunction<Solver, BoolExpr[], Status> checkAssumptions;
     private Solver shared;
     private int refinements;
     private int timeout;
@@ -66,6 +68,11 @@ final class Z3Backend implements SmtBackend {
     }
 
     public Z3Backend(SmtOptions options) {
+        this(options, Solver::check);
+    }
+
+    public Z3Backend(SmtOptions options, BiFunction<Solver, BoolExpr[], Status> checkAssumptions) {
+        this.checkAssumptions = checkAssumptions;
         this.options = options;
         timeout = options.timeoutMs();
     }
@@ -75,8 +82,7 @@ final class Z3Backend implements SmtBackend {
     }
 
     private Solver solver() {
-        Solver solver = ctx.mkSolver("QF_BV");
-        return solver;
+        return ctx.mkSolver("QF_BV");
     }
 
     @Override
@@ -143,7 +149,9 @@ final class Z3Backend implements SmtBackend {
                 }
                 no = encoding.check(shared, ctx.mkNot(goal));
             } finally {
-                shared.pop();
+                if (!incomplete) {
+                    shared.pop();
+                }
             }
         } else {
             yes = encoding.fresh(assumptions, goal);
@@ -220,7 +228,7 @@ final class Z3Backend implements SmtBackend {
                 ArrayList<BoolExpr> pending = new ArrayList<>(deferred);
                 ArrayList<BoolExpr> required = new ArrayList<>(active);
                 for (int pass = 0; pass <= 3; pass++) {
-                    Status status = solver.check(required.toArray(BoolExpr[]::new));
+                    Status status = checkAssumptions.apply(solver, required.toArray(BoolExpr[]::new));
                     if (status == Status.UNSATISFIABLE && !required.isEmpty()) {
                         // Ядро ранжирует условия будущих запросов. Оно зависит от доменов и цели.
                         for (BoolExpr item : solver.getUnsatCore()) {
@@ -280,7 +288,14 @@ final class Z3Backend implements SmtBackend {
                 }
                 return new Answer(Status.UNKNOWN, Map.of());
             } finally {
-                solver.pop();
+                if (incomplete) {
+                    // После тайм-аута Z3 может десятки секунд восстанавливать предыдущий
+                    // уровень. UNKNOWN завершает весь запрос. Оба уровня принадлежат
+                    // только ему, поэтому освобождаем их вместе, сохраняя общий Context.
+                    solver.reset();
+                } else {
+                    solver.pop();
+                }
             }
         }
 

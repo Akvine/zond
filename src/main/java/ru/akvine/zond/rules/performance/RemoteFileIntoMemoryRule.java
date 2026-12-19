@@ -1,6 +1,5 @@
 package ru.akvine.zond.rules.performance;
 
-import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.ClassExpr;
@@ -99,12 +98,11 @@ public class RemoteFileIntoMemoryRule extends AbstractRule {
         if (TYPED_RESPONSES.contains(name)) {
             return call.getArguments().stream().anyMatch(this::isByteArrayClass);
         }
-        String scope = call.getScope().map(Node::toString).orElse("");
         if (OF_BYTE_ARRAY.equals(name)) {
-            return scope.endsWith(BODY_HANDLERS);
+            return call.getScope().filter(scope -> scope.toString().endsWith(BODY_HANDLERS)).isPresent();
         }
         if (TO_BYTES.equals(name)) {
-            return scope.endsWith(RESPONSE_TRANSFORMER);
+            return call.getScope().filter(scope -> scope.toString().endsWith(RESPONSE_TRANSFORMER)).isPresent();
         }
         if (BYTES.equals(name) && call.getArguments().isEmpty()) {
             return call.getScope()

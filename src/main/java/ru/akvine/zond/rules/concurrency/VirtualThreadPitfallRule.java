@@ -18,6 +18,7 @@ import ru.akvine.zond.rules.support.HttpCalls;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.Repositories;
+import ru.akvine.zond.rules.support.SourceMarkers;
 import ru.akvine.zond.rules.support.TestClasses;
 
 import java.util.ArrayList;
@@ -38,7 +39,7 @@ public class VirtualThreadPitfallRule extends AbstractContextRule {
     private int targetJava;
     private static final String VIRTUAL_ENABLED_KEY = "spring.threads.virtual.enabled";
     private static final String TRUE = "true";
-    private static final List<String> VIRTUAL_MARKERS = List.of(
+    private static final SourceMarkers VIRTUAL_MARKERS = new SourceMarkers(
             "newVirtualThreadPerTaskExecutor", "ofVirtual()", "startVirtualThread", "newThreadPerTaskExecutor");
     private static final String OF_VIRTUAL = "ofVirtual()";
     private static final String EXECUTORS = "Executors";
@@ -64,42 +65,39 @@ public class VirtualThreadPitfallRule extends AbstractContextRule {
     @Override
     public List<Violation> checkContext(ScanContext context) {
         List<Violation> violations = new ArrayList<>();
-        boolean enabledInConfig = context.configFiles().stream()
+        boolean enabled = context.configFiles().stream()
                 .map(config -> config.find(VIRTUAL_ENABLED_KEY))
                 .flatMap(Optional::stream)
                 .anyMatch(property -> TRUE.equalsIgnoreCase(property.value()));
-        boolean usedInCode = context.sources().stream().anyMatch(this::usesVirtualThreads);
-        if (!enabledInConfig && !usedInCode) {
-            return violations;
-        }
         for (SourceFile sourceFile : context.sources()) {
             for (Node node : sourceFile.nodesOf(Node.class)) {
-                if (TestClasses.isInside(node)) {
+                boolean monitor = targetJava < 24 && (node instanceof SynchronizedStmt
+                        || node instanceof MethodDeclaration method && method.isSynchronized());
+                if ((!monitor && !isVirtualPool(node)) || TestClasses.isInside(node)) {
                     continue;
                 }
-                if (isVirtualPool(node)) {
+                Optional<MethodCallExpr> blocking = monitor ? blockingUnderMonitor(node) : Optional.empty();
+                if (monitor && blocking.isEmpty()) {
+                    continue;
+                }
+                if (!enabled && context.sources().stream().noneMatch(VIRTUAL_MARKERS::matches)) {
+                    return violations;
+                }
+                enabled = true;
+                if (!monitor) {
                     violations.add(violation(sourceFile, node,
                             "Пул из виртуальных потоков ('" + Nodes.text(node) + "'): виртуальные потоки дешевые,"
                                     + " их создают по одному на задачу и не переиспользуют - пул только ограничивает"
                                     + " их число и ничего не экономит; используйте"
                                     + " Executors.newVirtualThreadPerTaskExecutor(), а число одновременных обращений"
                                     + " к ресурсу ограничивайте через Semaphore").withLevel(ErrorLevel.MINOR));
-                }
-                if (targetJava < 24) {
-                    blockingUnderMonitor(node)
-                            .ifPresent(
-                                    blocking ->
-                                            violations.add(
-                                                    violation(
-                                                            sourceFile,
-                                                            blocking,
-                                                            "Блокирующий вызов '"
-                                                                    + describe(blocking)
-                                                                    + "' внутри synchronized в проекте с"
-                                                                    + " виртуальными потоками: до JDK 24 виртуальный поток, который блокируется внутри"
-                                                                    + " synchronized, не отпускает поток-носитель (pinning). Носителей столько же, сколько"
-                                                                    + " ядер, и несколько таких вызовов останавливают все виртуальные потоки приложения;"
-                                                                    + " замените synchronized на ReentrantLock либо вынесите вызов из-под блокировки")));
+                } else {
+                    violations.add(violation(sourceFile, blocking.get(),
+                            "Блокирующий вызов '" + describe(blocking.get()) + "' внутри synchronized в проекте с"
+                                    + " виртуальными потоками: до JDK 24 виртуальный поток, который блокируется внутри"
+                                    + " synchronized, не отпускает поток-носитель (pinning). Носителей столько же, сколько"
+                                    + " ядер, и несколько таких вызовов останавливают все виртуальные потоки приложения;"
+                                    + " замените synchronized на ReentrantLock либо вынесите вызов из-под блокировки"));
                 }
             }
         }
@@ -115,11 +113,6 @@ public class VirtualThreadPitfallRule extends AbstractContextRule {
     @Override
     public ErrorType errorType() {
         return ErrorType.CONCURRENCY;
-    }
-
-    private boolean usesVirtualThreads(SourceFile sourceFile) {
-        String text = sourceFile.text();
-        return VIRTUAL_MARKERS.stream().anyMatch(text::contains);
     }
 
     // Executors.newFixedThreadPool(100, Thread.ofVirtual().factory()), new ThreadPoolExecutor(..., virtualFactory)
@@ -141,11 +134,6 @@ public class VirtualThreadPitfallRule extends AbstractContextRule {
      * @return первый блокирующий вызов в synchronized-блоке либо в synchronized-методе
      */
     private Optional<MethodCallExpr> blockingUnderMonitor(Node node) {
-        boolean monitor = node instanceof SynchronizedStmt
-                || node instanceof MethodDeclaration method && method.isSynchronized();
-        if (!monitor) {
-            return Optional.empty();
-        }
         return node.findAll(MethodCallExpr.class).stream()
                 .filter(call -> !Nodes.isInNestedScope(call, node))
                 .filter(this::isBlocking)

@@ -64,6 +64,11 @@ public class MethodCalls {
      */
     public String receiverName(Expression scope) {
         Expression value = Nodes.unwrap(scope);
+        if (value.isNameExpr() && value.getComment().isEmpty() && value.getOrphanComments().isEmpty()
+                && value.asNameExpr().getName().getComment().isEmpty()
+                && value.getParentNode().map(parent -> parent.getOrphanComments().isEmpty()).orElse(true)) {
+            return value.asNameExpr().getNameAsString();
+        }
         if (value.isFieldAccessExpr()) {
             return value.asFieldAccessExpr().getNameAsString();
         }

@@ -14,6 +14,7 @@ import java.io.InputStream;
 import java.net.URI;
 import java.net.URL;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -26,18 +27,42 @@ import java.util.jar.JarFile;
 public final class LibraryTypes implements TypeSolver {
     public static final class Index implements ClassPath {
         private static final int MAX_CLASS_SIZE = 8 * 1024 * 1024;
+        // Для обычных классов полное имя совпадает с запросом. Хранить его вместе с префиксом пакета незачем.
+        private static final String USE_QUERY_NAME = "";
         private final Path file;
-        private final Map<String, String> binaries = new HashMap<>();
+        private final Map<String, Map<String, String>> byOwner;
         private ClassPool pool;
 
         public Index(Path file) throws IOException {
             this.file = file;
+            Map<String, Map<String, String>> classes = new HashMap<>();
             try (JarFile jar = new JarFile(file.toFile(), false)) {
                 jar.stream().map(JarEntry::getName)
                         .filter(name -> name.endsWith(".class") && !name.startsWith("META-INF/"))
-                        .map(name -> name.substring(0, name.length() - ".class".length()).replace('/', '.'))
-                        .forEach(name -> binaries.put(name.replace('$', '.'), name));
+                        .forEach(name -> indexEntry(classes, name));
             }
+            classes.replaceAll((owner, names) -> Map.copyOf(names));
+            byOwner = Map.copyOf(classes);
+        }
+
+        private static void indexEntry(Map<String, Map<String, String>> classes, String entry) {
+            int end = entry.length() - ".class".length();
+            int packageEnd = Math.max(entry.lastIndexOf('/'), entry.lastIndexOf('.', end - 1));
+            int nested = entry.lastIndexOf('$');
+            int start = Math.max(nested, packageEnd) + 1;
+            String owner = entry.substring(0, start).replace('/', '.').replace('$', '.');
+            String simple = entry.substring(start, end);
+            String binary = nested < 0 ? USE_QUERY_NAME : entry.substring(0, end).replace('/', '.');
+            classes.computeIfAbsent(owner, key -> new HashMap<>(4)).put(simple, binary);
+        }
+
+        private String binaryName(String owner, String simple, String canonical) {
+            Map<String, String> names = byOwner.get(owner);
+            if (names == null) {
+                return null;
+            }
+            String binary = names.get(simple);
+            return USE_QUERY_NAME.equals(binary) ? canonical : binary;
         }
 
         // Стандартный JarClassPath открывает URL с кешированием, удерживая дескриптор файла до конца JVM.
@@ -61,7 +86,10 @@ public final class LibraryTypes implements TypeSolver {
 
         @Override
         public URL find(String name) {
-            if (!name.equals(binaries.get(name.replace('$', '.')))) {
+            String canonical = name.replace('$', '.');
+            int start = canonical.lastIndexOf('.') + 1;
+            String binary = binaryName(canonical.substring(0, start), canonical.substring(start), canonical);
+            if (!name.equals(binary)) {
                 return null;
             }
             try {
@@ -83,21 +111,53 @@ public final class LibraryTypes implements TypeSolver {
         }
     }
 
-    private final List<Index> libraries;
+    // Префикс включает пакет и все внешние классы. Для разделённых пакетов важен порядок classpath.
+    private final Map<String, List<Index>> librariesByOwner;
     private TypeSolver parent;
 
     public LibraryTypes(List<Index> libraries) {
-        this.libraries = List.copyOf(libraries);
+        Map<String, List<Index>> owners = new HashMap<>();
+        Map<String, List<Index>> shared = new HashMap<>();
+        for (Index library : libraries) {
+            // Один список на весь JAR. Отдельные списки нужны только при совпадении префиксов.
+            List<Index> single = List.of(library);
+            for (String owner : library.byOwner.keySet()) {
+                List<Index> first = owners.putIfAbsent(owner, single);
+                if (first != null) {
+                    shared.computeIfAbsent(owner, key -> new ArrayList<>(first)).add(library);
+                }
+            }
+        }
+        shared.forEach((owner, indexes) -> owners.put(owner, List.copyOf(indexes)));
+        librariesByOwner = Map.copyOf(owners);
     }
 
     public Optional<Path> jarForClass(String name) {
-        String canonical = name.replace('$', '.');
-        for (Index library : libraries) {
-            if (library.binaries.containsKey(canonical)) {
-                return Optional.of(library.file);
+        ClassEntry entry = lookup(name.replace('$', '.'));
+        return entry == null ? Optional.empty() : Optional.of(entry.library().file);
+    }
+
+    private ClassEntry lookup(String canonical) {
+        if (librariesByOwner.isEmpty()) {
+            return null;
+        }
+        int start = canonical.lastIndexOf('.') + 1;
+        String owner = canonical.substring(0, start);
+        List<Index> candidates = librariesByOwner.get(owner);
+        if (candidates == null) {
+            return null;
+        }
+        String simple = canonical.substring(start);
+        for (Index library : candidates) {
+            String binary = library.binaryName(owner, simple, canonical);
+            if (binary != null) {
+                return new ClassEntry(library, binary);
             }
         }
-        return Optional.empty();
+        return null;
+    }
+
+    public record ClassEntry(Index library, String binary) {
     }
 
     @Override
@@ -115,16 +175,14 @@ public final class LibraryTypes implements TypeSolver {
 
     @Override
     public SymbolReference<ResolvedReferenceTypeDeclaration> tryToSolveType(String name) {
-        for (Index library : libraries) {
-            String binary = library.binaries.get(name);
-            if (binary != null) {
-                try {
-                    return SymbolReference.solved(library.resolve(binary, getRoot()));
-                } catch (NotFoundException ignored) {
-                    return SymbolReference.unsolved();
-                }
-            }
+        ClassEntry entry = lookup(name);
+        if (entry == null) {
+            return SymbolReference.unsolved();
         }
-        return SymbolReference.unsolved();
+        try {
+            return SymbolReference.solved(entry.library().resolve(entry.binary(), getRoot()));
+        } catch (NotFoundException ignored) {
+            return SymbolReference.unsolved();
+        }
     }
 }

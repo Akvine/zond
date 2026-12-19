@@ -30,12 +30,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
+import java.util.stream.Stream;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.models.AnalysisRun;
 import ru.akvine.zond.models.SourceFile;
+import ru.akvine.zond.models.SourceIndexes;
 import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.CallGraph;
+import ru.akvine.zond.rules.support.DeclaredMembers;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.PerSources;
 import ru.akvine.zond.rules.support.ProjectClasses;
@@ -74,7 +78,8 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
 
     private record Request(SmtOptions options, FlowDemand demand) {}
 
-    private static final PerSources<Map<Request, FlowAnalysis>> CACHE = new PerSources<>();
+    private static final PerSources<Map<Request, FlowAnalysis>> ANALYSES = new PerSources<>();
+    private static final SourceIndexes.Key<Map<Request, List<Located>>> SCAN_FINDINGS = new SourceIndexes.Key<>();
     private final SmtSession smt;
 
     public enum Kind {
@@ -133,6 +138,7 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
     private static final int MAX_CONTEXTS_PER_SCAN = 12_000;
     private final int contextLimit;
     private final Map<MethodDeclaration, Map<ContextKey, Specialization>> contexts = new IdentityHashMap<>();
+    private final Map<TypeDeclaration<?>, FlowFields> fieldLayouts = new IdentityHashMap<>();
     private final Set<MethodDeclaration> active = Collections.newSetFromMap(new IdentityHashMap<>());
     private int contextCount;
     private int recursionCount;
@@ -160,12 +166,36 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
 
     public static FlowAnalysis forRules(List<SourceFile> sources, SmtOptions options, Set<Kind> requested) {
         Request request = new Request(options, FlowDemand.forRules(requested));
-        return CACHE.get(sources, ignored -> new java.util.concurrent.ConcurrentHashMap<>())
-                .computeIfAbsent(request, key -> {
-                    try (SmtSession session = new SmtSession(key.options())) {
-                        return new FlowAnalysis(sources, session, key.demand());
-                    }
-                });
+        return ANALYSES.get(sources, ignored -> new ConcurrentHashMap<>())
+                .computeIfAbsent(request, key -> analyze(sources, key));
+    }
+
+    /**
+     * Все правила сканера запрашивают один набор проверок модуля и читают только свои находки.
+     * После завершения анализа оставляем в индексе только список находок, освобождая таблицы
+     * вызовов, контексты интерпретатора и сводки до окончания остальных правил.
+     */
+    public static Stream<Located> findingsForRules(
+            List<SourceFile> sources, SmtOptions options, Set<Kind> requested, Set<Kind> reported) {
+        if (sources.isEmpty()) {
+            return Stream.empty();
+        }
+        AnalysisRun run = AnalysisRun.of(sources.getFirst().unit()).orElse(null);
+        if (run == null) {
+            // При вызове правила отдельно сохраняем общий кеш с публичным API анализа.
+            return select(forRules(sources, options, requested).findings, reported);
+        }
+        Map<Request, List<Located>> reports =
+                run.indexes().get(SCAN_FINDINGS, sources, ignored -> new ConcurrentHashMap<>());
+        Request request = new Request(options, FlowDemand.forRules(requested));
+        List<Located> results = reports.computeIfAbsent(request, key -> analyze(sources, key).findings);
+        return select(results, reported);
+    }
+
+    private static FlowAnalysis analyze(List<SourceFile> sources, Request request) {
+        try (SmtSession session = new SmtSession(request.options())) {
+            return new FlowAnalysis(sources, session, request.demand());
+        }
     }
 
     public FlowAnalysis(List<SourceFile> sources, SmtSession session) {
@@ -201,6 +231,12 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
         }
         removeRepeatedCalls();
         contexts.clear();
+        fieldLayouts.clear();
+    }
+
+    @Override
+    public FlowFields initialFields(TypeDeclaration<?> owner) {
+        return fieldLayouts.computeIfAbsent(owner, FlowInterpreter.Host.super::initialFields);
     }
 
     // Самостоятельная ошибка внутри метода уже показана там. Переносим наружу только ошибки,
@@ -223,16 +259,25 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
     }
 
     public List<Located> findings(Set<Kind> kinds) {
-        return findings.stream()
-                .filter(located -> kinds.contains(located.finding().kind()))
-                .toList();
+        return select(findings, kinds).toList();
+    }
+
+    private static Stream<Located> select(List<Located> findings, Set<Kind> kinds) {
+        return findings.stream().filter(located -> kinds.contains(located.finding().kind()));
     }
 
     private void analyze(SourceFile source, Set<MethodDeclaration> roots) {
-        List<CallableDeclaration<?>> callables = new ArrayList<>(source.findAll(MethodDeclaration.class));
-        callables.addAll(source.findAll(ConstructorDeclaration.class));
         // Одно и то же место проходится несколько раз (ветка finally, лямбда) - находка нужна одна
         Set<String> seen = new HashSet<>();
+        analyzeBodies(source, source.nodesOf(MethodDeclaration.class), roots, seen);
+        analyzeBodies(source, source.nodesOf(ConstructorDeclaration.class), roots, seen);
+    }
+
+    private void analyzeBodies(
+            SourceFile source,
+            List<? extends CallableDeclaration<?>> callables,
+            Set<MethodDeclaration> roots,
+            Set<String> seen) {
         for (CallableDeclaration<?> callable : callables) {
             if (roots != null && callable instanceof MethodDeclaration m && !roots.contains(m)) {
                 continue;
@@ -542,13 +587,13 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
         if (mapper == null || !mapper.isInterface() || !Annotations.has(mapper, "Mapper")) {
             return null;
         }
-        List<MethodDeclaration> methods = mapper.getMethodsByName(name);
+        List<MethodDeclaration> methods = DeclaredMembers.of(mapper).methods(name);
         return methods.size() == 1 ? GeneratedMapping.of(mapper, methods.getFirst(), classes) : null;
     }
 
     @Override
     public Optional<FieldDeclaration> field(String type, String property) {
-        return classes.find(type).flatMap(owner -> owner.getFieldByName(property));
+        return classes.find(type).flatMap(owner -> FlowFields.declaration(owner, property));
     }
 
     // Только однозначные конструкторы без делегирования и побочных вызовов.
@@ -605,7 +650,7 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
                 return Map.of();
             }
             String field = a.getTarget().asFieldAccessExpr().getNameAsString();
-            FieldDeclaration member = owner.getFieldByName(field).orElse(null);
+            FieldDeclaration member = FlowFields.declaration(owner, field).orElse(null);
             Parameter param = constructor
                     .getParameterByName(a.getValue().asNameExpr().getNameAsString())
                     .orElse(null);
@@ -631,7 +676,7 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
     public Optional<ClassOrInterfaceDeclaration> builderOwner(String name) {
         return classes.find(name)
                 .filter(t -> Annotations.hasAny(t, Set.of("Builder", "SuperBuilder")))
-                .filter(t -> t.getMethodsByName("builder").isEmpty()
+                .filter(t -> DeclaredMembers.of(t).methods("builder").isEmpty()
                         && t.getConstructors().isEmpty())
                 .filter(t -> t.getMembers().stream()
                         .noneMatch(m -> m instanceof ClassOrInterfaceDeclaration nested

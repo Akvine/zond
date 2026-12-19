@@ -12,6 +12,7 @@ import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Modules;
+import ru.akvine.zond.rules.support.SourceMarkers;
 import ru.akvine.zond.rules.support.TestClasses;
 
 import java.nio.file.Path;
@@ -37,6 +38,7 @@ public class InheritableThreadLocalWithPoolRule extends AbstractRule implements 
             "ForkJoinPool");
     private static final Pattern POOL_FACTORY = Pattern.compile(
             "Executors\\.new\\w+|CompletableFuture\\.(supplyAsync|runAsync)|\\.parallelStream\\(\\)");
+    private static final SourceMarkers POOL_NAMES = new SourceMarkers("Executors", "CompletableFuture", "parallelStream");
     // Потоки планировщика (@Scheduled) создаются при запуске, а не из потока запроса: чужого значения они не
     // унаследуют, поэтому признаком служит только @Async
     private static final Set<String> POOL_ANNOTATIONS = Set.of("Async");
@@ -81,10 +83,13 @@ public class InheritableThreadLocalWithPoolRule extends AbstractRule implements 
             return List.of();
         }
         List<Pool> pools = new ArrayList<>();
+        Modules modules = Modules.of(sourceFiles);
         for (SourceFile sourceFile : sourceFiles) {
             poolIn(sourceFile).ifPresent(sign -> pools.add(new Pool(sourceFile.path(), sign)));
+            if (!pools.isEmpty() && !modules.hasSeveralApplications()) {
+                break;
+            }
         }
-        Modules modules = Modules.of(sourceFiles);
         List<Violation> violations = new ArrayList<>();
         for (Holder holder : holders) {
             poolFor(holder, pools, modules).ifPresent(pool -> violations.add(violation(holder.file(), holder.creation(),
@@ -137,8 +142,11 @@ public class InheritableThreadLocalWithPoolRule extends AbstractRule implements 
         if (annotated.isPresent()) {
             return annotated;
         }
+        if (TestPaths.isTest(sourceFile.path()) || !POOL_NAMES.mayMatch(sourceFile)) {
+            return Optional.empty();
+        }
         Matcher factory = POOL_FACTORY.matcher(sourceFile.text());
-        return factory.find() && !TestPaths.isTest(sourceFile.path())
+        return factory.find()
                 ? Optional.of(factory.group().replace(".parallelStream()", "parallelStream()"))
                 : Optional.empty();
     }

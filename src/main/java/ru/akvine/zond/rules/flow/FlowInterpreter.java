@@ -2,6 +2,7 @@ package ru.akvine.zond.rules.flow;
 
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.NodeList;
+import com.github.javaparser.ast.body.BodyDeclaration;
 import com.github.javaparser.ast.body.CallableDeclaration;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.ConstructorDeclaration;
@@ -81,6 +82,7 @@ import ru.akvine.zond.rules.flow.SmtBackend.Verdict;
 import ru.akvine.zond.rules.flow.SmtFormula.Fact;
 import ru.akvine.zond.rules.support.CodeContexts;
 import ru.akvine.zond.rules.support.ConstantOperations;
+import ru.akvine.zond.rules.support.DeclaredMembers;
 import ru.akvine.zond.rules.support.Guards;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.LibraryTypes;
@@ -178,6 +180,10 @@ public final class FlowInterpreter {
     public interface Host {
         public Optional<FlowSummary> summaryOf(MethodCallExpr call);
 
+        public default FlowFields initialFields(TypeDeclaration<?> owner) {
+            return describeFields(owner);
+        }
+
         /** Одна реализация для всех путей. Подстановка зависит только от графа проекта. */
         public default MethodDeclaration accessorTarget(MethodCallExpr call) {
             return null;
@@ -269,7 +275,7 @@ public final class FlowInterpreter {
     private final List<Break> continues = new ArrayList<>();
     // Поля своего класса: что известно о каждом на входе в метод. К этому же значению поле возвращается
     // после вызова, который мог его изменить
-    private final Map<String, FlowValue> fields = new HashMap<>();
+    private FlowFields fields = FlowFields.EMPTY;
     private boolean mutatesFields;
     // Пробные проходы по телу цикла: находки в них не записываются
     private int silent;
@@ -294,7 +300,6 @@ public final class FlowInterpreter {
     private final Set<String> computed = new HashSet<>();
     private FlowState trueExit;
     private FlowState falseExit;
-    private final Map<String, Sequence> constantCollections = new HashMap<>();
     private int mappingDepth;
 
     private record Builder(ClassOrInterfaceDeclaration owner, Map<String, FlowValue> fields, boolean built) {}
@@ -385,8 +390,11 @@ public final class FlowInterpreter {
         }
 
         methodBody = body.get();
-        initFields(callable, state);
-        accesses = new FlowAccesses(methodBody, fields.keySet());
+        fields = callable.findAncestor(TypeDeclaration.class)
+                .map(host::initialFields)
+                .orElse(FlowFields.EMPTY);
+        fields.initialize(state, callable instanceof ConstructorDeclaration, declaredTypes, primitiveTypes);
+        accesses = new FlowAccesses(methodBody, fields.names());
         correlations = new BranchCorrelations(accesses, primitiveTypes);
         if (context != null) {
             context.apply(state);
@@ -443,7 +451,7 @@ public final class FlowInterpreter {
             return Map.of();
         }
         Map<String, FlowValue> writes = new HashMap<>();
-        for (String field : fields.keySet()) {
+        for (String field : fields.names()) {
             FlowValue value = exit.get(field);
             if (value != null && (value.isBounded() || value.isNull() || value.isNotNull() && !value.numeric())) {
                 writes.put(field.substring(THIS.length()), value.withReason("", null));
@@ -472,51 +480,32 @@ public final class FlowInterpreter {
     }
 
     // Поля объявившего метод класса. Поля volatile не отслеживаются: их меняют другие потоки
-    private void initFields(CallableDeclaration<?> callable, FlowState state) {
-        Optional<TypeDeclaration> type = callable.findAncestor(TypeDeclaration.class);
-        if (type.isEmpty()) {
-            return;
-        }
-        for (Object member : type.get().getMembers()) {
+    private static FlowFields describeFields(TypeDeclaration<?> owner) {
+        List<FlowFields.Field> fields = new ArrayList<>();
+        for (BodyDeclaration<?> member : owner.getMembers()) {
             if (!(member instanceof FieldDeclaration field) || field.isVolatile()) {
                 continue;
             }
             for (VariableDeclarator variable : field.getVariables()) {
-                String key = THIS + variable.getNameAsString();
-                // private static final Registry INSTANCE = new Registry(): пока выполняется этот самый new Registry(),
-                // поле INSTANCE еще не задано - в конструкторе о нем ничего не известно
-                boolean underConstruction = callable instanceof ConstructorDeclaration
-                        && field.isStatic()
-                        && variable.getInitializer()
-                                .filter(initializer -> initializer.isObjectCreationExpr()
-                                        && initializer
-                                                .asObjectCreationExpr()
-                                                .getType()
-                                                .getNameAsString()
-                                                .equals(type.get().getNameAsString()))
-                                .isPresent();
-                FlowValue value = underConstruction ? FlowValue.unknown() : fieldValue(field, variable);
-                rememberType(key, variable.getType());
-                fields.put(key, value);
-                state.assign(key, value);
-                if (!variable.getType().isPrimitiveType()) {
-                    Sequence fixed = field.isFinal()
-                            ? variable.getInitializer()
-                                    .map(this::literalCollection)
-                                    .orElse(null)
-                            : null;
-                    if (fixed != null) {
-                        constantCollections.put(key, fixed);
-                    }
-                    if (fixed != null) {
-                        state.heap.allocate(key, null, -1, fixed);
-                    }
-                }
+                Type type = variable.getType();
+                Expression initializer = variable.getInitializer().orElse(null);
+                boolean createsOwner = field.isStatic()
+                        && initializer instanceof ObjectCreationExpr creation
+                        && creation.getType().getNameAsString().equals(owner.getNameAsString());
+                Sequence fixed = field.isFinal() && !type.isPrimitiveType() ? literalCollection(initializer) : null;
+                fields.add(new FlowFields.Field(
+                        THIS + variable.getNameAsString(),
+                        declaredType(type),
+                        type.isPrimitiveType(),
+                        fieldValue(field, variable),
+                        createsOwner,
+                        fixed));
             }
         }
+        return fields.isEmpty() ? FlowFields.EMPTY : new FlowFields(fields);
     }
 
-    private FlowValue fieldValue(FieldDeclaration field, VariableDeclarator variable) {
+    private static FlowValue fieldValue(FieldDeclaration field, VariableDeclarator variable) {
         FlowValue typed = typedUnknown(variable.getType());
         if (typed.numeric() || typed.fp() != null) {
             return typed;
@@ -538,20 +527,14 @@ public final class FlowInterpreter {
         return isCreated ? FlowValue.notNull("поле задано при объявлении", variable) : FlowValue.unknown();
     }
 
-    private boolean hasAnnotation(NodeList<AnnotationExpr> annotations, Set<String> names) {
+    private static boolean hasAnnotation(NodeList<AnnotationExpr> annotations, Set<String> names) {
         return annotations.stream()
                 .anyMatch(annotation -> names.contains(annotation.getName().getIdentifier()));
     }
 
     // Вызванный метод мог изменить поля: о них известно только то, что было на входе
     private void flushFields(FlowState state) {
-        fields.forEach((name, value) -> {
-            state.assign(name, value);
-            Sequence fixed = constantCollections.get(name);
-            if (fixed != null) {
-                state.heap.allocate(name, null, -1, fixed);
-            }
-        });
+        fields.restore(state, currentMethod instanceof ConstructorDeclaration);
     }
 
     /**
@@ -575,6 +558,26 @@ public final class FlowInterpreter {
         return null;
     }
 
+    private static MethodDeclaration localGetter(MethodCallExpr call) {
+        TypeDeclaration<?> type = LocalTypes.typeOf(call.getScope().orElseThrow())
+                .flatMap(name -> ru.akvine.zond.loaders.ProjectDeclarations.of(call).find(name, call))
+                .orElse(null);
+        if (type == null) {
+            return null;
+        }
+        MethodDeclaration candidate = null;
+        for (MethodDeclaration method : DeclaredMembers.of(type).methods(call.getNameAsString())) {
+            if (!method.getParameters().isEmpty()) {
+                continue;
+            }
+            if (candidate != null) {
+                return null;
+            }
+            candidate = method;
+        }
+        return candidate;
+    }
+
     public static String heapName(Expression expression, FlowState state) {
         Expression current = Nodes.unwrap(expression);
         String suffix = "";
@@ -590,21 +593,9 @@ public final class FlowInterpreter {
                     && call.getArguments().isEmpty()
                     && call.getScope().isPresent()) {
                 boolean beanGetter = call.getNameAsString().startsWith("get") && call.getNameAsString().length() > 3;
-                MethodDeclaration getter = beanGetter ? Types.declaration(call)
-                        .orElseGet(() -> {
-                            Optional<TypeDeclaration<?>> type = LocalTypes.typeOf(
-                                            call.getScope().orElseThrow())
-                                    .flatMap(n -> ru.akvine.zond.loaders.ProjectDeclarations.of(call)
-                                            .find(n, call));
-                            if (type.isEmpty()) {
-                                return null;
-                            }
-                            List<MethodDeclaration> methods =
-                                    type.get().getMethodsByName(call.getNameAsString()).stream()
-                                            .filter(m -> m.getParameters().isEmpty())
-                                            .toList();
-                            return methods.size() == 1 ? methods.getFirst() : null;
-                        }) : state.accessorTarget(call);
+                MethodDeclaration getter = beanGetter
+                        ? Types.declaration(call).orElseGet(() -> localGetter(call))
+                        : state.accessorTarget(call);
                 if (getter == null || getter.isStatic() || getter.getBody().isEmpty()) {
                     return null;
                 }
@@ -619,7 +610,9 @@ public final class FlowInterpreter {
                 if (field == null
                         || !(getter.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration c)
                         || !beanGetter && !getter.isFinal() && !getter.isPrivate() && !c.isFinal()
-                        || c.getFieldByName(field).filter(f -> !f.isStatic() && !f.isVolatile()).isEmpty()) {
+                        || FlowFields.declaration(c, field)
+                                .filter(f -> !f.isStatic() && !f.isVolatile())
+                                .isEmpty()) {
                     return null;
                 }
                 suffix = "." + field + suffix;
@@ -1073,7 +1066,7 @@ public final class FlowInterpreter {
     }
 
     private boolean isFieldCheckedForNull(FlowState state) {
-        return fields.keySet().stream()
+        return fields.names().stream()
                 .map(state::get)
                 .anyMatch(value -> value != null && value.isNull() && CHECKED_FOR_NULL.equals(value.reason()));
     }
@@ -1686,7 +1679,7 @@ public final class FlowInterpreter {
         return FlowValue.unknown();
     }
 
-    private FlowValue literalValue(LiteralExpr literal) {
+    private static FlowValue literalValue(LiteralExpr literal) {
         try {
             if (literal instanceof DoubleLiteralExpr decimal) {
                 String text = decimal.getValue().replace("_", "");
@@ -2013,11 +2006,13 @@ public final class FlowInterpreter {
         }
     }
 
+    private static String declaredType(Type type) {
+        return type.isClassOrInterfaceType() ? type.asClassOrInterfaceType().getNameAsString() : type.asString();
+    }
+
     private void rememberType(String name, Type type) {
-        String typeName = type.asString();
-        declaredTypes.put(
-                name,
-                type.isClassOrInterfaceType() ? type.asClassOrInterfaceType().getNameAsString() : typeName);
+        String typeName = declaredType(type);
+        declaredTypes.put(name, typeName);
         if (type.isPrimitiveType()) {
             primitiveTypes.put(name, typeName);
         } else {
@@ -2052,7 +2047,7 @@ public final class FlowInterpreter {
     }
 
     // Значение, о котором известен только тип: у чисел это полный диапазон, у boolean - false либо true
-    private FlowValue typedUnknown(Type type) {
+    private static FlowValue typedUnknown(Type type) {
         String name = type.asString();
         if (INTEGRAL_TYPES.contains(name)) {
             return FlowValue.number(IntegralRange.type(name));
@@ -2779,7 +2774,7 @@ public final class FlowInterpreter {
 
     // ------------------------------------------------------------------------------------------------ вызовы
 
-    private Sequence literalCollection(Expression expression) {
+    private static Sequence literalCollection(Expression expression) {
         if (!(expression instanceof MethodCallExpr call)
                 || call.getScope().isEmpty()
                 || !"of".equals(call.getNameAsString())
@@ -2896,7 +2891,7 @@ public final class FlowInterpreter {
             if (!method.startsWith("get")
                     || method.length() < 4
                     || !args.isEmpty()
-                    || !previous.owner.getMethodsByName(method).isEmpty()) {
+                    || !DeclaredMembers.of(previous.owner).methods(method).isEmpty()) {
                 return null;
             }
             return previous.fields.get(java.beans.Introspector.decapitalize(method.substring(3)));
@@ -2905,8 +2900,7 @@ public final class FlowInterpreter {
         } else {
             if (args.size() != 1
                     || previous.fields.size() >= 32
-                    || previous.owner
-                            .getFieldByName(method)
+                    || FlowFields.declaration(previous.owner, method)
                             .filter(f -> !f.isStatic())
                             .isEmpty()) {
                 return null;
@@ -3566,7 +3560,7 @@ public final class FlowInterpreter {
                     value.param() >= 0 && value.param() < arguments.size() ? arguments.get(value.param()) : value;
             if (owner != null) {
                 state.heap.write(owner, field, written);
-            } else if (fields.containsKey(THIS + field)) {
+            } else if (fields.names().contains(THIS + field)) {
                 state.assign(THIS + field, written);
             }
         });

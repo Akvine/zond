@@ -222,8 +222,15 @@ public final class FlowState {
         residues.remove(name);
         alternatives = alternatives.forget(name);
         heap.detach(name);
-        correlations.removeIf(correlation ->
-                correlation.variable().equals(name) || correlation.names().contains(name));
+        if (!correlations.isEmpty()) {
+            correlations.removeIf(correlation ->
+                    correlation.variable().equals(name) || correlation.names().contains(name));
+        }
+        // При инициализации полей обычно ещё нет зависимых наблюдений.
+        // Если проверка параметра уже добавила факт, обычная инвалидация всё ещё нужна.
+        if (facts.isEmpty() && implications.isEmpty()) {
+            return;
+        }
         facts.values().removeIf(fact -> fact.names().contains(name));
         implications.removeIf(implication ->
                 implication.variable().equals(name) || implication.target().equals(name));

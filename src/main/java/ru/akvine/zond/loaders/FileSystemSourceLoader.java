@@ -158,6 +158,7 @@ public class FileSystemSourceLoader implements SourceLoader {
 
     public void attach(CompilationUnit unit, BytecodeContracts contracts, ProjectSubtypes subtypes,
                        ProjectDeclarations declarations) {
+        ImportName.prepare(unit);
         TypeImports.install(unit);
         if (contracts != null) {
             unit.setData(BytecodeContracts.KEY, contracts);

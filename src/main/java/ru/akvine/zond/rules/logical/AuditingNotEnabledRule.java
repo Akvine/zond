@@ -13,6 +13,7 @@ import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.ProjectClasses;
+import ru.akvine.zond.rules.support.SourceMarkers;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -35,7 +36,7 @@ public class AuditingNotEnabledRule extends AbstractRule implements ProjectRule 
     private static final String ENTITY_LISTENERS = "EntityListeners";
     private static final String JMIX_ENTITY = "JmixEntity";
     private static final String AUDITING_LISTENER = "AuditingEntityListener";
-    private static final String AUDITOR_AWARE = "AuditorAware";
+    private static final SourceMarkers AUDITOR_AWARE = new SourceMarkers("AuditorAware");
     // Настройка приложения попала в проверку - значит, отсутствие @Enable... не случайность выборки файлов
     private static final Set<String> CONFIGURATION_ANNOTATIONS = Set.of("SpringBootApplication", "Configuration");
 
@@ -52,14 +53,11 @@ public class AuditingNotEnabledRule extends AbstractRule implements ProjectRule 
 
     @Override
     public List<Violation> checkProject(List<SourceFile> sourceFiles) {
-        ProjectClasses classes = ProjectClasses.of(sourceFiles);
         Set<String> typeAnnotations = new HashSet<>();
-        boolean auditorKnown = false;
         for (SourceFile sourceFile : sourceFiles) {
             for (TypeDeclaration<?> type : sourceFile.nodesOf(TypeDeclaration.class)) {
                 type.getAnnotations().forEach(annotation -> typeAnnotations.add(annotation.getName().getIdentifier()));
             }
-            auditorKnown |= sourceFile.text().contains(AUDITOR_AWARE);
         }
         List<Violation> violations = new ArrayList<>();
         if (typeAnnotations.stream().noneMatch(CONFIGURATION_ANNOTATIONS::contains)) {
@@ -69,7 +67,7 @@ public class AuditingNotEnabledRule extends AbstractRule implements ProjectRule 
 
         // О том, что аудит не включен вовсе и что некому назвать автора, сообщаем один раз - на первом поле
         boolean enableReported = false;
-        boolean auditorReported = false;
+        boolean authorChecked = false;
         for (SourceFile sourceFile : sourceFiles) {
             for (ClassOrInterfaceDeclaration type : sourceFile.nodesOf(ClassOrInterfaceDeclaration.class)) {
                 // @JmixEntity: Jmix заполняет @CreatedDate и @CreatedBy сам, аудит Spring Data ему не нужен
@@ -85,17 +83,23 @@ public class AuditingNotEnabledRule extends AbstractRule implements ProjectRule 
                                     + " в проекте нет @EnableJpaAuditing (для MongoDB - @EnableMongoAuditing), и"
                                     + " Spring Data поля аудита не заполняет - они молча остаются пустыми; добавьте"
                                     + " аннотацию на класс настроек"));
-                } else if (enabled && Annotations.hasAny(type, JPA_CLASSES) && !hasListener(type, classes)) {
+                } else if (enabled && Annotations.hasAny(type, JPA_CLASSES)
+                        && !hasListener(type, ProjectClasses.of(sourceFiles))) {
                     violations.add(violation(sourceFile, audited.get(),
                             "@" + annotationOf(audited.get()) + " в сущности '" + type.getNameAsString() + "' не"
                                     + " работает: у сущности и ее предков нет"
                                     + " @EntityListeners(AuditingEntityListener.class), а без этого слушателя JPA поля"
                                     + " аудита не заполняет - они молча остаются пустыми"));
                 }
+                if (!enabled || authorChecked) {
+                    continue;
+                }
                 Optional<FieldDeclaration> author = firstField(type, AUTHOR_FIELDS);
-                if (enabled && author.isPresent() && !auditorKnown && !auditorReported) {
-                    auditorReported = true;
-                    violations.add(authorViolation(sourceFile, type, author.get()));
+                if (author.isPresent()) {
+                    authorChecked = true;
+                    if (sourceFiles.stream().noneMatch(AUDITOR_AWARE::matches)) {
+                        violations.add(authorViolation(sourceFile, type, author.get()));
+                    }
                 }
             }
         }

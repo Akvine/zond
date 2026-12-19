@@ -28,6 +28,7 @@ import ru.akvine.zond.rules.support.TestClasses;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -43,9 +44,12 @@ import java.util.regex.Pattern;
 public class HttpClientPerCallRule extends AbstractRule {
     private static final Set<String> CLIENT_CLASSES = Set.of("RestTemplate", "OkHttpClient", "DefaultHttpClient");
     // HttpClient.newHttpClient(), HttpClients.createDefault(), WebClient.create(url), RestClient.create()
-    private static final Set<String> CLIENT_FACTORIES = Set.of(
-            "HttpClient.newHttpClient", "HttpClients.createDefault", "HttpClients.createSystem",
-            "HttpClients.createMinimal", "WebClient.create", "RestClient.create", "HttpClientBuilder.create");
+    private static final Map<String, Set<String>> CLIENT_FACTORIES = Map.of(
+            "newHttpClient", Set.of("HttpClient"),
+            "createDefault", Set.of("HttpClients"),
+            "createSystem", Set.of("HttpClients"),
+            "createMinimal", Set.of("HttpClients"),
+            "create", Set.of("WebClient", "RestClient", "HttpClientBuilder"));
     // ...build() у построителя клиента
     private static final List<String> CLIENT_BUILDERS = List.of(
             "HttpClient.newBuilder", "HttpClients.custom", "HttpClientBuilder.create", "WebClient.builder",
@@ -109,15 +113,14 @@ public class HttpClientPerCallRule extends AbstractRule {
         if (scope.isEmpty()) {
             return false;
         }
-        if (CLIENT_FACTORIES.contains(scope.get() + "." + call.getNameAsString())
-                && !(call.getParentNode().orElse(null) instanceof MethodCallExpr)) {
-            return true;
+        String method = call.getNameAsString();
+        if (BUILD.equals(method)) {
+            String chain = scope.get().toString();
+            return CLIENT_BUILDERS.stream().anyMatch(chain::startsWith);
         }
-        if (!BUILD.equals(call.getNameAsString())) {
-            return false;
-        }
-        String chain = scope.get().toString();
-        return CLIENT_BUILDERS.stream().anyMatch(chain::startsWith);
+        Set<String> factories = CLIENT_FACTORIES.get(method);
+        return factories != null && !(call.getParentNode().orElse(null) instanceof MethodCallExpr)
+                && factories.contains(scope.get().toString());
     }
 
     // RestClient.create(url) у Hazelcast - своя обертка над HttpURLConnection без пула, а не RestClient из Spring

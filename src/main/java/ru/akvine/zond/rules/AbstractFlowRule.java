@@ -83,7 +83,7 @@ public abstract class AbstractFlowRule extends AbstractRule implements ProjectRu
 
     public List<Violation> checkProject(List<SourceFile> sourceFiles, Set<FlowAnalysis.Kind> requested) {
         ErrorPath paths = explainPaths() ? new ErrorPath(sourceFiles) : null;
-        return FlowAnalysis.forRules(sourceFiles, smt, requested).findings(kinds()).stream()
+        return FlowAnalysis.findingsForRules(sourceFiles, smt, requested, kinds())
                 .filter(located -> !isGuardedThroughVariable(located.finding()))
                 .filter(located -> !isUsedUnderAssignmentCondition(located.finding()))
                 .map(located -> {

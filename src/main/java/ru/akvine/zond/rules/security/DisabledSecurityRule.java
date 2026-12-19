@@ -40,16 +40,21 @@ public class DisabledSecurityRule extends AbstractRule {
     @Override
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
-        boolean isStateless = STATELESS.matcher(sourceFile.text()).find();
+        Boolean stateless = null;
         for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
             String name = call.getNameAsString();
 
             // Для API без сессий (токен в заголовке, STATELESS) защита от CSRF не нужна: подделывать нечего
-            if (isCsrfDisabled(call) && !isStateless) {
-                violations.add(violation(sourceFile, call,
-                        "Защита от CSRF отключена: для API без cookie-сессий это допустимо, но при"
-                                + " аутентификации через cookie чужой сайт сможет выполнять запросы от имени"
-                                + " пользователя; убедитесь, что приложение не использует сессионные cookie"));
+            if (isCsrfDisabled(call)) {
+                if (stateless == null) {
+                    stateless = STATELESS.matcher(sourceFile.text()).find();
+                }
+                if (!stateless) {
+                    violations.add(violation(sourceFile, call,
+                            "Защита от CSRF отключена: для API без cookie-сессий это допустимо, но при"
+                                    + " аутентификации через cookie чужой сайт сможет выполнять запросы от имени"
+                                    + " пользователя; убедитесь, что приложение не использует сессионные cookie"));
+                }
             }
 
             if (PERMIT_ALL.equals(name) && isCalledOn(call, ANY_REQUEST)) {

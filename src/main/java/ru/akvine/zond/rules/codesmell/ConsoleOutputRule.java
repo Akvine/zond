@@ -51,23 +51,25 @@ public class ConsoleOutputRule extends AbstractRule {
     @Override
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
-        // Пример или команда консольной программы (picocli, Spring Shell): ее вывод и есть консоль
-        if (TestPaths.isSample(sourceFile.path()) || isConsoleCommand(sourceFile) || isConsoleInterface(sourceFile)) {
-            return violations;
-        }
         for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
-            if (isInMainProgram(call)) {
+            boolean stackTrace = PRINT_STACK_TRACE.equals(call.getNameAsString())
+                    && call.getArguments().isEmpty() && call.getScope().isPresent();
+            boolean console = call.getScope().filter(this::isConsoleStream).isPresent();
+            if ((!stackTrace && !console) || isInMainProgram(call)) {
                 continue;
             }
-            if (PRINT_STACK_TRACE.equals(call.getNameAsString())
-                    && call.getArguments().isEmpty()
-                    && call.getScope().isPresent()) {
+            // Пример или команда консольной программы (picocli, Spring Shell): ее вывод и есть консоль
+            if (violations.isEmpty() && (TestPaths.isSample(sourceFile.path())
+                    || isConsoleInterface(sourceFile) || isConsoleCommand(sourceFile))) {
+                return violations;
+            }
+            if (stackTrace) {
                 violations.add(violation(sourceFile, call,
                         "'" + call + "' пишет в консоль мимо логгера: запись не попадет в файлы логов"
                                 + " и потеряет контекст; используйте log.error(..., exception)"));
             }
 
-            if (call.getScope().filter(this::isConsoleStream).isPresent()) {
+            if (console) {
                 violations.add(violation(sourceFile, call,
                         "Вывод через " + call.getScope().get() + " вместо логгера: нет уровня, времени"
                                 + " и возможности отключить; используйте логгер"));

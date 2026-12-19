@@ -1,8 +1,8 @@
 package ru.akvine.zond.rules.security;
 
 import com.github.javaparser.ast.Node;
-import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
@@ -12,6 +12,7 @@ import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.MethodCalls;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -41,21 +42,26 @@ public class XxeRule extends AbstractRule {
 
     @Override
     public List<Violation> check(SourceFile sourceFile) {
-        // Настройку парсера ищем в том же файле: обычно она стоит рядом с его созданием
-        String text = sourceFile.text();
-        if (PROTECTION_MARKERS.stream().anyMatch(text::contains)) {
-            return List.of();
+        List<Violation> violations = new ArrayList<>();
+        for (Node node : sourceFile.nodesOf(Node.class)) {
+            if (!(node instanceof MethodCallExpr || node instanceof ObjectCreationExpr)) {
+                continue;
+            }
+            Optional<String> parser = describeParser(node);
+            if (parser.isEmpty()) {
+                continue;
+            }
+            // Настройка парсера относится ко всему файлу. Проверяем её при первом создании парсера.
+            if (violations.isEmpty() && PROTECTION_MARKERS.stream().anyMatch(sourceFile.text()::contains)) {
+                return List.of();
+            }
+            violations.add(violation(sourceFile, node,
+                    "XML-парсер '" + parser.get() + "' создается без запрета внешних сущностей: документ с"
+                            + " DOCTYPE сможет прочитать файлы сервера или обратиться во внутреннюю"
+                            + " сеть (XXE); отключите DOCTYPE: setFeature(\"http://apache.org/xml/"
+                            + "features/disallow-doctype-decl\", true)"));
         }
-
-        return sourceFile.nodesOf(Expression.class).stream()
-                .flatMap(expression -> describeParser(expression)
-                        .map(parser -> violation(sourceFile, expression,
-                                "XML-парсер '" + parser + "' создается без запрета внешних сущностей: документ с"
-                                        + " DOCTYPE сможет прочитать файлы сервера или обратиться во внутреннюю"
-                                        + " сеть (XXE); отключите DOCTYPE: setFeature(\"http://apache.org/xml/"
-                                        + "features/disallow-doctype-decl\", true)"))
-                        .stream())
-                .toList();
+        return List.copyOf(violations);
     }
 
     @Override
@@ -76,8 +82,8 @@ public class XxeRule extends AbstractRule {
                     .filter(XML_FACTORIES::contains)
                     .map(factory -> factory + "." + call.getNameAsString() + "()");
         }
-        if (node instanceof Expression expression && expression.isObjectCreationExpr()) {
-            String type = expression.asObjectCreationExpr().getType().getNameAsString();
+        if (node instanceof ObjectCreationExpr creation) {
+            String type = creation.getType().getNameAsString();
             return XML_READERS.contains(type) ? Optional.of("new " + type + "()") : Optional.empty();
         }
         return Optional.empty();
