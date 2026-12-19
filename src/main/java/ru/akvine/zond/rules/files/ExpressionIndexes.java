@@ -1,7 +1,6 @@
 package ru.akvine.zond.rules.files;
 
 import ru.akvine.zond.models.ScanContext;
-import ru.akvine.zond.models.TextFile;
 import ru.akvine.zond.rules.support.Modules;
 import ru.akvine.zond.rules.support.SqlTokens;
 
@@ -18,16 +17,16 @@ public final class ExpressionIndexes {
     private static final Pattern DDL = Pattern.compile("(?i)^\\s*(?:create|drop|alter)\\b");
     private final Set<Key> active;
     private final Modules modules;
-    private final List<TextFile> files;
+    private final List<MigrationPlan.Script> files;
     private final Map<Path, ExpressionIndexes> byApplication = new HashMap<>();
 
     public record Key(String table, String column, String function) {}
 
-    public ExpressionIndexes(List<TextFile> files, Modules modules) {
+    public ExpressionIndexes(List<MigrationPlan.Script> files, Modules modules) {
         this.modules = modules;
         this.files = files;
         Map<String, Key> indexes = new HashMap<>();
-        for (TextFile file : files) {
+        for (MigrationPlan.Script file : files) {
             MigrationCursor cursor = new MigrationCursor(file);
             for (SqlStatements.Statement statement : cursor.statements()) {
                 String text = statement.text();
@@ -41,7 +40,7 @@ public final class ExpressionIndexes {
     }
 
     public static ExpressionIndexes of(ScanContext context) {
-        List<TextFile> files = DbSchema.of(context).orderedMigrations();
+        List<MigrationPlan.Script> files = DbSchema.of(context).scripts();
         Modules modules = Modules.of(context.sources());
         return context.indexes().module(ExpressionIndexes.class, () -> new ExpressionIndexes(files, modules));
     }
@@ -52,7 +51,7 @@ public final class ExpressionIndexes {
             return this;
         }
         return modules.moduleOf(file).map(module -> byApplication.computeIfAbsent(module, ignored ->
-                new ExpressionIndexes(files.stream().filter(migration -> !modules.areSeparate(migration.path(), file))
+                new ExpressionIndexes(files.stream().filter(migration -> !modules.areSeparate(migration.file().path(), file))
                         .toList(), modules))).orElse(this);
     }
 

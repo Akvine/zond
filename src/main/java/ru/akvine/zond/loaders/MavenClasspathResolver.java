@@ -3,18 +3,18 @@ package ru.akvine.zond.loaders;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.config.ZondSettings;
+import ru.akvine.zond.models.ModuleClasspath;
 import ru.akvine.zond.parsers.XmlElement;
 import ru.akvine.zond.parsers.XmlParser;
 
 import java.io.IOException;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -34,9 +34,8 @@ import java.util.stream.Stream;
  * <p>
  * Версия зависимости берется оттуда же, откуда ее взял бы Maven: из самой зависимости, из
  * dependencyManagement проекта, его родительских pom.xml и подключенных BOM (так задает версии Spring Boot).
- * Зависимости зависимостей читаются из их pom-файлов в репозитории. Это упрощенное повторение работы Maven:
- * исключения (exclusions), профили и диапазоны версий не учитываются. Для разрешения типов этого достаточно -
- * лишняя или чуть другая версия библиотеки на находки почти не влияет.
+ * Порядок объявления, версии, исключения и локальные проекты учитываются отдельно для каждого потребителя.
+ * Настраиваемые скрипты сборки и произвольная активация профилей остаются за пределами статической модели.
  */
 @Component
 public class MavenClasspathResolver {
@@ -47,22 +46,19 @@ public class MavenClasspathResolver {
     private static final String GRADLE_USER_HOME = "GRADLE_USER_HOME";
     private static final Path GRADLE_FILES = Path.of("caches", "modules-2", "files-2.1");
     private static final Pattern PLACEHOLDER = Pattern.compile("\\$\\{([^}]+)}");
+    private static final Pattern COORDINATE = Pattern.compile("[\\w.+-]+");
     private static final Pattern NUMBER = Pattern.compile("\\d+");
 
     // Каталоги сборки и служебные: там лежат копии pom.xml либо чужие проекты
     private static final Set<String> SKIPPED_DIRECTORIES =
             Set.of("build", "target", "out", "node_modules", ".git", ".gradle", ".idea");
 
-    // Зависимости зависимостей с такой областью в приложение не попадают
-    private static final Set<String> NOT_TRANSITIVE_SCOPES = Set.of("test", "provided", "system");
-    private static final String SYSTEM_SCOPE = "system";
     private static final String IMPORT_SCOPE = "import";
     private static final String POM_TYPE = "pom";
     private static final String JAR_TYPE = "jar";
 
     // Защита от pom-файлов, ссылающихся друг на друга, и от слишком длинных цепочек
     private static final int MAX_PARENTS = 20;
-    private static final int MAX_DEPTH = 15;
     private static final int MAX_SUBSTITUTIONS = 10;
 
     /**
@@ -72,10 +68,12 @@ public class MavenClasspathResolver {
      * @param repository где искали
      * @param gradleCache кэш Gradle, если в нем что-то нашлось; иначе пусто
      */
-    public record Resolved(List<Path> jars, List<String> missing, Path repository, Optional<Path> gradleCache) {
+    public record Resolved(List<Path> jars, List<String> missing, Path repository, Optional<Path> gradleCache,
+                           ModuleClasspath modules) {
     }
 
-    private record Dependency(String group, String artifact, String version, String scope, String type, boolean optional) {
+    public record Dependency(String group, String artifact, String version, String scope, String type, boolean optional,
+                             Set<String> exclusions) {
 
         public String key() {
             return group + ":" + artifact;
@@ -87,23 +85,18 @@ public class MavenClasspathResolver {
      *
      * @param managed версии из dependencyManagement: "группа:артефакт" -> версия
      */
-    private record Model(
-            String group, String artifact, String version, Map<String, String> properties,
+    public record Model(
+            String group, String artifact, String version, String packaging, Map<String, String> properties,
             Map<String, String> managed, List<Dependency> dependencies) {
-    }
-
-    /**
-     * Зависимость в очереди на разбор
-     *
-     * @param managed версии, действующие в pom-файле, где зависимость объявлена
-     */
-    private record Pending(Dependency dependency, Map<String, String> managed, int depth, boolean direct) {
     }
 
     private final Path repository;
     // Кэш Gradle: <группа>/<артефакт>/<версия>/<хеш>/<артефакт>-<версия>.jar
     private final Path gradleCache;
+    public record Artifact(String group, String name, String version, String extension) {}
+
     private final Map<Path, Optional<Model>> models = new HashMap<>();
+    private final Map<Artifact, Optional<Path>> files = new HashMap<>();
 
     @Autowired
     public MavenClasspathResolver(ZondSettings settings) {
@@ -119,101 +112,90 @@ public class MavenClasspathResolver {
         this.gradleCache = gradleCache;
     }
 
-    /**
-     * @param root что сканируется: папка проекта либо файл в ней
-     * @return библиотеки всех pom.xml, найденных в папке; пусто, если это не проект Maven
-     */
+    /** Каждому файлу соответствует ближайший родительский модуль. */
     public synchronized Resolved resolve(Path root) {
         models.clear();
-        List<Model> projects = new ArrayList<>();
-        for (Path pom : findPoms(root)) {
-            model(pom, 0).ifPresent(projects::add);
+        try {
+            Map<Path, Model> projects = new LinkedHashMap<>();
+            Map<Path, Map<String, String>> locks = new HashMap<>();
+            for (Path pom : findPoms(root)) {
+                model(pom, 0).ifPresent(value -> projects.put(pom.toAbsolutePath().normalize().getParent(), value));
+            }
+            GradleBuildFiles.modules(root).forEach((module, gradle) -> {
+                projects.putIfAbsent(module, gradleModel(module, gradle));
+                locks.put(module, gradle.locked());
+            });
+            Map<String, Path> local = new HashMap<>();
+            projects.forEach((module, model) -> {
+                local.putIfAbsent(model.group() + ":" + model.artifact() + ":" + model.version(), module);
+                local.put(gradleKey(module) + ":local", module);
+            });
+            Set<Path> jars = new LinkedHashSet<>();
+            Set<String> missing = new LinkedHashSet<>();
+            Map<Path, ModuleClasspath.Scope> scopes = new LinkedHashMap<>();
+            for (Path module : projects.keySet()) {
+                Map<String, String> locked = locks.getOrDefault(module, Map.of());
+                ModuleDependencies graph = new ModuleDependencies(this, local, projects, module, locked, missing, false);
+                ModuleClasspath.Scope scope = graph.resolve();
+                scopes.put(module, scope);
+                jars.addAll(scope.jars());
+                Path tests = module.resolve("src/test");
+                if (Files.isDirectory(tests) && !projects.containsKey(tests)) {
+                    ModuleDependencies testGraph = new ModuleDependencies(this, local, projects, module, locked, missing, true);
+                    ModuleClasspath.Scope testScope = testGraph.resolve();
+                    scopes.put(tests, testScope);
+                    jars.addAll(testScope.jars());
+                }
+            }
+            boolean fromGradle = jars.stream().anyMatch(jar -> jar.startsWith(gradleCache));
+            return new Resolved(List.copyOf(jars), List.copyOf(missing), repository,
+                    fromGradle ? Optional.of(gradleCache) : Optional.empty(), new ModuleClasspath(scopes));
+        } finally {
+            models.clear();
+            files.clear();
         }
+    }
 
-        // Версия, заданная проектом, важнее той, что указана в самой библиотеке
-        Map<String, String> projectManaged = new LinkedHashMap<>();
-        Set<String> own = new HashSet<>();
-        Deque<Pending> queue = new ArrayDeque<>();
-        for (Model project : projects) {
-            project.managed().forEach(projectManaged::putIfAbsent);
-            own.add(project.group() + ":" + project.artifact());
-            project.dependencies().forEach(dependency -> queue.add(new Pending(dependency, project.managed(), 0, true)));
-        }
-        // Проект Gradle: координаты из build.gradle, версии без указания - из подключенных BOM
-        GradleBuildFiles.Declared gradle = GradleBuildFiles.read(root);
-        for (GradleBuildFiles.Coordinate platform : gradle.platforms()) {
+    public String gradleKey(Path path) {
+        return "gradle-project:" + path.toUri().toASCIIString();
+    }
+
+    public Model gradleModel(Path module, GradleBuildFiles.Module gradle) {
+        Map<String, String> managed = new LinkedHashMap<>();
+        for (GradleBuildFiles.Coordinate platform : gradle.libraries().platforms()) {
             if (isResolved(platform.version())) {
                 artifactFile(platform.group(), platform.artifact(), platform.version(), POM_TYPE)
                         .flatMap(bom -> model(bom, 1))
-                        .ifPresent(bom -> bom.managed().forEach(projectManaged::putIfAbsent));
+                        .ifPresent(bom -> bom.managed().forEach(managed::putIfAbsent));
             }
         }
-        for (GradleBuildFiles.Coordinate coordinate : gradle.dependencies()) {
-            queue.add(new Pending(new Dependency(coordinate.group(), coordinate.artifact(), coordinate.version(),
-                    "", JAR_TYPE, false), Map.of(), 0, true));
+        List<Dependency> dependencies = new ArrayList<>();
+        for (GradleBuildFiles.Coordinate coordinate : gradle.libraries().dependencies()) {
+            dependencies.add(new Dependency(coordinate.group(), coordinate.artifact(), coordinate.version(),
+                    "", JAR_TYPE, false, Set.of()));
         }
-
-        Set<Path> jars = new LinkedHashSet<>();
-        List<String> missing = new ArrayList<>();
-        Set<String> seen = new HashSet<>(own);
-        while (!queue.isEmpty()) {
-            Pending pending = queue.poll();
-            Dependency dependency = pending.dependency();
-            boolean isSkipped = SYSTEM_SCOPE.equals(dependency.scope())
-                    || !pending.direct() && (dependency.optional() || NOT_TRANSITIVE_SCOPES.contains(dependency.scope()));
-            if (isSkipped || dependency.group().contains("$") || !seen.add(dependency.key())) {
-                continue;
-            }
-
-            Optional<String> version = versionOf(dependency, projectManaged, pending.managed());
-            Optional<Path> pom = version.flatMap(found -> artifactFile(dependency.group(), dependency.artifact(), found, POM_TYPE));
-            Optional<Path> jar = version.flatMap(found -> artifactFile(dependency.group(), dependency.artifact(), found, JAR_TYPE));
-            if (pom.isEmpty() && jar.isEmpty()) {
-                // Отсутствие чужой необязательной мелочи не интересно; о своих зависимостях стоит сказать
-                if (pending.direct()) {
-                    missing.add(dependency.key() + version.map(found -> ":" + found).orElse(""));
-                }
-                continue;
-            }
-            if (JAR_TYPE.equals(dependency.type())) {
-                jar.ifPresent(jars::add);
-            }
-            if (pending.depth() < MAX_DEPTH) {
-                pom.flatMap(file -> model(file, 0)).ifPresent(model -> model.dependencies().forEach(
-                        next -> queue.add(new Pending(next, model.managed(), pending.depth() + 1, false))));
-            }
+        for (GradleBuildFiles.Coordinate coordinate : gradle.tests()) {
+            dependencies.add(new Dependency(coordinate.group(), coordinate.artifact(), coordinate.version(),
+                    "test", JAR_TYPE, false, Set.of()));
         }
-        boolean fromGradle = jars.stream().anyMatch(jar -> jar.startsWith(gradleCache));
-        return new Resolved(jars.stream().sorted().toList(), missing, repository,
-                fromGradle ? Optional.of(gradleCache) : Optional.empty());
-    }
-
-    // ------------------------------------------------------------------------------------------- версии
-
-    private Optional<String> versionOf(
-            Dependency dependency, Map<String, String> projectManaged, Map<String, String> ownerManaged) {
-        String managed = projectManaged.get(dependency.key());
-        if (managed != null && isResolved(managed)) {
-            return Optional.of(managed);
+        for (Path target : gradle.projects()) {
+            dependencies.add(new Dependency("gradle-project", target.toUri().toASCIIString(), "local",
+                    "", JAR_TYPE, false, Set.of()));
         }
-        if (isResolved(dependency.version())) {
-            return Optional.of(dependency.version());
-        }
-        String byOwner = ownerManaged.get(dependency.key());
-        if (byOwner != null && isResolved(byOwner)) {
-            return Optional.of(byOwner);
-        }
-        // Версию узнать не удалось: берем самую свежую из тех, что уже скачаны
-        return latestInstalled(dependency);
+        return new Model("gradle-project", module.toUri().toASCIIString(), "local", JAR_TYPE,
+                Map.of(), managed, dependencies);
     }
 
     // Версия задана и это не диапазон [1.0,2.0) и не неподставленное свойство
-    private boolean isResolved(String version) {
+    public boolean isResolved(String version) {
         return !version.isEmpty() && !version.contains("$") && !version.contains("[") && !version.contains("(")
-                && !version.contains(",");
+                && !version.contains(",") && !version.endsWith("+");
     }
 
-    private Optional<String> latestInstalled(Dependency dependency) {
+    public Optional<String> latestInstalled(Dependency dependency, String requested) {
+        if (!valid(dependency.group()) || !valid(dependency.artifact())) {
+            return Optional.empty();
+        }
         List<String> installed = new ArrayList<>();
         for (Path directory : List.of(artifactDirectory(dependency), gradleDirectory(dependency.group(), dependency.artifact()))) {
             if (!Files.isDirectory(directory)) {
@@ -225,16 +207,77 @@ public class MavenClasspathResolver {
                 // Каталог не прочитался - судим по другому
             }
         }
-        return installed.stream().max(Comparator.comparing(this::versionKey));
+        return installed.stream().filter(found -> accepts(requested, found)).max(Comparator.comparing(this::versionKey));
+    }
+
+    /** Для неопределённой версии не используем библиотеку, заведомо нарушающую границы диапазона. */
+    public boolean accepts(String requested, String candidate) {
+        if (requested.isEmpty() || requested.contains("$") || requested.equals("+")) {
+            return true;
+        }
+        if (requested.endsWith(".+")) {
+            return candidate.startsWith(requested.substring(0, requested.length() - 1));
+        }
+        if (requested.length() <= 2 || !(requested.startsWith("[") || requested.startsWith("("))) {
+            return false;
+        }
+        String[] limits = requested.substring(1, requested.length() - 1).split(",", -1);
+        if (limits.length == 1) {
+            return requested.equals("[" + candidate + "]");
+        }
+        if (limits.length != 2 || !candidate.matches("\\d+(\\.\\d+)*")) {
+            return false;
+        }
+        for (int i = 0; i < limits.length; i++) {
+            String bound = limits[i].trim();
+            if (bound.isEmpty()) {
+                continue;
+            }
+            if (!bound.matches("\\d+(\\.\\d+)*")) {
+                return false;
+            }
+            int comparison = compareNumbers(candidate, bound);
+            if (i == 0 && (comparison < 0 || comparison == 0 && requested.startsWith("("))
+                    || i == 1 && (comparison > 0 || comparison == 0 && requested.endsWith(")"))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public int compareNumbers(String left, String right) {
+        String[] a = left.split("\\.");
+        String[] b = right.split("\\.");
+        for (int i = 0; i < Math.max(a.length, b.length); i++) {
+            BigInteger x = i < a.length ? new BigInteger(a[i]) : BigInteger.ZERO;
+            BigInteger y = i < b.length ? new BigInteger(b[i]) : BigInteger.ZERO;
+            int result = x.compareTo(y);
+            if (result != 0) {
+                return result;
+            }
+        }
+        return 0;
     }
 
     /**
      * @return файл артефакта в репозитории Maven (группа/артефакт/версия/артефакт-версия.jar) либо в кэше Gradle,
      * где jar и pom лежат в разных подкаталогах по хешу
      */
-    private Optional<Path> artifactFile(String group, String artifact, String version, String extension) {
+    public Optional<Path> artifactFile(String group, String artifact, String version, String extension) {
+        if (!valid(group) || !valid(artifact) || !valid(version)) {
+            return Optional.empty();
+        }
+        Artifact key = new Artifact(group, artifact, version, extension);
+        return files.computeIfAbsent(key, ignored -> locate(group, artifact, version, extension));
+    }
+
+    public boolean valid(String part) {
+        return !part.equals(".") && !part.equals("..") && COORDINATE.matcher(part).matches();
+    }
+
+    public Optional<Path> locate(String group, String artifact, String version, String extension) {
         String fileName = artifact + "-" + version + "." + extension;
-        Path maven = artifactDirectory(new Dependency(group, artifact, version, "", JAR_TYPE, false))
+        Path maven = artifactDirectory(new Dependency(group, artifact, version, "", JAR_TYPE, false, Set.of()))
                 .resolve(version).resolve(fileName);
         if (Files.isRegularFile(maven)) {
             return Optional.of(maven);
@@ -244,7 +287,7 @@ public class MavenClasspathResolver {
             return Optional.empty();
         }
         try (Stream<Path> hashes = Files.list(versionDirectory)) {
-            return hashes.map(hash -> hash.resolve(fileName)).filter(Files::isRegularFile).findFirst();
+            return hashes.map(hash -> hash.resolve(fileName)).filter(Files::isRegularFile).sorted().findFirst();
         } catch (IOException exception) {
             return Optional.empty();
         }
@@ -275,7 +318,7 @@ public class MavenClasspathResolver {
 
     // ------------------------------------------------------------------------------------------ pom.xml
 
-    private Optional<Model> model(Path pom, int level) {
+    public Optional<Model> model(Path pom, int level) {
         Path file = pom.toAbsolutePath().normalize();
         Optional<Model> known = models.get(file);
         if (known != null) {
@@ -305,7 +348,7 @@ public class MavenClasspathResolver {
         XmlElement project = root.get();
 
         Optional<XmlElement> parentElement = project.child("parent");
-        Optional<Model> parent = parentElement.flatMap(element -> parentPom(file, element))
+        Optional<Model> parent = parentElement.flatMap(element -> parentPom(file, element, level))
                 .flatMap(parentFile -> model(parentFile, level + 1));
 
         String parentGroup = parentElement.map(element -> element.childText("groupId")).orElse("");
@@ -346,18 +389,23 @@ public class MavenClasspathResolver {
 
         List<Dependency> dependencies = new ArrayList<>(dependenciesOf(project, properties));
         parent.ifPresent(inherited -> dependencies.addAll(inherited.dependencies()));
-        return Optional.of(new Model(group, artifact, version, properties, managed, dependencies));
+        return Optional.of(new Model(substitute(group, properties), artifact, substitute(version, properties),
+                project.childText("packaging"), properties, managed, dependencies));
     }
 
     // Родитель лежит рядом (многомодульный проект) либо в репозитории
-    private Optional<Path> parentPom(Path file, XmlElement parent) {
+    public Optional<Path> parentPom(Path file, XmlElement parent, int level) {
         String relativePath = parent.child("relativePath").map(XmlElement::text).orElse(DEFAULT_PARENT_PATH);
         Path directory = file.getParent();
         if (!relativePath.isBlank() && directory != null) {
             try {
                 Path local = directory.resolve(relativePath).normalize();
                 Path localPom = Files.isDirectory(local) ? local.resolve(POM_FILE) : local;
-                if (Files.isRegularFile(localPom)) {
+                if (Files.isRegularFile(localPom) && model(localPom, level + 1)
+                        .filter(candidate -> candidate.group().equals(parent.childText("groupId"))
+                                && candidate.artifact().equals(parent.childText("artifactId"))
+                                && (candidate.version().equals(parent.childText("version"))
+                                || !isResolved(parent.childText("version")))).isPresent()) {
                     return Optional.of(localPom);
                 }
             } catch (InvalidPathException exception) {
@@ -365,7 +413,7 @@ public class MavenClasspathResolver {
             }
         }
         Dependency coordinates = new Dependency(
-                parent.childText("groupId"), parent.childText("artifactId"), parent.childText("version"), "", POM_TYPE, false);
+                parent.childText("groupId"), parent.childText("artifactId"), parent.childText("version"), "", POM_TYPE, false, Set.of());
         if (!isResolved(coordinates.version())) {
             return Optional.empty();
         }
@@ -383,13 +431,20 @@ public class MavenClasspathResolver {
         for (XmlElement block : owner.children("dependencies")) {
             for (XmlElement dependency : block.children("dependency")) {
                 String type = substitute(dependency.childText("type"), properties);
+                Set<String> exclusions = new HashSet<>();
+                for (XmlElement excluded : dependency.children("exclusions")) {
+                    for (XmlElement item : excluded.children("exclusion")) {
+                        exclusions.add(substitute(item.childText("groupId"), properties) + ":"
+                                + substitute(item.childText("artifactId"), properties));
+                    }
+                }
                 dependencies.add(new Dependency(
                         substitute(dependency.childText("groupId"), properties),
                         substitute(dependency.childText("artifactId"), properties),
                         substitute(dependency.childText("version"), properties),
                         substitute(dependency.childText("scope"), properties),
                         type.isEmpty() ? JAR_TYPE : type,
-                        Boolean.parseBoolean(dependency.childText("optional"))));
+                        Boolean.parseBoolean(dependency.childText("optional")), Set.copyOf(exclusions)));
             }
         }
         return dependencies;

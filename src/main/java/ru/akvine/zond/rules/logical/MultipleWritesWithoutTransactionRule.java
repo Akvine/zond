@@ -68,7 +68,7 @@ public class MultipleWritesWithoutTransactionRule extends AbstractRule implement
         List<Violation> violations = new ArrayList<>();
         for (SourceFile sourceFile : sourceFiles) {
             for (ClassOrInterfaceDeclaration type : sourceFile.nodesOf(ClassOrInterfaceDeclaration.class)) {
-                if (!SpringBeans.isBean(type) || TestClasses.isInside(type)) {
+                if (!SpringBeans.active(type) || TestClasses.isInside(type)) {
                     continue;
                 }
                 for (MethodDeclaration method : type.getMethods()) {

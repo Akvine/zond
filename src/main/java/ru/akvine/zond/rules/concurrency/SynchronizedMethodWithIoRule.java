@@ -38,7 +38,7 @@ public class SynchronizedMethodWithIoRule extends AbstractRule {
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
         for (ClassOrInterfaceDeclaration type : sourceFile.nodesOf(ClassOrInterfaceDeclaration.class)) {
-            if (!SpringBeans.isBean(type)) {
+            if (!SpringBeans.active(type)) {
                 continue;
             }
             for (MethodDeclaration method : type.getMethods()) {

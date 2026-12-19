@@ -7,11 +7,11 @@ import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.ConfigFile;
 import ru.akvine.zond.models.ConfigProperty;
 import ru.akvine.zond.models.ScanContext;
-import ru.akvine.zond.models.TextFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractContextRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.files.DbSchema;
+import ru.akvine.zond.rules.files.MigrationPlan;
 import ru.akvine.zond.rules.files.JdbcDatabases;
 import ru.akvine.zond.rules.files.SqlStatements;
 import ru.akvine.zond.rules.support.SqlLexer;
@@ -91,9 +91,9 @@ public class SqlForeignKeyWithoutIndexRule extends AbstractContextRule {
         }
         List<Key> keys = new ArrayList<>();
         Set<String> implicit = new HashSet<>();
-        for (TextFile file : schema.orderedMigrations()) {
-            for (SqlStatements.Statement statement : SqlStatements.of(file)) {
-                collect(statement, file.path(), keys, implicit);
+        for (MigrationPlan.Script script : schema.scripts()) {
+            for (SqlStatements.Statement statement : script.statements()) {
+                collect(statement, script.file().path(), keys, implicit);
             }
         }
         Map<String, List<List<String>>> indexed = new HashMap<>();

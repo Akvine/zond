@@ -3,28 +3,98 @@ package ru.akvine.zond.rules.support;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.UnaryOperator;
 
+import ru.akvine.zond.rules.support.SymbolicQuery.Path;
+
 /**
- * Конечные варианты текста одного выражения. Два фрагмента с противоположными условиями
- * одного пути нельзя склеить. Неизвестный фрагмент не заменяется пустой строкой.
+ * Малые множества строк обрабатываем точно, при росте числа сочетаний сохраняем
+ * операции и условия в графе. Неизвестный фрагмент никогда не заменяется пустой строкой.
  */
-public record QueryFragments(List<Variant> variants, boolean complete) {
+public final class QueryFragments {
     public static final int MAX_VARIANTS = 16;
     public static final int MAX_LENGTH = 131_072;
     public static final QueryFragments UNKNOWN = new QueryFragments(List.of(), false);
     public static final QueryFragments UNREACHABLE = new QueryFragments(List.of(), true);
     public static final QueryFragments EMPTY = text("");
 
+    private final List<Variant> finite;
+    private final boolean complete;
+    private final SymbolicQuery plan;
+    private final Path path;
+
     public record Variant(String text, long positive, long negative) {
         public boolean compatible(long yes, long no) {
             return (yes & negative) == 0 && (no & positive) == 0;
         }
+
+        public Path path() {
+            return Path.of(positive, negative);
+        }
     }
 
-    public QueryFragments {
-        variants = List.copyOf(variants);
+    public QueryFragments(List<Variant> variants, boolean complete) {
+        this.finite = List.copyOf(variants);
+        this.complete = complete;
+        this.plan = null;
+        Path facts = variants.isEmpty() ? Path.ANY : variants.getFirst().path();
+        for (int i = 1; i < variants.size(); i++) {
+            facts = facts.either(variants.get(i).path());
+        }
+        this.path = facts;
+    }
+
+    public QueryFragments(SymbolicQuery plan) {
+        this.plan = plan;
+        this.path = plan.path();
+        this.finite = List.of();
+        this.complete = true;
+    }
+
+    /** Известны ли все части выражения. Список примеров исчерпывающий только для конечной формы. */
+    public boolean complete() {
+        return complete;
+    }
+
+    public boolean symbolic() {
+        return plan != null;
+    }
+
+    public SymbolicQuery plan() {
+        return plan;
+    }
+
+    public Path path() {
+        return path;
+    }
+
+    public int depth() {
+        return symbolic() ? plan.depth() : 0;
+    }
+
+    public List<Variant> variants() {
+        return symbolic() ? plan.examples() : finite;
+    }
+
+    public QueryFragments select(long flags, Map<SymbolicQuery, QueryFragments> memo) {
+        if (symbolic()) {
+            return plan.evaluate(flags, memo);
+        }
+        if (!path.accepts(flags)) {
+            return UNREACHABLE;
+        }
+        if (finite.size() < 2) {
+            return this;
+        }
+        Set<Variant> selected = new LinkedHashSet<>();
+        for (Variant variant : finite) {
+            if (variant.compatible(flags, ~flags)) {
+                selected.add(variant);
+            }
+        }
+        return result(selected);
     }
 
     public static QueryFragments text(String value) {
@@ -50,8 +120,15 @@ public record QueryFragments(List<Variant> variants, boolean complete) {
         }
         long yes = expected ? condition : 0;
         long no = expected ? 0 : condition;
+        if ((yes & ~path.positive()) == 0 && (no & ~path.negative()) == 0) {
+            return this;
+        }
+        if (symbolic()) {
+            return SymbolicQuery.create(this, EMPTY, path.together(Path.of(yes, no)),
+                    (source, ignored) -> source.under(condition, expected));
+        }
         Set<Variant> selected = new LinkedHashSet<>();
-        for (Variant variant : variants) {
+        for (Variant variant : finite) {
             if (variant.compatible(yes, no)) {
                 selected.add(new Variant(variant.text(), variant.positive() | yes, variant.negative() | no));
             }
@@ -63,9 +140,21 @@ public record QueryFragments(List<Variant> variants, boolean complete) {
         if (!complete || !alternative.complete) {
             return UNKNOWN;
         }
-        Set<Variant> combined = new LinkedHashSet<>(variants);
-        combined.addAll(alternative.variants);
-        return result(combined);
+        if (this == UNREACHABLE) {
+            return alternative;
+        }
+        if (alternative == UNREACHABLE || this == alternative) {
+            return this;
+        }
+        if (!symbolic() && !alternative.symbolic()) {
+            Set<Variant> combined = new LinkedHashSet<>(finite);
+            combined.addAll(alternative.finite);
+            QueryFragments merged = result(combined);
+            if (merged.complete()) {
+                return merged;
+            }
+        }
+        return SymbolicQuery.create(this, alternative, path.either(alternative.path), QueryFragments::union);
     }
 
     public QueryFragments append(QueryFragments other) {
@@ -81,10 +170,20 @@ public record QueryFragments(List<Variant> variants, boolean complete) {
         if (other == EMPTY) {
             return this;
         }
+        if (!symbolic() && !other.symbolic()) {
+            QueryFragments joined = concatenate(other);
+            if (joined.complete()) {
+                return joined;
+            }
+        }
+        return SymbolicQuery.create(this, other, path.together(other.path), QueryFragments::append);
+    }
+
+    public QueryFragments concatenate(QueryFragments other) {
         Set<Variant> combined = new LinkedHashSet<>();
         int length = 0;
-        for (Variant left : variants) {
-            for (Variant right : other.variants) {
+        for (Variant left : finite) {
+            for (Variant right : other.finite) {
                 if (!left.compatible(right.positive(), right.negative())) {
                     continue;
                 }
@@ -106,9 +205,16 @@ public record QueryFragments(List<Variant> variants, boolean complete) {
         if (!complete) {
             return UNKNOWN;
         }
+        if (symbolic()) {
+            return SymbolicQuery.create(this, EMPTY, path, (source, ignored) -> source.transform(function));
+        }
         Set<Variant> changed = new LinkedHashSet<>();
-        for (Variant value : variants) {
-            changed.add(new Variant(function.apply(value.text()), value.positive(), value.negative()));
+        for (Variant value : finite) {
+            String text = function.apply(value.text());
+            if (text == null || text.length() > MAX_LENGTH) {
+                return UNKNOWN;
+            }
+            changed.add(new Variant(text, value.positive(), value.negative()));
         }
         return result(changed);
     }
@@ -117,8 +223,11 @@ public record QueryFragments(List<Variant> variants, boolean complete) {
         if (!complete) {
             return UNKNOWN;
         }
+        if (symbolic()) {
+            return SymbolicQuery.create(this, EMPTY, path, (source, ignored) -> source.pathsWithEmptyText(expected));
+        }
         Set<Variant> paths = new LinkedHashSet<>();
-        for (Variant variant : variants) {
+        for (Variant variant : finite) {
             if (variant.text().isEmpty() == expected) {
                 paths.add(new Variant("", variant.positive(), variant.negative()));
             }
@@ -127,6 +236,6 @@ public record QueryFragments(List<Variant> variants, boolean complete) {
     }
 
     public List<String> texts() {
-        return variants.stream().map(Variant::text).distinct().toList();
+        return variants().stream().map(Variant::text).distinct().toList();
     }
 }

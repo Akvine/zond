@@ -1,6 +1,7 @@
 package ru.akvine.zond.rules.performance;
 
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.rules.support.JdbcLikePatterns;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
@@ -97,7 +98,9 @@ public class FunctionOnColumnInWhereRule extends AbstractContextRule {
             String qualified = matcher.group(2).toLowerCase(Locale.ROOT);
             String column = qualified.substring(qualified.lastIndexOf('.') + 1);
             if (NOT_COLUMNS.contains(column) || !QueryIndexLookup.inWhere(tokens, matcher.start())
-                    || isSubstringSearch(matcher, text, function)) {
+                    || isSubstringSearch(matcher, text, function)
+                    || LIKE.equalsIgnoreCase(matcher.group(3)) && query.node()
+                            .flatMap(node -> JdbcLikePatterns.leading(node, masked, matcher.end())).isPresent()) {
                 continue;
             }
             Optional<QueryIndexLookup.Column> mapped = lookup.resolve(query, masked, tokens, matcher.group(2));

@@ -299,7 +299,7 @@ public final class DbSchema {
     }
 
     // Заполнены только у схемы всего проекта: по ним строятся схемы отдельных приложений
-    private List<TextFile> allMigrations = List.of();
+    private MigrationPlan plan = new MigrationPlan(List.of());
     private Modules modules;
     private final Map<Path, DbSchema> byApplication = new HashMap<>();
 
@@ -307,14 +307,18 @@ public final class DbSchema {
     }
 
     public static DbSchema of(ScanContext context) {
-        return context.indexes().module(DbSchema.class, () -> build(context));
+        MigrationPlan selected = MigrationPlan.of(context);
+        return context.indexes().module(DbSchema.class, () -> build(context, selected));
     }
 
     public static DbSchema build(ScanContext context) {
-        List<TextFile> migrations = migrations(context);
-        DbSchema schema = of(migrations);
-        schema.allMigrations = migrations;
-        if (!migrations.isEmpty()) {
+        return build(context, MigrationPlan.of(context));
+    }
+
+    public static DbSchema build(ScanContext context, MigrationPlan selected) {
+        DbSchema schema = fromScripts(selected.scripts());
+        schema.plan = selected;
+        if (!selected.scripts().isEmpty()) {
             schema.modules = Modules.of(context.sources());
         }
         return schema;
@@ -331,9 +335,18 @@ public final class DbSchema {
     }
 
     public static DbSchema replay(List<TextFile> migrations, StatementVisitor visitor) {
+        return replayScripts(migrations.stream().map(MigrationPlan.Script::new).toList(), visitor);
+    }
+
+    public static DbSchema fromScripts(List<MigrationPlan.Script> scripts) {
+        return replayScripts(scripts, (file, statement, schema, changes) -> {});
+    }
+
+    public static DbSchema replayScripts(List<MigrationPlan.Script> scripts, StatementVisitor visitor) {
         DbSchema schema = new DbSchema();
-        for (TextFile file : migrations) {
-            for (SqlStatements.Statement statement : SqlStatements.of(file)) {
+        for (MigrationPlan.Script script : scripts) {
+            TextFile file = script.file();
+            for (SqlStatements.Statement statement : script.statements()) {
                 // После переименования нередко создают совместимое представление под прежним именем.
                 Matcher view = VIEW.matcher(statement.text());
                 if (view.find()) {
@@ -371,8 +384,8 @@ public final class DbSchema {
         if (module.isEmpty()) {
             return this;
         }
-        return byApplication.computeIfAbsent(module.get(), key -> of(allMigrations.stream()
-                .filter(migration -> !modules.areSeparate(migration.path(), file.get()))
+        return byApplication.computeIfAbsent(module.get(), key -> fromScripts(plan.scripts().stream()
+                .filter(script -> !modules.areSeparate(script.file().path(), file.get()))
                 .toList()));
     }
 
@@ -380,6 +393,10 @@ public final class DbSchema {
      * @return миграции в порядке применения: V2__x.sql идет раньше V10__y.sql
      */
     public static List<TextFile> migrations(ScanContext context) {
+        return MigrationPlan.of(context).files();
+    }
+
+    public static List<TextFile> sortedFiles(ScanContext context) {
         List<TextFile> found = context.textFiles().stream()
                 .filter(TextFiles::isMigration)
                 .filter(file -> !FlywayVersion.isUndo(file))
@@ -388,11 +405,15 @@ public final class DbSchema {
         // src/test/resources/import.sql и schema.sql для тестов описывают базу, которую поднимают тесты: она
         // бывает урезанной и устаревшей. Когда у проекта есть настоящие миграции, схему задают только они
         List<TextFile> production = found.stream().filter(file -> !TestPaths.isTest(file.path())).toList();
-        return LiquibaseOrder.order(FlywayVersion.order(production.isEmpty() ? found : production));
+        return FlywayVersion.order(production.isEmpty() ? found : production);
     }
 
     public List<TextFile> orderedMigrations() {
-        return allMigrations;
+        return plan.files();
+    }
+
+    public List<MigrationPlan.Script> scripts() {
+        return plan.scripts();
     }
 
     public boolean isEmpty() {

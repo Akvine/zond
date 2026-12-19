@@ -14,13 +14,13 @@ import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.expr.SwitchExpr;
-import com.github.javaparser.ast.expr.UnaryExpr;
 import com.github.javaparser.ast.stmt.BlockStmt;
 import com.github.javaparser.ast.stmt.ExpressionStmt;
 import com.github.javaparser.ast.stmt.IfStmt;
 import com.github.javaparser.ast.stmt.Statement;
 import com.github.javaparser.ast.stmt.SwitchEntry;
 import ru.akvine.zond.loaders.ProjectDeclarations;
+import ru.akvine.zond.models.AnalysisRun;
 
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -41,13 +41,14 @@ public final class QueryVariants {
     private static final int MAX_RETAINED = 16_384;
     private static final Set<String> BUILDERS = Set.of("StringBuilder", "StringBuffer", "StringJoiner");
 
-    private final Map<Node, Long> conditions = new IdentityHashMap<>();
-    private final Map<Node, Long> nullTests = new IdentityHashMap<>();
+    private final Map<Node, QueryFragments> bindingPaths = new IdentityHashMap<>();
     private final Map<Node, QueryFragments> bindings = new IdentityHashMap<>();
     private final Map<Node, Expression> arguments = new IdentityHashMap<>();
     private final Map<Node, Boolean> active = new IdentityHashMap<>();
     private final QueryLocalFlow locals = new QueryLocalFlow(this);
     private final QueryStringCalls strings = new QueryStringCalls(this);
+    private final QueryConditions conditions = new QueryConditions(arguments, strings);
+    private final QueryArguments parameters = new QueryArguments(this, strings);
     private final Function<Expression, QueryFragments> unresolved;
     private int steps;
     private int depth;
@@ -84,12 +85,32 @@ public final class QueryVariants {
     }
 
     public QueryFragments alternatives(Expression use) {
-        return restrict(evaluate(use), use);
+        QueryFragments result = restrict(evaluate(use), use);
+        if (result.symbolic()) {
+            if (!conditions.stable(result)) {
+                AnalysisRun.limit(use, "SQL/JPQL: неизвестные условия сборки запроса");
+                return UNKNOWN;
+            }
+            AnalysisRun.limit(use, "SQL/JPQL: проверены отдельные сочетания условий");
+        }
+        return result;
+    }
+
+    public QueryArguments parameters() {
+        return parameters;
     }
 
     public boolean feasible(QueryFragments.Variant variant, Node location) {
-        QueryFragments selected = restrict(new QueryFragments(List.of(variant), true), location);
-        return !selected.complete() || !selected.variants().isEmpty();
+        QueryFragments paths = bindingPaths.computeIfAbsent(location, node -> restrict(EMPTY, node));
+        if (!paths.complete() || paths.symbolic()) {
+            return true;
+        }
+        for (QueryFragments.Variant path : paths.variants()) {
+            if (variant.compatible(path.positive(), path.negative())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public QueryFragments restrict(QueryFragments value, Node use) {
@@ -205,6 +226,7 @@ public final class QueryVariants {
     public QueryFragments switchValues(SwitchExpr choice) {
         QueryFragments result = UNREACHABLE;
         Optional<Object> selector = ConstantValues.evaluate(choice.getSelector());
+        Map<SwitchEntry, QueryFragments> cases = selector.isPresent() ? Map.of() : switchPaths(choice);
         for (SwitchEntry entry : choice.getEntries()) {
             if (entry.getType() != SwitchEntry.Type.EXPRESSION || entry.getStatements().size() != 1
                     || !(entry.getStatement(0) instanceof ExpressionStmt statement)) {
@@ -223,73 +245,41 @@ public final class QueryVariants {
                     continue;
                 }
             }
-            result = result.union(evaluate(statement.getExpression()));
+            QueryFragments paths = cases.getOrDefault(entry, EMPTY);
+            result = result.union(paths.append(evaluate(statement.getExpression())));
         }
         return result;
     }
 
+    public Map<SwitchEntry, QueryFragments> switchPaths(SwitchExpr choice) {
+        Map<SwitchEntry, QueryFragments> cases = new IdentityHashMap<>();
+        QueryFragments remaining = EMPTY;
+        SwitchEntry fallback = null;
+        for (SwitchEntry entry : choice.getEntries()) {
+            if (entry.getLabels().isEmpty()) {
+                fallback = entry;
+                continue;
+            }
+            QueryFragments matches = UNREACHABLE;
+            for (Expression label : entry.getLabels()) {
+                Optional<QueryFragments> yes = conditions.label(choice.getSelector(), label, true);
+                Optional<QueryFragments> no = conditions.label(choice.getSelector(), label, false);
+                if (yes.isEmpty() || no.isEmpty()) {
+                    return Map.of();
+                }
+                matches = matches.union(yes.get());
+                remaining = remaining.append(no.get());
+            }
+            cases.put(entry, matches);
+        }
+        if (fallback != null) {
+            cases.put(fallback, remaining);
+        }
+        return cases;
+    }
+
     public QueryFragments guard(QueryFragments value, Expression condition, boolean expected) {
-        Expression test = Nodes.unwrap(condition);
-        while (test instanceof UnaryExpr unary && unary.getOperator() == UnaryExpr.Operator.LOGICAL_COMPLEMENT) {
-            test = Nodes.unwrap(unary.getExpression());
-            expected = !expected;
-        }
-        Optional<Boolean> known = ConstantValues.condition(test);
-        if (known.isPresent()) {
-            return known.get() == expected ? value : UNREACHABLE;
-        }
-        Optional<QueryFragments> emptyPaths = strings.emptiness(test, expected);
-        if (emptyPaths.isPresent()) {
-            return emptyPaths.get().append(value);
-        }
-        Map<Node, Long> tests = conditions;
-        if (test instanceof BinaryExpr binary && (binary.getOperator() == BinaryExpr.Operator.EQUALS
-                || binary.getOperator() == BinaryExpr.Operator.NOT_EQUALS)) {
-            Expression compared = binary.getLeft().isNullLiteralExpr() ? binary.getRight() : binary.getLeft();
-            if ((binary.getLeft().isNullLiteralExpr() || binary.getRight().isNullLiteralExpr())
-                    && compared.isNameExpr()) {
-                tests = nullTests;
-                expected = expected == (binary.getOperator() == BinaryExpr.Operator.EQUALS);
-                test = compared;
-            }
-        }
-        Node key = test;
-        if (test instanceof NameExpr) {
-            Optional<Node> declaration = LocalTypes.findDeclaration(test);
-            if (declaration.isPresent() && !ConstantValues.isReassigned(declaration.get())) {
-                key = declaration.get();
-                Expression actual = arguments.get(key);
-                if (actual != null && tests == conditions) {
-                    arguments.remove(key);
-                    try {
-                        return guard(value, actual, expected);
-                    } finally {
-                        arguments.put(key, actual);
-                    }
-                }
-                if (actual != null && tests == nullTests) {
-                    Expression argument = Nodes.unwrap(actual);
-                    if (argument.isNullLiteralExpr() || argument.isStringLiteralExpr()) {
-                        return argument.isNullLiteralExpr() == expected ? value : UNREACHABLE;
-                    }
-                    key = LocalTypes.findDeclaration(argument).filter(node -> !ConstantValues.isReassigned(node))
-                            .orElse(argument);
-                }
-                QueryFragments parameter = bindings.get(key);
-                if (tests == conditions && parameter != null && parameter.texts().size() == 1) {
-                    String flag = parameter.texts().getFirst();
-                    if (flag.equals("true") || flag.equals("false")) {
-                        return Boolean.parseBoolean(flag) == expected ? value : UNREACHABLE;
-                    }
-                }
-            }
-        }
-        int count = conditions.size() + nullTests.size();
-        if (count >= Long.SIZE && !tests.containsKey(key)) {
-            return UNKNOWN;
-        }
-        long bit = tests.computeIfAbsent(key, ignored -> 1L << count);
-        return value.under(bit, expected);
+        return conditions.guard(value, condition, expected, 0);
     }
 
     public QueryFragments variable(Expression use) {

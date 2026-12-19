@@ -44,7 +44,8 @@ public class SqlNotNullWithoutDefaultRule extends AbstractContextRule {
                 SqlStatements.Statement statement = step.statement();
                 if (!step.missingFill().isEmpty()) {
                     violations.add(violation(migration.file(), statement.line(),
-                            "Для новой колонки '" + step.missingFill() + "' задан NOT NULL до заполнения прежних строк."
+                            "Для новой колонки '" + step.missingFill() + "' задан NOT NULL без гарантии заполнения прежних строк."
+                                    + step.evidence()
                                     + " На непустой таблице изменение может завершиться ошибкой."
                                     + " Заполните значения перед установкой ограничения"));
                 }
@@ -54,8 +55,8 @@ public class SqlNotNullWithoutDefaultRule extends AbstractContextRule {
                                 ? "с DEFAULT NULL" : "без DEFAULT";
                         violations.add(violation(migration.file(), statement.line(),
                                 "Колонка '" + column.column() + "' таблицы '" + column.table()
-                                        + "' добавляется как NOT NULL " + defaultValue
-                                        + ". При наличии строк миграция может завершиться ошибкой."
+                                        + "' добавляется как NOT NULL " + defaultValue + "."
+                                        + step.evidence() + " При наличии строк миграция может завершиться ошибкой."
                                         + " Задайте DEFAULT либо заполните колонку перед установкой NOT NULL"));
                     }
                 }

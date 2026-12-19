@@ -178,7 +178,7 @@ public class TransactionalAnnotations {
         return include.stream().anyMatch(e -> !e.isClassExpr() && !e.isStringLiteralExpr());
     }
 
-    private boolean matches(String type, List<Expression> rules) {
+    public boolean matches(String type, List<Expression> rules) {
         for (Expression rule : rules) {
             if (rule.isClassExpr()
                     && rule.asClassExpr().getType().isClassOrInterfaceType()

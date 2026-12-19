@@ -40,6 +40,12 @@ public final class SqlInputChecks {
         return predefined(Nodes.unwrap(expression), 0);
     }
 
+    /** Отдельные допустимые примеры не доказывают, что известны все возможные значения. */
+    public static boolean fixedAlternatives(Expression expression) {
+        QueryFragments model = new QueryVariants().alternatives(expression);
+        return model.complete() && !model.symbolic() && !model.variants().isEmpty();
+    }
+
     public static boolean predefined(Expression value, int depth) {
         if (depth >= MAX_DEPTH) {
             return false;
@@ -48,14 +54,14 @@ public final class SqlInputChecks {
             return stableInitializer(value).filter(init -> predefined(init, depth + 1)).isPresent();
         }
         if (value.isSwitchExpr() || value.isConditionalExpr()) {
-            return !QueryVariants.resolve(value).isEmpty();
+            return fixedAlternatives(value);
         }
         if (!(value instanceof MethodCallExpr call) || call.getScope().isEmpty()) {
             return false;
         }
         String method = call.getNameAsString();
         if (method.equals("format") || method.equals("formatted")) {
-            return !QueryVariants.resolve(call).isEmpty();
+            return fixedAlternatives(call);
         }
         if (method.equals("getOrDefault") && call.getArguments().size() == 2) {
             if (QueryTexts.constant(call.getArgument(1)).isEmpty()) {

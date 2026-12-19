@@ -4,6 +4,7 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.Parameter;
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.loaders.ProjectDeclarations;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
@@ -39,11 +40,21 @@ public class ProfileSpecificBeanMissingRule extends EnterpriseRule {
             types.add(bean.getNameAsString());
             bean.getImplementedTypes().forEach(i -> types.add(i.getNameAsString()));
             bean.getExtendedTypes().forEach(i -> types.add(i.getNameAsString()));
+            ProjectDeclarations.of(bean).ancestors(bean).forEach(parent -> types.add(parent.getNameAsString()));
         }
         scan.methods().filter(m -> Annotations.has(m, "Bean")).forEach(m -> {
             boolean off = conditions.match(m) == SpringConditions.Match.NO || m.findAncestor(ClassOrInterfaceDeclaration.class)
                     .filter(c -> conditions.match(c) == SpringConditions.Match.NO).isPresent();
-            (off ? excluded : available).add(m.getTypeAsString());
+            Set<String> types = off ? excluded : available;
+            types.add(m.getTypeAsString());
+            if (m.getType().isClassOrInterfaceType()) {
+                types.add(m.getType().asClassOrInterfaceType().getNameAsString());
+                scan.classes().resolve(m.getType().asClassOrInterfaceType()).ifPresent(implementation -> {
+                    implementation.getImplementedTypes().forEach(parent -> types.add(parent.getNameAsString()));
+                    ProjectDeclarations.of(m).ancestors(implementation)
+                            .forEach(parent -> types.add(parent.getNameAsString()));
+                });
+            }
         });
         excluded.removeAll(available);
         if (excluded.isEmpty()) {

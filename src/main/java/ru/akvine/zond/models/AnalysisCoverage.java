@@ -35,6 +35,15 @@ public final class AnalysisCoverage {
         loaded.failedLibraries().forEach(path -> missing.add(path.toString()));
     }
 
+    public void libraries(ModuleClasspath classpath) {
+        List<String> guessed = classpath.modules().values().stream().flatMap(scope -> scope.estimated().stream())
+                .map(path -> path.getFileName().toString()).distinct().sorted().toList();
+        if (!guessed.isEmpty()) {
+            reasons.add("Приблизительно выбраны версии библиотек · " + guessed.size() + " ("
+                    + String.join(", ", guessed.stream().limit(5).toList()) + ")");
+        }
+    }
+
     public void limit(Node site, String reason) {
         reasons.add(reason);
         site.findCompilationUnit().filter(unit -> unit.containsData(PATH)).ifPresent(unit ->

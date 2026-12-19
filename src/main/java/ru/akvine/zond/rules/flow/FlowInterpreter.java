@@ -3121,6 +3121,21 @@ public final class FlowInterpreter {
         }
     }
 
+    public void escapeArguments(MethodCallExpr call, FlowState state) {
+        for (Expression argument : call.getArguments()) {
+            String ref = heapName(argument, state);
+            if (ref != null) {
+                state.heap.escape(ref);
+            }
+            if (argument instanceof LambdaExpr || argument instanceof MethodReferenceExpr) {
+                for (String capture : FlowAccesses.namesIn(argument)) {
+                    state.heap.escape(capture);
+                }
+            }
+        }
+        state.heap.invalidateEscaped().forEach(state::forgetObservations);
+    }
+
     public FlowValue evaluateCall(MethodCallExpr call, FlowState state) {
         String method = call.getNameAsString();
         // if (context.tracer().getSpan() == null) return; context.tracer().getSpan().id(): значение цепочки уже
@@ -3194,10 +3209,14 @@ public final class FlowInterpreter {
                         report(
                                 FlowAnalysis.Kind.NULL_ARGUMENT,
                                 call.getArgument(index),
-                                "Вызов " + method + "() передаёт null параметру с контрактом @NotNull из JAR",
+                                "Вызов " + method + "() передаёт null параметру с контрактом @NotNull или эквивалентным ограничением из JAR",
                                 Confidence.PROBABLE,
                                 arguments.get(index).origin());
                     }
+                }
+                // Аннотация результата сама по себе не гарантирует неизменность переданных объектов.
+                if (modeled == null && !meta.pure() && !arguments.isEmpty() && (meta.nullable() || meta.required())) {
+                    escapeArguments(call, state);
                 }
                 if (modeled == null && meta.nullable()) {
                     modeled = FlowValue.maybeNull("контракт @Nullable из JAR", call);
@@ -3220,7 +3239,7 @@ public final class FlowInterpreter {
                     }
                 }
                 if (modeled == null && meta.required()) {
-                    modeled = FlowValue.notNull("контракт @NotNull из JAR", call);
+                    modeled = FlowValue.notNull("контракт ненулевого результата из JAR", call);
                 }
             }
             if (modeled == null) {
@@ -3233,18 +3252,7 @@ public final class FlowInterpreter {
             }
         }
         if (boundary || summary.isEmpty() && !FlowLibrary.isQuery(method)) {
-            for (Expression argument : call.getArguments()) {
-                String ref = heapName(argument, state);
-                if (ref != null) {
-                    state.heap.escape(ref);
-                }
-                if (argument instanceof LambdaExpr || argument instanceof MethodReferenceExpr) {
-                    for (String capture : FlowAccesses.namesIn(argument)) {
-                        state.heap.escape(capture);
-                    }
-                }
-            }
-            state.heap.invalidateEscaped().forEach(state::forgetObservations);
+            escapeArguments(call, state);
         }
         // Общие сводки и проверки гипотез о null не зависят от текущего стека уточнений.
         Optional<FlowAnalysis.Specialization> specific = reporting && !boundary

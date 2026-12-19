@@ -53,7 +53,7 @@ public class PrototypeInSingletonRule extends AbstractRule implements ProjectRul
         List<Violation> violations = new ArrayList<>();
         for (SourceFile sourceFile : sourceFiles) {
             for (ClassOrInterfaceDeclaration type : sourceFile.nodesOf(ClassOrInterfaceDeclaration.class)) {
-                if (!SpringBeans.isBean(type) || !isSingleton(type)) {
+                if (!SpringBeans.active(type) || !isSingleton(type)) {
                     continue;
                 }
                 // ObjectProvider<Report> и @Lazy откладывают получение - каждый раз приходит новый экземпляр

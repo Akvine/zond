@@ -1,6 +1,7 @@
 package ru.akvine.zond.loaders;
 
 import ru.akvine.zond.models.LoadResult;
+import ru.akvine.zond.models.ModuleClasspath;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -38,4 +39,9 @@ public interface SourceLoader {
      * @param threads   во сколько потоков разбирать файлы; 1 - по очереди
      */
     public LoadResult load(Path root, Predicate<Path> included, List<Path> classpath, int threads);
+
+    public default LoadResult load(Path root, Predicate<Path> included, List<Path> classpath, int threads,
+                                   ModuleClasspath modules) {
+        return load(root, included, classpath, threads);
+    }
 }

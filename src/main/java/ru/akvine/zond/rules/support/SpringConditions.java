@@ -35,38 +35,114 @@ public final class SpringConditions {
     }
 
     public static SpringConditions of(ScanContext context) {
-        Map<String, String> common = new HashMap<>();
-        Map<String, Map<String, String>> overrides = new HashMap<>();
-        for (ConfigFile file : context.configFiles()) {
-            String profile = ConfigKeys.profile(file.path());
-            if (TestPaths.isTest(file.path())
-                    || profile.isEmpty() && file.isNonProduction()
-                    || !file.profileLines().isEmpty()
-                    || file.find("spring.config.activate.on-profile").isPresent()) {
-                continue;
-            }
-            Map<String, String> settings = profile.isEmpty()
-                    ? common : overrides.computeIfAbsent(profile, ignored -> new HashMap<>());
-            for (ConfigProperty property : file.properties()) {
-                if (property.value() != null) {
-                    settings.merge(property.key(), property.value(), SpringConditions::agree);
+        return context.indexes().module(SpringConditions.class, () -> resolve(context));
+    }
+
+    public static SpringConditions resolve(ScanContext context) {
+        List<ConfigFile> files = context.configFiles().stream()
+                .filter(file -> !TestPaths.isTest(file.path()))
+                .filter(file -> !ConfigKeys.profile(file.path()).isEmpty() || !file.isNonProduction())
+                .toList();
+        Map<String, String> base = new HashMap<>();
+        for (ConfigFile file : files) {
+            if (ConfigKeys.profile(file.path()).isEmpty()) {
+                for (List<ConfigProperty> document : file.documents()) {
+                    if (activators(document).isEmpty()) {
+                        for (ConfigProperty property : document) {
+                            if (property.value() != null && property.key().startsWith("spring.profiles.")) {
+                                base.merge(property.key(), property.value(), SpringConditions::agree);
+                            }
+                        }
+                    }
                 }
             }
         }
-        List<String> active = activeProfiles(common);
-        if (active.isEmpty()) {
-            // Профиль выбирается извне. Профильный файл сам по себе не доказывает наличие
-            // свойства. Противоречащие основному файлу значения остаются неизвестными.
-            for (Map<String, String> settings : overrides.values()) {
-                settings.forEach((key, value) ->
-                        common.computeIfPresent(key, (name, previous) -> agree(previous, value)));
+        List<String> active = activeProfiles(base);
+        Map<String, Map<String, String>> layers = new HashMap<>();
+        for (ConfigFile file : files) {
+            String profile = ConfigKeys.profile(file.path());
+            if (!profile.isEmpty() && !active.isEmpty() && !active.contains(profile)) {
+                continue;
             }
+            Map<String, String> settings = new HashMap<>();
+            for (List<ConfigProperty> document : file.documents()) {
+                Match state = activation(document, active);
+                if (state == Match.NO) {
+                    continue;
+                }
+                for (ConfigProperty property : document) {
+                    if (property.value() == null) {
+                        continue;
+                    }
+                    String key = ConfigKeys.normalize(property.key());
+                    if (state == Match.YES) {
+                        settings.put(key, property.value());
+                    } else if (!property.value().equals(settings.get(key))) {
+                        settings.put(key, UNKNOWN);
+                    }
+                }
+            }
+            Map<String, String> layer = layers.computeIfAbsent(profile, ignored -> new HashMap<>());
+            settings.forEach((key, value) -> layer.merge(key, value, SpringConditions::agree));
+        }
+        Map<String, String> effective = layers.getOrDefault("", new HashMap<>());
+        if (active.isEmpty()) {
+            layers.forEach((profile, values) -> {
+                if (!profile.isEmpty()) {
+                    values.forEach((key, value) ->
+                            effective.computeIfPresent(key, (name, previous) -> agree(previous, value)));
+                }
+            });
         } else {
             for (String profile : active) {
-                common.putAll(overrides.getOrDefault(profile, Map.of()));
+                effective.putAll(layers.getOrDefault(profile, Map.of()));
             }
         }
-        return new SpringConditions(common, active);
+        return new SpringConditions(effective, active);
+    }
+
+    public static List<String> activators(List<ConfigProperty> document) {
+        List<String> result = new ArrayList<>();
+        for (ConfigProperty property : document) {
+            String key = ConfigKeys.normalize(property.key());
+            if (key.equals("spring.config.activate.onprofile") || key.startsWith("spring.config.activate.onprofile[")
+                    || key.equals("spring.profiles") || key.startsWith("spring.profiles[")) {
+                result.addAll(Arrays.asList(Objects.toString(property.value(), "").split(",")));
+            }
+        }
+        return result;
+    }
+
+    public static Match activation(List<ConfigProperty> document, List<String> active) {
+        List<String> conditions = activators(document);
+        boolean cloud = document.stream().anyMatch(property ->
+                ConfigKeys.normalize(property.key()).equals("spring.config.activate.oncloudplatform"));
+        if (!conditions.isEmpty()) {
+            if (active.isEmpty() || conditions.stream().anyMatch(value -> value.contains("$"))) {
+                return Match.UNKNOWN;
+            }
+            try {
+                if (!Profiles.of(conditions.toArray(String[]::new)).matches(active::contains)) {
+                    return Match.NO;
+                }
+            } catch (IllegalArgumentException ex) {
+                return Match.UNKNOWN;
+            }
+        }
+        return cloud ? Match.UNKNOWN : Match.YES;
+    }
+
+    public boolean explicitProfiles() {
+        return !profiles.isEmpty();
+    }
+
+    public Optional<String> rawSetting(String key) {
+        return Optional.ofNullable(values.get(ConfigKeys.normalize(key))).filter(value -> !value.equals(UNKNOWN));
+    }
+
+    public boolean hasSetting(String key) {
+        String normalized = ConfigKeys.normalize(key);
+        return values.containsKey(normalized) || values.containsKey(normalized + "[0]");
     }
 
     public static String agree(String first, String second) {
@@ -74,7 +150,19 @@ public final class SpringConditions {
     }
 
     public Optional<String> setting(String key) {
-        return Optional.ofNullable(values.get(key)).filter(value -> !value.contains("$"));
+        Set<String> seen = new HashSet<>();
+        String current = key;
+        while (seen.size() < 24 && seen.add(current)) {
+            String value = rawSetting(current).orElse(null);
+            if (value == null || !value.contains("$")) {
+                return Optional.ofNullable(value);
+            }
+            if (!value.startsWith("${") || !value.endsWith("}") || value.contains(":")) {
+                break;
+            }
+            current = value.substring(2, value.length() - 1);
+        }
+        return Optional.empty();
     }
 
     public static List<String> activeProfiles(Map<String, String> common) {
@@ -207,7 +295,7 @@ public final class SpringConditions {
         }
         boolean unknown = false;
         for (String name : names) {
-            String actual = values.get(prefix + name);
+            String actual = setting(prefix + name).orElse(null);
             if (actual == null || actual.contains("$")) {
                 unknown = true;
                 continue;

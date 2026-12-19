@@ -44,7 +44,13 @@ public final class MigrationDataFlow {
     private static final Pattern CREATE_NEXT = Pattern.compile("(?i)^create table\\b");
 
     public record Step(SqlStatements.Statement statement, boolean empty, boolean backfill, boolean firstInBatch,
-                       String missingFill) {
+                       String missingFill, MigrationRows.Origin added, MigrationRows.Origin insertion) {
+        public String evidence() {
+            String origin = added == null ? "" : " Добавление колонки — " + added.location() + ".";
+            String seed = insertion == null ? "" : " Предыдущая вставка в таблицу — " + insertion.location()
+                    + ". Проверьте, остались ли эти строки.";
+            return origin + seed;
+        }
     }
 
     public record Migration(Path file, List<Step> steps, boolean setupScript) {
@@ -71,22 +77,45 @@ public final class MigrationDataFlow {
     private final Set<String> empty = new HashSet<>();
     private final Set<String> newlyCreated = new HashSet<>();
     private final Map<String, Set<String>> fresh = new HashMap<>();
-    private final Map<String, Set<String>> unfilled = new HashMap<>();
+    private final Path file;
+    private final MigrationRows history;
     private final MigrationGuards guards;
     private final MigrationCursor cursor;
     private int previous;
 
     public MigrationDataFlow(TextFile file) {
-        guards = new MigrationGuards(file);
-        cursor = new MigrationCursor(file);
+        this(new MigrationPlan.Script(file), new MigrationRows());
+    }
+
+    public MigrationDataFlow(MigrationPlan.Script script, MigrationRows history) {
+        this.history = history;
+        file = script.file().path();
+        guards = new MigrationGuards(script.file());
+        cursor = new MigrationCursor(script);
+        previous = script.from() - 1;
     }
 
     public static List<Migration> of(ScanContext context) {
-        return context.indexes().module(Index.class, () -> new Index(context.textFiles().stream()
-                .filter(TextFiles::isMigration)
-                .map(file -> new Migration(file.path(), new MigrationDataFlow(file).analyze(), setupScript(file)))
-                .filter(migration -> !migration.steps().isEmpty())
-                .toList())).migrations();
+        MigrationPlan plan = MigrationPlan.of(context);
+        return context.indexes().module(Index.class, () -> analyze(plan)).migrations();
+    }
+
+    public static Index analyze(MigrationPlan plan) {
+        Map<Path, MigrationRows> histories = new HashMap<>();
+        List<Migration> result = new ArrayList<>();
+        for (MigrationPlan.Script script : plan.scripts()) {
+            MigrationRows rows = histories.computeIfAbsent(script.sequence(), ignored -> new MigrationRows());
+            MigrationDataFlow flow = new MigrationDataFlow(script, rows);
+            List<Step> steps = flow.analyze();
+            // Например, sqlFile или loadData в конце набора может менять уже известные данные.
+            if (flow.guards.invalidated(flow.previous + 1, script.until() - 1)) {
+                rows.reset();
+            }
+            if (!steps.isEmpty()) {
+                result.add(new Migration(script.file().path(), steps, setupScript(script.file())));
+            }
+        }
+        return new Index(List.copyOf(result));
     }
 
     public static boolean setupScript(TextFile file) {
@@ -110,7 +139,7 @@ public final class MigrationDataFlow {
                 Matcher insert = INSERT.matcher(sql);
                 if (insert.find()) {
                     SqlStatements.Statement header = new SqlStatements.Statement(insert.group(), statement.line());
-                    result.add(new Step(header, false, false, step.firstInBatch(), ""));
+                    result.add(new Step(header, false, false, step.firstInBatch(), "", null, null));
                 }
             }
             neighbor = LOOK_AHEAD.matcher(sql).find();
@@ -130,41 +159,48 @@ public final class MigrationDataFlow {
         if (uncertain) {
             forget();
         }
-        String checked = boundary && !uncertain ? guards.checkedTable(line) : "";
-        if (!checked.isEmpty()) {
-            empty.add(checked);
+        if (boundary && !uncertain) {
+            int start = cursor.boundaryLine();
+            guards.readFormatted(start, line);
+            empty.addAll(guards.emptyTables(start));
+            guards.filledColumns(start).forEach(history::filled);
         }
         Matcher target = TARGET.matcher(sql);
         String table = target.find() ? name(target) : "";
         boolean perDatabaseSetup = DATABASES.contains(cursor.condition()) && newlyCreated.contains(table)
                 && TABLE_ADD.matcher(sql).find();
         boolean noRows = empty.contains(table) || perDatabaseSetup;
-        String missing = missingFill(sql, table, line);
+        Matcher required = SET_REQUIRED.matcher(sql);
+        String missing = required.matches() && !guards.explicitFill(line) ? required.group(2) : "";
+        MigrationRows.Origin added = missing.isEmpty() ? null : history.missing(table, missing, cursor.condition());
+        MigrationRows.Origin insertion = history.inserted(table);
         boolean initialization = !uncertain && contextual.accept(sql, cursor.condition(), boundary);
         boolean backfill = initialization || backfill(sql, table);
         if (!uncertain) {
-            apply(sql, table, line);
+            apply(sql, table, line, noRows);
         }
-        return new Step(statement, noRows, backfill, boundary || uncertain, missing);
+        return new Step(statement, noRows, backfill, boundary || uncertain, added == null ? "" : missing,
+                added, insertion);
     }
 
     public void clearBatch() {
         fresh.clear();
-        unfilled.clear();
         empty.clear();
     }
 
     public void forget() {
         clearBatch();
         newlyCreated.clear();
+        history.reset();
         contextual.reset();
     }
 
-    public void apply(String sql, String table, int line) {
+    public void apply(String sql, String table, int line, boolean noRows) {
         Matcher create = CREATE.matcher(sql);
         if (create.find()) {
             String name = name(create);
             invalidate(name);
+            history.remove(name);
             if (!guards.conditional(previous, line) && !CREATE_AS.matcher(SqlLexer.mask(sql)).find()) {
                 empty.add(name);
                 if (cursor.condition().isEmpty()) {
@@ -185,8 +221,10 @@ public final class MigrationDataFlow {
             for (DbSchema.AddedColumn column : DbSchema.addedColumns(sql)) {
                 String name = column.column().toLowerCase(Locale.ROOT);
                 fresh.computeIfAbsent(table, ignored -> new HashSet<>()).add(name);
-                if (!INITIALIZED.matcher(column.definition()).find()) {
-                    unfilled.computeIfAbsent(table, ignored -> new HashSet<>()).add(name);
+                if (!noRows && !INITIALIZED.matcher(column.definition()).find()) {
+                    history.add(table, name, new MigrationRows.Origin(file, line, cursor.condition()));
+                } else {
+                    history.remove(table, name);
                 }
             }
             return;
@@ -197,19 +235,15 @@ public final class MigrationDataFlow {
             if (fresh.containsKey(table)) {
                 fresh.get(table).remove(removed);
             }
-            if (unfilled.containsKey(table)) {
-                unfilled.get(table).remove(removed);
-            }
+            history.remove(table, removed);
             return;
         }
         Matcher required = SET_REQUIRED.matcher(sql);
         if (required.matches()) {
-            Set<String> pending = unfilled.get(table);
-            if (pending != null) {
-                pending.remove(required.group(2).toLowerCase(Locale.ROOT));
-            }
+            history.remove(table, required.group(2));
             return;
         }
+        history.write(sql, table, new MigrationRows.Origin(file, line, cursor.condition()));
         invalidate(table);
         if (EMPTY.matcher(sql).matches()) {
             empty.add(table);
@@ -220,18 +254,6 @@ public final class MigrationDataFlow {
         empty.remove(table);
         newlyCreated.remove(table);
         fresh.remove(table);
-        unfilled.remove(table);
-    }
-
-    public String missingFill(String sql, String table, int line) {
-        if (!unfilled.containsKey(table) || guards.explicitFill(line)) {
-            return "";
-        }
-        Matcher required = SET_REQUIRED.matcher(sql);
-        if (required.matches() && unfilled.get(table).contains(required.group(2).toLowerCase(Locale.ROOT))) {
-            return required.group(2);
-        }
-        return "";
     }
 
     /** Только первое заполнение новых полей в текущей миграции. Не смешиваем схемы с одинаковыми именами. */

@@ -9,6 +9,7 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractContextRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.files.DbSchema;
+import ru.akvine.zond.rules.files.MigrationPlan;
 import ru.akvine.zond.rules.files.SqlStatements;
 import ru.akvine.zond.rules.support.MigrationHistory;
 import ru.akvine.zond.rules.support.SqlSources;
@@ -107,8 +108,9 @@ public class SqlTableWithoutPrimaryKeyRule extends AbstractContextRule {
             return Set.of();
         }
         Set<String> constants = new HashSet<>();
-        for (TextFile file : schema.orderedMigrations()) {
-            List<SqlStatements.Statement> statements = SqlStatements.of(file);
+        for (MigrationPlan.Script script : schema.scripts()) {
+            TextFile file = script.file();
+            List<SqlStatements.Statement> statements = script.statements();
             for (int index = 0; index < statements.size(); index++) {
                 String sql = statements.get(index).text();
                 Matcher write = WRITE_TARGET.matcher(sql);

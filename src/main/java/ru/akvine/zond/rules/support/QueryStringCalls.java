@@ -21,7 +21,9 @@ import static ru.akvine.zond.rules.support.QueryFragments.UNREACHABLE;
 public final class QueryStringCalls {
     private static final Pattern PLACEHOLDER = Pattern.compile("%(?:(?:([1-9][0-9]{0,2})\\$)?([sd])|([%n]))");
     private final QueryVariants engine;
-    private final Map<VariableDeclarator, String> joining = new IdentityHashMap<>();
+    private final Map<VariableDeclarator, JoinMode> joining = new IdentityHashMap<>();
+
+    public record JoinMode(String separator, boolean countOnly) {}
 
     public QueryStringCalls(QueryVariants engine) {
         this.engine = engine;
@@ -101,14 +103,11 @@ public final class QueryStringCalls {
         if (key.isEmpty() || value.isEmpty() || key.get().isEmpty()) {
             return UNKNOWN;
         }
-        for (QueryFragments.Variant variant : source.variants()) {
-            long length = variant.text().length();
-            if (length + length / key.get().length() * Math.max(0, value.get().length() - key.get().length())
-                    > QueryFragments.MAX_LENGTH) {
-                return UNKNOWN;
-            }
-        }
-        return source.transform(text -> text.replace(key.get(), value.get()));
+        return source.transform(text -> {
+            long length = text.length();
+            long growth = length / key.get().length() * Math.max(0, value.get().length() - key.get().length());
+            return length + growth <= QueryFragments.MAX_LENGTH ? text.replace(key.get(), value.get()) : null;
+        });
     }
 
     public Optional<ObjectCreationExpr> joiner(Expression scope) {
@@ -134,7 +133,12 @@ public final class QueryStringCalls {
     }
 
     public QueryFragments add(Expression scope, Expression addition) {
-        Optional<String> delimiter = LocalTypes.findDeclaration(scope).map(joining::get)
+        Optional<JoinMode> mode = LocalTypes.findDeclaration(scope).map(joining::get);
+        if (mode.filter(JoinMode::countOnly).isPresent()) {
+            // Для args.toArray() важно только число добавлений, значения могут быть неизвестны.
+            return engine.evaluate(scope).append(QueryFragments.text("?"));
+        }
+        Optional<String> delimiter = mode.map(JoinMode::separator)
                 .or(() -> joiner(scope).filter(creation -> !creation.getArguments().isEmpty())
                         .flatMap(creation -> QueryTexts.constant(creation.getArgument(0))));
         if (delimiter.isEmpty()) {
@@ -142,7 +146,7 @@ public final class QueryStringCalls {
         }
         QueryFragments part = engine.evaluate(addition);
         // Пустой элемент отличается от отсутствующего. Не теряем эту разницу при вставке разделителя.
-        if (part.texts().contains("")) {
+        if (part.symbolic() || part.texts().contains("")) {
             return UNKNOWN;
         }
         return engine.evaluate(scope).transform(text -> text.isEmpty() ? text : text + delimiter.get()).append(part);
@@ -150,6 +154,10 @@ public final class QueryStringCalls {
 
     /** Список допустим, только если все изменения до чтения сводятся к добавлениям в порядке обхода. */
     public Optional<QueryFragments> list(Expression value, String separator) {
+        return list(value, separator, false);
+    }
+
+    public Optional<QueryFragments> list(Expression value, String separator, boolean countOnly) {
         if (!value.isNameExpr() || !(LocalTypes.findDeclaration(value).orElse(null) instanceof VariableDeclarator local)
                 || joining.containsKey(local) || ConstantValues.isReassigned(local)
                 || !(local.getInitializer().orElse(null) instanceof ObjectCreationExpr init)
@@ -160,7 +168,7 @@ public final class QueryStringCalls {
         if (!type.equals("ArrayList") && !type.equals("LinkedList")) {
             return Optional.empty();
         }
-        joining.put(local, separator);
+        joining.put(local, new JoinMode(separator, countOnly));
         try {
             return Optional.of(new QueryLocalFlow(engine).atUse(local, value, EMPTY, true));
         } finally {
@@ -209,7 +217,7 @@ public final class QueryStringCalls {
     }
 
     public QueryFragments format(QueryFragments templates, List<Expression> arguments) {
-        if (!templates.complete() || arguments.size() > 64) {
+        if (!templates.complete() || templates.symbolic() || arguments.size() > 64) {
             return UNKNOWN;
         }
         List<QueryFragments> values = new ArrayList<>();
@@ -242,7 +250,8 @@ public final class QueryStringCalls {
                     return UNKNOWN;
                 }
                 QueryFragments value = values.get(index);
-                if (matcher.group(2).equals("d") && value.texts().stream().anyMatch(text -> !text.matches("-?[0-9]+"))) {
+                if (matcher.group(2).equals("d") && (value.symbolic()
+                        || value.texts().stream().anyMatch(text -> !text.matches("-?[0-9]+")))) {
                     return UNKNOWN;
                 }
                 result = result.append(value);

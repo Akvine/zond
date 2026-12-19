@@ -197,7 +197,7 @@ public class SharedBeanReconfigurationRule extends AbstractRule implements Proje
         Map<String, Map<String, Set<String>>> injections = new HashMap<>();
         for (SourceFile sourceFile : sourceFiles) {
             for (ClassOrInterfaceDeclaration type : sourceFile.nodesOf(ClassOrInterfaceDeclaration.class)) {
-                if (SpringBeans.isBean(type) && !TestClasses.isInside(type)) {
+                if (SpringBeans.active(type) && !TestClasses.isInside(type)) {
                     SpringBeans.findDependencies(type).stream()
                             .filter(dependency -> SHARED_TYPES.containsKey(dependency.type()))
                             .forEach(dependency -> {

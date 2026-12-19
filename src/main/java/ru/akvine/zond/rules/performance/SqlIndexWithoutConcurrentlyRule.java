@@ -11,6 +11,7 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractContextRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.files.DbSchema;
+import ru.akvine.zond.rules.files.MigrationPlan;
 import ru.akvine.zond.rules.files.MigrationCursor;
 import ru.akvine.zond.rules.files.NewMigrationObjects;
 import ru.akvine.zond.rules.files.PostgresMigrations;
@@ -43,13 +44,14 @@ public class SqlIndexWithoutConcurrentlyRule extends AbstractContextRule {
     public List<Violation> checkContext(ScanContext context) {
         List<Violation> violations = new ArrayList<>();
         PostgresMigrations application = PostgresMigrations.application(context);
-        for (TextFile file : DbSchema.migrations(context)) {
+        for (MigrationPlan.Script script : MigrationPlan.of(context).scripts()) {
+            TextFile file = script.file();
             if (file.type() != TextFileType.SQL) {
                 continue;
             }
             PostgresMigrations dialect = application.forFile(file);
             PostgresMigrations target = dialect;
-            MigrationCursor cursor = new MigrationCursor(file);
+            MigrationCursor cursor = new MigrationCursor(script);
             NewMigrationObjects created = new NewMigrationObjects();
             for (SqlStatements.Statement statement : cursor.statements()) {
                 boolean next = cursor.advanceTo(statement.line());

@@ -14,7 +14,6 @@ import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
 import java.util.function.BiConsumer;
-import java.util.function.Predicate;
 
 /** Аргументы перегруженных методов Spring JDBC. Параметры запроса отделены от типов, мапперов и callback. */
 public final class JdbcTemplateBindings {
@@ -27,7 +26,7 @@ public final class JdbcTemplateBindings {
     }
 
     public static void named(MethodCallExpr call, QueryParameters parameters, BiConsumer<Node, String> report,
-                             Predicate<Node> reachable) {
+                             QueryBindingPath reachable) {
         Set<String> missing = new LinkedHashSet<>();
         for (QueryParameters.Token token : parameters.tokens()) {
             if (token.value().startsWith(":")) {
@@ -52,13 +51,13 @@ public final class JdbcTemplateBindings {
     }
 
     public static void positional(MethodCallExpr call, QueryParameters parameters, BiConsumer<Node, String> report,
-                             Predicate<Node> reachable) {
+                             QueryBindingPath reachable) {
         Optional<LambdaExpr> setter = setter(call);
         if (setter.isPresent()) {
             new StatementBindings(parameters, true, report, reachable).checkSetter(setter.get());
             return;
         }
-        OptionalInt count = count(call);
+        OptionalInt count = count(call, reachable);
         int expected = parameters.tokens().size();
         if (count.isPresent() && count.getAsInt() != expected) {
             report.accept(call, "В запросе JdbcTemplate позиций для значений (?) — " + expected
@@ -83,7 +82,7 @@ public final class JdbcTemplateBindings {
         return value.toLambdaExpr();
     }
 
-    public static OptionalInt count(MethodCallExpr call) {
+    public static OptionalInt count(MethodCallExpr call, QueryBindingPath path) {
         int arguments = call.getArguments().size();
         if (arguments == 1) {
             return OptionalInt.of(0);
@@ -93,7 +92,7 @@ public final class JdbcTemplateBindings {
         // Перегрузки query(sql, Object[], [int[]], RowMapper) и update(sql, Object[], int[]).
         if (arguments > 2 && referenceArray(first)) {
             if (CALLBACKS.contains(method) || "queryForList".equals(method) || isTypeArray(call.getArgument(2))) {
-                return arrayLength(first);
+                return path.length(first);
             }
         }
         int start = 1;
@@ -110,7 +109,7 @@ public final class JdbcTemplateBindings {
         } else if ("queryForList".equals(method)) {
             if (first.isClassExpr() || "Class".equals(type(first))) {
                 start++;
-            } else if (type(first).isEmpty()) {
+            } else if (type(first).isEmpty() && !referenceArray(first)) {
                 return OptionalInt.empty();
             }
         }
@@ -120,7 +119,7 @@ public final class JdbcTemplateBindings {
         }
         Expression sole = Nodes.unwrap(call.getArgument(start));
         if (referenceArray(sole)) {
-            return arrayLength(sole);
+            return path.length(sole);
         }
         // Передаётся ровно один аргумент. Его тип может выбрать Object... или PreparedStatementSetter.
         String type = type(sole);
@@ -147,6 +146,10 @@ public final class JdbcTemplateBindings {
     }
 
     public static boolean referenceArray(Expression expression) {
+        if (expression instanceof MethodCallExpr call && call.getNameAsString().equals("toArray")
+                && call.getScope().isPresent() && call.getArguments().size() <= 1) {
+            return true;
+        }
         String type = type(expression);
         return type.endsWith("[]") && !PRIMITIVE_ARRAYS.contains(type);
     }

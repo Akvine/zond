@@ -6,6 +6,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -36,6 +37,11 @@ final class GradleBuildFiles {
     // Конфигурации, которые попадают в код приложения
     private static final String CONFIGURATIONS =
             "(?:implementation|api|compile|compileOnly|compileOnlyApi|runtimeOnly|runtime|provided|providedCompile)";
+    private static final Pattern TEST_CONFIGURATION = Pattern.compile(
+            "(?m)^\\h*test(Implementation|CompileOnly|Compile|Api)\\b");
+    private static final Pattern PROJECT = Pattern.compile(
+            "(?m)^\\s*" + CONFIGURATIONS + "\\s*\\(?\\s*project\\s*\\(?\\s*(?:path\\s*[:=]\\s*)?['\"]"
+                    + "(:[\\w.-]+(?::[\\w.-]+)*)['\"]");
     private static final Pattern STRING_NOTATION = Pattern.compile(
             "(?m)^\\s*" + CONFIGURATIONS + "\\s*\\(?\\s*(?:platform\\(|enforcedPlatform\\()?\\s*['\"]"
                     + "([^'\"\\s:]+):([^'\"\\s:]+)(?::([^'\"\\s:@]+))?[^'\"]*['\"]");
@@ -77,49 +83,104 @@ final class GradleBuildFiles {
     private GradleBuildFiles() {
     }
 
-    /**
-     * @param root папка проекта либо файл в ней
-     * @return зависимости всех файлов сборки Gradle в папке; пусто, если это не проект Gradle
-     */
-    public static Declared read(Path root) {
-        Path directory = Files.isDirectory(root) ? root : root.toAbsolutePath().getParent();
-        List<Path> buildFiles = directory == null ? List.of() : find(directory);
-        if (buildFiles.isEmpty()) {
-            return new Declared(List.of(), List.of());
-        }
-        Map<String, String> variables = new HashMap<>();
-        Map<String, Coordinate> catalog = new HashMap<>();
-        List<String> texts = new ArrayList<>();
-        for (Path file : buildFiles) {
-            Path module = file.getParent();
-            readProperties(module.resolve(PROPERTIES_FILE), variables);
-            readCatalog(module.resolve(CATALOG), catalog);
-            readText(file).ifPresent(texts::add);
-        }
-        readProperties(directory.resolve(PROPERTIES_FILE), variables);
-        readCatalog(directory.resolve(CATALOG), catalog);
-        for (String text : texts) {
-            Matcher variable = VARIABLE.matcher(text);
-            while (variable.find()) {
-                variables.putIfAbsent(variable.group(1), variable.group(2));
-            }
-        }
+    public record Module(Declared libraries, List<Coordinate> tests, List<Path> projects, Map<String, String> locked) {}
 
+    /** Свойства и каталог корня доступны дочерним проектам. Одноимённые свойства соседей не смешиваются. */
+    public static Map<Path, Module> modules(Path root) {
+        Path directory = Files.isDirectory(root) ? root : root.toAbsolutePath().getParent();
+        if (directory == null) {
+            return Map.of();
+        }
+        directory = directory.toAbsolutePath().normalize();
+        Map<Path, Module> modules = new LinkedHashMap<>();
+        GradleLayout layout = new GradleLayout(directory, find(directory));
+        for (Map.Entry<Path, String> script : layout.scripts().entrySet()) {
+            Path module = script.getKey();
+            String text = script.getValue();
+            Path build = layout.root(module);
+            Map<String, String> variables = new HashMap<>();
+            readProperties(module.resolve(PROPERTIES_FILE), variables);
+            readVariables(text, variables);
+            readProperties(build.resolve(PROPERTIES_FILE), variables);
+            readVariables(layout.scripts().getOrDefault(build, ""), variables);
+            Map<String, Coordinate> catalog = new HashMap<>();
+            readCatalog(build.resolve(CATALOG), catalog);
+            readCatalog(module.resolve(CATALOG), catalog);
+            List<Path> projects = new ArrayList<>();
+            Matcher dependency = PROJECT.matcher(text);
+            while (dependency.find()) {
+                Path target = build.resolve(dependency.group(1).substring(1).replace(':', '/')).normalize();
+                if (target.startsWith(build)) {
+                    projects.add(target);
+                }
+            }
+            Declared declared = read(text, variables, catalog);
+            List<Coordinate> external = new ArrayList<>();
+            for (Coordinate library : declared.dependencies()) {
+                Path target = layout.included(module, library);
+                if (target != null) {
+                    projects.add(target);
+                } else {
+                    external.add(library);
+                }
+            }
+            List<Coordinate> tests = new ArrayList<>();
+            if (Files.isDirectory(module.resolve("src/test"))) {
+                StringBuilder testScript = new StringBuilder();
+                text.lines().filter(line -> TEST_CONFIGURATION.matcher(line).find()).forEach(line ->
+                        testScript.append(TEST_CONFIGURATION.matcher(line).replaceFirst("implementation")).append('\n'));
+                tests.addAll(read(testScript.toString(), variables, catalog).dependencies());
+            }
+            modules.put(module, new Module(new Declared(external, declared.platforms()), tests, projects, lockedVersions(module)));
+        }
+        return modules;
+    }
+
+    public static void readVariables(String text, Map<String, String> variables) {
+        Matcher variable = VARIABLE.matcher(text);
+        while (variable.find()) {
+            variables.putIfAbsent(variable.group(1), variable.group(2));
+        }
+    }
+
+    public static Map<String, String> lockedVersions(Path directory) {
+        Map<String, String> versions = new HashMap<>();
+        readText(directory.resolve("gradle.lockfile")).ifPresent(text -> text.lines().forEach(line -> {
+            String[] entry = line.strip().split("=", 2);
+            if (entry.length != 2 || entry[0].startsWith("#")) {
+                return;
+            }
+            String[] parts = entry[0].split(":");
+            if (parts.length == 3 && List.of(entry[1].split(",")).contains("compileClasspath")) {
+                versions.put(parts[0] + ":" + parts[1], parts[2]);
+            }
+        }));
+        return Map.copyOf(versions);
+    }
+
+    public static Declared read(String text, Map<String, String> variables, Map<String, Coordinate> catalog) {
         List<Coordinate> dependencies = new ArrayList<>();
         List<Coordinate> platforms = new ArrayList<>();
-        for (String text : texts) {
-            collect(STRING_NOTATION.matcher(text), variables, dependencies);
-            collect(MAP_NOTATION.matcher(text), variables, dependencies);
-            Matcher alias = CATALOG_NOTATION.matcher(text);
-            while (alias.find()) {
-                Optional.ofNullable(catalog.get(normalize(alias.group(1)))).ifPresent(dependencies::add);
-            }
-            collect(PLATFORM.matcher(text), variables, platforms);
-            Matcher boot = SPRING_BOOT_PLUGIN.matcher(text);
-            while (boot.find()) {
-                platforms.add(new Coordinate(SPRING_BOOT_GROUP, SPRING_BOOT_BOM, substitute(boot.group(1), variables)));
+        collect(STRING_NOTATION.matcher(text), variables, dependencies);
+        collect(MAP_NOTATION.matcher(text), variables, dependencies);
+        Matcher alias = CATALOG_NOTATION.matcher(text);
+        while (alias.find()) {
+            Coordinate coordinate = catalog.get(normalize(alias.group(1)));
+            if (coordinate != null) {
+                dependencies.add(coordinate);
+                if (alias.group().contains("platform(") || alias.group().contains("enforcedPlatform(")) {
+                    platforms.add(coordinate);
+                }
             }
         }
+        String production = text.lines().filter(line -> !line.stripLeading().startsWith("test"))
+                .collect(java.util.stream.Collectors.joining("\n"));
+        collect(PLATFORM.matcher(production), variables, platforms);
+        Matcher boot = SPRING_BOOT_PLUGIN.matcher(text);
+        while (boot.find()) {
+            platforms.add(new Coordinate(SPRING_BOOT_GROUP, SPRING_BOOT_BOM, substitute(boot.group(1), variables)));
+        }
+        dependencies.removeAll(platforms);
         return new Declared(dependencies, platforms);
     }
 
@@ -219,7 +280,7 @@ final class GradleBuildFiles {
         return ALIAS_SEPARATOR.matcher(alias).replaceAll(".").toLowerCase();
     }
 
-    private static Optional<String> readText(Path file) {
+    public static Optional<String> readText(Path file) {
         try {
             return Files.isRegularFile(file) ? Optional.of(Files.readString(file, StandardCharsets.UTF_8)) : Optional.empty();
         } catch (IOException | RuntimeException exception) {
@@ -229,7 +290,8 @@ final class GradleBuildFiles {
 
     private static List<Path> find(Path directory) {
         try (Stream<Path> paths = Files.walk(directory)) {
-            return paths.filter(path -> path.getFileName() != null && BUILD_FILES.contains(path.getFileName().toString()))
+            return paths.filter(path -> path.getFileName() != null && (BUILD_FILES.contains(path.getFileName().toString())
+                            || GradleLayout.SETTINGS.contains(path.getFileName().toString())))
                     .filter(path -> {
                         for (Path part : directory.relativize(path)) {
                             if (SKIPPED_DIRECTORIES.contains(part.toString())) {

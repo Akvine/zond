@@ -14,6 +14,7 @@ import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.JpqlPaths;
+import ru.akvine.zond.rules.support.CriteriaPaths;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.ProjectClasses;
 import ru.akvine.zond.rules.support.Queries;
@@ -44,7 +45,8 @@ public class UnknownFieldInQueryRule extends AbstractRule implements ProjectRule
 
     @Override
     public List<Violation> checkProject(List<SourceFile> sourceFiles) {
-        JpqlPaths paths = new JpqlPaths(ProjectClasses.of(sourceFiles));
+        ProjectClasses classes = ProjectClasses.of(sourceFiles);
+        JpqlPaths paths = new JpqlPaths(classes);
         List<Violation> violations = new ArrayList<>();
         for (SourceFile source : sourceFiles) {
             for (MethodDeclaration method : source.nodesOf(MethodDeclaration.class)) {
@@ -62,6 +64,8 @@ public class UnknownFieldInQueryRule extends AbstractRule implements ProjectRule
                 }
             }
             for (MethodCallExpr call : source.nodesOf(MethodCallExpr.class)) {
+                CriteriaPaths.missing(call, classes).ifPresent(name -> violations.add(violation(source, call,
+                        "Criteria API обращается к отсутствующему свойству '" + name + "'")));
                 if (SqlSources.jmixQuery(call) || FACTORY_METHODS.contains(call.getNameAsString()) && !call.getArguments().isEmpty()
                         && call.getScope().filter(this::isPersistenceFactory).isPresent()) {
                     QueryVariants.resolve(call.getArgument(0)).forEach(text ->

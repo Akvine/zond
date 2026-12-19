@@ -1,15 +1,15 @@
 package ru.akvine.zond.rules.support;
 
-import com.github.javaparser.ast.DataKey;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.DataKey;
 import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.nodeTypes.NodeWithAnnotations;
 import com.github.javaparser.ast.type.PrimitiveType;
 import com.github.javaparser.ast.type.Type;
-
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -38,7 +38,7 @@ public final class LombokAccessors {
                         .findFirst().ifPresent(variable -> getters.put(method, variable.getType()))));
         boolean classGetter = enabled(owner, "Getter", has(owner, "Data") || has(owner, "Value"));
         boolean classSetter = enabled(owner, "Setter", has(owner, "Data"));
-        Options defaults = Options.read(owner, new Options(false, Optional.empty(), List.of("")));
+        Options defaults = Options.forType(owner);
         for (FieldDeclaration field : owner.getFields()) {
             if (field.isStatic()) {
                 continue;
@@ -118,6 +118,20 @@ public final class LombokAccessors {
     }
 
     public record Options(boolean fluent, Optional<Boolean> chain, List<String> prefixes) {
+        public static Options forType(TypeDeclaration<?> owner) {
+            List<TypeDeclaration<?>> hierarchy = new ArrayList<>();
+            for (Node node = owner; node != null; node = node.getParentNode().orElse(null)) {
+                if (node instanceof TypeDeclaration<?> type) {
+                    hierarchy.add(type);
+                }
+            }
+            Options result = new Options(false, Optional.empty(), List.of(""));
+            for (TypeDeclaration<?> type : hierarchy.reversed()) {
+                result = read(type, result);
+            }
+            return result;
+        }
+
         public static Options read(NodeWithAnnotations<?> node, Options inherited) {
             AnnotationExpr annotation = Annotations.find(node, "Accessors")
                     .filter(candidate -> AnnotationOrigin.matches(candidate, "lombok.experimental")).orElse(null);

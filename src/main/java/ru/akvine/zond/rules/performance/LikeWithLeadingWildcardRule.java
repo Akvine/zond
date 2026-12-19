@@ -1,17 +1,21 @@
 package ru.akvine.zond.rules.performance;
 
+import com.github.javaparser.ast.expr.MethodCallExpr;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.regex.Pattern;
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.JdbcLikePatterns;
+import ru.akvine.zond.rules.support.SqlSources;
 import ru.akvine.zond.rules.support.StringLiterals;
 import ru.akvine.zond.rules.support.TestClasses;
-
-import java.util.List;
-import java.util.regex.Pattern;
 
 @Component
 public class LikeWithLeadingWildcardRule extends AbstractRule {
@@ -31,14 +35,22 @@ public class LikeWithLeadingWildcardRule extends AbstractRule {
 
     @Override
     public List<Violation> check(SourceFile sourceFile) {
-        return StringLiterals.findComplete(sourceFile.unit()).stream()
+        List<Violation> issues = new ArrayList<>(StringLiterals.findComplete(sourceFile.unit()).stream()
                 .filter(literal -> LEADING_WILDCARD.matcher(literal.text()).find())
                 .filter(literal -> !TestClasses.isInside(literal.node()))
                 .map(literal -> violation(sourceFile, literal.node(),
-                        "LIKE с шаблоном, который начинается с %: индекс по колонке для такого поиска"
-                                + " не используется, база читает таблицу целиком; ищите по началу строки либо"
-                                + " используйте полнотекстовый или триграммный индекс"))
-                .toList();
+                        "Шаблон LIKE начинается с %. На большой таблице проверьте план поиска подстроки."))
+                .toList());
+        if (sourceFile.nodesOf(MethodCallExpr.class).stream()
+                .anyMatch(call -> call.getNameAsString().equals("addValue") || call.getNameAsString().equals("put"))) {
+            for (SqlSources.Query query : SqlSources.javaQueries(sourceFile)) {
+                JdbcLikePatterns.patterns(query).stream().filter(node -> !TestClasses.isInside(node))
+                        .forEach(node -> issues.add(violation(sourceFile, node,
+                                "Значение параметра LIKE начинается с %. Если нужен поиск подстроки,"
+                                        + " проверьте план запроса и объём данных.").withConfidence(Confidence.SUSPICION)));
+            }
+        }
+        return issues.stream().distinct().toList();
     }
 
     @Override

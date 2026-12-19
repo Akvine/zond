@@ -47,6 +47,11 @@ public class SpringBeans {
      */
     public record Dependency(String type, boolean deferred, Type declaredType) {}
 
+    /** Для графа активных бинов. При неопределённом окружении оставляем кандидата. */
+    public boolean active(ClassOrInterfaceDeclaration type) {
+        return isBean(type) && SpringConditions.forNode(type).match(type) != SpringConditions.Match.NO;
+    }
+
     public boolean isBean(ClassOrInterfaceDeclaration type) {
         return !type.isInterface() && Annotations.hasAny(type, STEREOTYPES);
     }

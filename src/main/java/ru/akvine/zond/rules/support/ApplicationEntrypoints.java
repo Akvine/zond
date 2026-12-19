@@ -39,6 +39,7 @@ public final class ApplicationEntrypoints {
             "PrePersist", "PostPersist", "PreUpdate", "PostUpdate", "PreRemove", "PostRemove", "PostLoad",
             "BeforeStep", "AfterStep", "BeforeJob", "AfterJob", "XxlJob", "JobHandler", "Command");
     private static final Set<String> STEREOTYPES = Set.of("Component", "Service", "Repository", "Named", "Controller");
+    private final ExternalCallbacks callbacks = new ExternalCallbacks();
     private final Map<String, Set<String>> classes = new HashMap<>();
     private final Map<String, Set<String>> targets = new HashMap<>();
     private final Map<String, Set<String>> jobs = new HashMap<>();
@@ -56,6 +57,7 @@ public final class ApplicationEntrypoints {
         Set<Path> resources = new HashSet<>();
         List<AnnotationDeclaration> annotations = new ArrayList<>();
         for (SourceFile source : sources) {
+            this.callbacks.index(source);
             annotations.addAll(source.nodesOf(AnnotationDeclaration.class));
             for (Path dir = source.path().getParent(); dir != null; dir = dir.getParent()) {
                 if (dir.endsWith("src")) {
@@ -86,7 +88,8 @@ public final class ApplicationEntrypoints {
             for (TypeDeclaration<?> type : source.nodesOf(TypeDeclaration.class)) {
                 Set<String> configured = configured(type);
                 for (MethodDeclaration method : type.getMethods()) {
-                    if (configured.contains(method.getNameAsString()) || Annotations.hasAny(method, callbacks)) {
+                    if (configured.contains(method.getNameAsString()) || Annotations.hasAny(method, callbacks)
+                            || this.callbacks.registered(type, method)) {
                         method.setData(REGISTERED, true);
                     }
                 }
@@ -117,8 +120,15 @@ public final class ApplicationEntrypoints {
             XMLInputFactory factory = XMLInputFactory.newDefaultFactory();
             factory.setProperty(XMLInputFactory.SUPPORT_DTD, false);
             factory.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false);
-            files.filter(path -> path.toString().endsWith(".xml") && Files.isRegularFile(path))
-                    .limit(20_000).forEach(path -> readXml(factory, path));
+            files.filter(path -> path.toString().endsWith(".xml") || path.endsWith("reflect-config.json")
+                    || path.endsWith("reachability-metadata.json"))
+                    .filter(Files::isRegularFile).limit(20_000).forEach(path -> {
+                        if (path.toString().endsWith(".xml")) {
+                            readXml(factory, path);
+                        } else {
+                            callbacks.read(path);
+                        }
+                    });
         } catch (IOException | UncheckedIOException ignored) {
             // Отсутствие каталога ресурсов не отменяет анализ аннотаций.
         }

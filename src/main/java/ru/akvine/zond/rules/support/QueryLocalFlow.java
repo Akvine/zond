@@ -21,7 +21,7 @@ import static ru.akvine.zond.rules.support.QueryFragments.UNREACHABLE;
 
 /** Восстанавливает содержимое одной переменной до конкретного чтения. */
 public final class QueryLocalFlow {
-    private static final Set<String> READS = Set.of("toString", "length", "isEmpty", "indexOf", "charAt", "substring");
+    private static final Set<String> READS = Set.of("toString", "length", "isEmpty", "toArray", "indexOf", "charAt", "substring");
     private static final Set<String> WRITES = Set.of("append", "add", "insert");
     private final QueryVariants engine;
 
@@ -64,6 +64,11 @@ public final class QueryLocalFlow {
                 Node parent = name.getParentNode().orElse(null);
                 if (parent instanceof AssignExpr assignment && assignment.getTarget() == name) {
                     return true;
+                }
+                if (parent instanceof MethodCallExpr reader && reader.getNameAsString().equals("join")
+                        && reader.getArguments().size() == 2 && reader.getArgument(1) == name
+                        && reader.getScope().filter(owner -> QueryStringCalls.type(owner, "String")).isPresent()) {
+                    continue;
                 }
                 if (mutable && (!(parent instanceof MethodCallExpr call) || call.getScope().orElse(null) != name
                         || !READS.contains(call.getNameAsString()))) {

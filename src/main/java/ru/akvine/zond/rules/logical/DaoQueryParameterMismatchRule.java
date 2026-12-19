@@ -11,6 +11,7 @@ import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.DaoApi;
 import ru.akvine.zond.rules.support.JdbcTemplateBindings;
+import ru.akvine.zond.rules.support.QueryBindingPath;
 import ru.akvine.zond.rules.support.QueryParameters;
 import ru.akvine.zond.rules.support.QueryFragments;
 import ru.akvine.zond.rules.support.QueryVariants;
@@ -20,7 +21,6 @@ import ru.akvine.zond.rules.support.StatementBindings;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BiConsumer;
-import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 /** Сопоставляет параметры известного запроса с фактическими вызовами JDBC, Spring JDBC и JPA. */
@@ -60,8 +60,14 @@ public class DaoQueryParameterMismatchRule extends AbstractRule {
             DaoApi.of(call).ifPresent(api -> {
                 QueryVariants engine = new QueryVariants();
                 QueryFragments variants = engine.alternatives(call.getArgument(0));
+                boolean counted = api == DaoApi.TEMPLATE && JdbcTemplateBindings.setter(call).isEmpty();
+                int previous = violations.size();
                 for (QueryFragments.Variant variant : variants.variants()) {
-                    inspect(api, call, variant.text(), report, node -> engine.feasible(variant, node));
+                    inspect(api, call, variant.text(), report, new QueryBindingPath(engine, variant));
+                    if (counted && violations.size() > previous) {
+                        // Разные размеры списка при одной пропущенной вставке дают одну ошибку.
+                        break;
+                    }
                 }
             });
         }
@@ -69,7 +75,7 @@ public class DaoQueryParameterMismatchRule extends AbstractRule {
     }
 
     public void inspect(DaoApi api, MethodCallExpr call, String sql, BiConsumer<Node, String> report,
-                        Predicate<Node> reachable) {
+                        QueryBindingPath reachable) {
         SqlLexer.Result masked = SqlLexer.scan(sql, false);
         if (!masked.complete()) {
             return;

@@ -4,6 +4,8 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
+import com.github.javaparser.ast.body.RecordDeclaration;
+import ru.akvine.zond.loaders.ProjectDeclarations;
 import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.type.Type;
@@ -111,11 +113,29 @@ public final class MapStructPaths {
                 return Optional.empty();
             }
             ClassOrInterfaceDeclaration owner = classes.resolve(current.asClassOrInterfaceType()).orElse(null);
-            if (owner == null || owner.isInterface() || !owner.getExtendedTypes().isEmpty()
-                    || !owner.getImplementedTypes().isEmpty()) {
+            if (owner == null && ProjectDeclarations.of(current).find(
+                    current.asClassOrInterfaceType().getNameWithScope(), current).orElse(null) instanceof RecordDeclaration record) {
+                Parameter component = record.getParameters().stream()
+                        .filter(parameter -> parameter.getNameAsString().equals(name)).findFirst().orElse(null);
+                if (component == null) {
+                    if (!record.getImplementedTypes().isEmpty() || !record.getMethods().isEmpty()
+                            || Annotations.hasAny(record, Set.of("Builder", "Accessors"))) {
+                        return Optional.empty();
+                    }
+                    return Optional.of("В " + record.getNameAsString() + " нет свойства " + name
+                            + " для " + direction + "=" + path);
+                }
+                current = component.getType();
+                continue;
+            }
+            if (owner == null || owner.isInterface() || !owner.getImplementedTypes().isEmpty()) {
                 return Optional.empty();
             }
             String suffix = Character.toUpperCase(name.charAt(0)) + name.substring(1);
+            owner = declaringType(owner, name, suffix, classes);
+            if (owner == null) {
+                return Optional.empty();
+            }
             FieldDeclaration field = owner.getFieldByName(name).orElse(null);
             if (field != null) {
                 current = field.getElementType();
@@ -142,14 +162,45 @@ public final class MapStructPaths {
                 current = generated.get();
                 continue;
             }
-            if (direction.equals("target") && owner.getMethodsByName("set" + suffix).stream()
-                    .anyMatch(m -> !m.isStatic() && m.getParameters().size() == 1)
-                    || Annotations.hasAny(owner, Set.of("Builder", "SuperBuilder", "Accessors", "Delegate"))) {
+            if (direction.equals("target")) {
+                List<MethodDeclaration> setters = owner.getMethodsByName("set" + suffix).stream()
+                        .filter(m -> !m.isStatic() && m.getParameters().size() == 1).toList();
+                if (setters.size() > 1) {
+                    return Optional.empty();
+                }
+                if (!setters.isEmpty()) {
+                    current = setters.getFirst().getParameter(0).getType();
+                    continue;
+                }
+            }
+            if (Annotations.hasAny(owner, Set.of("Builder", "SuperBuilder", "Accessors", "Delegate"))) {
                 return Optional.empty();
             }
             return Optional.of("В " + owner.getNameAsString() + " нет свойства " + name
                     + " для " + direction + "=" + path);
         }
         return Optional.empty();
+    }
+
+    public static ClassOrInterfaceDeclaration declaringType(ClassOrInterfaceDeclaration owner, String name,
+                                                            String suffix, ProjectClasses classes) {
+        ClassOrInterfaceDeclaration current = owner;
+        for (int depth = 0; depth < 16; depth++) {
+            if (current == null || !current.getImplementedTypes().isEmpty()) {
+                return null;
+            }
+            if (current.getExtendedTypes().isEmpty() || current.getFieldByName(name).isPresent()
+                    || !current.getMethodsByName("get" + suffix).isEmpty()
+                    || !current.getMethodsByName("is" + suffix).isEmpty()
+                    || !current.getMethodsByName("set" + suffix).isEmpty()
+                    || !current.getMethodsByName(name).isEmpty()) {
+                return current;
+            }
+            if (Annotations.hasAny(current, Set.of("SuperBuilder", "Delegate", "Accessors"))) {
+                return null;
+            }
+            current = classes.resolve(current.getExtendedTypes().getFirst().orElseThrow()).orElse(null);
+        }
+        return null;
     }
 }

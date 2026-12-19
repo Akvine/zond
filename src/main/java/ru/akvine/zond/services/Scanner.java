@@ -2,6 +2,7 @@ package ru.akvine.zond.services;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.function.Consumer;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -69,20 +70,30 @@ public class Scanner {
     }
 
     public ScanResult scanSnapshot(Path root, ScanOptions options) {
+        return scanSnapshot(root, options, context -> {});
+    }
+
+    public ScanResult scanSnapshot(Path root, ScanOptions options, Consumer<ScanContext> prepare) {
         // Временный каталог уникален для запуска. Файл кеша с таким ключом никогда не будет прочитан.
-        return scanWithCache(root, options, null);
+        return scanWithCache(root, options, null, prepare);
     }
 
     public ScanResult scanWithCache(Path root, ScanOptions options, Path cache) {
+        return scanWithCache(root, options, cache, context -> {});
+    }
+
+    public ScanResult scanWithCache(Path root, ScanOptions options, Path cache, Consumer<ScanContext> prepare) {
         return ParserSession.run(() -> {
             ConfidenceCalibration calibration = ConfidenceCalibration.load(labels);
             LoadResult loaded = sourceLoader.load(
-                    root, file -> options.includes(root, file), options.classpath(), options.threadCount());
+                    root, file -> options.includes(root, file), options.classpath(), options.threadCount(), options.modules());
             ScanContext context = loadContext(root, loaded, options);
+            prepare.accept(context);
             ScanContext local = context.forLocalRules(options);
             MethodStore store = new MethodStore(root, cache, memoryMb);
             AnalysisRun analysis = new AnalysisRun(loaded.sources(), store, memoryMb, insights);
             analysis.coverage().inputs(loaded, options.missingDependencies());
+            analysis.coverage().libraries(options.modules());
 
             RulePlan plan = RulePlan.select(rules, ruleSettings, options);
             progressListener.onScanStarted(plan.active(), options);

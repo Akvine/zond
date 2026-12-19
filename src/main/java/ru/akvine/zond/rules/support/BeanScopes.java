@@ -66,6 +66,6 @@ public class BeanScopes {
      * @return true для класса-бина, экземпляр которого один на все приложение
      */
     public boolean isSingletonBean(ClassOrInterfaceDeclaration type) {
-        return SpringBeans.isBean(type) && !isShortLived(type);
+        return SpringBeans.active(type) && !isShortLived(type);
     }
 }

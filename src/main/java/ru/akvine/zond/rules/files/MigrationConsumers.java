@@ -49,6 +49,17 @@ public final class MigrationConsumers {
                 .map(Use::description).findFirst();
     }
 
+    public String previous(Path migration, String table, String column) {
+        return MigrationBaseline.of(context).find(migration, new Column(table, column), Modules.of(context.sources()))
+                .map(site -> " В точке ответвления старое имя использует " + site + ".").orElse("");
+    }
+
+    public void export(Map<Column, List<Use>> result) {
+        collect();
+        consumers.forEach((column, sites) ->
+                result.computeIfAbsent(column, ignored -> new ArrayList<>()).addAll(sites));
+    }
+
     public void collect() {
         ProjectClasses classes = ProjectClasses.of(context.sources());
         for (SourceFile source : context.sources()) {
@@ -60,6 +71,7 @@ public final class MigrationConsumers {
                     continue;
                 }
                 EntityMapping.tableName(entity, classes).ifPresent(table -> {
+                    remember(table, "", source.path(), "сущность " + entity.getNameAsString());
                     for (EntityMapping.MappedField field : EntityMapping.fields(entity, classes)) {
                         if (field.mapping().flatMap(mapping -> EntityMapping.member(mapping, "name")).isPresent()) {
                             String property = entity.getNameAsString() + "." + field.variable().getNameAsString();
@@ -78,8 +90,10 @@ public final class MigrationConsumers {
                 }
                 SqlColumns fields = new SqlColumns(tokens);
                 String reference = "запрос в " + usage.file().getFileName() + " на строке " + usage.line();
-                fields.references().forEach((table, columns) -> columns.forEach(column ->
-                        remember(table, column, usage.file(), reference)));
+                fields.references().forEach((table, columns) -> {
+                    remember(table, "", usage.file(), reference);
+                    columns.forEach(column -> remember(table, column, usage.file(), reference));
+                });
             }
         }
     }

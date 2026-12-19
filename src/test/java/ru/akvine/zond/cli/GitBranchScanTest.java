@@ -25,6 +25,7 @@ import ru.akvine.zond.printers.ReportFormatter;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.Rule;
+import ru.akvine.zond.rules.logical.SqlBreakingChangeRule;
 import ru.akvine.zond.rules.logical.SqlDestructiveStatementRule;
 import ru.akvine.zond.rules.logical.TransactionOnPrivateMethodRule;
 import ru.akvine.zond.services.Scanner;
@@ -207,6 +208,45 @@ public class GitBranchScanTest {
         assertThat(probe.paths).hasSize(4);
         assertThat(probe.paths).allSatisfy(path -> assertThat(path).doesNotExist());
         assertThat(result.violations()).extracting(Violation::file).containsExactly(module.resolve("Edited.java"));
+    }
+
+    @Test
+    public void checksOldJpaAndRemovedJdbcReadersAtBranchPointWithoutUsingWorkingTree() throws IOException {
+        Files.writeString(module.resolve("Edited.java"), """
+                @Entity @Table(name="tasks") class Edited {
+                    @Column(name="code") String before;
+                }
+                """);
+        Files.writeString(module.resolve("Removed.java"), """
+                class Removed {
+                    void read(JdbcTemplate jdbc) {
+                        jdbc.queryForList("select legacy from tasks");
+                    }
+                }
+                """);
+        commit("Clients before migration");
+        git("checkout", "-qb", FEATURE);
+        Files.delete(module.resolve("Removed.java"));
+        Files.writeString(module.resolve("Edited.java"), """
+                @Entity @Table(name="tasks") class Edited {
+                    @Column(name="title") String current;
+                }
+                """);
+        Files.writeString(module.resolve("V2__change.sql"), """
+                alter table tasks rename column code to title;
+                alter table tasks drop column legacy;
+                """);
+        commit("Change database and clients");
+        Files.writeString(module.resolve("Edited.java"), "class LocalChanges {}");
+        SessionSettings settings = new SessionSettings();
+        settings.setBranch(FEATURE);
+        settings.setChangedSince("main");
+        ScanResult result = executor(new SqlBreakingChangeRule(), new SqlDestructiveStatementRule())
+                .run(module, settings, false);
+        assertThat(result.violations()).extracting(Violation::message).satisfiesExactly(
+                rename -> assertThat(rename).contains("точке ответвления", "Edited.before", "Edited.current"),
+                drop -> assertThat(drop).contains("точке ответвления", "Removed.java"));
+        assertThat(Files.readString(module.resolve("Edited.java"))).isEqualTo("class LocalChanges {}");
     }
 
     @Test

@@ -13,7 +13,25 @@ import java.util.regex.Pattern;
  * @param profileLines строки свойств из документов файла, которые действуют только в профилях разработки
  *                     и тестов: {@code spring.config.activate.on-profile: dev} после разделителя {@code ---}
  */
-public record ConfigFile(Path path, List<ConfigProperty> properties, Set<Integer> profileLines) {
+public record ConfigFile(Path path, List<ConfigProperty> properties, Set<Integer> profileLines,
+                         List<Integer> documentEnds) {
+    public ConfigFile(Path path, List<ConfigProperty> properties, Set<Integer> profileLines) {
+        this(path, properties, profileLines, List.of(properties.size()));
+    }
+
+    /** Концы документов — смещения в списке свойств после раскрытия YAML. */
+    public List<List<ConfigProperty>> documents() {
+        List<List<ConfigProperty>> documents = new java.util.ArrayList<>();
+        int start = 0;
+        for (int end : documentEnds) {
+            if (start < end) {
+                documents.add(properties.subList(start, end));
+            }
+            start = end;
+        }
+        return documents;
+    }
+
     // Профили, которые в рабочую среду не попадают: разработка, тесты, локальный запуск, примеры. Профиля docker
     // здесь нет намеренно: так называют и локальный запуск в контейнерах, и рабочее развертывание
     private static final Set<String> NON_PRODUCTION_PROFILES = Set.of(

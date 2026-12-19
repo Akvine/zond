@@ -9,6 +9,7 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractContextRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.files.DbSchema;
+import ru.akvine.zond.rules.files.MigrationPlan;
 import ru.akvine.zond.rules.files.SetNullConstraints;
 import ru.akvine.zond.rules.files.SqlStatements;
 
@@ -38,9 +39,9 @@ public class ForeignKeySetNullConflictRule extends AbstractContextRule {
             return List.of();
         }
         SetNullConstraints constraints = new SetNullConstraints();
-        for (TextFile file : files) {
-            for (SqlStatements.Statement statement : SqlStatements.of(file)) {
-                constraints.apply(file.path(), statement);
+        for (MigrationPlan.Script script : schema.scripts()) {
+            for (SqlStatements.Statement statement : script.statements()) {
+                constraints.apply(script.file().path(), statement);
             }
         }
         List<Violation> violations = new ArrayList<>();

@@ -59,11 +59,11 @@ public final class SchemaContracts {
     }
 
     public Index analyze(ScanContext context, DbSchema schema, List<SqlSources.Query> queries) {
-        List<TextFile> migrations = DbSchema.migrations(context);
+        List<TextFile> migrations = schema.orderedMigrations();
         for (TextFile migration : migrations) {
             FlywayVersion.of(migration).ifPresent(version -> versions.put(migration.path(), version));
         }
-        DbSchema.replay(migrations, this::migration);
+        DbSchema.replayScripts(schema.scripts(), this::migration);
         for (SqlSources.Query query : queries) {
             DbSchema visible = query.node().map(schema::visibleFrom).orElse(schema);
             check(query, visible, false);

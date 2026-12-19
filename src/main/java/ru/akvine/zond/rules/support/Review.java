@@ -101,6 +101,10 @@ public final class Review {
 
     /** Не объединяем значения из разных профилей или из неоднозначных YAML-документов. */
     public Optional<String> setting(String key) {
+        SpringConditions conditions = SpringConditions.of(context);
+        if (conditions.explicitProfiles()) {
+            return conditions.rawSetting(key);
+        }
         List<String> values = context.configFiles().stream()
                 .filter(file -> file.properties().stream().noneMatch(p -> p.key().equals("spring.config.activate.on-profile")))
                 .flatMap(file -> file.productionProperties().stream())

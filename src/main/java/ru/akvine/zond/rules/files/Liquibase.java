@@ -112,7 +112,10 @@ public class Liquibase {
      * Набор изменений журнала: Liquibase различает наборы по id, автору и файлу.
      * Условие - то, при каком запуске набор выполняется (context, dbms, labels); пусто - при любом
      */
-    public record ChangeSet(String id, String author, String condition, int line) {
+    public record ChangeSet(String id, String author, String condition, int line, LiquibaseFilters.Selection filter) {
+        public ChangeSet(String id, String author, String condition, int line) {
+            this(id, author, condition, line, LiquibaseFilters.Selection.NONE);
+        }
     }
 
     public List<ChangeSet> changeSets(TextFile file) {
@@ -124,7 +127,7 @@ public class Liquibase {
                     Matcher identifier = CHANGE_SET_ID.matcher(directive);
                     if (identifier.find()) {
                         changeSets.add(new ChangeSet(identifier.group(2), identifier.group(1),
-                                sqlCondition(directive), line));
+                                sqlCondition(directive), line, sqlFilter(directive)));
                     }
                 });
             }
@@ -133,7 +136,7 @@ public class Liquibase {
         if (file.type() == TextFileType.LIQUIBASE_XML) {
             XmlParser.parse(file.lines()).ifPresent(root -> root.descendants(CHANGE_SET).forEach(changeSet ->
                     changeSets.add(new ChangeSet(changeSet.attribute(ID), changeSet.attribute(AUTHOR),
-                            condition(changeSet::attribute), changeSet.line()))));
+                            condition(changeSet::attribute), changeSet.line(), filter(changeSet::attribute)))));
             return changeSets;
         }
         for (YamlNode document : YamlParser.parse(file.lines()).orElse(List.of())) {
@@ -141,7 +144,8 @@ public class Liquibase {
                 YamlNode changeSet = item.get(CHANGE_SET);
                 if (changeSet.exists()) {
                     changeSets.add(new ChangeSet(changeSet.get(ID).text(), changeSet.get(AUTHOR).text(),
-                            condition(name -> changeSet.get(name).text()), changeSet.line()));
+                            condition(name -> changeSet.get(name).text()), changeSet.line(),
+                            filter(name -> changeSet.get(name).text())));
                 }
             }
         }
@@ -152,6 +156,29 @@ public class Liquibase {
         return file.type() == TextFileType.SQL && file.lines().stream()
                 .filter(line -> !line.isBlank()).findFirst().filter(line -> FORMATTED_SQL.matcher(line).matches())
                 .isPresent();
+    }
+
+    public LiquibaseFilters.Selection sqlFilter(String directive) {
+        Map<String, String> values = new LinkedHashMap<>();
+        Matcher matcher = SQL_CONDITION.matcher(directive);
+        while (matcher.find()) {
+            String value = matcher.group(2).toLowerCase(Locale.ROOT);
+            if (value.startsWith("\"") && value.endsWith("\"") && value.length() >= 2) {
+                value = value.substring(1, value.length() - 1);
+            }
+            values.put(matcher.group(1).toLowerCase(Locale.ROOT), value);
+        }
+        return filter(name -> values.getOrDefault(name.toLowerCase(Locale.ROOT), ""));
+    }
+
+    public LiquibaseFilters.Selection filter(Function<String, String> attribute) {
+        String context = attribute.apply("contextFilter");
+        if (context.isBlank()) {
+            context = attribute.apply("context");
+        }
+        return new LiquibaseFilters.Selection(context.strip().toLowerCase(Locale.ROOT),
+                attribute.apply("labels").strip().toLowerCase(Locale.ROOT),
+                attribute.apply("dbms").strip().toLowerCase(Locale.ROOT));
     }
 
     public String sqlCondition(String directive) {

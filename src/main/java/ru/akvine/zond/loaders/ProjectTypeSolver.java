@@ -6,7 +6,6 @@ import com.github.javaparser.ast.PackageDeclaration;
 import com.github.javaparser.resolution.TypeSolver;
 import com.github.javaparser.symbolsolver.cache.GuavaCache;
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver;
-import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver;
 import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver;
 import com.google.common.cache.CacheBuilder;
 import ru.akvine.zond.models.SourceFile;
@@ -15,6 +14,8 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -38,32 +39,40 @@ class ProjectTypeSolver {
     private final CombinedTypeSolver solver = new CombinedTypeSolver(
             CombinedTypeSolver.ExceptionHandlers.IGNORE_ALL,
             List.of(),
-            GuavaCache.create(CacheBuilder.newBuilder().build()));
+            GuavaCache.create(CacheBuilder.newBuilder().maximumSize(32_768).build()));
     private final List<Path> jars;
-    private final List<Library> libraries = new ArrayList<>();
+    private final LibraryTypes libraries;
     private final List<Path> failures = new ArrayList<>();
     private final Set<Path> sourceRoots = new LinkedHashSet<>();
-
-    public record Library(Path path, Set<String> classes) {
-    }
 
     /**
      * @param classpath jar-файлы и папки, в которых jar-файлы ищутся рекурсивно
      */
     public ProjectTypeSolver(List<Path> classpath) {
+        this(classpath, new HashMap<>());
+    }
+
+    public ProjectTypeSolver(List<Path> classpath, Map<Path, LibraryTypes.Index> shared) {
         // Только классы JDK: классы самого zond и его зависимостей к проверяемому проекту отношения не имеют
         solver.add(new ReflectionTypeSolver());
-        jars = findJars(classpath);
+        jars = findJars(classpath).stream().distinct().toList();
+        List<LibraryTypes.Index> indexes = new ArrayList<>();
         for (Path jar : jars) {
             try {
-                JarTypeSolver library = new JarTypeSolver(jar);
-                solver.add(library);
-                // Используем представление ключей решателя без повторного обхода ZIP и копии имён.
-                libraries.add(new Library(jar, library.getKnownClasses()));
+                LibraryTypes.Index index = shared.get(jar);
+                if (index == null) {
+                    index = new LibraryTypes.Index(jar);
+                    shared.put(jar, index);
+                }
+                indexes.add(index);
             } catch (IOException | RuntimeException exception) {
                 failures.add(jar);
                 System.err.println("Не удалось прочитать библиотеку " + jar + ": " + exception.getMessage());
             }
+        }
+        libraries = new LibraryTypes(indexes);
+        if (!indexes.isEmpty()) {
+            solver.add(libraries);
         }
     }
 
@@ -75,12 +84,7 @@ class ProjectTypeSolver {
 
     /** Порядок библиотек совпадает с порядком поиска в CombinedTypeSolver. */
     public Optional<Path> jarForClass(String qualifiedName) {
-        for (Library library : libraries) {
-            if (library.classes().contains(qualifiedName)) {
-                return Optional.of(library.path());
-            }
-        }
-        return Optional.empty();
+        return libraries.jarForClass(qualifiedName);
     }
 
     public TypeSolver solver() {

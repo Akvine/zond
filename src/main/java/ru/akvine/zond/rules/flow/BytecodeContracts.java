@@ -22,9 +22,12 @@ public final class BytecodeContracts {
     private final Function<String, Optional<Path>> libraryForClass;
     private final Map<MethodCallExpr, List<Instruction>> sites = new IdentityHashMap<>();
     private final Map<String, Map<String, List<Instruction>>> classes = new ConcurrentHashMap<>();
+    private final Map<PackageInfo, Boolean> packages = new ConcurrentHashMap<>();
     private final Set<String> checkedEquals = ConcurrentHashMap.newKeySet();
     private final Map<String, Annotations> annotations = new ConcurrentHashMap<>();
     private final Map<MethodCallExpr, Annotations> resolved = new IdentityHashMap<>();
+
+    public record PackageInfo(Path jar, String name) {}
 
     public enum Read {
         NONE,
@@ -32,38 +35,26 @@ public final class BytecodeContracts {
         ABSTRACT_GETTER
     }
 
-    public record Annotations(boolean nullable, boolean required, Set<Integer> nonNull, Read read, boolean deprecated) {
-        static final Annotations EMPTY = new Annotations(false, false, Set.of(), Read.NONE, false);
+    public record Annotations(boolean nullable, boolean required, Set<Integer> nonNull, Read read, boolean deprecated, boolean pure) {
+        static final Annotations EMPTY = new Annotations(false, false, Set.of(), Read.NONE, false, false);
     }
 
-    private static final class Metadata extends MethodVisitor {
-        private final Set<Integer> nonNull = new HashSet<>();
+    public static final class Metadata extends MethodVisitor {
+        private final LibraryNullness nullness;
+        private final boolean generic;
         private final Map<String, Annotations> destination;
         private final String key;
         private final boolean abstractGetter;
-        private boolean nullable, required;
         private boolean deprecated;
 
-        public Metadata(MethodVisitor body, String key, Map<String, Annotations> destination, boolean abstractGetter) {
+        public Metadata(MethodVisitor body, String key, Map<String, Annotations> destination, boolean abstractGetter,
+                        LibraryNullness nullness, boolean generic) {
             super(ASM9, body);
             this.key = key;
             this.destination = destination;
             this.abstractGetter = abstractGetter;
-        }
-
-        private AnnotationVisitor annotation(String descriptor, int index) {
-            String name = Type.getType(descriptor).getClassName();
-            name = name.substring(name.lastIndexOf('.') + 1);
-            if (Set.of("NotNull", "NonNull", "Nonnull", "NotBlank", "NotEmpty").contains(name)) {
-                if (index < 0) {
-                    required = true;
-                } else {
-                    nonNull.add(index);
-                }
-            } else if (index < 0 && Set.of("Nullable", "CheckForNull").contains(name)) {
-                nullable = true;
-            }
-            return null;
+            this.nullness = nullness;
+            this.generic = generic;
         }
 
         @Override
@@ -71,12 +62,12 @@ public final class BytecodeContracts {
             if ("Ljava/lang/Deprecated;".equals(desc)) {
                 deprecated = true;
             }
-            return annotation(desc, -1);
+            return nullness.annotation(desc, -1);
         }
 
         @Override
         public AnnotationVisitor visitParameterAnnotation(int param, String desc, boolean visible) {
-            return annotation(desc, param);
+            return nullness.annotation(desc, param);
         }
 
         @Override
@@ -86,8 +77,8 @@ public final class BytecodeContracts {
             }
             TypeReference type = new TypeReference(ref);
             return switch (type.getSort()) {
-                case TypeReference.METHOD_RETURN -> annotation(desc, -1);
-                case TypeReference.METHOD_FORMAL_PARAMETER -> annotation(desc, type.getFormalParameterIndex());
+                case TypeReference.METHOD_RETURN -> nullness.annotation(desc, -1);
+                case TypeReference.METHOD_FORMAL_PARAMETER -> nullness.annotation(desc, type.getFormalParameterIndex());
                 default -> null;
             };
         }
@@ -95,17 +86,20 @@ public final class BytecodeContracts {
         @Override
         public void visitEnd() {
             super.visitEnd();
+            boolean nullable = nullness.nullable();
+            boolean required = nullness.resultRequired(generic);
+            Set<Integer> nonNull = nullness.parameters(generic);
             if (deprecated || nullable || required || !nonNull.isEmpty()) {
                 destination.put(
                         key,
                         new Annotations(
                                 nullable,
-                                required && !nullable,
-                                Set.copyOf(nonNull),
+                                required,
+                                nonNull,
                                 mv instanceof Code code && code.readsField()
                                         ? Read.FIELD
                                         : abstractGetter ? Read.ABSTRACT_GETTER : Read.NONE,
-                                deprecated));
+                                deprecated, nullness.pure()));
             }
         }
     }
@@ -171,10 +165,20 @@ public final class BytecodeContracts {
             if (!classFile.equals(reader.getClassName() + ".class")) {
                 return Map.of();
             }
+            String packageFile = classFile.substring(0, classFile.lastIndexOf('/') + 1) + "package-info.class";
+            boolean packageMarked = packages.computeIfAbsent(new PackageInfo(path.get(), packageFile),
+                    entryKey -> LibraryNullness.packageMarked(jar, entryKey.name()));
             Map<String, List<Instruction>> result = new HashMap<>();
             reader.accept(
                     new ClassVisitor(ASM9) {
                         private final Set<String> fields = new HashSet<>();
+                        private boolean marked = packageMarked;
+
+                        @Override
+                        public AnnotationVisitor visitAnnotation(String descriptor, boolean visible) {
+                            marked = LibraryNullness.marked(descriptor, marked);
+                            return null;
+                        }
 
                         @Override
                         public FieldVisitor visitField(
@@ -217,7 +221,8 @@ public final class BytecodeContracts {
                                     && name.startsWith("get")
                                     && Character.isUpperCase(name.charAt(3));
                             MethodVisitor visitor = new Metadata(
-                                    body, classFile + "#" + name + descriptor, annotations, abstractGetter);
+                                    body, classFile + "#" + name + descriptor, annotations, abstractGetter,
+                                    new LibraryNullness(marked, descriptor), signature != null);
                             if (name.equals("equals") && descriptor.equals("(Ljava/lang/Object;)Z")
                                     && (access & ACC_STATIC) == 0) {
                                 return new CheckedEquals(visitor, reader.getClassName(), checkedEquals::add);
@@ -396,7 +401,11 @@ public final class BytecodeContracts {
                     || target.getNumberOfParams() != call.getArguments().size()) {
                 return List.of();
             }
-            String file = target.declaringType().getQualifiedName().replace('.', '/') + ".class";
+            String owner = target.declaringType().getQualifiedName();
+            String packageName = target.declaringType().getPackageName();
+            int prefix = packageName.isEmpty() ? 0 : packageName.length() + 1;
+            String binary = owner.substring(0, prefix) + owner.substring(prefix).replace('.', '$');
+            String file = binary.replace('.', '/') + ".class";
             String key = target.getName() + target.toDescriptor();
             Map<String, List<BytecodeContracts.Instruction>> methods = classes.computeIfAbsent(file, this::parse);
             resolved.put(call, annotations.getOrDefault(file + "#" + key, Annotations.EMPTY));

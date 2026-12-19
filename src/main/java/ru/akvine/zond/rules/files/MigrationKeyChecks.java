@@ -7,7 +7,7 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Сверяет имена ключей только с таблицами, явно созданными ранее в этом же скрипте. */
+/** Сверяет имена ключей только с таблицами, явно созданными ранее в этом же скрипте или в предыдущих версиях Flyway. */
 public final class MigrationKeyChecks {
     private static final String NAME = "([a-zA-Z_][\\w$]*)";
     private static final Pattern CREATE = Pattern.compile("(?i)^create\\s+table\\s+" + NAME + "\\s*\\(");

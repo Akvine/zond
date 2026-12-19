@@ -10,6 +10,7 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractContextRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.files.DbSchema;
+import ru.akvine.zond.rules.files.MigrationPlan;
 import ru.akvine.zond.rules.files.MigrationConsumers;
 import ru.akvine.zond.rules.files.MigrationCursor;
 import ru.akvine.zond.rules.files.NewMigrationObjects;
@@ -19,6 +20,8 @@ import ru.akvine.zond.rules.support.MigrationHistory;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.List;
 import java.util.Optional;
 
@@ -26,6 +29,8 @@ import java.util.Optional;
 public class SqlBreakingChangeRule extends AbstractContextRule {
     private static final String ADVICE = " При совместной работе разных версий сохраните старое имя до перехода"
             + " всех читателей на новую схему.";
+
+    public record History(Path sequence, String dialect) {}
 
     @Override
     public String code() {
@@ -41,17 +46,21 @@ public class SqlBreakingChangeRule extends AbstractContextRule {
     public List<Violation> checkContext(ScanContext context) {
         List<Violation> violations = new ArrayList<>();
         MigrationConsumers consumers = new MigrationConsumers(context);
-        for (TextFile file : DbSchema.migrations(context)) {
+        Map<History, StringColumnHistory> histories = new HashMap<>();
+        for (MigrationPlan.Script script : MigrationPlan.of(context).scripts()) {
+            TextFile file = script.file();
             // Таблицу и колонку, созданные в этой же миграции, прежняя версия приложения еще не читает.
             // В журнале Liquibase миграция - это набор изменений: один файл копит их за все время
             NewMigrationObjects created = new NewMigrationObjects();
-            MigrationCursor cursor = new MigrationCursor(file);
-            StringColumnHistory history = new StringColumnHistory(file);
+            MigrationCursor cursor = new MigrationCursor(script);
+            History key = new History(script.sequence(), StringColumnHistory.dialect(script));
+            StringColumnHistory history = histories.computeIfAbsent(key, id -> new StringColumnHistory(id.dialect()));
             for (SqlStatements.Statement statement : cursor.statements()) {
                 created.begin(statement.text(), cursor.advanceTo(statement.line()));
                 List<DbSchema.Change> changes = DbSchema.changes(statement.text());
                 history.beginStatement(statement.text(), !changes.isEmpty());
                 for (DbSchema.Change change : changes) {
+                    String previous = history.previous(change);
                     boolean widening = history.apply(change, statement.text(), !cursor.condition().isEmpty());
                     boolean fresh = created.fresh(change, statement.text());
                     created.apply(change, statement.text());
@@ -62,12 +71,17 @@ public class SqlBreakingChangeRule extends AbstractContextRule {
                     String column = table + "." + change.column();
                     switch (change.kind()) {
                         case RENAME_TABLE -> violations.add(violation(file.path(), statement.line(),
-                                "Таблица '" + table + "' переименована в '" + change.value() + "'." + ADVICE));
+                                "Таблица '" + table + "' переименована в '" + change.value() + "'."
+                                        + consumers.previous(file.path(), table, "")
+                                        + consumers.find(file.path(), table, "")
+                                        .map(site -> " Старую таблицу использует " + site + ".").orElse("") + ADVICE));
                         case RENAME_COLUMN -> violations.add(violation(file.path(), statement.line(),
                                 "Колонка '" + column + "' переименована в '" + change.value() + "'."
+                                        + consumers.previous(file.path(), table, change.column())
                                         + references(file.path(), table, change, consumers) + ADVICE));
                         case CHANGE_TYPE -> violations.add(violation(file.path(), statement.line(),
                                 "У колонки '" + column + "' меняется тип на '" + change.value() + "'."
+                                        + previous + consumers.previous(file.path(), table, change.column())
                                         + consumers.find(file.path(), table, change.column())
                                         .map(site -> " Колонку использует " + site + ".").orElse("")
                                         + " Проверьте преобразование данных и совместимость работающих версий"
@@ -83,10 +97,8 @@ public class SqlBreakingChangeRule extends AbstractContextRule {
 
     public String references(Path migration, String table, DbSchema.Change change, MigrationConsumers consumers) {
         Optional<String> old = consumers.find(migration, table, change.column());
-        if (old.isPresent()) {
-            return " В текущем проекте старое имя использует " + old.get() + ".";
-        }
-        return consumers.find(migration, table, change.value())
+        String oldUse = old.map(site -> " В текущем проекте старое имя использует " + site + ".").orElse("");
+        return oldUse + consumers.find(migration, table, change.value())
                 .map(site -> " Новое имя уже использует " + site + ".").orElse("");
     }
 

@@ -14,6 +14,7 @@ import ru.akvine.zond.models.ScanOptions;
 import ru.akvine.zond.models.ScanResult;
 import ru.akvine.zond.printers.PrinterFactory;
 import ru.akvine.zond.printers.StatisticReportPrinter;
+import ru.akvine.zond.rules.files.MigrationBaseline;
 import ru.akvine.zond.services.Failures;
 import ru.akvine.zond.services.Scanner;
 
@@ -22,7 +23,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -123,7 +123,8 @@ public class ScanExecutor {
             }
             Path input = singleFile ? root.resolve(target.getFileName()) : root;
             ScanOptions branchOptions = optionsOf(input, settings).withChangedFiles(included);
-            ScanResult scan = scanner.scanSnapshot(input, branchOptions);
+            ScanResult scan = scanner.scanSnapshot(input, branchOptions,
+                    context -> MigrationBaseline.attach(context, directory, selection, branchOptions));
             return new BranchReport(root, directory).restore(scan, target, selection.description());
         }
     }
@@ -204,7 +205,7 @@ public class ScanExecutor {
             return options;
         }
         MavenClasspathResolver.Resolved resolved = classpathResolver.resolve(target);
-        if (resolved.jars().isEmpty() && resolved.missing().isEmpty()) {
+        if (resolved.modules().modules().isEmpty()) {
             return options;
         }
         System.out.println("Библиотеки проекта: найдено " + resolved.jars().size() + " в " + resolved.repository()
@@ -212,8 +213,6 @@ public class ScanExecutor {
                 + (resolved.missing().isEmpty() ? "" : "; не найдено " + resolved.missing().size() + ": "
                 + String.join(", ", resolved.missing().subList(0, Math.min(SHOWN_MISSING, resolved.missing().size())))
                 + (resolved.missing().size() > SHOWN_MISSING ? " и другие" : "")));
-        List<Path> classpath = new ArrayList<>(options.classpath());
-        classpath.addAll(resolved.jars());
-        return options.withClasspath(classpath).withMissingDependencies(resolved.missing());
+        return options.withModules(resolved.modules()).withMissingDependencies(resolved.missing());
     }
 }

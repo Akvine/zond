@@ -9,7 +9,7 @@ import java.util.Set;
 /** Общий отбор входных файлов для сравнения по хешам и чтения снимка Git. */
 public final class ScanInputs {
     private static final Set<String> CONTEXT_NAMES = Set.of(".gitignore", ".dockerignore", "settings.gradle",
-            "settings.gradle.kts", "libs.versions.toml", "spring.factories", "spring.handlers", "spring.schemas");
+            "settings.gradle.kts", "gradle.lockfile", "libs.versions.toml", "spring.factories", "spring.handlers", "spring.schemas");
 
     private ScanInputs() {
     }
@@ -21,7 +21,10 @@ public final class ScanInputs {
     }
 
     public static boolean forSnapshot(Path relative) {
-        return supported(relative) || CONTEXT_NAMES.contains(relative.getFileName().toString())
+        String name = relative.getFileName().toString();
+        return supported(relative) || CONTEXT_NAMES.contains(name)
+                || name.endsWith(".gradle") && relative.getParent() != null
+                        && name.equals(relative.getParent().getFileName() + ".gradle")
                 || relative.toString().replace('\\', '/').contains("META-INF/services/");
     }
 }

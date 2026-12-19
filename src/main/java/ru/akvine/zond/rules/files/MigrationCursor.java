@@ -8,26 +8,63 @@ import java.util.List;
 
 /** Последовательный обход команд и границ changeSet без повторного поиска по всему журналу. */
 public final class MigrationCursor {
-    public record Boundary(int line, String condition) {
-    }
+    public record Boundary(int line, String condition, boolean excluded) {}
 
     private final List<Boundary> boundaries = new ArrayList<>();
     private final List<SqlStatements.Statement> statements;
+    private final MigrationPlan.Script script;
     private int next;
 
     public MigrationCursor(TextFile file) {
+        this(new MigrationPlan.Script(file));
+    }
+
+    public MigrationCursor(MigrationPlan.Script script) {
+        this.script = script;
+        TextFile file = script.file();
+        List<SqlStatements.Statement> parsed;
         if (file.type() == TextFileType.SQL) {
             // Лексер отличает настоящую директиву от строки внутри функции и блочного комментария.
-            statements = SqlStatements.parse(file.lines(), line ->
-                    boundaries.add(new Boundary(line, Liquibase.sqlCondition(file.lines().get(line - 1)))));
+            boolean formatted = Liquibase.isFormattedSql(file);
+            parsed = SqlStatements.parse(file.lines(), line -> {
+                String directive = file.lines().get(line - 1);
+                boundary(line, Liquibase.sqlCondition(directive),
+                        formatted ? Liquibase.sqlFilter(directive) : LiquibaseFilters.Selection.NONE);
+            });
         } else {
             for (Liquibase.ChangeSet changeSet : Liquibase.changeSets(file)) {
-                String condition = changeSet.condition();
-                boolean conditional = condition.chars().anyMatch(symbol -> symbol != '|');
-                boundaries.add(new Boundary(changeSet.line(), conditional ? condition : ""));
+                boundary(changeSet.line(), changeSet.condition(), changeSet.filter());
             }
-            statements = SqlStatements.of(file);
+            parsed = SqlStatements.of(file);
         }
+        if (script.from() == 1 && script.until() == Integer.MAX_VALUE && boundaries.stream().noneMatch(Boundary::excluded)) {
+            statements = parsed;
+        } else {
+            statements = parsed.stream().filter(statement -> selected(statement.line())).toList();
+            next = 0;
+        }
+    }
+
+    public void boundary(int line, String condition, LiquibaseFilters.Selection filter) {
+        String inherited = script.inheritedLabels();
+        if (!inherited.isBlank()) {
+            String labels = filter.labels().isBlank() ? inherited : inherited + "," + filter.labels();
+            filter = new LiquibaseFilters.Selection(filter.contexts(), labels, filter.database());
+        }
+        boolean excluded = script.filters().excludes(filter);
+        if (!boundaries.isEmpty() && boundaries.getLast().line() == line) {
+            // Несколько XML-наборов на одной строке не различимы по координатам.
+            excluded &= boundaries.removeLast().excluded();
+        }
+        boundaries.add(new Boundary(line, condition, excluded));
+    }
+
+    public boolean selected(int line) {
+        if (!script.contains(line)) {
+            return false;
+        }
+        advanceTo(line);
+        return next == 0 || !boundaries.get(next - 1).excluded();
     }
 
     public List<SqlStatements.Statement> statements() {
@@ -44,7 +81,8 @@ public final class MigrationCursor {
     }
 
     public String condition() {
-        return next == 0 ? "" : boundaries.get(next - 1).condition();
+        String condition = next == 0 ? "" : boundaries.get(next - 1).condition();
+        return script.conditional() ? "include|" + condition : condition;
     }
 
     public int boundaryLine() {

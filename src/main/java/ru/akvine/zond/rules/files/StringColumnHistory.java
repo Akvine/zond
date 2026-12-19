@@ -7,7 +7,7 @@ import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Известные ограничения длины в одной миграции. Не смешиваем схемы соседних модулей и диалектов. */
+/** Известные ограничения длины в одной цепочке версий. Не смешиваем схемы соседних модулей и диалектов. */
 public final class StringColumnHistory {
     private static final Pattern TYPE = Pattern.compile(
             "(varchar2?|character varying)\\s*\\(\\s*(\\d{1,9})\\s*(byte|char)?\\s*\\)");
@@ -25,7 +25,32 @@ public final class StringColumnHistory {
     private final String dialect;
 
     public StringColumnHistory(TextFile file) {
-        dialect = SqlDialects.of(file.path()).orElse("");
+        this(SqlDialects.of(file.path()).orElse(""));
+    }
+
+    public StringColumnHistory(String dialect) {
+        this.dialect = dialect;
+    }
+
+    public static String dialect(MigrationPlan.Script script) {
+        String fallback = switch (script.filters().database()) {
+            case "postgresql" -> SqlDialects.POSTGRES;
+            case "oracle", "mysql", "mariadb", "mssql", "h2" -> script.filters().database();
+            default -> "";
+        };
+        return SqlDialects.of(script.file().path()).orElse(fallback);
+    }
+
+    public String previous(DbSchema.Change change) {
+        if (change.kind() != DbSchema.Kind.CHANGE_TYPE) {
+            return "";
+        }
+        StringType type = tables.getOrDefault(change.table(), Map.of()).get(change.column());
+        if (type == null) {
+            return "";
+        }
+        String unit = type.unit().isBlank() ? "" : " " + type.unit();
+        return " Предыдущий тип — " + type.name() + "(" + type.length() + unit + ").";
     }
 
     public void beginStatement(String sql, boolean recognized) {

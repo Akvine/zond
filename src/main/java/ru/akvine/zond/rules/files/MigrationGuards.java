@@ -22,9 +22,11 @@ import java.util.regex.Pattern;
 public final class MigrationGuards {
     private static final Pattern COUNT = Pattern.compile(
             "(?i)^\\s*select\\s+count\\s*\\(\\s*\\*\\s*\\)\\s+from\\s+(\\w+(?:\\.\\w+)*)\\s*;?\\s*$");
+    private static final Pattern MISSING = Pattern.compile(
+            "(?i)^\\s*select\\s+count\\s*\\(\\s*\\*\\s*\\)\\s+from\\s+(\\w+(?:\\.\\w+)*)"
+                    + "\\s+where\\s+(\\w+)\\s+is\\s+null\\s*;?\\s*$");
     private static final Pattern CHECK = Pattern.compile(
             "(?i)^\\s*--\\s*precondition-sql-check\\s+expectedResult:0\\s+(.+)$");
-    private static final Pattern START = Pattern.compile("(?i)^\\s*--\\s*changeset\\s+\\S+:\\S+.*");
     private static final Pattern PRECONDITIONS = Pattern.compile("(?i)^\\s*--\\s*preconditions\\b.*");
     private static final Set<String> TRANSLATED = Set.of("createTable", "dropTable", "addColumn", "dropColumn",
             "renameColumn", "renameTable", "addNotNullConstraint", "dropNotNullConstraint", "modifyDataType",
@@ -33,7 +35,8 @@ public final class MigrationGuards {
             "preConditions", "comment", "validCheckSum");
     private final TextFile file;
     private final boolean formatted;
-    private final Map<Integer, String> emptyChecks = new HashMap<>();
+    private final Map<Integer, Set<String>> emptyChecks = new HashMap<>();
+    private final Map<Integer, Set<String>> filledChecks = new HashMap<>();
     private final NavigableSet<Integer> unknownOperations = new TreeSet<>();
     private final Set<Integer> supplied = new HashSet<>();
     private final NavigableSet<Integer> conditionalCreates = new TreeSet<>();
@@ -57,39 +60,83 @@ public final class MigrationGuards {
         if (!preconditions.isEmpty()) {
             conditionalCreates.add(changeSet.line());
         }
-        int first = 0;
         for (XmlElement change : changeSet.children()) {
-            if (change.name().equals("preConditions") || change.name().equals("comment")) {
-                continue;
-            }
-            if (first == 0) {
-                first = change.name().equals("addColumn")
-                        ? change.child("column").map(XmlElement::line).orElse(change.line()) : change.line();
-            }
             record(change.name(), change.line(), change.attributes().keySet(), change.attribute("validate"));
         }
-        if (preconditions.size() != 1 || first == 0) {
-            return;
+        if (preconditions.size() == 1) {
+            XmlElement pre = preconditions.getFirst();
+            if (strict(pre.attribute("onFail")) && strict(pre.attribute("onError"))) {
+                xmlChecks(changeSet.line(), pre.children());
+            }
         }
-        XmlElement pre = preconditions.getFirst();
-        if (pre.children().size() != 1 || "WARN".equalsIgnoreCase(pre.attribute("onFail").strip())
-                || "WARN".equalsIgnoreCase(pre.attribute("onError").strip())) {
-            return;
-        }
-        XmlElement check = pre.children().getFirst();
-        Matcher matcher = COUNT.matcher(check.text());
-        if (check.name().equals("sqlCheck") && check.attribute("expectedResult").equals("0") && matcher.matches()) {
-            emptyChecks.put(first, matcher.group(1).toLowerCase(Locale.ROOT));
+    }
+
+    /** Только конъюнкция даёт факт о каждой проверке. OR, NOT и WARN такой гарантии не дают. */
+    public void xmlChecks(int line, List<XmlElement> checks) {
+        for (XmlElement check : checks) {
+            if (check.name().equals("and")) {
+                xmlChecks(line, check.children());
+            } else if (check.name().equals("sqlCheck") && check.attribute("expectedResult").equals("0")) {
+                count(line, check.text());
+            } else if (check.name().equals("rowCount") && check.attribute("expectedRows").equals("0")
+                    && check.attribute("schemaName").isBlank() && check.attribute("catalogName").isBlank()) {
+                remember(emptyChecks, line, check.attribute("tableName"));
+            }
         }
     }
 
     public void readYaml(YamlNode changeSet) {
-        if (changeSet.get("preConditions").exists()) {
+        YamlNode pre = changeSet.get("preConditions");
+        if (pre.exists()) {
             conditionalCreates.add(changeSet.line());
+            List<YamlNode> checks = pre.isList() ? pre.items() : List.of(pre);
+            if (checks.stream().allMatch(item -> strict(item.get("onFail").text()) && strict(item.get("onError").text()))) {
+                yamlChecks(changeSet.line(), checks);
+            }
         }
         for (YamlNode action : changeSet.get("changes").items()) {
             action.entries().forEach((name, value) ->
                     record(name, value.line(), value.entries().keySet(), value.get("validate").text()));
+        }
+    }
+
+    public void yamlChecks(int line, List<YamlNode> checks) {
+        for (YamlNode check : checks) {
+            YamlNode row = check.get("rowCount");
+            if (row.get("expectedRows").text().equals("0") && !row.get("schemaName").exists()
+                    && !row.get("catalogName").exists()) {
+                remember(emptyChecks, line, row.get("tableName").text());
+            }
+            YamlNode query = check.get("sqlCheck");
+            if (query.get("expectedResult").text().equals("0")) {
+                count(line, query.get("sql").text());
+            }
+            if (check.get("and").isList()) {
+                yamlChecks(line, check.get("and").items());
+            }
+        }
+    }
+
+    public boolean strict(String action) {
+        return switch (action.strip().toUpperCase(Locale.ROOT)) {
+            case "", "HALT", "CONTINUE", "MARK_RAN" -> true;
+            default -> false;
+        };
+    }
+
+    public void count(int line, String sql) {
+        Matcher count = COUNT.matcher(sql);
+        Matcher missing = MISSING.matcher(sql);
+        if (count.matches()) {
+            remember(emptyChecks, line, count.group(1));
+        } else if (missing.matches()) {
+            remember(filledChecks, line, missing.group(1) + "." + missing.group(2));
+        }
+    }
+
+    public void remember(Map<Integer, Set<String>> target, int line, String name) {
+        if (!name.isBlank()) {
+            target.computeIfAbsent(line, ignored -> new HashSet<>()).add(name.toLowerCase(Locale.ROOT));
         }
     }
 
@@ -120,24 +167,38 @@ public final class MigrationGuards {
         return event != null && event <= line;
     }
 
-    /** Проверка COUNT с WHERE, проверка метаданных или onFail:WARN не доказывают пустоту таблицы. */
-    public String checkedTable(int line) {
-        if (file.type() != TextFileType.SQL) {
-            return emptyChecks.getOrDefault(line, "");
-        }
-        if (line < 4 || !formatted) {
-            return "";
+    public void readFormatted(int boundary, int firstLine) {
+        if (!formatted || boundary == 0 || firstLine <= boundary + 2) {
+            return;
         }
         List<String> lines = file.lines();
-        Matcher check = CHECK.matcher(lines.get(line - 2));
-        if (!check.matches() || !START.matcher(lines.get(line - 4)).matches()) {
-            return "";
+        boolean header = false;
+        for (int index = boundary; index < firstLine - 1; index++) {
+            String line = lines.get(index);
+            if (line.isBlank()) {
+                continue;
+            }
+            if (!header && PRECONDITIONS.matcher(line).matches()) {
+                if (line.toUpperCase(Locale.ROOT).contains("WARN")) {
+                    return;
+                }
+                header = true;
+                continue;
+            }
+            Matcher check = CHECK.matcher(line);
+            if (header && check.matches()) {
+                count(boundary, check.group(1));
+            } else {
+                return;
+            }
         }
-        String pre = lines.get(line - 3);
-        Matcher count = COUNT.matcher(check.group(1));
-        if (!PRECONDITIONS.matcher(pre).matches() || pre.toUpperCase(Locale.ROOT).contains("WARN") || !count.matches()) {
-            return "";
-        }
-        return count.group(1).toLowerCase(Locale.ROOT);
+    }
+
+    public Set<String> emptyTables(int boundary) {
+        return emptyChecks.getOrDefault(boundary, Set.of());
+    }
+
+    public Set<String> filledColumns(int boundary) {
+        return filledChecks.getOrDefault(boundary, Set.of());
     }
 }

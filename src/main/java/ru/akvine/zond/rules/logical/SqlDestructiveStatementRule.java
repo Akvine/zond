@@ -11,6 +11,8 @@ import ru.akvine.zond.rules.AbstractContextRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.files.DbSchema;
 import ru.akvine.zond.rules.files.MigrationDataFlow;
+import ru.akvine.zond.rules.files.MigrationConsumers;
+import ru.akvine.zond.rules.files.NewMigrationObjects;
 import ru.akvine.zond.rules.files.SqlStatements;
 import ru.akvine.zond.rules.support.MigrationHistory;
 import ru.akvine.zond.rules.support.SqlLexer;
@@ -61,6 +63,7 @@ public class SqlDestructiveStatementRule extends AbstractContextRule {
     @Override
     public List<Violation> checkContext(ScanContext context) {
         List<Violation> violations = new ArrayList<>();
+        MigrationConsumers consumers = new MigrationConsumers(context);
         for (MigrationDataFlow.Migration migration : MigrationDataFlow.of(context)) {
             List<MigrationDataFlow.Step> steps = migration.steps();
             StartupDatabase database = startupDatabase(context, migration);
@@ -77,7 +80,7 @@ public class SqlDestructiveStatementRule extends AbstractContextRule {
                         : " Проверьте, нужны ли прежние значения приложению, и сохраните их перед удалением.";
                 violations.add(violation(migration.file(), statement.line(),
                         "'" + snippet(statement.text()) + "' может привести к потере данных существующей таблицы."
-                                + detail));
+                                + step.evidence() + consumers(migration.file(), statement.text(), consumers) + detail));
             }
         }
         return MigrationHistory.soften(context, violations);
@@ -91,6 +94,19 @@ public class SqlDestructiveStatementRule extends AbstractContextRule {
     @Override
     public ErrorType errorType() {
         return ErrorType.LOGICAL;
+    }
+
+    public String consumers(Path migration, String sql, MigrationConsumers consumers) {
+        String prefix = new NewMigrationObjects().prefix(sql);
+        for (DbSchema.Change change : DbSchema.changes(sql)) {
+            if (change.kind() == DbSchema.Kind.DROP_COLUMN || change.kind() == DbSchema.Kind.DROP_TABLE) {
+                String column = change.kind() == DbSchema.Kind.DROP_TABLE ? "" : change.column();
+                String table = prefix + change.table();
+                return consumers.previous(migration, table, column) + consumers.find(migration, table, column)
+                        .map(use -> " В текущем проекте это имя использует " + use + ".").orElse("");
+            }
+        }
+        return "";
     }
 
     public boolean destructive(String sql) {

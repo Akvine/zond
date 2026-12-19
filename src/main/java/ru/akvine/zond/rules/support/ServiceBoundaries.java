@@ -170,16 +170,66 @@ public final class ServiceBoundaries {
     }
 
     private Optional<Integer> advice(String annotation) {
-        List<String> values = scan.classes().all().stream()
-                .filter(t -> conditions.match(t) == SpringConditions.Match.YES)
-                .filter(t -> Annotations.has(t, annotation))
-                .map(t -> annotation(t, annotation, "order"))
-                .distinct()
-                .toList();
-        if (values.size() != 1 || !values.getFirst().matches("-?[0-9]{1,9}")) {
-            return Optional.empty();
+        Set<Integer> orders = new HashSet<>();
+        for (ClassOrInterfaceDeclaration type : scan.classes().all()) {
+            AnnotationExpr enable = Annotations.findEffective(type, Set.of(annotation)).orElse(null);
+            if (enable == null || conditions.match(type) == SpringConditions.Match.NO) {
+                continue;
+            }
+            if (conditions.match(type) != SpringConditions.Match.YES || member(enable, "mode").endsWith("ASPECTJ")) {
+                return Optional.empty();
+            }
+            Expression value = Queries.member(enable, "order").orElse(null);
+            if (value == null) {
+                return Optional.empty();
+            }
+            Long order = orderValue(value, 0);
+            if (order == null || order > Integer.MAX_VALUE || order < Integer.MIN_VALUE) {
+                return Optional.empty();
+            }
+            orders.add(order.intValue());
         }
-        return Optional.of(Integer.parseInt(values.getFirst()));
+        return orders.size() == 1 ? orders.stream().findFirst() : Optional.empty();
+    }
+
+    public static Long orderValue(Expression expression, int depth) {
+        if (depth > 8) {
+            return null;
+        }
+        Expression value = Nodes.unwrap(expression);
+        if (value instanceof FieldAccessExpr field
+                && Set.of("Ordered", "org.springframework.core.Ordered").contains(field.getScope().toString())) {
+            return switch (field.getNameAsString()) {
+                case "HIGHEST_PRECEDENCE" -> (long) Integer.MIN_VALUE;
+                case "LOWEST_PRECEDENCE" -> (long) Integer.MAX_VALUE;
+                default -> null;
+            };
+        }
+        if (value instanceof BinaryExpr binary) {
+            Long left = orderValue(binary.getLeft(), depth + 1);
+            Long right = orderValue(binary.getRight(), depth + 1);
+            if (left != null && right != null) {
+                return switch (binary.getOperator()) {
+                    case PLUS -> (long) (left.intValue() + right.intValue());
+                    case MINUS -> (long) (left.intValue() - right.intValue());
+                    default -> number(value);
+                };
+            }
+        }
+        return number(value);
+    }
+
+    public boolean retried(MethodDeclaration method) {
+        if (!(method.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration owner)
+                || conditions.match(owner) == SpringConditions.Match.NO || conditions.match(method) == SpringConditions.Match.NO
+                || owner.isFinal() && owner.getImplementedTypes().isEmpty()) {
+            return false;
+        }
+        Set<String> names = Set.of("Retryable");
+        AnnotationExpr retry = Annotations.findEffective(method, names)
+                .or(() -> Annotations.findEffective(owner, names)).orElse(null);
+        return retry != null && !"1".equals(member(retry, "maxAttempts"))
+                && !"0".equals(member(retry, "maxRetries"));
     }
 
     private void order() {
@@ -192,9 +242,9 @@ public final class ServiceBoundaries {
                 .filter(m -> m.isPublic()
                         && !m.isStatic()
                         && !m.isFinal()
-                        && Annotations.has(m, "Retryable")
-                        && TransactionScopes.isTransactional(m)
-                        && !"1".equals(annotation(m, "Retryable", "maxAttempts"))
+                        && retried(m)
+                        && TransactionalAnnotations.transactionOf(m).filter(txAdvice ->
+                                !TransactionalAnnotations.supportsOnly(txAdvice)).isPresent()
                         && TransactionFacts.writePath(scan, m, 5).isPresent())
                 .forEach(m -> scan.report(
                         m,

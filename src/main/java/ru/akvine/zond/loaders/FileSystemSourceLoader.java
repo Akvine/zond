@@ -15,6 +15,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -24,6 +26,7 @@ import java.util.stream.Stream;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.models.LoadResult;
+import ru.akvine.zond.models.ModuleClasspath;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.rules.flow.BytecodeContracts;
 import ru.akvine.zond.rules.support.Types;
@@ -48,22 +51,86 @@ public class FileSystemSourceLoader implements SourceLoader {
 
     @Override
     public LoadResult load(Path root, Predicate<Path> included, List<Path> classpath, int threads) {
+        return load(root, included, classpath, threads, ModuleClasspath.EMPTY);
+    }
+
+    @Override
+    public LoadResult load(Path root, Predicate<Path> included, List<Path> classpath, int threads,
+                           ModuleClasspath modules) {
         if (!Files.exists(root)) {
             throw new IllegalArgumentException("Путь не существует: " + root);
         }
 
-        // Разрешение типов ленивое: деревья получают ссылку на решатель, а считается тип только когда его спросит
-        // правило
-        ProjectTypeSolver typeSolver = new ProjectTypeSolver(classpath);
-        LoadResult loaded = parseFiles(findJavaFiles(root, included), typeSolver.solver(), threads);
+        // Парсер не разрешает имена при чтении. Решатель нужного модуля ставим до первого запроса к AST.
+        ProjectTypeSolver initial = new ProjectTypeSolver(modules.modules().isEmpty() ? classpath : List.of());
+        LoadResult loaded = parseFiles(findJavaFiles(root, included), initial.solver(), threads);
         List<SourceFile> sources = loaded.sources();
         List<Path> copies = GeneratedImplementations.merge(root, sources);
         copies.addAll(separateCopies(root, sources));
-        attachIndexes(sources, typeSolver);
+        List<Path> failures;
+        if (modules.modules().isEmpty()) {
+            attachIndexes(sources, initial);
+            initial.addSources(sources, configuration().setSymbolResolver(new JavaSymbolSolver(initial.solver())));
+            failures = initial.failedLibraries();
+        } else {
+            failures = attachModules(sources, modules, classpath);
+        }
+        return new LoadResult(sources, loaded.failedFiles(), copies, failures);
+    }
 
-        // Файлы, которые решатель разбирает сам, тоже должны уметь разрешать свои типы
-        typeSolver.addSources(sources, configuration().setSymbolResolver(new JavaSymbolSolver(typeSolver.solver())));
-        return new LoadResult(sources, loaded.failedFiles(), copies, typeSolver.failedLibraries());
+    public List<Path> attachModules(List<SourceFile> sources, ModuleClasspath modules, List<Path> classpath) {
+        Map<ModuleClasspath.Scope, List<SourceFile>> groups = new IdentityHashMap<>();
+        List<ModuleClasspath.Scope> order = new ArrayList<>();
+        for (SourceFile source : sources) {
+            ModuleClasspath.Scope scope = modules.forFile(source.path());
+            groups.computeIfAbsent(scope, key -> {
+                order.add(key);
+                return new ArrayList<>();
+            }).add(source);
+        }
+        Map<Path, LibraryTypes.Index> libraries = new HashMap<>();
+        Set<Path> failures = new LinkedHashSet<>();
+        Map<ModuleClasspath.Scope, List<ProjectDeclarations.Declaration>> types = new IdentityHashMap<>();
+        List<ProjectDeclarations.Declaration> all = new ArrayList<>();
+        for (ModuleClasspath.Scope scope : order) {
+            List<CompilationUnit> units = groups.get(scope).stream().map(SourceFile::unit).toList();
+            List<ProjectDeclarations.Declaration> declared = ProjectDeclarations.collect(units);
+            types.put(scope, declared);
+            all.addAll(declared);
+            Types.shareHierarchies(units);
+        }
+        // Реализация интерфейса может находиться в приложении-потребителе.
+        ProjectSubtypes implementations = ProjectSubtypes.ofDeclarations(all);
+        for (ModuleClasspath.Scope scope : order) {
+            List<SourceFile> local = groups.get(scope);
+            List<Path> jars = new ArrayList<>(classpath);
+            jars.addAll(scope.jars());
+            ProjectTypeSolver resolver = new ProjectTypeSolver(jars, libraries);
+            failures.addAll(resolver.failedLibraries());
+            List<SourceFile> visible = new ArrayList<>(local);
+            List<ProjectDeclarations.Declaration> available = new ArrayList<>(types.get(scope));
+            for (Path dependency : scope.sources()) {
+                ModuleClasspath.Scope target = modules.modules().get(dependency);
+                if (target != null && target != scope) {
+                    visible.addAll(groups.getOrDefault(target, List.of()));
+                    available.addAll(types.getOrDefault(target, List.of()));
+                }
+            }
+            JavaSymbolSolver symbols = new JavaSymbolSolver(resolver.solver());
+            resolver.addSources(visible, configuration().setSymbolResolver(symbols));
+            ProjectDeclarations declarations = ProjectDeclarations.ofDeclarations(available);
+            // Предположение о версии достаточно для ориентировочного разрешения типов, но не для контракта метода.
+            BytecodeContracts contracts = jars.isEmpty() ? null : new BytecodeContracts(
+                    name -> resolver.jarForClass(name).filter(path -> !scope.estimated().contains(path)
+                            || classpath.contains(path)));
+            for (SourceFile source : local) {
+                CompilationUnit unit = source.unit();
+                unit.setData(Node.SYMBOL_RESOLVER_KEY, symbols);
+                unit.setData(TYPE_SOLVER, resolver.solver());
+                attach(unit, contracts, implementations, declarations);
+            }
+        }
+        return List.copyOf(failures);
     }
 
     public LoadResult parseFiles(List<Path> files, TypeSolver solver, int threads) {
@@ -84,14 +151,17 @@ public class FileSystemSourceLoader implements SourceLoader {
         Types.shareHierarchies(parsed);
         List<Path> jars = typeSolver.jars();
         BytecodeContracts bytecode = jars.isEmpty() ? null : new BytecodeContracts(typeSolver::jarForClass);
-        sources.forEach(source -> {
-            TypeImports.install(source.unit());
-            if (bytecode != null) {
-                source.unit().setData(BytecodeContracts.KEY, bytecode);
-            }
-            source.unit().setData(ProjectSubtypes.KEY, subtypes);
-            source.unit().setData(ProjectDeclarations.KEY, declarations);
-        });
+        sources.forEach(source -> attach(source.unit(), bytecode, subtypes, declarations));
+    }
+
+    public void attach(CompilationUnit unit, BytecodeContracts contracts, ProjectSubtypes subtypes,
+                       ProjectDeclarations declarations) {
+        TypeImports.install(unit);
+        if (contracts != null) {
+            unit.setData(BytecodeContracts.KEY, contracts);
+        }
+        unit.setData(ProjectSubtypes.KEY, subtypes);
+        unit.setData(ProjectDeclarations.KEY, declarations);
     }
 
     // У Spotless внутри build ещё раз встречается src/main/java. В индексе не должно

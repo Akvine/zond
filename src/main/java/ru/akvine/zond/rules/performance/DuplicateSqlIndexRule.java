@@ -11,7 +11,7 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractContextRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.files.DbSchema;
-import ru.akvine.zond.rules.files.FlywayVersion;
+import ru.akvine.zond.rules.files.MigrationPlan;
 import ru.akvine.zond.rules.files.MigrationCursor;
 import ru.akvine.zond.rules.files.PostgresMigrations;
 import ru.akvine.zond.rules.files.SqlStatements;
@@ -22,7 +22,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -67,48 +66,25 @@ public class DuplicateSqlIndexRule extends AbstractContextRule {
     public List<Violation> checkContext(ScanContext context) {
         List<Violation> violations = new ArrayList<>();
         PostgresMigrations application = PostgresMigrations.application(context);
-        Map<Sequence, List<TextFile>> groups = new LinkedHashMap<>();
-        for (TextFile file : DbSchema.migrations(context)) {
+        Map<Sequence, List<MigrationPlan.Script>> groups = new LinkedHashMap<>();
+        for (MigrationPlan.Script script : MigrationPlan.of(context).scripts()) {
+            TextFile file = script.file();
             if (file.type() != TextFileType.SQL) {
                 continue;
             }
-            Path path = file.path();
-            if (FlywayVersion.inMigrationDirectory(path) && FlywayVersion.of(file).isPresent()) {
-                path = path.getParent();
-            }
-            Sequence sequence = new Sequence(path, application.forFile(file));
-            groups.computeIfAbsent(sequence, ignored -> new ArrayList<>()).add(file);
+            Sequence sequence = new Sequence(script.sequence(), application.forFile(file));
+            groups.computeIfAbsent(sequence, ignored -> new ArrayList<>()).add(script);
         }
-        groups.forEach((sequence, files) -> {
-            if (files.size() == 1 || strictlyOrdered(files)) {
-                inspect(files, sequence.dialect(), violations);
-            } else {
-                // Повтор версии и переопределённый порядок не позволяют объединять историю разных файлов.
-                for (TextFile file : files) {
-                    inspect(List.of(file), sequence.dialect(), violations);
-                }
-            }
-        });
+        groups.forEach((sequence, files) -> inspect(files, sequence.dialect(), violations));
         // Дублирующий индекс занимает место и после выкладки. Давность самого DDL здесь не меняет риск.
         return violations;
     }
 
-    public boolean strictlyOrdered(List<TextFile> files) {
-        FlywayVersion previous = null;
-        for (TextFile file : files) {
-            Optional<FlywayVersion> current = FlywayVersion.of(file);
-            if (current.isEmpty() || previous != null && previous.compareTo(current.get()) >= 0) {
-                return false;
-            }
-            previous = current.get();
-        }
-        return true;
-    }
-
-    public void inspect(List<TextFile> files, PostgresMigrations dialect, List<Violation> violations) {
+    public void inspect(List<MigrationPlan.Script> files, PostgresMigrations dialect, List<Violation> violations) {
         Map<Definition, Map<String, IndexSite>> active = new LinkedHashMap<>();
-        for (TextFile file : files) {
-            MigrationCursor cursor = new MigrationCursor(file);
+        for (MigrationPlan.Script script : files) {
+            TextFile file = script.file();
+            MigrationCursor cursor = new MigrationCursor(script);
             PostgresMigrations target = dialect;
             String createdTable = "";
             for (SqlStatements.Statement statement : cursor.statements()) {

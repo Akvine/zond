@@ -32,7 +32,7 @@ public final class BeanGraph {
         BeanGraph graph = new BeanGraph();
         for (SourceFile source : sources) {
             for (ClassOrInterfaceDeclaration type : source.nodesOf(ClassOrInterfaceDeclaration.class)) {
-                if (!SpringBeans.isBean(type)) {
+                if (!SpringBeans.active(type)) {
                     continue;
                 }
                 if (graph.beans.putIfAbsent(type.getNameAsString(), type) != null) {

@@ -68,7 +68,7 @@ public class ManualThreadInBeanRule extends AbstractRule {
     private boolean isInsideBean(Node node) {
         Node current = node.getParentNode().orElse(null);
         while (current != null) {
-            if (current instanceof ClassOrInterfaceDeclaration type && SpringBeans.isBean(type)) {
+            if (current instanceof ClassOrInterfaceDeclaration type && SpringBeans.active(type)) {
                 return true;
             }
             current = current.getParentNode().orElse(null);

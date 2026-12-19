@@ -14,10 +14,13 @@ import ru.akvine.zond.rules.files.Liquibase;
 import ru.akvine.zond.rules.files.MigrationKeyChecks;
 import ru.akvine.zond.rules.files.SqlStatements;
 import ru.akvine.zond.rules.files.TableDefinitionChecks;
-import ru.akvine.zond.rules.files.TextFiles;
+import ru.akvine.zond.rules.files.MigrationPlan;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 @Component
 public class InvalidTableDefinitionRule extends AbstractContextRule {
@@ -35,19 +38,21 @@ public class InvalidTableDefinitionRule extends AbstractContextRule {
     @Override
     public List<Violation> checkContext(ScanContext context) {
         List<Violation> violations = new ArrayList<>();
-        for (TextFile file : context.textFiles()) {
-            if (!TextFiles.isMigration(file)) {
-                continue;
-            }
+        Map<Path, List<MigrationPlan.Script>> sequences = new LinkedHashMap<>();
+        for (MigrationPlan.Script script : MigrationPlan.of(context).scripts()) {
+            TextFile file = script.file();
             // Соседние наборы Liquibase могут выполняться на разных СУБД и при разных условиях.
-            if (file.type() != TextFileType.SQL || Liquibase.isFormattedSql(file)) {
-                for (SqlStatements.Statement statement : SqlStatements.of(file)) {
+            if (file.type() != TextFileType.SQL || Liquibase.isFormattedSql(file) || script.conditional()) {
+                for (SqlStatements.Statement statement : script.statements()) {
                     inspectDefinition(file, statement, violations);
                 }
                 continue;
             }
+            sequences.computeIfAbsent(script.sequence(), ignored -> new ArrayList<>()).add(script);
+        }
+        for (List<MigrationPlan.Script> sequence : sequences.values()) {
             MigrationKeyChecks checks = new MigrationKeyChecks();
-            DbSchema.replay(List.of(file), (source, statement, schema, changes) -> {
+            DbSchema.replayScripts(sequence, (source, statement, schema, changes) -> {
                 inspectDefinition(source, statement, violations);
                 for (String error : checks.inspect(statement.text(), schema, changes)) {
                     violations.add(violation(source.path(), statement.line(), error));

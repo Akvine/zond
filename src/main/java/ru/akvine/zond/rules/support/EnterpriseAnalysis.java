@@ -25,14 +25,7 @@ public final class EnterpriseAnalysis {
     private record Publication(String event, MethodCallExpr site) {}
 
     private static final PerSources<List<Issue>> CACHE = new PerSources<>();
-    private static final Set<String> LISTENERS = Set.of("KafkaListener", "RabbitListener");
-    private static final Set<String> UNCHECKED = Set.of(
-            "RuntimeException",
-            "IllegalStateException",
-            "IllegalArgumentException",
-            "NullPointerException",
-            "UnsupportedOperationException",
-            "ArithmeticException");
+    private static final Set<String> LISTENERS = Set.of("KafkaListener", "RabbitListener", "KafkaHandler", "RabbitHandler");
     private final Map<String, List<Publication>> events = new TreeMap<>();
     private final List<Issue> issues = new ArrayList<>();
     private final Review scan;
@@ -42,17 +35,30 @@ public final class EnterpriseAnalysis {
     }
 
     public static void inspect(Review scan, Kind kind) {
+        if (kind == Kind.INDEPENDENT_TRANSACTION_COMMIT) {
+            new IndependentWrites(scan).inspect();
+            return;
+        }
         List<EnterpriseAnalysis.Issue> issues = CACHE.get(scan.context().sources(), files -> {
             EnterpriseAnalysis engine = new EnterpriseAnalysis(scan);
             scan.methods().filter(m -> m.getBody().isPresent()).forEach(engine::visit);
             engine.cycles();
             return List.copyOf(engine.issues);
         });
+        SpringConditions conditions = SpringConditions.of(scan.context());
         for (Issue issue : issues) {
-            if (issue.kind == kind) {
+            if (issue.kind == kind && (kind != Kind.EARLY_MESSAGE_ACKNOWLEDGEMENT
+                    && kind != Kind.REDELIVERY_AFTER_WRITE || activeListener(issue.site, conditions))) {
                 scan.report(issue.site, issue.message);
             }
         }
+    }
+
+    public static boolean activeListener(Node site, SpringConditions conditions) {
+        return site.findAncestor(MethodDeclaration.class)
+                .filter(method -> conditions.match(method) == SpringConditions.Match.NO).isEmpty()
+                && site.findAncestor(ClassOrInterfaceDeclaration.class)
+                .filter(owner -> conditions.match(owner) == SpringConditions.Match.NO).isEmpty();
     }
 
     private void visit(MethodDeclaration m) {
@@ -90,14 +96,6 @@ public final class EnterpriseAnalysis {
                 && annotation(m, "EventListener", "classes").isBlank()
                 && annotation(m, "EventListener", "value").isBlank()) {
             publications(m, m.getParameter(0).getTypeAsString(), 0, Collections.newSetFromMap(new IdentityHashMap<>()));
-        }
-        if (TransactionalAnnotations.isPresent(m)
-                || !m.getAnnotations().isEmpty()
-                || m.getParentNode()
-                        .filter(n ->
-                                n instanceof ClassOrInterfaceDeclaration t && TransactionalAnnotations.isPresent(t))
-                        .isPresent()) {
-            transactions(m, calls);
         }
     }
 
@@ -149,103 +147,29 @@ public final class EnterpriseAnalysis {
         }
     }
 
-    private void messages(MethodDeclaration m, List<MethodCallExpr> calls) {
-        boolean idempotent = Annotations.has(m, "Idempotent")
-                || calls.stream().anyMatch(c -> named(c, "putIfAbsent", "saveIfAbsent", "existsById", "setIfAbsent"));
-        List<MethodCallExpr> writes = calls.stream()
-                .filter(c -> !CodeContexts.isDeferred(c))
-                .filter(c -> Evidence.writes(c)
-                        || named(c, "charge", "debit", "send", "convertAndSend")
-                        || target(scan, c)
-                                .filter(t ->
-                                        TransactionFacts.writePath(scan, t, 3).isPresent())
-                                .isPresent())
-                .toList();
-        for (MethodCallExpr ack : calls) {
-            if (!named(ack, "acknowledge", "basicAck", "nack", "basicNack", "basicReject")
-                    || CodeContexts.isDeferred(ack)) {
+    public void messages(MethodDeclaration listener, List<MethodCallExpr> calls) {
+        List<DeliverySteps.Step> steps = new DeliverySteps(scan, listener).collect(calls);
+        for (DeliverySteps.Step ack : steps) {
+            if (ack.action() == DeliverySteps.Action.WRITE) {
                 continue;
             }
-            boolean kafka =
-                    Annotations.has(m, "KafkaListener") && receiverType(ack).equals("Acknowledgment");
-            boolean rabbit =
-                    Annotations.has(m, "RabbitListener") && receiverType(ack).equals("Channel");
-            boolean accepted = kafka && named(ack, "acknowledge") || rabbit && named(ack, "basicAck");
-            boolean requeue = kafka && named(ack, "nack")
-                    || rabbit
-                            && named(ack, "basicNack", "basicReject")
-                            && !ack.getArguments().isEmpty()
-                            && ack.getArgument(ack.getArguments().size() - 1)
-                                    .toString()
-                                    .equals("true");
-            for (MethodCallExpr write : writes) {
-                if (ack.findAncestor(BlockStmt.class).orElse(null)
-                        != write.findAncestor(BlockStmt.class).orElse(null)) {
+            for (DeliverySteps.Step write : steps) {
+                if (write.action() != DeliverySteps.Action.WRITE) {
                     continue;
                 }
-                if (accepted && before(ack, write)) {
-                    issues.add(new Issue(
-                            Kind.EARLY_MESSAGE_ACKNOWLEDGEMENT,
-                            ack,
-                            "Ошибка в " + write.getNameAsString() + " произойдёт уже после подтверждения сообщения"));
+                if (ack.action() == DeliverySteps.Action.ACCEPT && DeliverySteps.precedes(ack, write)) {
+                    issues.add(new Issue(Kind.EARLY_MESSAGE_ACKNOWLEDGEMENT, ack.site(),
+                            "Ошибка в " + write.operation().getNameAsString()
+                                    + " произойдёт уже после подтверждения сообщения"));
                     break;
                 }
-                if (requeue && !idempotent && before(write, ack)) {
-                    issues.add(new Issue(
-                            Kind.REDELIVERY_AFTER_WRITE,
-                            ack,
-                            "При повторной доставке может повториться " + write.getNameAsString()));
+                if (ack.action() == DeliverySteps.Action.REQUEUE && DeliverySteps.precedes(write, ack)
+                        && !DeliverySteps.guarded(listener, calls, write)) {
+                    issues.add(new Issue(Kind.REDELIVERY_AFTER_WRITE, ack.site(),
+                            "При повторной доставке может повториться " + write.operation().getNameAsString()));
                     break;
                 }
             }
-        }
-    }
-
-    private void transactions(MethodDeclaration m, List<MethodCallExpr> calls) {
-        String manager = TransactionFacts.manager(m);
-        if (manager.isBlank() || !TransactionScopes.isTransactional(m)) {
-            return;
-        }
-        AnnotationExpr tx = TransactionalAnnotations.transactionOf(m).orElseThrow();
-        if (!member(tx, "noRollbackFor").isBlank()
-                || !member(tx, "noRollbackForClassName").isBlank()
-                || !member(tx, "dontRollbackOn").isBlank()) {
-            return;
-        }
-        for (Statement s : m.getBody().orElseThrow().getStatements()) {
-            if (!(s instanceof ThrowStmt fail) || !(fail.getExpression() instanceof ObjectCreationExpr exception)) {
-                continue;
-            }
-            String name = exception.getType().getNameAsString();
-            if (!UNCHECKED.contains(name) && !TransactionalAnnotations.coversChecked(tx, m, name)) {
-                continue;
-            }
-            for (MethodCallExpr c : calls) {
-                if (!before(c, fail)
-                        || CodeContexts.isDeferred(c)
-                        || c.findAncestor(TryStmt.class).isPresent()) {
-                    continue;
-                }
-                MethodDeclaration inner = target(scan, c)
-                        .filter(t -> TransactionScopes.throughProxy(c, t)
-                                && TransactionScopes.isTransactional(t)
-                                && !TransactionScopes.isAsync(t))
-                        .orElse(null);
-                if (inner == null) {
-                    continue;
-                }
-                String other = TransactionFacts.manager(inner);
-                if (other.isBlank() || other.equals(manager)) {
-                    continue;
-                }
-                TransactionFacts.writePath(scan, inner, 4)
-                        .ifPresent(path -> issues.add(new Issue(
-                                Kind.INDEPENDENT_TRANSACTION_COMMIT,
-                                c,
-                                path + " использует " + other + ". Откат " + manager + " при " + name
-                                        + " может не отменить эту запись")));
-            }
-            break;
         }
     }
 

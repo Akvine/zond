@@ -62,9 +62,7 @@ public final class RuleEvaluator {
     public List<Violation> collect(Rule rule) {
         List<Violation> found = new ArrayList<>();
         if (rule instanceof ContextRule contextRule) {
-            for (ScanContext part : parts) {
-                append(found, contextRule.checkContext(part));
-            }
+            append(found, contextRule.checkParts(parts));
             if (contextRule.judgesByAbsenceInCode() && parts.size() > 1) {
                 return new ArrayList<>(ProjectParts.confirmedByEveryPart(found, parts));
             }

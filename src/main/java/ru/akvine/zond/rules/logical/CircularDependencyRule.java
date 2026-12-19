@@ -14,6 +14,7 @@ import ru.akvine.zond.rules.ContextRule;
 import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.SpringBeans;
+import ru.akvine.zond.rules.support.SpringConditions;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -61,26 +62,29 @@ public class CircularDependencyRule extends AbstractRule implements ProjectRule,
 
     @Override
     public List<Violation> checkContext(ScanContext context) {
-        boolean allowed = context.configFiles().stream()
+        SpringConditions conditions = SpringConditions.of(context);
+        boolean allowed = conditions.explicitProfiles()
+                ? conditions.setting(ALLOW_CIRCULAR_REFERENCES).filter(TRUE::equalsIgnoreCase).isPresent()
+                : context.configFiles().stream()
                 .filter(file -> !file.isNonProduction())
                 .flatMap(file -> file.find(ALLOW_CIRCULAR_REFERENCES).stream())
                 .anyMatch(property -> TRUE.equalsIgnoreCase(property.value().replace("\"", "").trim()));
-        return find(context.sources(), allowed);
+        return find(context.sources(), allowed, conditions);
     }
 
     @Override
     public List<Violation> checkProject(List<SourceFile> sourceFiles) {
-        return find(sourceFiles, false);
+        return find(sourceFiles, false, null);
     }
 
-    private List<Violation> find(List<SourceFile> sourceFiles, boolean allowed) {
+    public List<Violation> find(List<SourceFile> sourceFiles, boolean allowed, SpringConditions conditions) {
         // Сортировка по имени делает обход и отчет предсказуемыми. Два класса OrderService из разных пакетов -
         // два разных бина, поэтому к имени в ключе добавлено полное имя класса
         Map<String, Bean> beans = new TreeMap<>();
         Map<TypeDeclaration<?>, Set<String>> implementations = new IdentityHashMap<>();
         for (SourceFile sourceFile : sourceFiles) {
             for (ClassOrInterfaceDeclaration type : sourceFile.nodesOf(ClassOrInterfaceDeclaration.class)) {
-                if (!SpringBeans.isBean(type)) {
+                if (!SpringBeans.isBean(type) || conditions != null && conditions.match(type) == SpringConditions.Match.NO) {
                     continue;
                 }
                 String key = keyOf(type);

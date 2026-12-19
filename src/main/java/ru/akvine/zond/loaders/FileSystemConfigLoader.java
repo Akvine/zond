@@ -70,10 +70,11 @@ public class FileSystemConfigLoader implements ConfigLoader {
     public ConfigFile read(Path path) throws IOException {
         List<String> lines = Files.readAllLines(path, StandardCharsets.UTF_8);
         Set<Integer> profileLines = new HashSet<>();
+        List<Integer> documentEnds = new ArrayList<>();
         List<ConfigProperty> properties = path.getFileName().toString().endsWith(PROPERTIES_EXTENSION)
-                ? parseProperties(lines, profileLines)
-                : parseYaml(lines, profileLines);
-        return new ConfigFile(path, properties, Set.copyOf(profileLines));
+                ? parseProperties(lines, profileLines, documentEnds)
+                : parseYaml(lines, profileLines, documentEnds);
+        return new ConfigFile(path, properties, Set.copyOf(profileLines), List.copyOf(documentEnds));
     }
 
     public boolean isConfig(Path path, Predicate<String> custom) {
@@ -94,13 +95,14 @@ public class FileSystemConfigLoader implements ConfigLoader {
         return name -> patterns.stream().anyMatch(pattern -> pattern.matcher(name).matches());
     }
 
-    private List<ConfigProperty> parseProperties(List<String> lines, Set<Integer> profileLines) {
+    public List<ConfigProperty> parseProperties(List<String> lines, Set<Integer> profileLines, List<Integer> documentEnds) {
         List<ConfigProperty> properties = new ArrayList<>();
         // Начало текущего документа в списке свойств: #--- делит application.properties на документы профилей
         int documentStart = 0;
         for (int index = 0; index < lines.size(); index++) {
             String line = lines.get(index).trim();
             if (PROPERTIES_DOCUMENT_SEPARATORS.contains(line)) {
+                documentEnds.add(properties.size());
                 markProfileDocument(properties.subList(documentStart, properties.size()), profileLines);
                 documentStart = properties.size();
             }
@@ -121,6 +123,7 @@ public class FileSystemConfigLoader implements ConfigLoader {
                 properties.add(new ConfigProperty(matcher.group(1), matcher.group(2).trim(), firstLine + 1));
             }
         }
+        documentEnds.add(properties.size());
         markProfileDocument(properties.subList(documentStart, properties.size()), profileLines);
         return properties;
     }
@@ -149,16 +152,17 @@ public class FileSystemConfigLoader implements ConfigLoader {
 
     // Ключи вложенных словарей соединяются точкой, элементы списков получают индекс - так же свойства
     // называет Spring: app.servers[0].host
-    private List<ConfigProperty> parseYaml(List<String> lines, Set<Integer> profileLines) {
+    public List<ConfigProperty> parseYaml(List<String> lines, Set<Integer> profileLines, List<Integer> documentEnds) {
         Optional<List<YamlNode>> documents = YamlParser.parse(lines);
         if (documents.isEmpty()) {
             // Файл с подстановками сборки (@project.version@) - не корректный YAML, но ключи в нем прочитать можно
-            return parseYamlByLines(lines, profileLines);
+            return parseYamlByLines(lines, profileLines, documentEnds);
         }
         List<ConfigProperty> properties = new ArrayList<>();
         for (YamlNode document : documents.get()) {
             int documentStart = properties.size();
             flatten("", document, properties);
+            documentEnds.add(properties.size());
             markProfileDocument(properties.subList(documentStart, properties.size()), profileLines);
         }
         return properties;
@@ -179,7 +183,7 @@ public class FileSystemConfigLoader implements ConfigLoader {
     }
 
     // Запасной разбор по строкам: вложенные ключи со скалярными значениями, без списков и многострочных блоков
-    private List<ConfigProperty> parseYamlByLines(List<String> lines, Set<Integer> profileLines) {
+    public List<ConfigProperty> parseYamlByLines(List<String> lines, Set<Integer> profileLines, List<Integer> documentEnds) {
         List<ConfigProperty> properties = new ArrayList<>();
         Deque<YamlKey> path = new ArrayDeque<>();
         int documentStart = 0;
@@ -188,6 +192,7 @@ public class FileSystemConfigLoader implements ConfigLoader {
             String line = stripComment(lines.get(index));
             if (line.trim().equals(YAML_DOCUMENT_SEPARATOR)) {
                 path.clear();
+                documentEnds.add(properties.size());
                 markProfileDocument(properties.subList(documentStart, properties.size()), profileLines);
                 documentStart = properties.size();
                 continue;
@@ -211,6 +216,7 @@ public class FileSystemConfigLoader implements ConfigLoader {
                 properties.add(new ConfigProperty(fullKey(path, name), value, index + 1));
             }
         }
+        documentEnds.add(properties.size());
         markProfileDocument(properties.subList(documentStart, properties.size()), profileLines);
         return properties;
     }
