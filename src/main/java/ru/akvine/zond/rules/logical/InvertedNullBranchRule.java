@@ -137,7 +137,7 @@ public class InvertedNullBranchRule extends AbstractRule {
         if (owner == null) {
             return false;
         }
-        MethodDeclaration method = MethodCalls.findCallee(call, owner.getMethodsByName(call.getNameAsString())).orElse(null);
+        MethodDeclaration method = MethodCalls.findCallee(call, owner).orElse(null);
         if (method == null || method.getParameters().size() != 1 || method.getBody().isEmpty()) {
             return false;
         }

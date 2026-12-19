@@ -25,15 +25,16 @@ import ru.akvine.zond.rules.support.DerivedQueries;
 import ru.akvine.zond.rules.support.EntityMapping;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.NewObjects;
-import ru.akvine.zond.rules.support.ProjectClasses;
 import ru.akvine.zond.rules.support.Queries;
 import ru.akvine.zond.rules.support.Repositories;
 import ru.akvine.zond.rules.support.RepositoryEntities;
 import ru.akvine.zond.rules.support.TransactionalAnnotations;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -69,12 +70,12 @@ public class CheckThenInsertWithoutUniqueRule extends AbstractContextRule {
     @Override
     public List<Violation> checkContext(ScanContext context) {
         DbSchema schema = DbSchema.of(context);
-        ProjectClasses classes = ProjectClasses.of(context.sources());
+        DerivedQueries.EntityFields entities = DerivedQueries.EntityFields.of(context);
         List<Violation> violations = new ArrayList<>();
         for (SourceFile sourceFile : context.sources()) {
             for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
-                if (method.getBody().isPresent() && !isProtected(method)) {
-                    check(sourceFile, method, schema, classes, violations);
+                if (method.getBody().isPresent() && !method.isSynchronized()) {
+                    check(sourceFile, method, schema, entities, violations);
                 }
             }
         }
@@ -92,9 +93,13 @@ public class CheckThenInsertWithoutUniqueRule extends AbstractContextRule {
     }
 
     private void check(
-            SourceFile sourceFile, MethodDeclaration method, DbSchema schema, ProjectClasses classes,
+            SourceFile sourceFile, MethodDeclaration method, DbSchema schema, DerivedQueries.EntityFields entities,
             List<Violation> violations) {
         List<MethodCallExpr> calls = method.findAll(MethodCallExpr.class);
+        Map<String, List<MethodCallExpr>> saves = savesByRepository(calls);
+        if (saves.isEmpty() || isProtected(method, calls)) {
+            return;
+        }
         for (MethodCallExpr check : calls) {
             Optional<DerivedQueries.Query> query = DerivedQueries.parse(check.getNameAsString());
             if (query.isEmpty() || !Repositories.isRepositoryCall(check) || !isGuard(check, query.get(), method)) {
@@ -102,21 +107,25 @@ public class CheckThenInsertWithoutUniqueRule extends AbstractContextRule {
             }
             // Условие сложнее равенства по всем полям - не проверка "есть ли запись с этим значением"
             Optional<List<String>> properties = query.get().equalityProperties();
+            if (properties.isEmpty()) {
+                continue;
+            }
+            Expression repository = check.getScope().orElseThrow();
             boolean existence = query.get().isExistenceCheck();
-            Optional<MethodCallExpr> save = calls.stream()
+            Optional<MethodCallExpr> save = saves.getOrDefault(MethodCalls.receiverName(repository), List.of()).stream()
                     .filter(call -> isInsertAfter(call, check))
                     // После existsBy сохраняют заведомо новое; после findBy запись могли найти и обновить -
                     // вставкой считается только сохранение объекта, созданного здесь же
                     .filter(call -> existence || NewObjects.isNew(call.getArgument(0)))
                     .findFirst();
-            if (properties.isEmpty() || save.isEmpty()) {
+            if (save.isEmpty()) {
                 continue;
             }
-            Optional<ClassOrInterfaceDeclaration> entity = RepositoryEntities.entityOf(check.getScope().get(), classes);
+            Optional<ClassOrInterfaceDeclaration> entity = RepositoryEntities.entityOf(repository, entities.classes());
             if (entity.isEmpty()) {
                 continue;
             }
-            describeProblem(entity.get(), properties.get(), schema, classes).ifPresent(problem -> violations.add(
+            describeProblem(entity.get(), properties.get(), schema, entities).ifPresent(problem -> violations.add(
                     violation(sourceFile, check,
                             "Проверка '" + check.getNameAsString() + "' и следом '"
                                     + MethodCalls.receiverName(save.get().getScope().get()) + "."
@@ -135,11 +144,11 @@ public class CheckThenInsertWithoutUniqueRule extends AbstractContextRule {
     }
 
     private Optional<Problem> describeProblem(
-            ClassOrInterfaceDeclaration entity, List<String> properties, DbSchema schema, ProjectClasses classes) {
-        List<EntityMapping.MappedField> mapped = EntityMapping.fields(entity, classes);
+            ClassOrInterfaceDeclaration entity, List<String> properties, DbSchema schema, DerivedQueries.EntityFields entities) {
+        DerivedQueries.PropertyIndex fields = entities.forEntity(entity);
         List<String> columns = new ArrayList<>();
         for (String property : properties) {
-            Optional<EntityMapping.MappedField> field = DerivedQueries.fieldOf(mapped, property);
+            Optional<EntityMapping.MappedField> field = fields.fieldOf(property);
             // Свойство не нашлось среди полей с колонками (вложенное, унаследованное): судить не о чем
             if (field.isEmpty() || Annotations.hasAny(field.get().field(), KEY_ANNOTATIONS) || isDeclaredUnique(field.get())) {
                 return Optional.empty();
@@ -151,7 +160,7 @@ public class CheckThenInsertWithoutUniqueRule extends AbstractContextRule {
         }
 
         String where = String.join(", ", columns);
-        Optional<DbSchema.Table> table = EntityMapping.tableName(entity, classes).flatMap(schema.visibleFrom(entity)::find)
+        Optional<DbSchema.Table> table = EntityMapping.tableName(entity, entities.classes()).flatMap(schema.visibleFrom(entity)::find)
                 .filter(found -> !found.isOpaque());
         if (table.isEmpty()) {
             return Optional.of(new Problem(
@@ -215,20 +224,31 @@ public class CheckThenInsertWithoutUniqueRule extends AbstractContextRule {
                 || condition.contains(variable + " == null") || condition.contains(variable + " != null");
     }
 
-    // Сохранение через тот же репозиторий, стоящее после проверки, и не найденной записи, а новой
-    private boolean isInsertAfter(MethodCallExpr call, MethodCallExpr check) {
-        if (!SAVE_METHODS.contains(call.getNameAsString()) || call.getScope().isEmpty() || call.getArguments().isEmpty()) {
-            return false;
+    // Сохраняем исходный порядок кандидатов для каждого репозитория.
+    private Map<String, List<MethodCallExpr>> savesByRepository(List<MethodCallExpr> calls) {
+        Map<String, List<MethodCallExpr>> saves = new HashMap<>();
+        for (MethodCallExpr call : calls) {
+            if (SAVE_METHODS.contains(call.getNameAsString()) && call.getScope().isPresent()
+                    && !call.getArguments().isEmpty()) {
+                String receiver = MethodCalls.receiverName(call.getScope().get());
+                saves.computeIfAbsent(receiver, ignored -> new ArrayList<>()).add(call);
+            }
         }
-        boolean sameRepository = MethodCalls.receiverName(call.getScope().get())
-                .equals(MethodCalls.receiverName(check.getScope().get()));
+        return saves;
+    }
+
+    // После проверки сохраняют новую запись. Найденную запись могли просто обновить.
+    private boolean isInsertAfter(MethodCallExpr call, MethodCallExpr check) {
         boolean after = call.getBegin().isPresent() && check.getEnd().isPresent()
                 && call.getBegin().get().isAfter(check.getEnd().get());
+        if (!after) {
+            return false;
+        }
         Optional<String> found = check.findAncestor(VariableDeclarator.class).map(VariableDeclarator::getNameAsString);
         boolean savesFound = found.isPresent() && call.getArgument(0).findAll(NameExpr.class).stream()
                 .anyMatch(name -> name.getNameAsString().equals(found.get()))
                 || found.isPresent() && isName(call.getArgument(0), found.get());
-        return sameRepository && after && !savesFound;
+        return !savesFound;
     }
 
     private boolean isName(Expression expression, String name) {
@@ -237,12 +257,11 @@ public class CheckThenInsertWithoutUniqueRule extends AbstractContextRule {
 
     // Гонку уже учли: транзакция упорядочивает запросы, метод работает под блокировкой либо дубликат ловят
     // по ошибке базы
-    private boolean isProtected(MethodDeclaration method) {
+    private boolean isProtected(MethodDeclaration method, List<MethodCallExpr> calls) {
         boolean serializable = TransactionalAnnotations.findEffective(method)
                 .filter(annotation -> annotation.toString().contains(SERIALIZABLE))
                 .isPresent();
-        boolean locked = method.isSynchronized() || method.findAll(MethodCallExpr.class).stream()
-                .anyMatch(call -> LOCK_METHODS.contains(call.getNameAsString()));
+        boolean locked = calls.stream().anyMatch(call -> LOCK_METHODS.contains(call.getNameAsString()));
         return serializable || locked || method.findAll(CatchClause.class).stream()
                 .anyMatch(clause -> DUPLICATE_EXCEPTION.matcher(clause.getParameter().getType().asString()).matches());
     }

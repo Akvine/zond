@@ -40,7 +40,7 @@ public final class FlowState {
     final SsaValues versions = new SsaValues();
     private final Map<String, FlowValue> values = new HashMap<>();
     private final List<Correlation> correlations = new ArrayList<>();
-    private final List<Implication> implications = new ArrayList<>();
+    private final ImplicationIndex implications = new ImplicationIndex();
     // Текст выражения -> что о нем известно: после if (user.getName() != null) вызов user.getName() не null
     private final Map<String, Fact> facts = new HashMap<>();
 
@@ -100,7 +100,7 @@ public final class FlowState {
         copy.heap.adopt(heap);
         copy.correlations.addAll(correlations);
         copy.facts.putAll(facts);
-        copy.implications.addAll(implications);
+        copy.implications.adopt(implications);
         return copy;
     }
 
@@ -125,8 +125,7 @@ public final class FlowState {
         correlations.addAll(other.correlations);
         facts.clear();
         facts.putAll(other.facts);
-        implications.clear();
-        implications.addAll(other.implications);
+        implications.adopt(other.implications);
     }
 
     // Учитываем только состояние своего объекта. Номера параметров и узлы вызывающего
@@ -252,9 +251,11 @@ public final class FlowState {
             return;
         }
         // Стало известно, истинно ли выражение (errors.isEmpty()): применяем все, что из этого следует
-        for (Implication implication : implications) {
-            if (implication.variable().equals(FACT + expression)
-                    && implication.whenNull() == value.isConstant(1)
+        if (implications.isEmpty()) {
+            return;
+        }
+        for (Implication implication : implications.forVariable(FACT + expression)) {
+            if (implication.whenNull() == value.isConstant(1)
                     && values.containsKey(implication.target())) {
                 values.put(implication.target(), implication.value());
             }
@@ -314,9 +315,8 @@ public final class FlowState {
             return;
         }
         // Стало известно, null переменная или нет: применяем все, что из этого следует для других
-        for (Implication implication : implications) {
-            if (implication.variable().equals(name)
-                    && implication.whenNull() == value.isNull()
+        for (Implication implication : implications.forVariable(name)) {
+            if (implication.whenNull() == value.isNull()
                     && values.containsKey(implication.target())
                     && !isDefinite(values.get(implication.target()))) {
                 values.put(implication.target(), implication.value());
@@ -516,19 +516,14 @@ public final class FlowState {
                                             correlation.value().join(other.value()),
                                             correlation.names())));
         }
-        for (Implication implication : first.implications) {
+        for (Implication implication : first.implications.all()) {
             // То же следствие на обоих путях остается следствием, даже если значение описано по-разному
-            second.implications.stream()
-                    .filter(implication::isSameLink)
-                    .findFirst()
-                    .ifPresent(other -> joined.implications.add(
-                            implication.equals(other)
-                                    ? implication
-                                    : new Implication(
-                                            implication.variable(),
-                                            implication.whenNull(),
-                                            implication.target(),
-                                            implication.value().join(other.value()))));
+            Implication other = second.implications.matching(implication);
+            if (other != null) {
+                joined.implications.put(implication.equals(other) ? implication : new Implication(
+                        implication.variable(), implication.whenNull(), implication.target(),
+                        implication.value().join(other.value())));
+            }
         }
         keepSettled(first, second, joined);
         keepSettled(second, first, joined);
@@ -596,10 +591,10 @@ public final class FlowState {
                 joined.keep(correlation);
             }
         }
-        for (Implication implication : source.implications) {
+        for (Implication implication : source.implications.all()) {
             FlowValue target = other.values.get(implication.target());
             if (target == null
-                    || other.implications.stream().anyMatch(implication::isSameLink)
+                    || other.implications.matching(implication) != null
                     || joined.implications.size() >= MAX_IMPLICATIONS) {
                 continue;
             }
@@ -725,12 +720,12 @@ public final class FlowState {
     private void imply(Implication implication) {
         // Прежнее следствие для той же пары и того же случая заменяется новым. Но точное следствие (значение
         // null либо не null), верное на обоих путях, не уступает догадке "может быть null", собранной из их слияния
-        boolean isWeaker = !isDefinite(implication.value())
-                && implications.stream().anyMatch(known -> known.isSameLink(implication) && isDefinite(known.value()));
-        if (isWeaker) {
-            return;
+        if (!isDefinite(implication.value())) {
+            Implication previous = implications.matching(implication);
+            if (previous != null && isDefinite(previous.value())) {
+                return;
+            }
         }
-        implications.removeIf(implication::isSameLink);
-        implications.add(implication);
+        implications.put(implication);
     }
 }

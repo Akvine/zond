@@ -7,6 +7,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -51,6 +52,24 @@ class GradleClasspathTest {
                   </dependencyManagement>
                 </project>
                 """);
+    }
+
+    @Test
+    public void excludingSeveralPlatformsPreservesVersionsOrderAndRepeatedDeclarations() {
+        GradleBuildFiles.Declared declared = GradleBuildFiles.read("""
+                implementation platform('demo:core:1')
+                implementation 'demo:core:2'
+                api enforcedPlatform('demo:other:3')
+                implementation 'demo:feature:4'
+                implementation platform('demo:core:1')
+                implementation 'demo:core:2'
+                """, Map.of(), Map.of());
+        GradleBuildFiles.Coordinate core = new GradleBuildFiles.Coordinate("demo", "core", "1");
+        GradleBuildFiles.Coordinate other = new GradleBuildFiles.Coordinate("demo", "other", "3");
+        GradleBuildFiles.Coordinate library = new GradleBuildFiles.Coordinate("demo", "core", "2");
+        assertThat(declared.platforms()).containsExactly(core, other, core);
+        assertThat(declared.dependencies()).containsExactly(library,
+                new GradleBuildFiles.Coordinate("demo", "feature", "4"), library);
     }
 
     @Test

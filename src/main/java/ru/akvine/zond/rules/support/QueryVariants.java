@@ -340,7 +340,7 @@ public final class QueryVariants {
         if (owner == null || call.getArguments().size() > 8) {
             return UNKNOWN;
         }
-        List<MethodDeclaration> candidates = owner.getMethodsByName(call.getNameAsString()).stream()
+        List<MethodDeclaration> candidates = DeclaredMembers.of(owner).methods(call.getNameAsString()).stream()
                 .filter(method -> method.getParameters().size() == call.getArguments().size()).toList();
         if (candidates.size() != 1) {
             return UNKNOWN;

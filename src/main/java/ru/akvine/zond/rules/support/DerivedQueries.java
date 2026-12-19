@@ -1,8 +1,12 @@
 package ru.akvine.zond.rules.support;
 
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import lombok.experimental.UtilityClass;
+import ru.akvine.zond.models.ScanContext;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -78,6 +82,48 @@ public class DerivedQueries {
     public record Part(String property, Operator operator, boolean ignoreCase) {
     }
 
+    /** Индексы создаются по требованию и живут вместе с модулем. Одинаковые деревья разных файлов независимы. */
+    public static final class EntityFields {
+        private final ProjectClasses classes;
+        private final Map<ClassOrInterfaceDeclaration, PropertyIndex> byEntity = new IdentityHashMap<>();
+
+        private EntityFields(ProjectClasses classes) {
+            this.classes = classes;
+        }
+
+        public static EntityFields of(ScanContext context) {
+            return context.indexes().module(EntityFields.class, () -> new EntityFields(ProjectClasses.of(context.sources())));
+        }
+
+        public ProjectClasses classes() {
+            return classes;
+        }
+
+        public synchronized PropertyIndex forEntity(ClassOrInterfaceDeclaration entity) {
+            return byEntity.computeIfAbsent(entity, type -> new PropertyIndex(EntityMapping.fields(type, classes)));
+        }
+    }
+
+    public static final class PropertyIndex {
+        private final Map<String, EntityMapping.MappedField> byName;
+
+        public PropertyIndex(List<EntityMapping.MappedField> fields) {
+            byName = HashMap.newHashMap(fields.size());
+            for (EntityMapping.MappedField field : fields) {
+                byName.putIfAbsent(field.variable().getNameAsString(), field);
+            }
+        }
+
+        // Поле customerId важнее ключа связи customer независимо от порядка их объявления.
+        public Optional<EntityMapping.MappedField> fieldOf(String property) {
+            EntityMapping.MappedField field = byName.get(property);
+            if (field == null && property.endsWith(ID_SUFFIX)) {
+                field = byName.get(property.substring(0, property.length() - ID_SUFFIX.length()));
+            }
+            return Optional.ofNullable(field);
+        }
+    }
+
     /**
      * @param action       что делает метод: find, exists, count, delete
      * @param parts        условия в том порядке, в каком они названы
@@ -126,14 +172,7 @@ public class DerivedQueries {
      * и ключом связи customer.
      */
     public Optional<EntityMapping.MappedField> fieldOf(List<EntityMapping.MappedField> fields, String property) {
-        Optional<EntityMapping.MappedField> own = fields.stream()
-                .filter(field -> field.variable().getNameAsString().equals(property))
-                .findFirst();
-        if (own.isPresent() || !property.endsWith(ID_SUFFIX)) {
-            return own;
-        }
-        String relation = property.substring(0, property.length() - ID_SUFFIX.length());
-        return fields.stream().filter(field -> field.variable().getNameAsString().equals(relation)).findFirst();
+        return new PropertyIndex(fields).fieldOf(property);
     }
 
     private Part partOf(String text) {

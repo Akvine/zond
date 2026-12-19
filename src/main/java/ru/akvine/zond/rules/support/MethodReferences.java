@@ -54,7 +54,7 @@ public class MethodReferences {
         if (owner.isEmpty()) {
             return List.of();
         }
-        List<MethodDeclaration> named = owner.get().getMethodsByName(reference.getIdentifier());
+        List<MethodDeclaration> named = DeclaredMembers.of(owner.get()).methods(reference.getIdentifier());
         if (named.size() != 1) {
             return List.of();
         }
@@ -66,7 +66,7 @@ public class MethodReferences {
                 .filter(type -> !type.isInterface())
                 .filter(type -> type.getImplementedTypes().stream()
                         .anyMatch(implemented -> implemented.getNameAsString().equals(contract)))
-                .flatMap(type -> type.getMethodsByName(reference.getIdentifier()).stream())
+                .flatMap(type -> DeclaredMembers.of(type).methods(reference.getIdentifier()).stream())
                 .filter(method -> method.getBody().isPresent())
                 .toList();
     }

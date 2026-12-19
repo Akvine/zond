@@ -137,7 +137,7 @@ public final class ReturnContracts {
             return false;
         }
         TypeDeclaration<?> owner = call.findAncestor(TypeDeclaration.class).orElse(null);
-        return owner != null && MethodCalls.findCallee(call, owner.getMethodsByName(call.getNameAsString()))
+        return owner != null && MethodCalls.findCallee(call, owner)
                 .filter(ReturnContracts::requiresResult).isPresent();
     }
 
@@ -155,7 +155,7 @@ public final class ReturnContracts {
         if (owner == null) {
             return false;
         }
-        List<MethodDeclaration> targets = owner.getMethodsByName(reference.getIdentifier());
+        List<MethodDeclaration> targets = DeclaredMembers.of(owner).methods(reference.getIdentifier());
         return !targets.isEmpty() && targets.stream().allMatch(ReturnContracts::requiresResult);
     }
 }

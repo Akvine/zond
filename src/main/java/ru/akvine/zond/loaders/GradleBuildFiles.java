@@ -6,6 +6,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -180,7 +181,10 @@ final class GradleBuildFiles {
         while (boot.find()) {
             platforms.add(new Coordinate(SPRING_BOOT_GROUP, SPRING_BOOT_BOM, substitute(boot.group(1), variables)));
         }
-        dependencies.removeAll(platforms);
+        if (!platforms.isEmpty() && !dependencies.isEmpty()) {
+            Set<Coordinate> excluded = platforms.size() == 1 ? Set.of(platforms.getFirst()) : new HashSet<>(platforms);
+            dependencies.removeAll(excluded);
+        }
         return new Declared(dependencies, platforms);
     }
 

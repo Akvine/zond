@@ -83,6 +83,6 @@ public final class QueryConstants {
 
     public static Optional<VariableDeclarator> constantField(Expression use, String owner, String name) {
         Optional<TypeDeclaration<?>> type = ProjectDeclarations.of(use).find(owner, use);
-        return type.flatMap(declaration -> LocalTypes.memberField(declaration.getMembers(), name));
+        return type.flatMap(declaration -> DeclaredMembers.of(declaration).field(name));
     }
 }

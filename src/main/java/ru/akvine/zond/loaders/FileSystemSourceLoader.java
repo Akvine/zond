@@ -39,7 +39,6 @@ public class FileSystemSourceLoader implements SourceLoader {
     public static final DataKey<TypeSolver> TYPE_SOLVER = new DataKey<>() {};
 
     private static final String JAVA_EXTENSION = ".java";
-    private static final Set<String> BUILD_DIRECTORIES = Set.of("build", "target", "out");
     private final IncrementalJava cache = new IncrementalJava();
 
     @Value("${zond.scan.incremental:true}")
@@ -63,10 +62,11 @@ public class FileSystemSourceLoader implements SourceLoader {
 
         // Парсер не разрешает имена при чтении. Решатель нужного модуля ставим до первого запроса к AST.
         ProjectTypeSolver initial = new ProjectTypeSolver(modules.modules().isEmpty() ? classpath : List.of());
-        LoadResult loaded = parseFiles(findJavaFiles(root, included), initial.solver(), threads);
+        SourceCopyPlan plan = new SourceCopyPlan(root, findJavaFiles(root, included));
+        LoadResult loaded = plan.parse(files -> parseFiles(files, initial.solver(), threads));
         List<SourceFile> sources = loaded.sources();
         List<Path> copies = GeneratedImplementations.merge(root, sources);
-        copies.addAll(separateCopies(root, sources));
+        copies.addAll(plan.separate(sources, loaded.copies()));
         List<Path> failures;
         if (modules.modules().isEmpty()) {
             attachIndexes(sources, initial);
@@ -101,6 +101,8 @@ public class FileSystemSourceLoader implements SourceLoader {
         }
         // Реализация интерфейса может находиться в приложении-потребителе.
         ProjectSubtypes implementations = ProjectSubtypes.ofDeclarations(all);
+        // Порядок поиска задаёт исходный список. Множество нужно только для проверки принадлежности.
+        Set<Path> explicitClasspath = Set.copyOf(classpath);
         for (ModuleClasspath.Scope scope : order) {
             List<SourceFile> local = groups.get(scope);
             List<Path> jars = new ArrayList<>(classpath);
@@ -122,7 +124,7 @@ public class FileSystemSourceLoader implements SourceLoader {
             // Предположение о версии достаточно для ориентировочного разрешения типов, но не для контракта метода.
             BytecodeContracts contracts = jars.isEmpty() ? null : new BytecodeContracts(
                     name -> resolver.jarForClass(name).filter(path -> !scope.estimated().contains(path)
-                            || classpath.contains(path)));
+                            || explicitClasspath.contains(path)));
             for (SourceFile source : local) {
                 CompilationUnit unit = source.unit();
                 unit.setData(Node.SYMBOL_RESOLVER_KEY, symbols);
@@ -167,66 +169,12 @@ public class FileSystemSourceLoader implements SourceLoader {
     // У Spotless внутри build ещё раз встречается src/main/java. В индексе не должно
     // появиться две реализации одного класса лишь из-за запуска форматтера.
     public static List<Path> separateCopies(Path root, List<SourceFile> sources) {
-        if (sources.size() < 2) {
-            return List.of();
-        }
-        Map<Path, CompilationUnit> originals = new HashMap<>(sources.size());
-        for (SourceFile source : sources) {
-            originals.put(root.relativize(source.path()), source.unit());
-        }
-        List<Path> copies = new ArrayList<>();
-        sources.removeIf(source -> {
-            Path relative = root.relativize(source.path());
-            int build = -1;
-            boolean formatter = false;
-            for (int i = 0; i < relative.getNameCount() - 1; i++) {
-                String part = relative.getName(i).toString();
-                if (part.equals("src")) {
-                    if (build < 0) {
-                        return false;
-                    }
-                    Path suffix = relative.subpath(i, relative.getNameCount());
-                    Path original =
-                            build == 0 ? suffix : relative.subpath(0, build).resolve(suffix);
-                    CompilationUnit unit = originals.get(original);
-                    if (unit == null || !sameDeclarations(unit, source.unit())) {
-                        return false;
-                    }
-                    if (!formatter && !unit.equals(source.unit())) {
-                        return false;
-                    }
-                    copies.add(source.path());
-                    return true;
-                }
-                if (build < 0 && BUILD_DIRECTORIES.contains(part)) {
-                    build = i;
-                }
-                if (build >= 0 && part.equals("spotless-clean")) {
-                    formatter = true;
-                }
-            }
-            return false;
-        });
-        return List.copyOf(copies);
+        SourceCopyPlan plan = new SourceCopyPlan(root, sources.stream().map(SourceFile::path).toList());
+        return plan.separate(sources, List.of());
     }
 
     public static boolean sameDeclarations(CompilationUnit first, CompilationUnit second) {
-        if (first.getTypes().isEmpty()
-                || first.getTypes().size() != second.getTypes().size()
-                || !first.getPackageDeclaration()
-                        .map(p -> p.getNameAsString())
-                        .equals(second.getPackageDeclaration().map(p -> p.getNameAsString()))) {
-            return false;
-        }
-        for (int i = 0; i < first.getTypes().size(); i++) {
-            if (first.getType(i).getClass() != second.getType(i).getClass()
-                    || !first.getType(i)
-                            .getNameAsString()
-                            .equals(second.getType(i).getNameAsString())) {
-                return false;
-            }
-        }
-        return true;
+        return SourceCopyPlan.sameDeclarations(first, second);
     }
 
     public Optional<CompilationUnit> parse(Path file, JavaParser parser, TypeSolver solver, boolean reusable) {

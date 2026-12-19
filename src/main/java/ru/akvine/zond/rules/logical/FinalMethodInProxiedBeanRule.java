@@ -163,7 +163,7 @@ public class FinalMethodInProxiedBeanRule extends AbstractRule {
         for (MethodCallExpr call : method.getBody().get().findAll(MethodCallExpr.class)) {
             boolean ownCall = call.getScope().map(Expression::isThisExpr).orElse(true) && enclosingType(call) == type;
             Optional<String> field = ownCall
-                    ? MethodCalls.findCallee(call, type.getMethods())
+                    ? MethodCalls.findCallee(call, type)
                     .filter(callee -> callee.isPrivate() || callee.isFinal())
                     .flatMap(callee -> fieldUsedIn(callee, type, depth - 1, seen))
                     : Optional.empty();

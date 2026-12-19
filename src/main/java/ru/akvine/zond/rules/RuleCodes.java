@@ -725,4 +725,9 @@ public class RuleCodes {
     public static final String MYBATIS_UNRESTRICTED_CHANGE_RULE_CODE = "jr:716";
     public static final String DUPLICATE_SQL_INDEX_RULE_CODE = "jr:717";
     public static final String FOREIGN_KEY_SET_NULL_CONFLICT_RULE_CODE = "jr:718";
+    public static final String FREQUENCY_IN_LOOP_RULE_CODE = "jr:719";
+    public static final String ARRAY_COPY_FOR_ELEMENT_RULE_CODE = "jr:720";
+    public static final String REPEATED_GROWTH_COPY_RULE_CODE = "jr:721";
+    public static final String BUFFER_PREPEND_IN_LOOP_RULE_CODE = "jr:722";
+    public static final String REBUILT_LOOKUP_IN_LOOP_RULE_CODE = "jr:723";
 }

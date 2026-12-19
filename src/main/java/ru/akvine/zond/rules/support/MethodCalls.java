@@ -76,6 +76,10 @@ public class MethodCalls {
         return value.toString();
     }
 
+    public Optional<MethodDeclaration> findCallee(MethodCallExpr call, TypeDeclaration<?> owner) {
+        return findCallee(call, DeclaredMembers.of(owner).methods(call.getNameAsString()));
+    }
+
     /**
      * @param candidates методы класса, среди которых ищется вызванный
      * @return метод, на который приходится вызов. Перегрузки различаются по разрешенному вызову,
@@ -101,9 +105,12 @@ public class MethodCalls {
 
         // В candidates могут быть только аннотированные методы. Сначала выбираем из ВСЕХ перегрузок класса.
         if (sameShape.getFirst().getParentNode().orElse(null) instanceof TypeDeclaration<?> owner) {
-            List<MethodDeclaration> overloads = owner.getMethodsByName(call.getNameAsString()).stream()
-                    .filter(method -> matches(method, call)).toList();
-            return selectOverload(call, overloads)
+            List<MethodDeclaration> overloads = DeclaredMembers.of(owner).methods(call.getNameAsString());
+            if (overloads == candidates) {
+                return selectOverload(call, sameShape);
+            }
+            List<MethodDeclaration> matching = overloads.stream().filter(method -> matches(method, call)).toList();
+            return selectOverload(call, matching)
                     .filter(selected -> sameShape.stream().anyMatch(method -> method == selected));
         }
         return selectOverload(call, sameShape);

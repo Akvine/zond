@@ -274,9 +274,9 @@ class NewProjectsFalsePositivesTest {
                             log(order.getItems().size());
                         }
                         Map<Type, Long> counts = Arrays.stream(Type.values())
-                                .collect(Collectors.toMap(Function.identity(), type -> generic.stream().count()));
+                                .collect(Collectors.toMap(Function.identity(), type -> generic.stream().filter(Converter::isActive).count()));
                         Map<Long, Long> perOrder = orders.stream()
-                                .collect(Collectors.toMap(Order::getId, order -> generic.stream().count()));
+                                .collect(Collectors.toMap(Order::getId, order -> generic.stream().filter(Converter::isActive).count()));
                         return result.entrySet().stream()
                                 .collect(Collectors.toMap(Map.Entry::getKey, en -> en.getValue().size()));
                     }

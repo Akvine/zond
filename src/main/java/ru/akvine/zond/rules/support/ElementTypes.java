@@ -252,7 +252,7 @@ public class ElementTypes {
                     : lookup.getScope().filter(Expression::isNameExpr)
                             .flatMap(scope -> ProjectDeclarations.of(scope).find(scope.toString(), scope))
                             .flatMap(type -> type.toClassOrInterfaceDeclaration());
-            return owner.flatMap(type -> MethodCalls.findCallee(lookup, type.getMethodsByName(lookup.getNameAsString())));
+            return owner.flatMap(type -> MethodCalls.findCallee(lookup, type));
         }).map(MethodDeclaration::getType);
     }
 

@@ -60,6 +60,8 @@ tasks.register('accuracyTest', Test) {
 	useJUnitPlatform()
 	include '**/*Precision*Test.class', '**/*FalsePositive*Test.class', '**/*Accuracy*Test.class',
 			'**/*ReviewRegressionTest.class',
+			'**/LinearSearchRulesTest.class', '**/LinearSearchCallersTest.class',
+			'**/GrowingAccumulatorRulesTest.class', '**/DerivedQueryFieldsTest.class',
 			'**/FindingAssessmentTest.class', '**/ReceiverEffectsTest.class', '**/WitnessAndSliceTest.class',
 			'**/CompletionStageOrderingTest.class', '**/IterationBoundsTest.class', '**/InsightsTest.class'
 	shouldRunAfter test

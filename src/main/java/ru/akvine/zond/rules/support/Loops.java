@@ -122,6 +122,11 @@ public class Loops {
         if (statement.isEmpty()) {
             return false;
         }
+        // Вызов в условии или шаге цикла может повторяться, даже если за всем циклом стоит return.
+        if (statement.get() instanceof ForStmt || statement.get() instanceof WhileStmt
+                || statement.get() instanceof DoStmt) {
+            return false;
+        }
         if (statement.get().isReturnStmt() || statement.get().isThrowStmt()) {
             return exitsRepeatedScope(statement.get()) && !canResume(statement.get());
         }

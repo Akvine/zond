@@ -123,6 +123,27 @@ public class EnterpriseContractPrecisionTest {
     }
 
     @Test
+    public void criteriaResolvesMixedPathFromRootToLeafAcrossLocalVariables() {
+        String source = """
+                import jakarta.persistence.criteria.*;
+                @Entity class Invoice { Customer customer; }
+                @Entity class Customer { Address address; }
+                @Entity class Address { Country country; }
+                @Entity class Country { String code; }
+                class Dao {
+                    public void lookup(Root<Invoice> invoices) {
+                        Path<Address> address = invoices.join(Invoice_.customer).get("address");
+                        address.get(Address_.country).get("missing");
+                    }
+                }
+                """;
+        UnknownFieldInQueryRule rule = new UnknownFieldInQueryRule();
+        assertThat(rule.checkProject(RuleTests.project(Map.of("Dao.java", source))))
+                .singleElement().satisfies(issue -> assertThat(issue.message()).contains("Country.missing"));
+        assertThat(rule.checkProject(RuleTests.project(Map.of("Dao.java", source.replace("missing", "code"))))).isEmpty();
+    }
+
+    @Test
     public void specificationUsesActualRelationshipDespiteReversedJoinGenerics() {
         String source = """
                 import javax.persistence.criteria.*;

@@ -11,11 +11,13 @@ import ru.akvine.zond.models.RuleParameter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.TreeMap;
 import java.util.stream.Collectors;
 
 /**
@@ -42,14 +44,15 @@ public class RuleSettings {
     public static final String COMMON_PREFIX = "zond.";
 
     private static final char SEPARATOR = '.';
-    private static final String CODE_PUNCTUATION = "[:_-]";
 
     // Правило (в том виде, как записано в настройках) -> параметр -> значение
     private final Map<String, Map<String, String>> configured = new LinkedHashMap<>();
+    private final Map<String, RuleReferenceIndex<String>> overridesByParameter = new HashMap<>();
     private final List<String> malformedKeys = new ArrayList<>();
     // Параметр -> значение, общее для всех правил
     private final Map<String, String> common = new LinkedHashMap<>();
     private boolean explainPaths;
+    private final String configuredKey;
     private volatile String analysisKey;
 
     public boolean explainPaths() { return explainPaths; }
@@ -57,9 +60,7 @@ public class RuleSettings {
     public String analysisKey() {
         String key = analysisKey;
         if (key == null) {
-            Map<String, Map<String, String>> sorted = new java.util.TreeMap<>();
-            configured.forEach((rule, values) -> sorted.put(rule, new java.util.TreeMap<>(values)));
-            key = new java.util.TreeMap<>(common) + "|" + sorted;
+            key = new TreeMap<>(common) + "|" + configuredKey;
             analysisKey = key;
         }
         return key;
@@ -76,16 +77,27 @@ public class RuleSettings {
     }
 
     private RuleSettings(Map<String, String> properties) {
+        // Приоритет источника задаётся для конкретного параметра. Более ранний level того же
+        // правила не должен поднимать приоритет его max-lines из другого источника.
+        Map<String, Map<String, String>> byParameter = new TreeMap<>();
         properties.forEach((key, value) -> {
             int separator = key.lastIndexOf(SEPARATOR);
             if (separator <= 0 || separator == key.length() - 1) {
                 malformedKeys.add(PREFIX + key);
                 return;
             }
-            configured.computeIfAbsent(key.substring(0, separator), rule -> new LinkedHashMap<>())
-                    .put(key.substring(separator + 1).toLowerCase(Locale.ROOT), value.trim());
+            String selector = key.substring(0, separator);
+            String parameter = key.substring(separator + 1).toLowerCase(Locale.ROOT);
+            configured.computeIfAbsent(selector, rule -> new LinkedHashMap<>()).putIfAbsent(parameter, value.trim());
+            byParameter.computeIfAbsent(parameter, name -> new LinkedHashMap<>()).putIfAbsent(selector, value.trim());
         });
         configured.replaceAll((rule, values) -> Collections.unmodifiableMap(values));
+        byParameter.forEach((name, values) -> {
+            RuleReferenceIndex<String> index = new RuleReferenceIndex<>();
+            values.forEach(index::addSetting);
+            overridesByParameter.put(name, index);
+        });
+        configuredKey = byParameter.toString();
     }
 
     public static RuleSettings empty() {
@@ -178,7 +190,8 @@ public class RuleSettings {
      * @return true, если правило с таким кодом и именем записано в настройках как configuredRule
      */
     public static boolean refersTo(String configuredRule, String ruleCode, String ruleName) {
-        return normalize(configuredRule).equals(normalize(ruleCode)) || isNameOf(configuredRule, ruleName);
+        return RuleReferenceIndex.normalizeCode(configuredRule).equals(RuleReferenceIndex.normalizeCode(ruleCode))
+                || isNameOf(configuredRule, ruleName);
     }
 
     /**
@@ -198,16 +211,8 @@ public class RuleSettings {
     }
 
     private Optional<String> find(String ruleCode, String ruleName, String parameter) {
-        return configured.entrySet().stream()
-                .filter(rule -> refersTo(rule.getKey(), ruleCode, ruleName))
-                .map(rule -> rule.getValue().get(parameter))
-                .filter(value -> value != null)
-                .findFirst();
-    }
-
-    // jr:193, jr-193, JR_193 -> jr193
-    private static String normalize(String rule) {
-        return rule.toLowerCase(Locale.ROOT).replaceAll(CODE_PUNCTUATION, "");
+        RuleReferenceIndex<String> overrides = overridesByParameter.get(parameter);
+        return overrides == null ? Optional.empty() : overrides.settingFor(ruleCode, ruleName);
     }
 
     // Источники идут от самого важного (аргументы командной строки) к наименее важному - первое значение побеждает

@@ -1,10 +1,10 @@
 package ru.akvine.zond.rules.logical;
 
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.BodyDeclaration;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
-import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.Expression;
@@ -25,15 +25,15 @@ import ru.akvine.zond.rules.support.ProxyAnnotations;
 import ru.akvine.zond.rules.support.Repositories;
 import ru.akvine.zond.rules.support.TransactionalAnnotations;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Deque;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * Расчет на Spring-прокси в методе инициализации бина. {@code @PostConstruct} и {@code afterPropertiesSet()}
@@ -71,7 +71,65 @@ public class ProxyCallInInitMethodRule extends AbstractRule {
      * @param init  метод инициализации, от которого до него дошли
      * @param chain как дошли: 'init' -> 'warmUp'
      */
-    private record Reached(MethodDeclaration method, MethodDeclaration init, String chain) {
+    public record Reached(MethodDeclaration method, MethodDeclaration init, String chain, int depth) {
+    }
+
+    /** Данные одного класса живут только до завершения его проверки. */
+    public static final class InitializationCalls {
+        private final ClassOrInterfaceDeclaration type;
+        private final boolean transactional;
+        private final Map<MethodDeclaration, List<MethodCallExpr>> calls = new IdentityHashMap<>(4);
+        private final Map<MethodDeclaration, List<MethodDeclaration>> targets = new IdentityHashMap<>(4);
+        private final Map<MethodDeclaration, Boolean[]> database = new IdentityHashMap<>(4);
+
+        public InitializationCalls(ClassOrInterfaceDeclaration type) {
+            this.type = type;
+            transactional = TransactionalAnnotations.isPresent(type);
+        }
+
+        public List<MethodCallExpr> callsIn(MethodDeclaration method) {
+            return calls.computeIfAbsent(method, owner -> owner.findAll(MethodCallExpr.class,
+                    call -> belongsToMethod(call, owner)));
+        }
+
+        // Объявление локального класса ещё не означает выполнение его методов при инициализации.
+        public static boolean belongsToMethod(MethodCallExpr call, MethodDeclaration method) {
+            Node owner = call.getParentNode().orElse(null);
+            while (owner != null && !(owner instanceof BodyDeclaration<?>)) {
+                owner = owner.getParentNode().orElse(null);
+            }
+            return owner == method;
+        }
+
+        public List<MethodDeclaration> localTargets(MethodDeclaration method) {
+            return targets.computeIfAbsent(method, owner -> callsIn(owner).stream()
+                    .filter(call -> call.getScope()
+                            .map(scope -> scope.isThisExpr() && scope.asThisExpr().getTypeName().isEmpty())
+                            .orElse(true))
+                    .flatMap(call -> MethodCalls.findCallee(call, type).stream())
+                    .toList());
+        }
+
+        public boolean needsTransaction(MethodDeclaration init) {
+            return transactional && init.isPublic() && usesDatabase(init, MAX_CALL_DEPTH);
+        }
+
+        // Общий помощник может быть в одном шаге от init и в двух от afterPropertiesSet.
+        // Нулевая глубина хранит прямой доступ к БД. Ограничение глубины завершает и циклы вызовов.
+        private boolean usesDatabase(MethodDeclaration method, int remaining) {
+            Boolean[] results = database.computeIfAbsent(method, key -> new Boolean[MAX_CALL_DEPTH + 1]);
+            if (results[0] == null) {
+                results[0] = callsIn(method).stream().anyMatch(Repositories::isRepositoryCall);
+            }
+            if (remaining == 0 || results[0]) {
+                return results[0];
+            }
+            if (results[remaining] == null) {
+                results[remaining] = localTargets(method).stream()
+                        .anyMatch(target -> usesDatabase(target, remaining - 1));
+            }
+            return results[remaining];
+        }
     }
 
     @Override
@@ -92,24 +150,27 @@ public class ProxyCallInInitMethodRule extends AbstractRule {
             if (type.isInterface()) {
                 continue;
             }
-            List<MethodDeclaration> initMethods = type.getMethods().stream()
+            List<MethodDeclaration> methods = type.getMethods();
+            List<MethodDeclaration> initMethods = methods.stream()
                     .filter(method -> isInitMethod(method, type))
                     .toList();
             if (initMethods.isEmpty()) {
                 continue;
             }
-            List<Reached> reached = reachedFrom(initMethods, type);
+            InitializationCalls calls = new InitializationCalls(type);
             for (MethodDeclaration init : initMethods) {
-                checkOwnAnnotation(sourceFile, type, init, reached, violations);
+                checkOwnAnnotation(sourceFile, type, init, calls, violations);
             }
 
             // На приватных и статических методах прокси не работает в принципе
-            List<MethodDeclaration> proxied = type.getMethods().stream()
+            Map<String, List<MethodDeclaration>> proxied = methods.stream()
                     .filter(method -> !method.isPrivate() && !method.isStatic())
                     .filter(method -> ProxyAnnotations.effectiveBehavior(method).isPresent())
-                    .toList();
+                    .collect(Collectors.groupingBy(MethodDeclaration::getNameAsString));
             if (!proxied.isEmpty()) {
-                reached.forEach(place -> checkSelfCalls(sourceFile, type, place, proxied, violations));
+                for (Reached place : reachedFrom(initMethods, calls)) {
+                    checkSelfCalls(sourceFile, type, place, calls.callsIn(place.method()), proxied, violations);
+                }
             }
         }
         return violations;
@@ -136,7 +197,7 @@ public class ProxyCallInInitMethodRule extends AbstractRule {
 
     // Аннотация стоит на самом методе инициализации либо на классе, а метод работает с базой
     private void checkOwnAnnotation(
-            SourceFile sourceFile, ClassOrInterfaceDeclaration type, MethodDeclaration init, List<Reached> reached,
+            SourceFile sourceFile, ClassOrInterfaceDeclaration type, MethodDeclaration init, InitializationCalls calls,
             List<Violation> violations) {
         Optional<AnnotationExpr> own = ProxyAnnotations.behavior(init);
         if (own.isPresent()) {
@@ -149,12 +210,7 @@ public class ProxyCallInInitMethodRule extends AbstractRule {
         }
         // @Transactional на классе читается как "все открытые методы в транзакции", но к инициализации
         // это не относится. Находка - только если транзакция там нужна: метод обращается к базе
-        Optional<AnnotationExpr> onClass = TransactionalAnnotations.find(type);
-        boolean usesDatabase = reached.stream()
-                .filter(place -> place.init() == init)
-                .flatMap(place -> place.method().findAll(MethodCallExpr.class).stream())
-                .anyMatch(Repositories::isRepositoryCall);
-        if (onClass.isPresent() && init.isPublic() && usesDatabase) {
+        if (calls.needsTransaction(init)) {
             violations.add(violation(sourceFile, init,
                     "@Transactional на классе '" + type.getNameAsString() + "' на метод инициализации '"
                             + init.getNameAsString() + "' не действует: контейнер вызывает его на самом объекте,"
@@ -164,13 +220,14 @@ public class ProxyCallInInitMethodRule extends AbstractRule {
     }
 
     private void checkSelfCalls(
-            SourceFile sourceFile, ClassOrInterfaceDeclaration type, Reached place, List<MethodDeclaration> proxied,
-            List<Violation> violations) {
-        for (MethodCallExpr call : place.method().findAll(MethodCallExpr.class)) {
-            if (call.getScope().isEmpty() || enclosingType(call) != type || !isSelfReference(call.getScope().get(), type)) {
+            SourceFile sourceFile, ClassOrInterfaceDeclaration type, Reached place, List<MethodCallExpr> calls,
+            Map<String, List<MethodDeclaration>> proxied, List<Violation> violations) {
+        for (MethodCallExpr call : calls) {
+            List<MethodDeclaration> named = proxied.get(call.getNameAsString());
+            if (named == null || call.getScope().isEmpty() || !isSelfReference(call.getScope().get(), type)) {
                 continue;
             }
-            Optional<MethodDeclaration> callee = MethodCalls.findCallee(call, proxied);
+            Optional<MethodDeclaration> callee = MethodCalls.findCallee(call, named);
             Optional<AnnotationExpr> annotation = callee.flatMap(ProxyAnnotations::effectiveBehavior);
             if (callee.isEmpty() || annotation.isEmpty()) {
                 continue;
@@ -203,53 +260,28 @@ public class ProxyCallInInitMethodRule extends AbstractRule {
      * @return методы инициализации и свои методы, которые они вызывают напрямую: такой вызов идет мимо прокси,
      * и вызванный метод выполняется там же, при инициализации
      */
-    private List<Reached> reachedFrom(List<MethodDeclaration> initMethods, ClassOrInterfaceDeclaration type) {
+    private List<Reached> reachedFrom(List<MethodDeclaration> initMethods, InitializationCalls calls) {
         List<Reached> reached = new ArrayList<>();
         Set<MethodDeclaration> seen = Collections.newSetFromMap(new IdentityHashMap<>());
-        Deque<Reached> queue = new ArrayDeque<>();
-        Deque<Integer> depths = new ArrayDeque<>();
         for (MethodDeclaration init : initMethods) {
             if (seen.add(init)) {
-                queue.add(new Reached(init, init, "'" + init.getNameAsString() + "'"));
-                depths.add(0);
+                reached.add(new Reached(init, init, "'" + init.getNameAsString() + "'", 0));
             }
         }
-        while (!queue.isEmpty()) {
-            Reached current = queue.removeFirst();
-            int depth = depths.removeFirst();
-            reached.add(current);
-            if (depth == MAX_CALL_DEPTH) {
+        // Обход в ширину сохраняет кратчайший путь для каждой находки через self.
+        for (int index = 0; index < reached.size(); index++) {
+            Reached current = reached.get(index);
+            if (current.depth() == MAX_CALL_DEPTH) {
                 continue;
             }
-            for (MethodCallExpr call : current.method().findAll(MethodCallExpr.class)) {
-                if (!isOwnCall(call, type)) {
-                    continue;
-                }
-                Optional<MethodDeclaration> callee = MethodCalls.findCallee(call, type.getMethods());
-                if (callee.isPresent() && seen.add(callee.get())) {
-                    queue.add(new Reached(callee.get(), current.init(),
-                            current.chain() + " -> '" + callee.get().getNameAsString() + "'"));
-                    depths.add(depth + 1);
+            for (MethodDeclaration callee : calls.localTargets(current.method())) {
+                if (seen.add(callee)) {
+                    reached.add(new Reached(callee, current.init(),
+                            current.chain() + " -> '" + callee.getNameAsString() + "'", current.depth() + 1));
                 }
             }
         }
         return reached;
-    }
-
-    // load() или this.load() прямо в этом классе, а не во вложенном
-    private boolean isOwnCall(MethodCallExpr call, ClassOrInterfaceDeclaration type) {
-        boolean ownScope = call.getScope()
-                .map(scope -> scope.isThisExpr() && scope.asThisExpr().getTypeName().isEmpty())
-                .orElse(true);
-        return ownScope && enclosingType(call) == type;
-    }
-
-    private Node enclosingType(Node node) {
-        Node current = node.getParentNode().orElse(null);
-        while (current != null && !(current instanceof TypeDeclaration<?>)) {
-            current = current.getParentNode().orElse(null);
-        }
-        return current;
     }
 
     /**

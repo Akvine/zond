@@ -1,7 +1,7 @@
 package ru.akvine.zond.services;
 
-import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import ru.akvine.zond.config.RuleReferenceIndex;
 import ru.akvine.zond.config.RuleSettings;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.models.RuleInfo;
@@ -11,6 +11,7 @@ import ru.akvine.zond.rules.Rule;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -19,7 +20,6 @@ import java.util.Optional;
  * Справочник всех правил приложения
  */
 @Service
-@RequiredArgsConstructor
 public class RuleCatalog {
     private static final String CODE_SEPARATOR = ":";
 
@@ -30,13 +30,21 @@ public class RuleCatalog {
 
     private final List<Rule> rules;
     private final RuleSettings ruleSettings;
+    private final RuleReferenceIndex<Rule> byReference = new RuleReferenceIndex<>();
+
+    public RuleCatalog(List<Rule> rules, RuleSettings ruleSettings) {
+        this.ruleSettings = ruleSettings;
+        this.rules = rules.stream().sorted(BY_CODE).toList();
+        for (Rule rule : rules) {
+            byReference.addRule(rule.code(), rule.name(), rule);
+        }
+    }
 
     /**
      * @param options текущие настройки: по ним определяется, какие правила сейчас не запускаются
      */
     public List<RuleInfo> describe(ScanOptions options) {
         return rules.stream()
-                .sorted(BY_CODE)
                 .map(rule -> {
                     ErrorLevel level = ruleSettings.level(rule.code(), rule.name()).orElseGet(rule::errorLevel);
                     return new RuleInfo(
@@ -57,10 +65,9 @@ public class RuleCatalog {
      */
     public Optional<String> findCode(String codeOrName) {
         String wanted = codeOrName.trim();
-        return rules.stream()
+        return byReference.ruleFor(wanted)
                 .filter(rule -> rule.code().equalsIgnoreCase(wanted) || RuleSettings.isNameOf(wanted, rule.name()))
-                .map(Rule::code)
-                .findFirst();
+                .map(Rule::code);
     }
 
     /**
@@ -76,20 +83,10 @@ public class RuleCatalog {
                     + "<правило>.<параметр>, где правило - имя класса или код через дефис (jr-193)");
         }
 
-        for (String name : ruleSettings.common().keySet()) {
-            rules.stream()
-                    .flatMap(rule -> rule.parameters().stream()
-                            .filter(parameter -> parameter.name().equals(name))
-                            .map(parameter -> problemOf(rule, parameter)))
-                    .flatMap(Optional::stream)
-                    .findFirst()
-                    .ifPresent(problems::add);
-        }
+        checkCommonParameters(problems);
 
         for (Map.Entry<String, Map<String, String>> configured : ruleSettings.configured().entrySet()) {
-            Optional<Rule> rule = rules.stream()
-                    .filter(candidate -> RuleSettings.refersTo(configured.getKey(), candidate.code(), candidate.name()))
-                    .findFirst();
+            Optional<Rule> rule = byReference.ruleFor(configured.getKey());
             if (rule.isEmpty()) {
                 problems.add("Правило '" + configured.getKey() + "' из настройки " + RuleSettings.PREFIX
                         + configured.getKey() + ".* не найдено: укажите имя класса или код через дефис (jr-193)");
@@ -98,6 +95,27 @@ public class RuleCatalog {
             configured.getValue().keySet().forEach(parameter -> checkParameter(rule.get(), parameter, problems));
         }
         return problems;
+    }
+
+    private void checkCommonParameters(List<String> problems) {
+        Map<String, String> common = ruleSettings.common();
+        if (common.isEmpty()) {
+            return;
+        }
+        Map<String, String> errors = new HashMap<>();
+        for (Rule rule : rules) {
+            for (RuleParameter parameter : rule.parameters()) {
+                String name = parameter.name();
+                if (common.containsKey(name) && !errors.containsKey(name)) {
+                    problemOf(rule, parameter).ifPresent(problem -> errors.put(name, problem));
+                }
+            }
+        }
+        for (String name : common.keySet()) {
+            if (errors.containsKey(name)) {
+                problems.add(errors.get(name));
+            }
+        }
     }
 
     // Правило со своим значением параметра общую настройку не читает - ошибка в ней его не касается

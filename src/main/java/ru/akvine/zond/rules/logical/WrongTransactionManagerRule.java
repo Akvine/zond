@@ -28,8 +28,6 @@ import ru.akvine.zond.rules.support.TransactionalAnnotations;
 import ru.akvine.zond.rules.support.TransactionFacts;
 import ru.akvine.zond.rules.support.TransactionScopes;
 
-import static ru.akvine.zond.rules.support.Evidence.target;
-
 @Component
 public class WrongTransactionManagerRule extends EnterpriseRule {
     private static final Pattern PACKAGE_NAME = Pattern.compile("[\\w.]+");
@@ -102,7 +100,7 @@ public class WrongTransactionManagerRule extends EnterpriseRule {
                 }
                 continue;
             }
-            MethodDeclaration next = target(scan, call).orElse(null);
+            MethodDeclaration next = Evidence.target(scan, call).orElse(null);
             if (next == null || next.getBody().isEmpty() || TransactionScopes.leavesTransaction(call, next)
                     || TransactionScopes.throughProxy(call, next) && TransactionalAnnotations.findEffective(next).isPresent()) {
                 continue;

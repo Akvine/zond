@@ -29,12 +29,12 @@ public final class CriteriaPaths {
         if (!TRAVERSALS.contains(use.getNameAsString()) || use.getScope().isEmpty()) {
             return Optional.empty();
         }
-        List<Expression> path = new ArrayList<>();
+        List<Expression> pathFromLeaf = new ArrayList<>();
         Expression base = use;
         for (int step = 0; step < 24; step++) {
             if (base instanceof MethodCallExpr call && TRAVERSALS.contains(call.getNameAsString())
                     && call.getScope().isPresent() && !call.getArguments().isEmpty()) {
-                path.addFirst(call.getArgument(0));
+                pathFromLeaf.add(call.getArgument(0));
                 base = Nodes.unwrap(call.getScope().get());
                 continue;
             }
@@ -50,19 +50,20 @@ public final class CriteriaPaths {
             }
             break;
         }
-        if (path.isEmpty()) {
+        if (pathFromLeaf.isEmpty()) {
             return Optional.empty();
         }
         ClassOrInterfaceDeclaration current = root(base, classes).orElse(null);
-        for (int i = 0; i < path.size(); i++) {
+        // Аргументы собраны от последнего get к Root. Проверяем типы в обратном порядке.
+        for (int i = pathFromLeaf.size() - 1; i >= 0; i--) {
             if (current == null) {
                 break;
             }
-            String name = attribute(path.get(i), current);
+            String name = attribute(pathFromLeaf.get(i), current);
             if (name.isBlank()) {
                 break;
             }
-            if (i == path.size() - 1) {
+            if (i == 0) {
                 return JpaProperties.findMissing(current, List.of(name), classes);
             }
             current = JpaProperties.typeOf(current, List.of(name), classes).orElse(null);

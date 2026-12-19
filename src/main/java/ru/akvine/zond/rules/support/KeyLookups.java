@@ -1,21 +1,23 @@
 package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.Node;
-import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.NameExpr;
-import com.github.javaparser.ast.stmt.BreakStmt;
+import com.github.javaparser.ast.expr.UnaryExpr;
 import com.github.javaparser.ast.stmt.ForEachStmt;
-import com.github.javaparser.ast.stmt.IfStmt;
-import com.github.javaparser.ast.stmt.ReturnStmt;
+import com.github.javaparser.ast.stmt.ForStmt;
 import com.github.javaparser.ast.stmt.Statement;
 import lombok.experimental.UtilityClass;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * Поиск элемента коллекции по ключу перебором: стрим с filter по равенству свойства либо цикл с таким же if.
@@ -34,10 +36,6 @@ public class KeyLookups {
     private static final Set<String> EQUALS_HELPERS = Set.of("Objects", "ObjectUtils", "StringUtils");
     private static final int HELPER_ARGUMENTS = 2;
 
-    // Коллекция из перечисленных в коде значений заведомо мала: искать в ней перебором - не потеря
-    private static final Set<String> FIXED_FACTORIES = Set.of("of", "asList", "singletonList", "singleton", "emptyList");
-    private static final Set<String> FIXED_FACTORY_OWNERS = Set.of("List", "Set", "Arrays", "Collections", "ImmutableList");
-
     /**
      * Условие поиска: свойство элемента сравнивается со значением, которое от элемента не зависит
      *
@@ -52,7 +50,14 @@ public class KeyLookups {
      * @param collection коллекция, в которой ищут
      * @param findsOne   поиск останавливается на первом совпадении: findFirst, anyMatch, return или break в цикле
      */
-    public record Lookup(Node place, Expression collection, KeyMatch match, boolean findsOne) {
+    public record Lookup(Node place, Expression collection, List<KeyMatch> matches, boolean findsOne) {
+        public List<Expression> keys() {
+            return matches.stream().map(KeyMatch::key).toList();
+        }
+
+        public List<String> properties() {
+            return matches.stream().map(match -> Nodes.text(match.property())).toList();
+        }
     }
 
     /**
@@ -76,35 +81,28 @@ public class KeyLookups {
         }
         String element = lambda.getParameter(0).getNameAsString();
         return conditionOf(lambda)
-                .flatMap(condition -> findKeyEquality(condition, element))
+                .flatMap(condition -> findKeys(condition, LookupLoop.named(element), false))
+                .filter(match -> LinearSources.isCollection(streamCall.getScope().orElseThrow())
+                        && !LazyPipeline.dormant(operation.get()))
                 .map(match -> new Lookup(
                         operation.get(), streamCall.getScope().get(), match, stopsAtFirst(operation.get())));
     }
 
-    /**
-     * @return поиск по ключу, если тело цикла - единственный if с равенством свойства элемента
-     */
     public Optional<Lookup> ofLoop(ForEachStmt loop) {
-        Expression iterable = Nodes.unwrap(loop.getIterable());
-        boolean variable = iterable.isNameExpr()
-                || iterable.isFieldAccessExpr() && iterable.asFieldAccessExpr().getScope().isThisExpr();
-        if (!variable || loop.getVariable().getVariables().size() != 1) {
-            return Optional.empty();
-        }
-        Statement body = loop.getBody();
-        if (body.isBlockStmt() && body.asBlockStmt().getStatements().size() == 1) {
-            body = body.asBlockStmt().getStatement(0);
-        }
-        // С else цикл обрабатывает и остальные элементы - это уже не поиск одного
-        if (!body.isIfStmt() || body.asIfStmt().getElseStmt().isPresent()) {
-            return Optional.empty();
-        }
-        IfStmt condition = body.asIfStmt();
-        String element = loop.getVariable().getVariable(0).getNameAsString();
-        boolean stops = !condition.getThenStmt().findAll(ReturnStmt.class).isEmpty()
-                || !condition.getThenStmt().findAll(BreakStmt.class).isEmpty();
-        return findKeyEquality(condition.getCondition(), element)
-                .map(match -> new Lookup(loop, iterable, match, stops));
+        return LookupLoop.of(loop).flatMap(pattern -> fromPattern(loop, pattern));
+    }
+
+    public Optional<Lookup> ofLoop(ForStmt loop) {
+        return LookupLoop.of(loop).flatMap(pattern -> fromPattern(loop, pattern));
+    }
+
+    private Optional<Lookup> fromPattern(Statement loop, LookupLoop pattern) {
+        return findKeys(pattern.condition(), pattern.element(), pattern.skipMismatch())
+                // Номер позиции в списке не является внешним ключом поиска.
+                .filter(matches -> matches.stream().noneMatch(match -> match.key().findFirst(NameExpr.class,
+                        name -> LocalTypes.findDeclaration(name)
+                                .filter(declaration -> Nodes.isInside(declaration, loop)).isPresent()).isPresent()))
+                .map(match -> new Lookup(loop, pattern.source(), match, pattern.stopsAtMatch()));
     }
 
     /**
@@ -112,18 +110,24 @@ public class KeyLookups {
      * на каждой итерации свое. Вместе с циклом это O(N×M).
      */
     public boolean isRepeated(Lookup lookup) {
-        Optional<Node> iteration = Loops.enclosingIteration(lookup.place());
-        Optional<Node> declaration = LocalTypes.findDeclaration(lookup.collection());
-        return iteration.isPresent() && declaration.isPresent()
-                && !isShort(iteration.get())
-                && Loops.isDeclaredOutside(iteration.get(), declaration.get())
-                && !isFixed(declaration.get())
-                && lookup.match().key().findAll(NameExpr.class).stream()
-                .anyMatch(name -> LocalTypes.findDeclaration(name).filter(iteration.get()::isAncestorOf).isPresent());
+        return LinearSources.repeatedSource(lookup.place(), lookup.collection())
+                .filter(iteration -> !Nodes.isInNestedScope(lookup.place(), iteration))
+                .filter(iteration -> lookup.matches().stream().anyMatch(match -> varyingKey(iteration, match.key())))
+                .filter(iteration -> !(lookup.place() instanceof Statement) || !Loops.endsIteration(lookup.collection()))
+                .isPresent();
+    }
+
+    public boolean varyingKey(Node iteration, Expression key) {
+        return !isShort(iteration) && key.findFirst(NameExpr.class, name -> LocalTypes.findDeclaration(name)
+                .filter(declaration -> Nodes.isInside(declaration, iteration)).isPresent()).isPresent()
+                && ConstantValues.evaluate(key).isEmpty();
     }
 
     // Перебор значений перечисления или значений, перечисленных в коде, короток: O(N×M) из него не выйдет
     private boolean isShort(Node iteration) {
+        if (IterationBounds.isSmallIteration(iteration)) {
+            return true;
+        }
         if (!(iteration instanceof ForEachStmt loop)) {
             return false;
         }
@@ -137,83 +141,80 @@ public class KeyLookups {
                     .isEmpty();
             return ENUM_VALUES.equals(call.getNameAsString()) && call.getArguments().isEmpty() && ofType;
         }
-        return LocalTypes.findDeclaration(iterable).filter(KeyLookups::isFixed).isPresent();
+        return false;
     }
 
-    /**
-     * @return true для коллекции, заданной перечислением значений прямо в коде: List.of(...), Arrays.asList(...)
-     */
-    public boolean isFixed(Node declaration) {
-        if (!(declaration instanceof VariableDeclarator variable)) {
-            return false;
-        }
-        return variable.getInitializer()
-                .filter(Expression::isMethodCallExpr)
-                .map(Expression::asMethodCallExpr)
-                .filter(call -> FIXED_FACTORIES.contains(call.getNameAsString()))
-                .flatMap(MethodCallExpr::getScope)
-                .filter(owner -> FIXED_FACTORY_OWNERS.contains(MethodCalls.receiverName(owner)))
-                .isPresent();
+    public boolean stableCollection(Node declaration) {
+        return !LinearSources.isSmall(declaration) && !ConstantValues.isReassigned(declaration);
     }
 
-    // a && b: ключом может быть любая из частей; a || b по одному ключу уже не найти
-    private Optional<KeyMatch> findKeyEquality(Expression condition, String element) {
+    private Optional<List<KeyMatch>> findKeys(Expression condition, Predicate<Expression> element, boolean negated) {
+        List<KeyMatch> matches = new ArrayList<>();
+        collectKeys(condition, element, negated, matches);
+        return matches.isEmpty() ? Optional.empty() : Optional.of(List.copyOf(matches));
+    }
+
+    // a && b может задавать составной ключ, а a || b нельзя заменить поиском по одной паре.
+    private void collectKeys(Expression condition, Predicate<Expression> element, boolean negated, List<KeyMatch> matches) {
         Expression value = Nodes.unwrap(condition);
+        if (value instanceof UnaryExpr unary && unary.getOperator() == UnaryExpr.Operator.LOGICAL_COMPLEMENT) {
+            collectKeys(unary.getExpression(), element, !negated, matches);
+            return;
+        }
         if (value.isBinaryExpr()) {
             BinaryExpr binary = value.asBinaryExpr();
-            if (binary.getOperator() == BinaryExpr.Operator.AND) {
-                return findKeyEquality(binary.getLeft(), element).or(() -> findKeyEquality(binary.getRight(), element));
+            if (binary.getOperator() == (negated ? BinaryExpr.Operator.OR : BinaryExpr.Operator.AND)) {
+                collectKeys(binary.getLeft(), element, negated, matches);
+                collectKeys(binary.getRight(), element, negated, matches);
+            } else if (binary.getOperator() == (negated ? BinaryExpr.Operator.NOT_EQUALS : BinaryExpr.Operator.EQUALS)) {
+                match(binary.getLeft(), binary.getRight(), element).ifPresent(matches::add);
             }
-            return binary.getOperator() == BinaryExpr.Operator.EQUALS
-                    ? match(binary.getLeft(), binary.getRight(), element)
-                    : Optional.empty();
+            return;
         }
-        if (!value.isMethodCallExpr() || !EQUALS.equals(value.asMethodCallExpr().getNameAsString())) {
-            return Optional.empty();
+        if (negated || !value.isMethodCallExpr() || !EQUALS.equals(value.asMethodCallExpr().getNameAsString())) {
+            return;
         }
         MethodCallExpr call = value.asMethodCallExpr();
         boolean helper = call.getArguments().size() == HELPER_ARGUMENTS
                 && call.getScope().map(MethodCalls::receiverName).filter(EQUALS_HELPERS::contains).isPresent();
         if (helper) {
-            return match(call.getArgument(0), call.getArgument(1), element);
+            match(call.getArgument(0), call.getArgument(1), element).ifPresent(matches::add);
+        } else if (call.getArguments().size() == 1 && call.getScope().isPresent()) {
+            match(call.getScope().get(), call.getArgument(0), element).ifPresent(matches::add);
         }
-        return call.getArguments().size() == 1 && call.getScope().isPresent()
-                ? match(call.getScope().get(), call.getArgument(0), element)
-                : Optional.empty();
     }
 
-    private Optional<KeyMatch> match(Expression left, Expression right, String element) {
-        if (isProperty(left, element) && !mentions(right, element)) {
+    private Optional<KeyMatch> match(Expression left, Expression right, Predicate<Expression> element) {
+        if (isProperty(left, element) && independentKey(right, element)) {
             return Optional.of(new KeyMatch(Nodes.unwrap(left), Nodes.unwrap(right)));
         }
-        return isProperty(right, element) && !mentions(left, element)
+        return isProperty(right, element) && independentKey(left, element)
                 ? Optional.of(new KeyMatch(Nodes.unwrap(right), Nodes.unwrap(left)))
                 : Optional.empty();
     }
 
+    // У row.kind == DEFAULT && row.id == order.id первое сравнение не должно заслонять ключ.
+    private boolean independentKey(Expression key, Predicate<Expression> element) {
+        return key.findFirst(Expression.class, element).isEmpty()
+                && key.findFirst(NameExpr.class, name -> LocalTypes.findDeclaration(name)
+                        .filter(declaration -> !(declaration.getParentNode().orElse(null) instanceof FieldDeclaration))
+                        .isPresent()).isPresent();
+    }
+
     // item.getId(), item.getOwner().getId(), item.id: значение читается из самого элемента.
     // Сам элемент ключом не считается: поиск элемента целиком - это contains, для него нужен Set
-    private boolean isProperty(Expression expression, String element) {
+    private boolean isProperty(Expression expression, Predicate<Expression> element) {
         Expression value = Nodes.unwrap(expression);
         if (value.isMethodCallExpr()) {
             MethodCallExpr call = value.asMethodCallExpr();
             return call.getArguments().isEmpty()
-                    && call.getScope().filter(scope -> isElement(scope, element) || isProperty(scope, element)).isPresent();
+                    && call.getScope().filter(scope -> element.test(Nodes.unwrap(scope)) || isProperty(scope, element)).isPresent();
         }
         if (value.isFieldAccessExpr()) {
             Expression scope = value.asFieldAccessExpr().getScope();
-            return isElement(scope, element) || isProperty(scope, element);
+            return element.test(Nodes.unwrap(scope)) || isProperty(scope, element);
         }
         return false;
-    }
-
-    private boolean isElement(Expression expression, String element) {
-        Expression value = Nodes.unwrap(expression);
-        return value.isNameExpr() && value.asNameExpr().getNameAsString().equals(element);
-    }
-
-    private boolean mentions(Expression expression, String element) {
-        return expression.findAll(NameExpr.class).stream().anyMatch(name -> name.getNameAsString().equals(element));
     }
 
     // item -> условие либо item -> { return условие; }

@@ -3,6 +3,7 @@ package ru.akvine.zond.rules.performance;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.expr.ConditionalExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.stmt.ForStmt;
 import com.github.javaparser.ast.stmt.Statement;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
@@ -37,6 +38,8 @@ public class RepeatedComputationRule extends AbstractRule {
     // Каждый вызов обращается к файловой системе
     private static final Set<String> FILE_METHODS = Set.of(
             "getCanonicalPath", "getCanonicalFile", "toRealPath");
+    private static final Pattern REPOSITORY_READ = Pattern.compile(
+            "(find|get|read|query|search|count|exists|load|select|fetch)([A-Z].*)?");
     // it.next().trim(), reader.readLine().trim(): значение от вызова к вызову меняется
     private static final Pattern CHANGING = Pattern.compile(
             "\\b(next\\w*|read\\w*|poll\\w*|pop|take|remove\\w*|random\\w*|incrementAndGet|getAndIncrement)\\(|\\+\\+|--");
@@ -54,31 +57,86 @@ public class RepeatedComputationRule extends AbstractRule {
 
     @Override
     public List<Violation> check(SourceFile sourceFile) {
-        // Оператор -> текст вызова -> сами вызовы
-        Map<Node, Map<String, List<MethodCallExpr>>> byStatement = new IdentityHashMap<>();
+        // Типы и аннотации репозитория разрешаем только у совпавших вызовов.
+        Map<Node, List<MethodCallExpr>> expressions = new IdentityHashMap<>();
         for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
-            if (level(call) == null || TestClasses.isInside(call) || CHANGING.matcher(call.toString()).find()) {
+            String name = call.getNameAsString();
+            if (call.getScope().isEmpty() || !TEXT_METHODS.contains(name) && !FILE_METHODS.contains(name)
+                    && !REPOSITORY_READ.matcher(name).matches()) {
                 continue;
             }
-            call.findAncestor(Statement.class).ifPresent(statement -> byStatement
-                    .computeIfAbsent(statement, key -> new LinkedHashMap<>())
-                    .computeIfAbsent(call.toString(), key -> new ArrayList<>())
-                    .add(call));
+            Node expression = enclosingExpression(call);
+            if (expression != null) {
+                expressions.computeIfAbsent(expression, ignored -> new ArrayList<>(2)).add(call);
+            }
         }
         List<Violation> violations = new ArrayList<>();
-        for (Map<String, List<MethodCallExpr>> calls : byStatement.values()) {
-            for (List<MethodCallExpr> same : calls.values()) {
-                if (same.size() > 1 && !isEitherOr(same.get(0), same.get(1))) {
-                    MethodCallExpr repeated = same.get(1);
-                    violations.add(violation(sourceFile, repeated,
-                            "'" + Nodes.text(repeated) + "' вычисляется в одном выражении " + same.size() + " раза:"
-                                    + " каждый вызов делает всю работу заново; вычислите значение один раз"
-                                    + " и сохраните в переменную").withLevel(level(repeated)));
-                }
+        for (List<MethodCallExpr> calls : expressions.values()) {
+            if (calls.size() > 1) {
+                checkExpression(sourceFile, calls, violations);
             }
         }
         violations.sort((left, right) -> Integer.compare(left.line(), right.line()));
         return violations;
+    }
+
+    // Инициализатор, условие и обновление счётчика for выполняются в разное время.
+    private Node enclosingExpression(MethodCallExpr call) {
+        Node part = call;
+        while (part.getParentNode().isPresent()) {
+            Node parent = part.getParentNode().get();
+            if (parent instanceof Statement) {
+                return parent instanceof ForStmt ? part : parent;
+            }
+            part = parent;
+        }
+        return null;
+    }
+
+    private void checkExpression(SourceFile source, List<MethodCallExpr> calls, List<Violation> violations) {
+        Map<String, List<MethodCallExpr>> candidates = new LinkedHashMap<>();
+        for (MethodCallExpr call : calls) {
+            candidates.computeIfAbsent(call.getNameAsString(), ignored -> new ArrayList<>(2)).add(call);
+        }
+        for (List<MethodCallExpr> group : candidates.values()) {
+            if (group.size() < 2) {
+                continue;
+            }
+            Map<String, List<MethodCallExpr>> byText = new LinkedHashMap<>();
+            for (MethodCallExpr call : group) {
+                byText.computeIfAbsent(call.toString(), ignored -> new ArrayList<>(2)).add(call);
+            }
+            byText.forEach((text, same) -> checkMatchingCalls(source, text, same, violations));
+        }
+    }
+
+    private void checkMatchingCalls(SourceFile source, String text, List<MethodCallExpr> same,
+                                    List<Violation> violations) {
+        if (same.size() < 2 || TestClasses.isInside(same.getFirst())) {
+            return;
+        }
+        MethodCallExpr repeated = same.get(1);
+        if (changesBetweenCalls(repeated, text) || isEitherOr(same.getFirst(), repeated)) {
+            return;
+        }
+        ErrorLevel severity = level(repeated);
+        if (severity != null) {
+            violations.add(violation(source, repeated,
+                    "'" + Nodes.text(repeated) + "' вычисляется в одном выражении " + same.size() + " раза."
+                            + " Вычислите значение один раз и сохраните в переменную").withLevel(severity));
+        }
+    }
+
+    private boolean changesBetweenCalls(MethodCallExpr call, String text) {
+        if (!CHANGING.matcher(text).find()) {
+            return false;
+        }
+        // readById на репозитории читает запись. readLine и read на потоке меняют его позицию.
+        if (!call.getNameAsString().startsWith("readBy")) {
+            return true;
+        }
+        return call.getScope().filter(scope -> CHANGING.matcher(scope.toString()).find()).isPresent()
+                || call.getArguments().stream().anyMatch(arg -> CHANGING.matcher(arg.toString()).find());
     }
 
     @Override
@@ -96,7 +154,8 @@ public class RepeatedComputationRule extends AbstractRule {
         if (call.getScope().isEmpty()) {
             return null;
         }
-        if (FILE_METHODS.contains(call.getNameAsString()) || Repositories.isRepositoryCall(call)) {
+        if (FILE_METHODS.contains(call.getNameAsString()) || REPOSITORY_READ.matcher(call.getNameAsString()).matches()
+                && (Repositories.isRepositoryCall(call) || Repositories.isRepositoryByType(call))) {
             return ErrorLevel.MINOR;
         }
         return TEXT_METHODS.contains(call.getNameAsString()) ? ErrorLevel.INFO : null;

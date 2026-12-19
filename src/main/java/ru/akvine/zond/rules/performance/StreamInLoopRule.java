@@ -1,8 +1,6 @@
 package ru.akvine.zond.rules.performance;
 
 import com.github.javaparser.ast.Node;
-import com.github.javaparser.ast.body.FieldDeclaration;
-import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.stmt.ForEachStmt;
@@ -14,8 +12,9 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.KeyLookups;
-import ru.akvine.zond.rules.support.LocalTypes;
-import ru.akvine.zond.rules.support.Loops;
+import ru.akvine.zond.rules.support.LazyPipeline;
+import ru.akvine.zond.rules.support.LinearSources;
+import ru.akvine.zond.rules.support.Nodes;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -26,9 +25,6 @@ import java.util.regex.Pattern;
 @Component
 public class StreamInLoopRule extends AbstractRule {
     private static final Set<String> STREAM_METHODS = Set.of("stream", "parallelStream");
-    // Set.of(...), List.of(...), Arrays.asList(...), Map.of(...): значения перечислены прямо в коде
-    private static final Set<String> LITERAL_FACTORIES = Set.of("of", "asList", "ofEntries");
-    private static final int SMALL_CONSTANT_SIZE = 20;
     // Type.values(), getEnumConstants(), EnumSet.allOf(...): перебор констант перечисления. Их немного, и с ростом
     // данных их не становится больше. map.values() сюда не подходит - это данные
     private static final Pattern ENUM_SOURCE = Pattern.compile("\\b[A-Z]\\w*\\.values\\(\\)|getEnumConstants\\(\\)|EnumSet\\.allOf");
@@ -47,54 +43,22 @@ public class StreamInLoopRule extends AbstractRule {
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
         for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
-            if (!STREAM_METHODS.contains(call.getNameAsString())
-                    || !call.getArguments().isEmpty()
+            if (!STREAM_METHODS.contains(call.getNameAsString()) || !call.getArguments().isEmpty()
                     || call.getScope().isEmpty()) {
                 continue;
             }
-
-            // Коллекция объявлена до цикла, значит на каждой итерации она обходится заново целиком.
-            // Стрим по коллекции, полученной внутри итерации (item.getChildren().stream()), сюда не попадает
-            Optional<Node> iteration = Loops.enclosingIteration(call);
-            Optional<Node> declaration = LocalTypes.findDeclaration(call.getScope().get());
-            // Поиск элемента по ключу показывает LinearSearchInsteadOfMapRule: там совет точнее - собрать Map
-            boolean keyLookup = KeyLookups.ofStream(call).filter(KeyLookups::isRepeated).isPresent();
-            if (iteration.isPresent()
-                    && declaration.isPresent()
-                    && !keyLookup
-                    && !isBounded(iteration.get(), declaration.get())
-                    && Loops.isDeclaredOutside(iteration.get(), declaration.get())) {
-                violations.add(violation(sourceFile, call,
-                        "Стрим по '" + call.getScope().get() + "' создается на каждой итерации: коллекция всякий раз"
-                                + " обходится заново, вместе с циклом выходит O(N×M); вынесите вычисление из цикла"
-                                + " или заранее сложите данные в Map / Set"));
+            Expression items = Nodes.unwrap(call.getScope().get());
+            Optional<Node> loop = LinearSources.repeatedSource(call, items);
+            if (loop.isEmpty() || !LinearSources.isCollection(items) || isOverEnumConstants(loop.get())
+                    || LazyPipeline.unconsumed(call, true, 24) || StreamTraversal.isBounded(call)
+                    || KeyLookups.ofStream(call).filter(KeyLookups::isRepeated).isPresent()) {
+                continue;
             }
+            violations.add(violation(sourceFile, call,
+                    "Повторный обход '" + Nodes.text(items) + "' в цикле может потребовать O(N×M) операций."
+                            + " Вынесите общий результат за цикл или подготовьте индекс Map / Set"));
         }
         return violations;
-    }
-
-    // Обход не растет вместе с данными: значения перечисления или короткая константа
-    private boolean isBounded(Node iteration, Node declaration) {
-        return isOverEnumConstants(iteration) || isSmallConstant(declaration);
-    }
-
-    /**
-     * static final Set<String> PREFIXES = Set.of("get", "is", "has"): значений несколько, и с ростом данных их не
-     * становится больше - обход такой константы на каждой итерации остается O(N)
-     */
-    private boolean isSmallConstant(Node declaration) {
-        boolean constant = declaration.getParentNode()
-                .filter(parent -> parent instanceof FieldDeclaration field && field.isStatic() && field.isFinal())
-                .isPresent();
-        if (!constant || !(declaration instanceof VariableDeclarator variable)) {
-            return false;
-        }
-        return variable.getInitializer()
-                .filter(Expression::isMethodCallExpr)
-                .map(Expression::asMethodCallExpr)
-                .filter(factory -> LITERAL_FACTORIES.contains(factory.getNameAsString())
-                        && factory.getArguments().size() <= SMALL_CONSTANT_SIZE)
-                .isPresent();
     }
 
     // for (Type type : Type.values()) либо Arrays.stream(Type.values()).collect(toMap(identity(), type -> ...))

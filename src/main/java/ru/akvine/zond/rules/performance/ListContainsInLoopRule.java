@@ -13,8 +13,8 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.CheckThenAdd;
+import ru.akvine.zond.rules.support.LinearSources;
 import ru.akvine.zond.rules.support.LocalTypes;
-import ru.akvine.zond.rules.support.Loops;
 import ru.akvine.zond.rules.support.Nodes;
 
 import java.util.ArrayList;
@@ -25,15 +25,10 @@ import java.util.Set;
 @Component
 public class ListContainsInLoopRule extends AbstractRule {
     private static final String CONTAINS = "contains";
-    private static final Set<String> LIST_TYPES = Set.of("List", "ArrayList", "LinkedList");
     private static final Set<String> LITERAL_FACTORIES = Set.of("of", "asList", "listOf");
-    private static final int SMALL_LIST = 16;
     // map.values().contains(x) и map.containsValue(x): значения Map не индексированы, поиск по ним - перебор
     private static final String VALUES = "values";
     private static final String CONTAINS_VALUE = "containsValue";
-    private static final Set<String> MAP_TYPES = Set.of(
-            "Map", "HashMap", "LinkedHashMap", "TreeMap", "SortedMap", "NavigableMap", "ConcurrentHashMap", "ConcurrentMap",
-            "EnumMap");
 
     @Override
     public String code() {
@@ -52,7 +47,7 @@ public class ListContainsInLoopRule extends AbstractRule {
             if (call.getArguments().size() == 1 && isMapValueSearch(call)) {
                 violations.add(violation(sourceFile, call,
                         "'" + call + "' в цикле: значения Map не индексированы, поиск по ним перебирает всю карту,"
-                                + " вместе с циклом выходит O(N²); сложите значения в HashSet перед циклом либо"
+                                + " в худшем случае это O(N×M). Сложите значения в HashSet перед циклом либо"
                                 + " храните обратную карту"));
                 continue;
             }
@@ -60,22 +55,19 @@ public class ListContainsInLoopRule extends AbstractRule {
                 continue;
             }
 
-            Optional<Node> iteration = Loops.enclosingIteration(call);
-            Optional<Node> declaration = LocalTypes.findDeclaration(call.getScope().get());
-            if (iteration.isEmpty() || declaration.isEmpty()) {
+            Expression list = Nodes.unwrap(call.getScope().get());
+            if (LinearSources.repeatedSource(call, list).isEmpty() || !LinearSources.isList(list)) {
                 continue;
             }
 
-            // Список, созданный внутри цикла, обычно мал и живет одну итерацию
-            boolean isOuterList = LocalTypes.declaredType(declaration.get()).filter(LIST_TYPES::contains).isPresent()
-                    && Loops.isDeclaredOutside(iteration.get(), declaration.get());
+            Optional<Node> declaration = LocalTypes.findDeclaration(list);
             // О проверке на повтор перед добавлением сообщает ContainsBeforeAddRule: там совет точнее -
             // проверять результат Set.add
-            if (isOuterList && CheckThenAdd.addAfter(call).isEmpty() && !isSmallLiteralList(declaration.get())
+            if (declaration.isPresent() && CheckThenAdd.addAfter(call).isEmpty()
                     && !isBuiltFromVarargs(declaration.get())) {
                 violations.add(violation(sourceFile, call,
-                        "'" + call + "' в цикле: поиск по списку линейный, вместе с циклом выходит O(N²);"
-                                + " сложите элементы в HashSet перед циклом"));
+                        "'" + call + "' в цикле: поиск по списку линейный, в худшем случае это O(N×M)."
+                                + " Сложите элементы в HashSet перед циклом"));
             }
         }
         return violations;
@@ -97,24 +89,8 @@ public class ListContainsInLoopRule extends AbstractRule {
         if (map.isEmpty()) {
             return false;
         }
-        Optional<Node> iteration = Loops.enclosingIteration(call);
-        Optional<Node> declaration = LocalTypes.findDeclaration(map.get());
-        return iteration.isPresent() && declaration.isPresent()
-                && LocalTypes.declaredType(declaration.get()).filter(MAP_TYPES::contains).isPresent()
-                && Loops.isDeclaredOutside(iteration.get(), declaration.get());
-    }
-
-    // List.of("<", ">", "=") - несколько элементов, записанных в коде: поиск по ним не растет вместе с данными
-    private boolean isSmallLiteralList(Node declaration) {
-        if (!(declaration instanceof VariableDeclarator variable) || variable.getInitializer().isEmpty()) {
-            return false;
-        }
-        Expression initializer = Nodes.unwrap(variable.getInitializer().get());
-        return initializer.isMethodCallExpr()
-                && LITERAL_FACTORIES.contains(initializer.asMethodCallExpr().getNameAsString())
-                && initializer.asMethodCallExpr().getArguments().size() <= SMALL_LIST
-                && initializer.asMethodCallExpr().getArguments().stream().allMatch(argument -> argument.isLiteralExpr()
-                || argument.isFieldAccessExpr() || argument.isNameExpr());
+        return LinearSources.repeatedSource(call, Nodes.unwrap(map.get())).isPresent()
+                && LinearSources.isMap(map.get());
     }
 
     // void copy(Object bean, String... ignored) { List<String> skip = new ArrayList<>(Arrays.asList(ignored)); ... }:

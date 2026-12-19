@@ -462,7 +462,7 @@ public final class ProjectUsages {
             } else {
                 link(reference, targets);
                 MethodReferences.ownerOf(reference, classes).ifPresent(owner ->
-                        callsAt(node).targets().addAll(owner.getMethodsByName(reference.getIdentifier())));
+                        callsAt(node).targets().addAll(DeclaredMembers.of(owner).methods(reference.getIdentifier())));
             }
             return;
         }

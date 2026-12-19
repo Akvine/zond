@@ -17,6 +17,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
@@ -302,6 +303,24 @@ public class ModuleClasspathPrecisionTest {
         SourceFile source = read(new FileSystemSourceLoader()).getFirst();
         assertThat(call(source).calculateResolvedType().describe()).isEqualTo("java.lang.String");
         assertThat(source.unit().getData(BytecodeContracts.KEY).annotations(call(source)).deprecated()).isFalse();
+    }
+
+    @Test
+    public void explicitJarsConfirmEstimatedContractsWithoutReorderingDuplicateEntries() throws IOException {
+        Path old = library("1", "String", "\"value\"", "@Deprecated");
+        Path current = library("2", "Integer", "42", "");
+        Path client = module("client", "", "");
+        consumer(client);
+        ModuleClasspath.Scope estimated = new ModuleClasspath.Scope(List.of(old, current), List.of(), Set.of(old, current));
+        ModuleClasspath modules = new ModuleClasspath(Map.of(client, estimated));
+        FileSystemSourceLoader loader = new FileSystemSourceLoader();
+
+        SourceFile first = loader.load(root, file -> true, List.of(old, old, current), 1, modules).sources().getFirst();
+        assertThat(call(first).calculateResolvedType().describe()).isEqualTo("java.lang.String");
+        assertThat(first.unit().getData(BytecodeContracts.KEY).annotations(call(first)).deprecated()).isTrue();
+        SourceFile second = loader.load(root, file -> true, List.of(current, old, current), 1, modules).sources().getFirst();
+        assertThat(call(second).calculateResolvedType().describe()).isEqualTo("java.lang.Integer");
+        assertThat(second.unit().getData(BytecodeContracts.KEY).annotations(call(second)).deprecated()).isFalse();
     }
 
     @Test

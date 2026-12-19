@@ -25,6 +25,14 @@ public final class GeneratedImplementations {
 
     private GeneratedImplementations() {}
 
+    public static boolean isBuildDirectory(String name) {
+        return OUTPUT.contains(name);
+    }
+
+    public static boolean isGeneratedDirectory(String name) {
+        return GENERATED.contains(name);
+    }
+
     public static List<Path> merge(Path root, List<SourceFile> sources) {
         Map<Key, List<SourceFile>> outputs = new HashMap<>();
         Map<Key, SourceFile> originals = new HashMap<>();
@@ -48,8 +56,8 @@ public final class GeneratedImplementations {
                     }
                     break;
                 }
-                if (OUTPUT.contains(segment)) {
-                    if (GENERATED.contains(relative.getName(i + 1).toString())) {
+                if (isBuildDirectory(segment)) {
+                    if (isGeneratedDirectory(relative.getName(i + 1).toString())) {
                         outputs.computeIfAbsent(key, ignored -> new ArrayList<>()).add(source);
                     }
                     break;

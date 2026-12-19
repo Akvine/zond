@@ -1,11 +1,9 @@
 package ru.akvine.zond.rules.logical;
 
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
-import com.github.javaparser.ast.body.TypeDeclaration;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
-import ru.akvine.zond.loaders.ProjectDeclarations;
 import ru.akvine.zond.models.ScanContext;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
@@ -13,21 +11,17 @@ import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.ContextRule;
 import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.BeanDependencyIndex;
+import ru.akvine.zond.rules.support.OrderedCycles;
 import ru.akvine.zond.rules.support.SpringBeans;
 import ru.akvine.zond.rules.support.SpringConditions;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Deque;
 import java.util.HashMap;
-import java.util.HashSet;
-import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.TreeSet;
 import java.util.stream.Collectors;
 
 @Component
@@ -81,7 +75,6 @@ public class CircularDependencyRule extends AbstractRule implements ProjectRule,
         // Сортировка по имени делает обход и отчет предсказуемыми. Два класса OrderService из разных пакетов -
         // два разных бина, поэтому к имени в ключе добавлено полное имя класса
         Map<String, Bean> beans = new TreeMap<>();
-        Map<TypeDeclaration<?>, Set<String>> implementations = new IdentityHashMap<>();
         for (SourceFile sourceFile : sourceFiles) {
             for (ClassOrInterfaceDeclaration type : sourceFile.nodesOf(ClassOrInterfaceDeclaration.class)) {
                 if (!SpringBeans.isBean(type) || conditions != null && conditions.match(type) == SpringConditions.Match.NO) {
@@ -89,19 +82,19 @@ public class CircularDependencyRule extends AbstractRule implements ProjectRule,
                 }
                 String key = keyOf(type);
                 beans.put(key, new Bean(type, sourceFile));
-                ProjectDeclarations.of(type).ancestors(type).forEach(parent -> implementations
-                        .computeIfAbsent(parent, found -> new TreeSet<>())
-                        .add(key));
             }
         }
 
+        BeanDependencyIndex index = new BeanDependencyIndex();
+        beans.forEach((key, bean) -> index.add(key, bean.type()));
         Map<String, Set<String>> dependencies = new HashMap<>();
-        beans.forEach((key, bean) -> dependencies.put(key, findBeanDependencies(bean, beans, implementations)));
+        beans.forEach((key, bean) -> dependencies.put(key, index.requiredBy(bean.type())));
+        OrderedCycles cycles = new OrderedCycles(dependencies);
 
         List<Violation> violations = new ArrayList<>();
         for (Map.Entry<String, Bean> entry : beans.entrySet()) {
             String start = entry.getKey();
-            List<String> cycle = findCycle(start, dependencies);
+            List<String> cycle = cycles.firstFrom(start);
             if (cycle.isEmpty()) {
                 continue;
             }
@@ -134,84 +127,5 @@ public class CircularDependencyRule extends AbstractRule implements ProjectRule,
     @Override
     public ErrorType errorType() {
         return ErrorType.LOGICAL;
-    }
-
-    /**
-     * Зависимости с @Lazy и ObjectProvider не считаем: они получают бин позже и цикл при создании не образуют.
-     * Тип зависимости ищется так, как его видит сам бин, - по импортам и пакету: MetadataService из пакета service
-     * и одноименный класс из пакета grpc - разные типы, и совпадение простых имен их не связывает
-     */
-    private Set<String> findBeanDependencies(
-            Bean bean, Map<String, Bean> beans, Map<TypeDeclaration<?>, Set<String>> implementations) {
-        Set<String> result = new TreeSet<>();
-        ProjectDeclarations declarations = ProjectDeclarations.of(bean.type());
-        for (SpringBeans.Dependency dependency : SpringBeans.findDependencies(bean.type())) {
-            if (dependency.deferred()) {
-                continue;
-            }
-            Optional<TypeDeclaration<?>> declared = declarations.find(dependency.type(), bean.type());
-            if (declared.isEmpty()) {
-                // Тип в проекте не объявлен (интерфейс библиотеки) либо по импортам не найден: связываем по
-                // простому имени, только если подходящий бин один
-                List<String> sameName = beans.entrySet().stream()
-                        .filter(entry -> isNamedOrImplements(entry.getValue().type(), dependency.type()))
-                        .map(Map.Entry::getKey)
-                        .toList();
-                if (sameName.size() == 1) {
-                    result.add(sameName.get(0));
-                }
-                continue;
-            }
-            Optional<String> itself = beans.entrySet().stream()
-                    .filter(entry -> entry.getValue().type() == declared.get())
-                    .map(Map.Entry::getKey)
-                    .findFirst();
-            if (itself.isPresent()) {
-                result.add(itself.get());
-                continue;
-            }
-            // Зависимость объявлена через интерфейс: берем реализацию, если она в проекте одна
-            Set<String> candidates = implementations.getOrDefault(declared.get(), Set.of());
-            if (candidates.size() == 1) {
-                result.addAll(candidates);
-            }
-        }
-        return result;
-    }
-
-    private boolean isNamedOrImplements(ClassOrInterfaceDeclaration bean, String typeName) {
-        return bean.getNameAsString().equals(typeName)
-                || bean.getImplementedTypes().stream().anyMatch(parent -> parent.getNameAsString().equals(typeName))
-                || bean.getExtendedTypes().stream().anyMatch(parent -> parent.getNameAsString().equals(typeName));
-    }
-
-    /**
-     * @return цикл, начинающийся с данного бина, либо пустой список. Чтобы один цикл не попал в отчет
-     * по разу на каждый бин, ищем только циклы, в которых данный бин первый по алфавиту
-     */
-    private List<String> findCycle(String start, Map<String, Set<String>> dependencies) {
-        Deque<String> path = new ArrayDeque<>(List.of(start));
-        return walk(start, start, path, new HashSet<>(), dependencies) ? new ArrayList<>(path) : List.of();
-    }
-
-    private boolean walk(
-            String start,
-            String current,
-            Deque<String> path,
-            Set<String> visited,
-            Map<String, Set<String>> dependencies) {
-        for (String next : dependencies.getOrDefault(current, Set.of())) {
-            if (next.equals(start)) {
-                return true;
-            }
-            if (next.compareTo(start) > 0 && visited.add(next)) {
-                path.addLast(next);
-                if (walk(start, next, path, visited, dependencies)) {
-                    return true;
-                }
-                path.removeLast();
-            }
-        }
-        return false;
     }
 }

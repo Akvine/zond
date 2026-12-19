@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Аннотации, которые выполняет не сам объект, а Spring-прокси вокруг него. Прокси - наследник класса бина,
@@ -64,13 +65,15 @@ public final class ProxyAnnotations {
             return List.of();
         }
         List<SelfInvocation> calls = new ArrayList<>();
-        List<MethodDeclaration> candidates = methods.stream().filter(advised::containsKey).toList();
+        Map<String, List<MethodDeclaration>> candidates = methods.stream().filter(advised::containsKey)
+                .collect(Collectors.groupingBy(MethodDeclaration::getNameAsString));
         for (MethodDeclaration caller : methods) {
             for (MethodCallExpr call : caller.findAll(MethodCallExpr.class)) {
                 if (Nodes.enclosingCallable(call).orElse(null) != caller || !TransactionScopes.selfCall(call)) {
                     continue;
                 }
-                MethodCalls.findCallee(call, candidates).ifPresent(callee ->
+                List<MethodDeclaration> named = candidates.getOrDefault(call.getNameAsString(), List.of());
+                MethodCalls.findCallee(call, named).ifPresent(callee ->
                         calls.add(new SelfInvocation(caller, call, callee, advised.get(callee))));
             }
         }
@@ -84,7 +87,7 @@ public final class ProxyAnnotations {
             return direct;
         }
         for (TypeDeclaration<?> parent : ancestors) {
-            for (MethodDeclaration inherited : parent.getMethodsByName(method.getNameAsString())) {
+            for (MethodDeclaration inherited : DeclaredMembers.of(parent).methods(method.getNameAsString())) {
                 Optional<AnnotationExpr> candidate = Annotations.findEffective(inherited, names)
                         .filter(ProxyAnnotations::recognized);
                 if (candidate.isPresent() && MethodSignatures.overrides(method, inherited)) {

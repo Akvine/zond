@@ -261,7 +261,7 @@ public class LocalTypes {
                 if (qualifier != null && !qualifier.equals(type.getNameAsString())) {
                     continue;
                 }
-                Optional<VariableDeclarator> field = memberField(type.getMembers(), name);
+                Optional<VariableDeclarator> field = DeclaredMembers.of(type).field(name);
                 if (field.isPresent() || qualifier != null) {
                     return field;
                 }

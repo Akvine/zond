@@ -133,7 +133,7 @@ public class IntOverflowBeforeLongRule extends AbstractRule {
         if (method == null && call.getScope().filter(scope -> !scope.isThisExpr()).isEmpty()) {
             TypeDeclaration<?> owner = call.findAncestor(TypeDeclaration.class).orElse(null);
             if (owner != null) {
-                method = MethodCalls.findCallee(call, owner.getMethodsByName(call.getNameAsString())).orElse(null);
+                method = MethodCalls.findCallee(call, owner).orElse(null);
             }
         }
         if (method == null || index >= method.getParameters().size() || method.getParameter(index).isVarArgs()) {

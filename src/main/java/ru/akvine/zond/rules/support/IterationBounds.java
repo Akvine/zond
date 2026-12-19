@@ -9,17 +9,21 @@ import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.FieldAccessExpr;
+import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.UnaryExpr;
 import com.github.javaparser.ast.expr.VariableDeclarationExpr;
+import com.github.javaparser.ast.stmt.ForEachStmt;
 import com.github.javaparser.ast.stmt.ForStmt;
+import java.util.Optional;
 import java.util.Set;
 
 /** Верхняя граница числа элементов на входе конкретной операции, до выполнения её лямбды. */
 public final class IterationBounds {
     private static final long UNKNOWN = -1;
     private static final int MAX_STEPS = 24;
+    private static final int SMALL_INPUT = 20;
     private static final Set<String> STREAMS = Set.of("Stream", "IntStream", "LongStream", "DoubleStream");
     private static final Set<String> PRESERVING = Set.of(
             "filter", "map", "mapToObj", "mapToInt", "mapToLong", "mapToDouble",
@@ -36,8 +40,33 @@ public final class IterationBounds {
         return bound == 0 || bound == 1;
     }
 
+    /** Порог для оценки стоимости обходов. Для правил корректности по-прежнему важен даже второй вызов. */
+    public static boolean isSmallIteration(Node iteration) {
+        if (iteration instanceof ForStmt loop) {
+            return atMost(loop, SMALL_INPUT);
+        }
+        if (iteration instanceof ForEachStmt loop) {
+            return isSmallSource(loop.getIterable());
+        }
+        return iteration instanceof LambdaExpr lambda
+                && lambda.getParentNode().orElse(null) instanceof MethodCallExpr call
+                && invocationSource(call).filter(IterationBounds::isSmallSource).isPresent();
+    }
+
+    public static boolean isSmallSource(Expression expression) {
+        return isSmallBound(upperBound(expression, MAX_STEPS));
+    }
+
+    public static boolean isSmallBound(long bound) {
+        return bound >= 0 && bound <= SMALL_INPUT;
+    }
+
     /** Для простого счётчика проверяем возможность второго прохода, включая переполнение. */
     public static boolean atMostOne(ForStmt loop) {
+        return atMost(loop, 1);
+    }
+
+    private static boolean atMost(ForStmt loop, int limit) {
         if (loop.getInitialization().size() != 1 || loop.getUpdate().size() != 1
                 || !(loop.getInitialization().get(0) instanceof VariableDeclarationExpr declaration)
                 || declaration.getVariables().size() != 1
@@ -66,10 +95,10 @@ public final class IterationBounds {
         }
         long maximum = counter.getTypeAsString().equals("int") ? Integer.MAX_VALUE : Long.MAX_VALUE;
         boolean bounded = switch (test.getOperator()) {
-            case LESS -> ascending && start < maximum && start + 1 >= end;
-            case LESS_EQUALS -> ascending && start < maximum && start >= end;
-            case GREATER -> descending && start - 1 <= end;
-            case GREATER_EQUALS -> descending && start <= end;
+            case LESS -> ascending && end <= maximum && end - start <= limit;
+            case LESS_EQUALS -> ascending && end < maximum && end - start < limit;
+            case GREATER -> descending && start - end <= limit;
+            case GREATER_EQUALS -> descending && start - end < limit;
             default -> false;
         };
         return bounded && loop.getBody().findFirst(AssignExpr.class, a -> name.equals(a.getTarget())).isEmpty()
@@ -77,16 +106,20 @@ public final class IterationBounds {
     }
 
     public static boolean singleInvocation(MethodCallExpr operation) {
+        return invocationSource(operation).filter(IterationBounds::atMostOne).isPresent();
+    }
+
+    private static Optional<Expression> invocationSource(MethodCallExpr operation) {
         // Функцию фабрики коллектора вызывает collect на внешнем потоке.
         if (COLLECTORS.contains(operation.getNameAsString())) {
             if (!(operation.getParentNode().orElse(null) instanceof MethodCallExpr terminal)
                     || !terminal.getNameAsString().equals("collect")
                     || terminal.getArguments().size() != 1 || terminal.getArgument(0) != operation) {
-                return false;
+                return Optional.empty();
             }
             operation = terminal;
         }
-        return operation.getScope().filter(IterationBounds::atMostOne).isPresent();
+        return operation.getScope();
     }
 
     public static long upperBound(Expression expression, int remaining) {
@@ -137,6 +170,9 @@ public final class IterationBounds {
             long skipped = nonNegative(call.getArgument(0));
             return input == UNKNOWN || skipped == UNKNOWN ? input : Math.max(0, input - skipped);
         }
+        if (arguments == 0 && LinearSources.mapView(call)) {
+            return upperBound(receiver, remaining - 1);
+        }
         if (PRESERVING.contains(method)
                 || arguments == 0 && (method.equals("stream") || method.equals("parallelStream"))) {
             return upperBound(receiver, remaining - 1);
@@ -156,10 +192,21 @@ public final class IterationBounds {
         }
         if (owner.equals("Collections")) {
             return switch (method) {
-                case "emptyList", "emptySet" -> 0;
-                case "singletonList", "singleton" -> 1;
+                case "emptyList", "emptySet", "emptyMap" -> 0;
+                case "singletonList", "singleton", "singletonMap" -> 1;
                 default -> UNKNOWN;
             };
+        }
+        if (owner.equals("Map") && method.equals("of") && arguments % 2 == 0) {
+            return arguments / 2;
+        }
+        if (owner.equals("Map") && method.equals("ofEntries")) {
+            if (arguments != 1) {
+                return arguments;
+            }
+            Expression entry = Nodes.unwrap(call.getArgument(0));
+            return entry instanceof MethodCallExpr factory && factory.getNameAsString().equals("entry")
+                    ? 1 : upperBound(entry, remaining - 1);
         }
         if (STREAMS.contains(owner)) {
             if (method.equals("empty")) {

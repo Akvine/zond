@@ -12,6 +12,7 @@ import com.github.javaparser.ast.nodeTypes.NodeWithType;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -19,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BiConsumer;
 import ru.akvine.zond.loaders.ProjectDeclarations;
 import ru.akvine.zond.models.SourceFile;
 
@@ -61,6 +63,8 @@ public final class CallGraph {
 
     // Граф нужен нескольким правилам подряд на одном и том же списке файлов - строим его один раз на сканирование
     private static final PerSources<CallGraph> CACHE = new PerSources<>();
+    private PendingCalls pending;
+    private boolean complete;
 
     /**
      * @param site   место вызова
@@ -69,8 +73,21 @@ public final class CallGraph {
      */
     public record Call(MethodCallExpr site, MethodDeclaration caller, MethodDeclaration target) {}
 
+    /** Для обратного поиска достаточно разрешить перегрузки и реализации только у нужных имён. */
+    @FunctionalInterface
+    public interface Incoming {
+        public List<Call> uniqueCallsTo(MethodDeclaration target);
+    }
+
+    public static Incoming incoming(List<SourceFile> sources) {
+        CallGraph graph = CACHE.get(sources, CallGraph::new);
+        return target -> graph.uniqueCallsTo(sources, target);
+    }
+
     public static CallGraph of(List<SourceFile> sources) {
-        return CACHE.get(sources, CallGraph::new);
+        CallGraph graph = CACHE.get(sources, CallGraph::new);
+        graph.complete(sources);
+        return graph;
     }
 
     private CallGraph(List<SourceFile> sources) {
@@ -79,10 +96,74 @@ public final class CallGraph {
         for (SourceFile source : sources) {
             index(source);
         }
+    }
+
+    // Частичный граф не передаём другим правилам. Они получают полный граф после достройки под тем же монитором.
+    private synchronized List<Call> uniqueCallsTo(List<SourceFile> sources, MethodDeclaration target) {
+        if (!complete) {
+            if (pending == null) {
+                pending = new PendingCalls();
+                candidates(sources, pending::add);
+            }
+            pending.resolve(target.getNameAsString(), this::link);
+        }
+        return callsTo(target).stream().filter(call -> targetsOf(call.site()).size() == 1
+                && targetsOf(call.site()).getFirst() == target).toList();
+    }
+
+    private synchronized void complete(List<SourceFile> sources) {
+        if (complete) {
+            return;
+        }
+        if (pending == null) {
+            candidates(sources, this::link);
+        } else {
+            pending.finish(this::link, outgoing);
+            pending = null;
+        }
+        complete = true;
+    }
+
+    private void candidates(List<SourceFile> sources, BiConsumer<MethodDeclaration, MethodCallExpr> consumer) {
         for (SourceFile source : sources) {
             for (MethodDeclaration caller : source.nodesOf(MethodDeclaration.class)) {
-                caller.getBody().ifPresent(body -> link(caller, body));
+                if (caller.getBody().isEmpty()) {
+                    continue;
+                }
+                for (MethodCallExpr site : caller.getBody().orElseThrow().findAll(MethodCallExpr.class)) {
+                    if (mayBeProjectMethod(site) && Nodes.enclosingCallable(site).orElse(null) == caller) {
+                        consumer.accept(caller, site);
+                    }
+                }
             }
+        }
+    }
+
+    public static final class PendingCalls {
+        public record Candidate(MethodDeclaration caller, MethodCallExpr site) {}
+
+        private final Map<String, List<Candidate>> byName = new HashMap<>();
+        private final Map<MethodCallExpr, Integer> order = new IdentityHashMap<>();
+
+        public void add(MethodDeclaration caller, MethodCallExpr site) {
+            byName.computeIfAbsent(site.getNameAsString(), ignored -> new ArrayList<>()).add(new Candidate(caller, site));
+            order.put(site, order.size());
+        }
+
+        public void resolve(String name, BiConsumer<MethodDeclaration, MethodCallExpr> link) {
+            List<Candidate> group = byName.remove(name);
+            if (group != null) {
+                group.forEach(candidate -> link.accept(candidate.caller(), candidate.site()));
+            }
+        }
+
+        public void finish(BiConsumer<MethodDeclaration, MethodCallExpr> link, Map<MethodDeclaration, List<Call>> outgoing) {
+            for (List<Candidate> group : byName.values()) {
+                group.forEach(candidate -> link.accept(candidate.caller(), candidate.site()));
+            }
+            // Все входящие рёбра одного метода создаются вместе. Исходящие возвращаем в исходный порядок AST.
+            Comparator<Call> byPosition = Comparator.comparingInt(call -> order.get(call.site()));
+            outgoing.values().forEach(calls -> calls.sort(byPosition));
         }
     }
 
@@ -156,47 +237,40 @@ public final class CallGraph {
         }
     }
 
-    private void link(MethodDeclaration caller, Node body) {
-        for (MethodCallExpr site : body.findAll(MethodCallExpr.class)) {
-            // Разрешение вызова - дорогая операция: методов JDK с такими именами в проекте нет, их и не разрешаем.
-            // И list.add(item) при единственном в проекте add(key, value) методом проекта быть не может
-            if (!mayBeProjectMethod(site) || Nodes.enclosingCallable(site).orElse(null) != caller) {
-                continue;
+    private void link(MethodDeclaration caller, MethodCallExpr site) {
+        List<MethodDeclaration> declared = resolve(site);
+        if (!declared.isEmpty()) {
+            linkedSites.add(site);
+        }
+        List<MethodDeclaration> targets = withImplementations(declared);
+        if (declared.size() == 1
+                && declared.getFirst().getBody().isEmpty()
+                && site.getScope().isPresent()
+                && !targets.isEmpty()) {
+            Optional<MethodDeclaration> bean =
+                    SpringBeans.select(site.getScope().get(), targets, classes, factories);
+            if (bean.isPresent()) {
+                injectedSites.add(site);
+                targets = List.of(bean.get());
             }
-            List<MethodDeclaration> declared = resolve(site);
-            if (!declared.isEmpty()) {
-                linkedSites.add(site);
-            }
-            List<MethodDeclaration> targets = withImplementations(declared);
-            if (declared.size() == 1
-                    && declared.getFirst().getBody().isEmpty()
-                    && site.getScope().isPresent()
-                    && !targets.isEmpty()) {
-                Optional<MethodDeclaration> bean =
-                        SpringBeans.select(site.getScope().get(), targets, classes, factories);
-                if (bean.isPresent()) {
-                    injectedSites.add(site);
-                    targets = List.of(bean.get());
-                }
-            }
-            if (declared.size() == 1) {
-                contracts.put(site, declared.getFirst());
-            }
-            if (!targets.isEmpty()) {
-                targetsBySite.put(site, List.copyOf(targets));
-            }
-            for (MethodDeclaration target : targets) {
-                Call call = new Call(site, caller, target);
-                outgoing.computeIfAbsent(caller, method -> new ArrayList<>()).add(call);
-                incoming.computeIfAbsent(target, method -> new ArrayList<>()).add(call);
-            }
-            // Метод без тела - запрос репозитория Spring Data, метод клиента - сам никого не вызывает, но знать,
-            // откуда вызывают его, нужно: исходящих вызовов у него нет, входящие записываются на него самого
-            for (MethodDeclaration target : declared) {
-                if (target.getBody().isEmpty()) {
-                    incoming.computeIfAbsent(target, method -> new ArrayList<>())
-                            .add(new Call(site, caller, target));
-                }
+        }
+        if (declared.size() == 1) {
+            contracts.put(site, declared.getFirst());
+        }
+        if (!targets.isEmpty()) {
+            targetsBySite.put(site, List.copyOf(targets));
+        }
+        for (MethodDeclaration target : targets) {
+            Call call = new Call(site, caller, target);
+            outgoing.computeIfAbsent(caller, method -> new ArrayList<>()).add(call);
+            incoming.computeIfAbsent(target, method -> new ArrayList<>()).add(call);
+        }
+        // Метод без тела - запрос репозитория Spring Data, метод клиента - сам никого не вызывает, но знать,
+        // откуда вызывают его, нужно: исходящих вызовов у него нет, входящие записываются на него самого
+        for (MethodDeclaration target : declared) {
+            if (target.getBody().isEmpty()) {
+                incoming.computeIfAbsent(target, method -> new ArrayList<>())
+                        .add(new Call(site, caller, target));
             }
         }
     }
@@ -386,7 +460,7 @@ public final class CallGraph {
             return;
         }
         if (type != declared.getParentNode().orElse(null)) {
-            type.getMethodsByName(declared.getNameAsString()).stream()
+            DeclaredMembers.of(type).methods(declared.getNameAsString()).stream()
                     .filter(method -> method.getBody().isPresent())
                     .filter(method -> MethodSignatures.overrides(method, declared))
                     .forEach(result::add);

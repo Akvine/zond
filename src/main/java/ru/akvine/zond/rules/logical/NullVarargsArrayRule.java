@@ -92,7 +92,7 @@ public class NullVarargsArrayRule extends AbstractRule {
                 && !MethodCalls.isType(scope, owner.getNameAsString())).isPresent()) {
             return Optional.empty();
         }
-        return MethodCalls.findCallee(call, owner.getMethodsByName(call.getNameAsString()));
+        return MethodCalls.findCallee(call, owner);
     }
 
     public Optional<ConstructorDeclaration> constructor(ObjectCreationExpr creation, int count) {

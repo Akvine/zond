@@ -64,7 +64,8 @@ public class QueryWithoutIndexRule extends AbstractContextRule {
             return violations;
         }
         ExpressionIndexes expressions = ExpressionIndexes.of(context);
-        ProjectClasses classes = ProjectClasses.of(context.sources());
+        DerivedQueries.EntityFields entities = DerivedQueries.EntityFields.of(context);
+        ProjectClasses classes = entities.classes();
         for (SourceFile sourceFile : context.sources()) {
             for (ClassOrInterfaceDeclaration type : sourceFile.nodesOf(ClassOrInterfaceDeclaration.class)) {
                 Optional<ClassOrInterfaceDeclaration> entity = Queries.isSpringDataRepository(type, classes)
@@ -76,9 +77,13 @@ public class QueryWithoutIndexRule extends AbstractContextRule {
                 Optional<DbSchema.Table> table = EntityMapping.tableName(entity.get(), classes)
                         .flatMap(schema.visibleFrom(entity.get())::find)
                         .filter(found -> !found.isOpaque());
-                List<EntityMapping.MappedField> fields = EntityMapping.fields(entity.get(), classes);
+                if (table.isEmpty()) {
+                    continue;
+                }
+                DerivedQueries.PropertyIndex fields = entities.forEntity(entity.get());
+                ExpressionIndexes visible = expressions.visibleFrom(sourceFile.path());
                 for (MethodDeclaration method : type.getMethods()) {
-                    table.flatMap(found -> describe(method, fields, found, expressions.visibleFrom(sourceFile.path()))).ifPresent(problem ->
+                    describe(method, fields, table.get(), visible).ifPresent(problem ->
                             violations.add(violation(sourceFile, method.getName(), problem)));
                 }
             }
@@ -101,6 +106,11 @@ public class QueryWithoutIndexRule extends AbstractContextRule {
      */
     public Optional<String> describe(MethodDeclaration method, List<EntityMapping.MappedField> fields,
                                      DbSchema.Table table, ExpressionIndexes expressions) {
+        return describe(method, new DerivedQueries.PropertyIndex(fields), table, expressions);
+    }
+
+    private Optional<String> describe(MethodDeclaration method, DerivedQueries.PropertyIndex fields,
+                                      DbSchema.Table table, ExpressionIndexes expressions) {
         // Запрос, написанный вручную, или метод с собственным кодом из имени не читается.
         // Условия через Or: каждому нужен свой индекс, и одной колонкой запрос не описать
         Optional<List<String>> columns = DerivedQueries.parse(method.getNameAsString())
@@ -123,9 +133,15 @@ public class QueryWithoutIndexRule extends AbstractContextRule {
     public Optional<List<String>> searchedColumns(
             DerivedQueries.Query query, List<EntityMapping.MappedField> fields, DbSchema.Table table,
             ExpressionIndexes expressions) {
+        return searchedColumns(query, new DerivedQueries.PropertyIndex(fields), table, expressions);
+    }
+
+    private Optional<List<String>> searchedColumns(
+            DerivedQueries.Query query, DerivedQueries.PropertyIndex fields, DbSchema.Table table,
+            ExpressionIndexes expressions) {
         List<String> columns = new ArrayList<>();
         for (DerivedQueries.Part part : query.parts()) {
-            Optional<EntityMapping.MappedField> field = DerivedQueries.fieldOf(fields, part.property());
+            Optional<EntityMapping.MappedField> field = fields.fieldOf(part.property());
             // Свойство вложенное или унаследованное: в какой колонке оно лежит, неизвестно. Поиск по ключу
             // обслуживает сам первичный ключ
             if (field.isEmpty() || Annotations.hasAny(field.get().field(), KEY_ANNOTATIONS)) {

@@ -11,8 +11,7 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.support.CodeContexts;
-import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.LinearSources;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.TestClasses;
 
@@ -29,8 +28,6 @@ import java.util.Set;
 @Component
 public class IndexOfInLoopRule extends AbstractRule {
     private static final Set<String> INDEX_SEARCH = Set.of("indexOf", "lastIndexOf");
-    private static final Set<String> LIST_TYPES =
-            Set.of("List", "ArrayList", "LinkedList", "CopyOnWriteArrayList", "Vector");
 
     @Override
     public String code() {
@@ -52,10 +49,8 @@ public class IndexOfInLoopRule extends AbstractRule {
             }
             Expression list = Nodes.unwrap(call.getScope().get());
             // У строки тоже есть indexOf - нужен именно список
-            Optional<Node> declaration = LocalTypes.findDeclaration(list)
-                    .filter(found -> LocalTypes.declaredType(found).filter(LIST_TYPES::contains).isPresent());
-            Optional<Node> loop = declaration.flatMap(found -> CodeContexts.loopOverOuter(call, found));
-            if (loop.isEmpty()) {
+            Optional<Node> loop = LinearSources.repeatedSource(call, list);
+            if (loop.isEmpty() || !LinearSources.isList(list)) {
                 continue;
             }
             violations.add(violation(sourceFile, call.getName(), isCurrentElement(call, list, loop.get())
