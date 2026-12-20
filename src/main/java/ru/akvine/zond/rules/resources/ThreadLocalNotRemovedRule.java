@@ -41,7 +41,6 @@ public class ThreadLocalNotRemovedRule extends AbstractRule {
 
     @Override
     public List<Violation> check(SourceFile sourceFile) {
-        List<MethodCallExpr> calls = sourceFile.findAll(MethodCallExpr.class);
         List<Violation> violations = new ArrayList<>();
 
         for (FieldDeclaration field : sourceFile.nodesOf(FieldDeclaration.class)) {
@@ -51,7 +50,7 @@ public class ThreadLocalNotRemovedRule extends AbstractRule {
                 }
 
                 if (field.getParentNode().orElse(null) instanceof TypeDeclaration<?> owner) {
-                    inspect(sourceFile, calls, new Context(variable, owner), violations);
+                    inspect(sourceFile, sourceFile.nodesOf(MethodCallExpr.class), new Context(variable, owner), violations);
                 }
             }
         }

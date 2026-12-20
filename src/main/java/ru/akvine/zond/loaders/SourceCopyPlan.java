@@ -1,6 +1,7 @@
 package ru.akvine.zond.loaders;
 
 import com.github.javaparser.ast.CompilationUnit;
+import ru.akvine.zond.models.JavaParseDiagnostic;
 import ru.akvine.zond.models.LoadResult;
 import ru.akvine.zond.models.SourceFile;
 
@@ -104,14 +105,19 @@ public final class SourceCopyPlan {
                 fallback.add(path);
             }
         }
+        List<JavaParseDiagnostic> diagnostics = new ArrayList<>(loaded.diagnostics());
+        List<Path> failedLibraries = new ArrayList<>(loaded.failedLibraries());
         if (!fallback.isEmpty()) {
             LoadResult remaining = parser.apply(fallback);
             loaded.sources().addAll(remaining.sources());
             loaded.sources().sort(Comparator.comparing(SourceFile::path));
             loaded.failedFiles().addAll(remaining.failedFiles());
             loaded.failedFiles().sort(Path::compareTo);
+            failedLibraries.addAll(remaining.failedLibraries());
+            diagnostics.addAll(remaining.diagnostics());
+            diagnostics.sort(Comparator.comparing(JavaParseDiagnostic::file));
         }
-        return new LoadResult(loaded.sources(), loaded.failedFiles(), copies);
+        return new LoadResult(loaded.sources(), loaded.failedFiles(), copies, failedLibraries, diagnostics);
     }
 
     /** После разбора остаются форматированные копии и эквивалентные деревья с разным текстом. */

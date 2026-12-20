@@ -14,9 +14,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /** Разрешение в ширину для одного потребителя. Выбранная версия не зависит от порядка обхода соседних модулей. */
 public final class ModuleDependencies {
+    private static final Pattern NUMERIC_VERSION = Pattern.compile("[0-9]+(?:\\.[0-9]+)*");
     private static final int MAX_DEPTH = 15;
     private static final Set<String> NOT_TRANSITIVE = Set.of("test", "provided", "system");
 
@@ -29,6 +31,7 @@ public final class ModuleDependencies {
     private final Map<String, String> locked;
     private final Model consumer;
     private final Set<String> missing;
+    private final Map<String, Choice> directVersions;
     private final Map<String, Choice> choices = new HashMap<>();
     private final Map<String, List<Set<String>>> visited = new HashMap<>();
     private final boolean tests;
@@ -46,10 +49,46 @@ public final class ModuleDependencies {
         this.consumer = projects.get(module);
         this.tests = tests;
         this.missing = missing;
+        this.directVersions = gradleDirectVersions();
         if (tests) {
             sources.add(module.resolve("src/test"));
         }
         sources.add(module);
+    }
+
+    // Gradle разрешает конфликт прямых запросов на уровне модуля до выбора его артефактов.
+    // Первый встреченный запрос может относиться к более старой версии, особенно в тестах.
+    private Map<String, Choice> gradleDirectVersions() {
+        if (!consumer.group().equals("gradle-project")) {
+            return Map.of();
+        }
+        Map<String, Choice> versions = new HashMap<>();
+        for (Dependency dependency : consumer.dependencies()) {
+            if (!tests && dependency.scope().equals("test") || dependency.version().isEmpty()
+                    || dependency.group().equals("gradle-project") || locked.containsKey(dependency.moduleKey())) {
+                continue;
+            }
+            versions.merge(dependency.moduleKey(), new Choice(dependency.version(), false), this::selectVersion);
+        }
+        return versions;
+    }
+
+    private Choice selectVersion(Choice current, Choice requested) {
+        String left = current.version();
+        String right = requested.version();
+        if (left.equals(right) || current.estimated()) {
+            return current;
+        }
+        if (left.length() > 96 || right.length() > 96
+                || !NUMERIC_VERSION.matcher(left).matches() || !NUMERIC_VERSION.matcher(right).matches()) {
+            // Для конкурирующих диапазонов и квалификаторов выбранная библиотека не даёт точного контракта.
+            return new Choice(repository.isResolved(left) ? left : right, true);
+        }
+        int order = repository.compareNumbers(left, right);
+        if (order == 0) {
+            order = Integer.compare(left.split("\\.").length, right.split("\\.").length);
+        }
+        return order < 0 ? requested : current;
     }
 
     public ModuleClasspath.Scope resolve() {
@@ -65,7 +104,7 @@ public final class ModuleDependencies {
             if (dependency.scope().equals("system") || dependency.group().contains("$")
                     || !tests && dependency.scope().equals("test")
                     || depth != 0 && (dependency.optional() || NOT_TRANSITIVE.contains(dependency.scope()))
-                    || excluded.contains(dependency.key()) || excluded.contains("*:*")
+                    || excluded.contains(dependency.moduleKey()) || excluded.contains("*:*")
                     || excluded.contains("*:" + dependency.artifact()) || excluded.contains(dependency.group() + ":*")) {
                 continue;
             }
@@ -96,9 +135,17 @@ public final class ModuleDependencies {
 
     public void resolve(Pending pending) {
         Dependency dependency = pending.dependency();
+        boolean binary = dependency.type().equals("jar");
+        if (!binary && !dependency.type().equals("pom")) {
+            if (pending.depth() == 0) {
+                missing.add(dependency.display(dependency.version()));
+            }
+            return;
+        }
         Choice choice = choices.computeIfAbsent(dependency.key(), key -> choose(pending));
         String version = choice.version();
-        Path module = local.get(dependency.key() + ":" + version);
+        Path module = dependency.classifier().isEmpty() && !dependency.artifactOnly()
+                ? local.get(dependency.moduleKey() + ":" + version) : null;
         if (module != null) {
             sources.add(module);
             if (pending.depth() < MAX_DEPTH) {
@@ -106,18 +153,18 @@ public final class ModuleDependencies {
             }
             return;
         }
-        Optional<Path> jar = artifact(dependency, version, "jar");
-        Optional<Path> pom = artifact(dependency, version, "pom");
+        Optional<Path> jar = binary ? artifact(dependency, version, "jar") : Optional.empty();
+        Optional<Path> pom = binary && dependency.artifactOnly() ? Optional.empty() : artifact(dependency, version, "pom");
         Optional<Model> model = pom.flatMap(path -> repository.model(path, 0));
-        if (dependency.type().equals("jar") && jar.isPresent()) {
+        if (jar.isPresent()) {
             jars.add(jar.get());
             if (choice.estimated()) {
                 estimated.add(jar.get());
             }
         }
-        if (pending.depth() == 0 && jar.isEmpty() && (pom.isEmpty() || dependency.type().equals("jar")
-                && model.map(Model::packaging).filter("pom"::equals).isEmpty())) {
-            missing.add(dependency.key() + (version.isEmpty() ? "" : ":" + version));
+        boolean pomOnly = dependency.classifier().isEmpty() && model.map(Model::packaging).filter("pom"::equals).isPresent();
+        if (pending.depth() == 0 && jar.isEmpty() && (pom.isEmpty() || binary && !pomOnly)) {
+            missing.add(dependency.display(version));
         }
         if (pending.depth() < MAX_DEPTH && model.isPresent()) {
             enqueue(model.get(), pending.depth() + 1, pending.excluded(), choice.estimated());
@@ -128,23 +175,31 @@ public final class ModuleDependencies {
         if (version.isEmpty()) {
             return Optional.empty();
         }
-        return repository.artifactFile(dependency.group(), dependency.artifact(), version, extension);
+        // У дополнительных JAR общий POM с основным артефактом.
+        String classifier = extension.equals(dependency.type()) ? dependency.classifier() : "";
+        return repository.artifactFile(dependency.group(), dependency.artifact(), version, extension, classifier);
     }
 
     public Choice choose(Pending pending) {
         Dependency dependency = pending.dependency();
-        String key = dependency.key();
-        String version = dependency.version();
+        String key = pending.owner().group().equals("gradle-project") ? dependency.moduleKey() : dependency.key();
+        Choice direct = pending.depth() == 0 ? directVersions.get(dependency.moduleKey()) : null;
+        String version = direct == null ? dependency.version() : direct.version();
         if (version.isEmpty()) {
             version = pending.owner().managed().getOrDefault(key, "");
         }
         // dependencyManagement потребителя управляет транзитивными версиями, явная прямая версия важнее BOM.
         if (pending.depth() > 0) {
-            version = consumer.managed().getOrDefault(key, version);
+            String managedKey = consumer.group().equals("gradle-project") ? dependency.moduleKey() : dependency.key();
+            version = consumer.managed().getOrDefault(managedKey, version);
         }
-        version = locked.getOrDefault(key, version);
+        // Платформы testImplementation доступны только тестовым путям. Явные прямые версии сохраняются.
+        if (tests && (pending.depth() > 0 || direct == null && dependency.version().isEmpty())) {
+            version = consumer.testManaged().getOrDefault(dependency.moduleKey(), version);
+        }
+        version = locked.getOrDefault(dependency.moduleKey(), version);
         if (repository.isResolved(version)) {
-            return new Choice(version, pending.estimated());
+            return new Choice(version, pending.estimated() || direct != null && direct.estimated());
         }
         return new Choice(repository.latestInstalled(dependency, version).orElse(""), true);
     }

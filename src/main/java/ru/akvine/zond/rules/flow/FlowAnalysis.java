@@ -137,13 +137,13 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
     private static final int MAX_CONTEXTS_PER_METHOD = 24;
     private static final int MAX_CONTEXTS_PER_SCAN = 12_000;
     private final int contextLimit;
-    private final Map<MethodDeclaration, Map<ContextKey, Specialization>> contexts = new IdentityHashMap<>();
+    private final Map<MethodDeclaration, Map<CallContext, Specialization>> contexts = new IdentityHashMap<>();
+    private int sharedLeafContexts;
     private final Map<TypeDeclaration<?>, FlowFields> fieldLayouts = new IdentityHashMap<>();
     private final Set<MethodDeclaration> active = Collections.newSetFromMap(new IdentityHashMap<>());
     private int contextCount;
-    private int recursionCount;
-
-    private record ContextKey(CallContext input, int remainingDepth, int remainingCost) {}
+    // Если вложенное уточнение оборвалось, все активные вызовы зависят от места обрыва.
+    private int interruptedSpecializations;
 
     public record Specialization(FlowSummary summary, List<Finding> errors) {}
 
@@ -502,25 +502,27 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
             return Optional.empty();
         }
         if (active.contains(target)) {
-            recursionCount++;
+            interruptedSpecializations++;
             return Optional.empty();
         }
         CallContext input = CallContext.capture(call, target, arguments, state, expression);
         if (input.empty()) {
             return Optional.empty();
         }
-        // Цена всей цепочки учитывает делегаты между методами с ветвлениями и циклами.
-        int cost = costs.computeIfAbsent(target, this::cost);
-        if (active.size() >= MAX_FORWARDING_DEPTH || activeCost + cost > MAX_SPECIALIZATION_COST) {
-            AnalysisRun.limit(target, "Глубина межпроцедурного анализа");
-            return Optional.empty();
-        }
-        ContextKey key =
-                new ContextKey(input, MAX_FORWARDING_DEPTH - active.size(), MAX_SPECIALIZATION_COST - activeCost);
-        Map<ContextKey, Specialization> cache = contexts.computeIfAbsent(target, ignored -> new HashMap<>());
-        Specialization result = cache.get(key);
+        // Полная сводка для тех же аргументов и состояния кучи не зависит от того,
+        // сколько осталось до лимита у нового вызывающего метода. Чтение не углубляет стек.
+        Map<CallContext, Specialization> cache = contexts.computeIfAbsent(target, ignored -> new HashMap<>());
+        Specialization result = cache.get(input);
         if (result == null) {
-            if (cache.size() >= MAX_CONTEXTS_PER_METHOD || contextCount >= contextLimit) {
+            int cost = costs.computeIfAbsent(target, this::cost);
+            if (active.size() >= MAX_FORWARDING_DEPTH || activeCost + cost > MAX_SPECIALIZATION_COST) {
+                interruptedSpecializations++;
+                AnalysisRun.limit(target, "Глубина межпроцедурного анализа");
+                return Optional.empty();
+            }
+            if (contextCount >= contextLimit
+                    || cache.size() >= MAX_CONTEXTS_PER_METHOD && !reserveLeafContext(target, cost)) {
+                interruptedSpecializations++;
                 AnalysisRun.limit(target, "Лимит контекстов вызова");
                 return Optional.empty();
             }
@@ -528,7 +530,7 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
             activeCost += cost;
             AnalysisRun.visit(target);
             contextCount++;
-            int cyclesBefore = recursionCount;
+            int interruptionsBefore = interruptedSpecializations;
             try {
                 FlowInterpreter interpreter = new FlowInterpreter(this, true, smt);
                 FlowSummary summary = interpreter.run(target, input.parameters(), input);
@@ -536,11 +538,11 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
                         .filter(this::isCallError)
                         .toList();
                 result = new Specialization(summary, errors);
-                // Место обрыва рекурсии зависит от стека и может отличаться в другом вызове.
-                if (cyclesBefore == recursionCount) {
-                    cache.put(key, result);
+                if (interruptionsBefore == interruptedSpecializations) {
+                    cache.put(input, result);
                 }
             } catch (RuntimeException exception) {
+                interruptedSpecializations++;
                 // Частичная сводка не должна заменять результат обычного разбора.
                 AnalysisRun.limit(target, "Не удалось уточнить сводку вызова");
                 return Optional.empty();
@@ -570,6 +572,20 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
                 specific.boundsAfterCall(),
                 specific.contract());
         return Optional.of(new Specialization(adjusted, result.errors()));
+    }
+
+    /**
+     * У коротких методов без вызовов других методов проекта число входов может
+     * расти с числом индексов в цикле. Допускаем точные сводки сверх локальной
+     * квоты только за счёт общего бюджета. Для них доступна максимум его восьмая часть.
+     */
+    private boolean reserveLeafContext(MethodDeclaration target, int cost) {
+        if (cost > 2 || sharedLeafContexts >= contextLimit / 8 || !callGraph.callsFrom(target).isEmpty()) {
+            return false;
+        }
+        sharedLeafContexts++;
+        AnalysisRun.of(target).ifPresent(run -> run.count("Контексты из общего бюджета для конечных методов"));
+        return true;
     }
 
     // Константное условие внутри вызова часто означает нормальный выбор ветки по аргументу.

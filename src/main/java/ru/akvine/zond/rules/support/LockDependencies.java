@@ -23,24 +23,51 @@ public final class LockDependencies {
     private final Set<String> pairs = new HashSet<>();
     private final Set<Node> stack = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Review scan;
+    private final Set<MethodDeclaration> relevant;
+    private final Set<MethodDeclaration> mayAcquire;
     private int budget;
 
-    private LockDependencies(Review scan) {
+    private LockDependencies(Review scan, Set<MethodDeclaration> relevant, Set<MethodDeclaration> mayAcquire) {
         this.scan = scan;
+        this.relevant = relevant;
+        this.mayAcquire = mayAcquire;
     }
 
     public static void inspect(Review scan) {
-        LockDependencies flow = new LockDependencies(scan);
-        scan.methods()
-                .filter(m -> m.getBody().isPresent()
-                        && !m.isAbstract()
-                        && (m.isSynchronized()
-                                || m.findFirst(SynchronizedStmt.class).isPresent()
-                                || inside(m).anyMatch(c -> named(c, "lock", "lockInterruptibly"))))
-                .forEach(m -> {
-                    flow.budget = 96;
-                    flow.visit(m, Set.of(), Map.of(), new Held(Set.of()));
-                });
+        List<MethodDeclaration> monitors = scan.methods()
+                .filter(m -> m.getBody().isPresent() && !m.isAbstract()
+                        && (m.isSynchronized() || m.findFirst(SynchronizedStmt.class).isPresent()))
+                .toList();
+        List<MethodDeclaration> acquisitions = scan.calls("lock", "lockInterruptibly")
+                .flatMap(call -> method(call).stream()).toList();
+        if (monitors.isEmpty() && acquisitions.isEmpty()) {
+            return;
+        }
+        // При вызове из-под монитора важны и снятие явной блокировки, и ожидание задачи.
+        // Остальные ветви не изменяют состояние правила и не должны расходовать его бюджет.
+        List<MethodDeclaration> effects = new ArrayList<>(monitors);
+        effects.addAll(acquisitions);
+        scan.calls("unlock").flatMap(call -> method(call).stream()).forEach(effects::add);
+        scan.calls("get", "join").filter(call -> awaitedTask(call) != null)
+                .flatMap(call -> method(call).stream()).forEach(effects::add);
+        CallGraph calls = scan.graph();
+        Set<MethodDeclaration> relevant = calls.callersReaching(effects);
+        Set<MethodDeclaration> mayAcquire = calls.callersReaching(acquisitions);
+        LockDependencies flow = new LockDependencies(scan, relevant, mayAcquire);
+        Set<MethodDeclaration> roots = Collections.newSetFromMap(new IdentityHashMap<>());
+        roots.addAll(monitors);
+        roots.addAll(acquisitions);
+        // Как и у прямого lock(), захват в помощнике может пережить его возврат.
+        // Здесь нужны места, где после такого вызова может быть ещё одно ожидание.
+        for (MethodDeclaration caller : mayAcquire) {
+            if (calls.callsFrom(caller).stream().filter(c -> relevant.contains(c.target())).limit(2).count() == 2) {
+                roots.add(caller);
+            }
+        }
+        scan.methods().filter(roots::contains).forEach(m -> {
+            flow.budget = 96;
+            flow.visit(m, Set.of(), Map.of(), new Held(Set.of()));
+        });
         for (DependencyCycles.Cycle<String, LockDependencies.Edge> c :
                 DependencyCycles.find(flow.graph, Edge::to, Edge::site, 2)) {
             ArrayList<LockDependencies.Edge> path = new ArrayList<Edge>();
@@ -144,7 +171,7 @@ public final class LockDependencies {
     }
 
     private Set<Held> visit(MethodDeclaration m, Set<String> outer, Map<Node, String> bindings, Held initial) {
-        if (m.getBody().isEmpty() || stack.contains(m)) {
+        if (!relevant.contains(m) || m.getBody().isEmpty() || stack.contains(m)) {
             return Set.of(initial);
         }
         if (budget-- <= 0 || stack.size() >= 7) {
@@ -211,6 +238,20 @@ public final class LockDependencies {
         return result;
     }
 
+    private static MethodCallExpr awaitedTask(MethodCallExpr call) {
+        if (!call.getArguments().isEmpty() || !named(call, "get", "join")) {
+            return null;
+        }
+        Expression scope = call.getScope().orElse(null);
+        Expression source = scope == null ? null : LocalTypes.findInitializer(scope).orElse(scope);
+        if (source instanceof MethodCallExpr task && named(task, "submit", "runAsync", "supplyAsync")
+                && !task.getArguments().isEmpty() && task.getArgument(0) instanceof LambdaExpr
+                && (task == scope || before(task, call))) {
+            return task;
+        }
+        return null;
+    }
+
     private Set<Held> step(MethodCallExpr c, Set<String> monitors, Map<Node, String> bindings, Held state) {
         Set<String> held = union(monitors, state.explicit);
         if (named(c, "lock", "lockInterruptibly", "unlock") && c.getArguments().isEmpty()) {
@@ -228,14 +269,9 @@ public final class LockDependencies {
             return Set.of(new Held(Set.copyOf(next)));
         }
         if (!held.isEmpty() && named(c, "get", "join") && c.getArguments().isEmpty()) {
-            Expression source = c.getScope()
-                    .map(v -> LocalTypes.findInitializer(v).orElse(v))
-                    .orElse(null);
-            if (source instanceof MethodCallExpr task
-                    && named(task, "submit", "runAsync", "supplyAsync")
-                    && !task.getArguments().isEmpty()
-                    && task.getArgument(0) instanceof LambdaExpr worker
-                    && (task == c.getScope().orElse(null) || before(task, c))) {
+            MethodCallExpr task = awaitedTask(c);
+            if (task != null) {
+                LambdaExpr worker = task.getArgument(0).asLambdaExpr();
                 String wait = "задача " + owner(task) + " "
                         + task.getBegin().map(p -> p.line + "." + p.column).orElse("?");
                 edge(held, wait, c, true);
@@ -258,11 +294,12 @@ public final class LockDependencies {
                 }
             }
         }
-        if (held.isEmpty() && !c.getArguments().stream().anyMatch(a -> lock(a, bindings, 0) != null)) {
+        MethodDeclaration target = target(scan, c).orElse(null);
+        if (target == null || !relevant.contains(target) || TransactionScopes.isAsync(target)) {
             return Set.of(state);
         }
-        MethodDeclaration target = target(scan, c).orElse(null);
-        if (target == null || TransactionScopes.isAsync(target)) {
+        if (held.isEmpty() && !mayAcquire.contains(target)
+                && c.getArguments().stream().noneMatch(a -> lock(a, bindings, 0) != null)) {
             return Set.of(state);
         }
         return visit(target, monitors, arguments(target, c, bindings), state);

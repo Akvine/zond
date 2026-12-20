@@ -69,6 +69,11 @@ public final class IncrementalJava {
     }
 
     public Optional<CompilationUnit> parse(Path path, JavaParser parser) throws IOException {
+        return result(parseResult(path, parser));
+    }
+
+    /** Сохраняет диагностику парсера при отказе. В кеш попадают только деревья без ошибок. */
+    public ParseResult<CompilationUnit> parseResult(Path path, JavaParser parser) throws IOException {
         byte[] content = Files.readAllBytes(path);
         Entry entry;
         // LinkedHashMap в режиме accessOrder меняет порядок записей даже при чтении.
@@ -78,12 +83,11 @@ public final class IncrementalJava {
         boolean unchanged = entry != null && Arrays.equals(entry.content(), content);
         CompilationUnit clean = unchanged ? entry.syntax().get() : null;
         if (clean == null) {
-            Optional<CompilationUnit> parsed =
-                    result(parser.parse(new ByteArrayInputStream(content), StandardCharsets.UTF_8));
-            if (parsed.isEmpty()) {
-                return Optional.empty();
+            ParseResult<CompilationUnit> parsed = parser.parse(new ByteArrayInputStream(content), StandardCharsets.UTF_8);
+            if (!parsed.isSuccessful()) {
+                return parsed;
             }
-            clean = parsed.get();
+            clean = parsed.getResult().orElseThrow();
             // При очистке мягкой ссылки сборщиком мусора результаты правил остаются актуальными.
             SyntaxResults results = unchanged ? entry.results() : new SyntaxResults(content);
             entry = new Entry(content, new SoftReference<>(clean), results);
@@ -109,11 +113,11 @@ public final class IncrementalJava {
             }
         } catch (RuntimeException | StackOverflowError failedCopy) {
             // Оптимизация не должна скрывать файл, который разбирается обычным путём.
-            return result(parser.parse(path));
+            return parser.parse(path);
         }
         unit.setStorage(path, StandardCharsets.UTF_8);
         unit.setData(RESULTS, entry.results());
-        return Optional.of(unit);
+        return new ParseResult<>(unit, List.of(), null);
     }
 
     public static Optional<CompilationUnit> result(ParseResult<CompilationUnit> result) {

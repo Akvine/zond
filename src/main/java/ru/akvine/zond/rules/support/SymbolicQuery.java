@@ -22,6 +22,8 @@ public record SymbolicQuery(QueryFragments left, QueryFragments right, Path path
     public static final int MAX_DEPTH = 384;
     public static final int MAX_EXAMPLES = 160;
 
+    public record Examples(List<QueryFragments.Variant> variants, boolean exhaustive) {}
+
     /** Обязательные факты и множество всех встреченных условий, включая необязательные. */
     public record Path(long positive, long negative, long conditions) {
         public static final Path ANY = new Path(0, 0, 0);
@@ -64,23 +66,40 @@ public record SymbolicQuery(QueryFragments left, QueryFragments right, Path path
     }
 
     public List<QueryFragments.Variant> examples() {
+        return expand().variants();
+    }
+
+    private long freeConditions() {
+        return path.conditions() & ~(path.positive() | path.negative());
+    }
+
+    public boolean fitsExampleBudget() {
+        int bits = Long.bitCount(freeConditions());
+        return bits < Integer.SIZE - 1 && (1 << bits) <= MAX_EXAMPLES;
+    }
+
+    public Examples expand() {
         Set<QueryFragments.Variant> results = new LinkedHashSet<>();
+        boolean exhaustive = fitsExampleBudget();
         int remaining = MAX_LENGTH;
         for (long flags : assignments()) {
             QueryFragments result = evaluate(flags, new IdentityHashMap<>());
             if (!result.complete() || result.symbolic()) {
+                exhaustive = false;
                 continue;
             }
             for (QueryFragments.Variant variant : result.variants()) {
+                if (results.contains(variant)) {
+                    continue;
+                }
                 if (variant.text().length() > remaining || results.size() >= MAX_EXAMPLES) {
-                    return List.copyOf(results);
+                    return new Examples(List.copyOf(results), false);
                 }
-                if (results.add(variant)) {
-                    remaining -= variant.text().length();
-                }
+                results.add(variant);
+                remaining -= variant.text().length();
             }
         }
-        return List.copyOf(results);
+        return new Examples(List.copyOf(results), exhaustive);
     }
 
     public QueryFragments evaluate(long flags, Map<SymbolicQuery, QueryFragments> memo) {
@@ -120,6 +139,14 @@ public record SymbolicQuery(QueryFragments left, QueryFragments right, Path path
             }
             flags.add(path.choose(stripes));
             flags.add(path.choose(~stripes));
+        }
+        // Сначала сохраняем прежние приоритетные примеры на случай исчерпания бюджета длины.
+        // Дополняем их только если все подмножества свободных битов помещаются в бюджет.
+        if (fitsExampleBudget()) {
+            long free = freeConditions();
+            for (long subset = free; subset != 0; subset = (subset - 1) & free) {
+                flags.add(path.choose(subset));
+            }
         }
         return flags;
     }

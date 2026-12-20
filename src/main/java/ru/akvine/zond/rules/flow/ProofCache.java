@@ -21,7 +21,7 @@ final class ProofCache {
                 .sorted()
                 .toList();
         key = MethodStore.hash(
-                "jvm-bv-1\n" + examples + "\n" + domains + "\n" + path(query.path()) + "\n" + condition(query.goal()));
+                "jvm-bv-2\n" + examples + "\n" + domains + "\n" + path(query.path()) + "\n" + condition(query.goal()));
         names = examples
                 ? query.domains().keySet().stream()
                         .map(i -> i.name() + (i.kind() == Kind.LENGTH ? ".length" : ""))

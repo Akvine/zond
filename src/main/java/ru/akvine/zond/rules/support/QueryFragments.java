@@ -47,9 +47,14 @@ public final class QueryFragments {
     }
 
     public QueryFragments(SymbolicQuery plan) {
+        this(plan, List.of());
+    }
+
+    /** Готовые примеры применимы только к конечному запросу, дальнейшие операции используют граф. */
+    public QueryFragments(SymbolicQuery plan, List<Variant> examples) {
         this.plan = plan;
         this.path = plan.path();
-        this.finite = List.of();
+        this.finite = List.copyOf(examples);
         this.complete = true;
     }
 
@@ -75,7 +80,7 @@ public final class QueryFragments {
     }
 
     public List<Variant> variants() {
-        return symbolic() ? plan.examples() : finite;
+        return symbolic() && finite.isEmpty() ? plan.examples() : finite;
     }
 
     public QueryFragments select(long flags, Map<SymbolicQuery, QueryFragments> memo) {

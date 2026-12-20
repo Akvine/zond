@@ -51,6 +51,7 @@ public final class ProtocolFlow {
     private final Set<Node> reported = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Set<Node> active = Collections.newSetFromMap(new IdentityHashMap<>());
     private final IdentityHashMap<BlockStmt, Map<Key, Set<Fact>>> table = new IdentityHashMap<>();
+    private Set<MethodDeclaration> threadLocalWriters = Set.of();
     private Node subject;
     private int budget;
     private boolean incomplete;
@@ -84,7 +85,11 @@ public final class ProtocolFlow {
                     "sendOffsetsToTransaction");
             case PREMATURE_SUBTASK_RESULT -> flow.resources("fork");
             case WORKER_THREAD_LOCAL_LEAK -> {
+                if (!flow.indexThreadLocalWrites()) {
+                    return;
+                }
                 scan.methods()
+                        .filter(flow.threadLocalWriters::contains)
                         .filter(TransactionScopes::isAsync)
                         .flatMap(m -> m.getBody().stream())
                         .forEach(flow::worker);
@@ -99,10 +104,11 @@ public final class ProtocolFlow {
                                 if (l.getBody() instanceof BlockStmt b) {
                                     flow.worker(b);
                                 } else if (l.getExpressionBody().orElse(null) instanceof MethodCallExpr c) {
-                                    if (named(c, "set") && LOCAL.contains(receiverType(c))) {
+                                    if (threadLocalWrite(c)) {
                                         flow.issue(c, c, "Задача оставляет значение ThreadLocal в рабочем потоке");
                                     } else {
                                         target(scan, c)
+                                                .filter(flow.threadLocalWriters::contains)
                                                 .flatMap(MethodDeclaration::getBody)
                                                 .ifPresent(flow::worker);
                                     }
@@ -198,6 +204,30 @@ public final class ProtocolFlow {
                         .isPresent();
     }
 
+    // Утечка требует хотя бы одного set(). Ищем его в общем индексе вызовов до обхода задач,
+    // чтобы не расходовать бюджет на DTO и сервисы, из которых запись недостижима. Для самой
+    // проверки протокола не отсекаем методы: remove() может быть в отдельном помощнике.
+    private boolean indexThreadLocalWrites() {
+        List<MethodCallExpr> writes = scan.calls("set").filter(ProtocolFlow::threadLocalWrite).toList();
+        if (writes.isEmpty()) {
+            return false;
+        }
+        Set<MethodDeclaration> methods = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (MethodCallExpr write : writes) {
+            method(write).filter(owner -> !Nodes.isInNestedScope(write, owner)).ifPresent(methods::add);
+        }
+        if (!methods.isEmpty()) {
+            threadLocalWriters = scan.graph().callersReaching(methods);
+        }
+        // Записи в теле лямбды обрабатываются при обходе точки запуска задачи, в том числе
+        // в конструкторе и инициализаторе поля, где нет окружающего MethodDeclaration.
+        return true;
+    }
+
+    private static boolean threadLocalWrite(MethodCallExpr call) {
+        return named(call, "set") && call.getArguments().size() == 1 && LOCAL.contains(receiverType(call));
+    }
+
     private void worker(BlockStmt body) {
         Set<Node> resources = Collections.newSetFromMap(new IdentityHashMap<>());
         budget = 64;
@@ -217,16 +247,16 @@ public final class ProtocolFlow {
             return;
         }
         for (MethodCallExpr c : body.findAll(MethodCallExpr.class)) {
-            if (c.findAncestor(LambdaExpr.class).orElse(null)
-                    != body.findAncestor(LambdaExpr.class).orElse(null)) {
+            if (Nodes.isInNestedScope(c, body)) {
                 continue;
             }
-            if (named(c, "set") && LOCAL.contains(receiverType(c))) {
+            if (threadLocalWrite(c)) {
                 c.getScope().map(this::identity).ifPresent(id -> resources.add(parameters.getOrDefault(id, id)));
                 continue;
             }
             MethodDeclaration m = target(scan, c).orElse(null);
             if (m == null
+                    || !threadLocalWriters.contains(m)
                     || TransactionScopes.isAsync(m)
                     || m.getBody().isEmpty()
                     || m.getParameters().size() != c.getArguments().size()) {

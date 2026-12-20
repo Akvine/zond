@@ -3,6 +3,7 @@ package ru.akvine.zond.rules;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import ru.akvine.zond.models.AnalysisRun;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.logical.DaoQueryParameterMismatchRule;
@@ -70,6 +71,51 @@ public class SymbolicQueryPrecisionTest {
             }
         }
         return builder.append("query.getResultList();\n}}\n").toString();
+    }
+
+    @Test
+    public void checksEveryCombinationOfFiveOptionalJdbcFiltersWithoutReportingPartialCoverage() {
+        String code = source("""
+                StringBuilder sql = new StringBuilder(" where 1=1");
+                """ + filters() + """
+                named.queryForObject("select count(*) from users u" + sql, Map.of(), Long.class);
+                """);
+        SourceFile file = RuleTests.parse(Path.of("Dao.java"), code);
+        AnalysisRun run = new AnalysisRun(List.of(file), null, 64, false);
+        MethodCallExpr call = file.nodesOf(MethodCallExpr.class).stream()
+                .filter(method -> method.getNameAsString().equals("queryForObject")).findFirst().orElseThrow();
+        QueryFragments model = new QueryVariants().alternatives(call.getArgument(0));
+        assertThat(model.symbolic()).isTrue();
+        assertThat(model.texts()).hasSize(32).contains(
+                "select count(*) from users u where 1=1 and u.id > 2 and u.id > 3 and u.id > 5");
+        assertThat(run.partial()).isFalse();
+    }
+
+    @Test
+    public void keepsPartialCoverageWhenEitherExampleOrLengthBudgetIsExceeded() {
+        for (String code : List.of(manyFilters(8, -1), manyFilters(5, -1)
+                .replace("where 1=1", "where 1=1" + " ".repeat(5000)))) {
+            SourceFile file = RuleTests.parse(Path.of("Dao.java"), code);
+            AnalysisRun run = new AnalysisRun(List.of(file), null, 64, false);
+            MethodCallExpr call = file.nodesOf(MethodCallExpr.class).stream()
+                    .filter(method -> method.getNameAsString().equals("createQuery")).findFirst().orElseThrow();
+            QueryFragments model = new QueryVariants().alternatives(call.getArgument(0));
+            assertThat(model.variants()).isNotEmpty().hasSizeLessThanOrEqualTo(SymbolicQuery.MAX_EXAMPLES);
+            assertThat(model.texts().stream().mapToInt(String::length).sum()).isLessThanOrEqualTo(QueryFragments.MAX_LENGTH);
+            assertThat(run.partial()).isTrue();
+        }
+    }
+
+    @Test
+    public void enumeratesOnlyFreeConditionsIncludingTheSignBit() {
+        QueryFragments sql = QueryFragments.text("select id").under(1L, true);
+        for (int bit = 57; bit < Long.SIZE; bit++) {
+            long flag = 1L << bit;
+            sql = sql.under(flag, true).append(QueryFragments.text(", c" + bit)).union(sql.under(flag, false));
+        }
+        SymbolicQuery.Examples examples = sql.plan().expand();
+        assertThat(examples.exhaustive()).isTrue();
+        assertThat(examples.variants()).hasSize(128).allMatch(variant -> (variant.positive() & 1L) != 0);
     }
 
     @Test

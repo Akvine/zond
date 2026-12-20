@@ -93,6 +93,15 @@ public final class GradleLayout {
         return owners.getOrDefault(module, directory);
     }
 
+    /** Общие настройки применяем только к проектам, явно перечисленным в settings.gradle. */
+    public String parentScript(Path module) {
+        Path build = owners.get(module);
+        if (build == null || build.equals(module)) {
+            return "";
+        }
+        return scripts.getOrDefault(build, "");
+    }
+
     public Path included(Path module, GradleBuildFiles.Coordinate dependency) {
         String key = dependency.group() + ":" + dependency.artifact();
         Path match = null;

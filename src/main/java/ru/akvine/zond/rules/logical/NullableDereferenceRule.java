@@ -3,14 +3,21 @@ package ru.akvine.zond.rules.logical;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.EnumDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
+import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.expr.ArrayAccessExpr;
+import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.BinaryExpr;
+import com.github.javaparser.ast.expr.EnclosedExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.FieldAccessExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.NameExpr;
+import com.github.javaparser.ast.nodeTypes.NodeWithStatements;
 import com.github.javaparser.ast.stmt.ForEachStmt;
+import com.github.javaparser.ast.stmt.Statement;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -26,6 +33,7 @@ import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.ConstantValues;
 import ru.akvine.zond.rules.support.Guards;
+import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.ReachingDefinitions;
@@ -106,7 +114,124 @@ public class NullableDereferenceRule extends AbstractRule {
                                     + "' обращается к ней без проверки: будет"
                                     + " NullPointerException; проверьте значение на null")));
         }
+        for (MethodCallExpr get : sourceFile.nodesOf(MethodCallExpr.class)) {
+            if (GET.equals(get.getNameAsString()) && get.getArguments().size() == 1
+                    && dereferenced(get) && uncheckedExternalLookup(get)) {
+                violations.add(violation(sourceFile, get,
+                        "Map.get(...) может вернуть null для переданного ключа. Перед обращением к результату "
+                                + "проверьте его на null или обработайте отсутствие ключа"));
+            }
+        }
         return violations;
+    }
+
+    private boolean dereferenced(MethodCallExpr get) {
+        Node value = get;
+        while (value.getParentNode().orElse(null) instanceof EnclosedExpr) {
+            value = value.getParentNode().orElseThrow();
+        }
+        Node parent = value.getParentNode().orElse(null);
+        return parent instanceof MethodCallExpr call && call.getScope().orElse(null) == value
+                || parent instanceof FieldAccessExpr access && access.getScope() == value
+                || parent instanceof ArrayAccessExpr array && array.getName() == value;
+    }
+
+    // Проверяем прямое разыменование с внешним ключом. У ключа из параметра или DTO нет
+    // гарантии принадлежности набору, которым заполнили карту при старте приложения.
+    private boolean uncheckedExternalLookup(MethodCallExpr get) {
+        Expression scope = get.getScope().orElse(null);
+        if (scope == null || !(scope.isNameExpr() || scope.isFieldAccessExpr())
+                || !externalKey(get.getArgument(0)) || TestClasses.isInside(get)
+                || !LibraryTypes.matches(scope, MAP_TYPES) || coversEnum(get)) {
+            return false;
+        }
+        Expression change = lastChange(get);
+        if (change == null) {
+            return !guardedRead(get, get, null) && !initializedByFactory(get)
+                    && !MapLookupGuards.iteratesInitializedKeys(get);
+        }
+        return !(change instanceof MethodCallExpr call && initializesKey(call)) && !guardedRead(get, get, change);
+    }
+
+    private boolean externalKey(Expression key) {
+        Expression source = withoutCast(key);
+        while (source instanceof MethodCallExpr call && call.getArguments().isEmpty() && call.getScope().isPresent()
+                || source instanceof FieldAccessExpr) {
+            source = Nodes.unwrap(source instanceof FieldAccessExpr field
+                    ? field.getScope() : source.asMethodCallExpr().getScope().orElseThrow());
+        }
+        // Параметр лямбды может быть ключом обхода той же карты или справочника её инициализации.
+        return source instanceof NameExpr && LocalTypes.findDeclaration(source).orElse(null) instanceof Parameter param
+                && param.getParentNode().orElse(null) instanceof MethodDeclaration;
+    }
+
+    private boolean initializedByFactory(MethodCallExpr get) {
+        Node map = get.getScope().flatMap(LocalTypes::findDeclaration).orElse(null);
+        if (map instanceof VariableDeclarator variable
+                && variable.getInitializer().orElse(null) instanceof MethodCallExpr factory
+                && factory.getNameAsString().equals("of")
+                && factory.getScope().filter(scope -> scope.isNameExpr()
+                        && scope.asNameExpr().getNameAsString().equals("Map")).isPresent()
+                && !(variable.getParentNode().orElse(null) instanceof FieldDeclaration)
+                && !ConstantValues.isReassigned(variable)) {
+            for (int i = 0; i + 1 < factory.getArguments().size(); i += 2) {
+                if (factory.getArgument(i).equals(get.getArgument(0))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    // Идём от чтения наружу. Удаление в ближайшем блоке отменяет и put, и проверку из внешнего.
+    private Expression lastChange(MethodCallExpr get) {
+        for (Node child = get; child != null; child = child.getParentNode().orElse(null)) {
+            Node parent = child.getParentNode().orElse(null);
+            if (parent instanceof MethodDeclaration) {
+                break;
+            }
+            if (!(parent instanceof NodeWithStatements<?> block)) {
+                continue;
+            }
+            Expression last = null;
+            for (Statement statement : block.getStatements()) {
+                if (statement == child) {
+                    break;
+                }
+                if (!statement.isExpressionStmt()) {
+                    continue;
+                }
+                Expression expression = statement.asExpressionStmt().getExpression();
+                if (expression instanceof AssignExpr assignment
+                        && (assignment.getTarget().equals(get.getArgument(0))
+                                || get.getScope().filter(assignment.getTarget()::equals).isPresent())) {
+                    last = expression;
+                } else if (expression instanceof MethodCallExpr update && update.getScope().equals(get.getScope())
+                        && (update.getNameAsString().equals("clear")
+                                || !update.getArguments().isEmpty() && update.getArgument(0).equals(get.getArgument(0))
+                                && Set.of("put", "putIfAbsent", "computeIfAbsent", "remove", "compute", "merge", "replace")
+                                        .contains(update.getNameAsString()))) {
+                    last = expression;
+                }
+            }
+            if (last != null) {
+                return last;
+            }
+        }
+        return null;
+    }
+
+    private boolean initializesKey(MethodCallExpr call) {
+        if (call.getArguments().size() != 2) {
+            return false;
+        }
+        Expression value = withoutCast(call.getArgument(1));
+        return switch (call.getNameAsString()) {
+            case "put", "putIfAbsent" -> !value.isNullLiteralExpr();
+            case "computeIfAbsent" -> value.isLambdaExpr() && value.asLambdaExpr().getExpressionBody()
+                    .filter(Expression::isObjectCreationExpr).isPresent();
+            default -> false;
+        };
     }
 
     @Override
@@ -233,17 +358,30 @@ public class NullableDereferenceRule extends AbstractRule {
         }
         MethodCallExpr get =
                 Nodes.unwrap(variable.getInitializer().orElseThrow()).asMethodCallExpr();
+        return guardedRead(variable, get, null);
+    }
+
+    private boolean guardedRead(Node usage, MethodCallExpr get, Expression change) {
         String read = get.toString();
+        boolean nullWritten = change instanceof MethodCallExpr update && update.getNameAsString().equals("put")
+                && update.getArguments().size() == 2 && withoutCast(update.getArgument(1)).isNullLiteralExpr();
         return Guards.isProven(
-                variable,
-                (check, truth) -> provesNonNull(check, truth, read)
-                        || truth
+                usage,
+                (check, truth) -> after(check, change) && (provesNonNull(check, truth, read)
+                        || truth && !nullWritten
                                 && GET.equals(get.getNameAsString())
                                 && check instanceof MethodCallExpr contains
                                 && CONTAINS_KEY.equals(contains.getNameAsString())
                                 && contains.getScope().equals(get.getScope())
-                                && contains.getArguments().equals(get.getArguments()),
-                call -> assertsNonNull(call, read));
+                                && contains.getArguments().equals(get.getArguments())
+                        || usage == get && MapLookupGuards.proves(get, check, truth, nullWritten)),
+                call -> after(call, change) && (assertsNonNull(call, read)
+                        || usage == get && MapLookupGuards.proves(get, call, null, nullWritten)));
+    }
+
+    private boolean after(Node check, Expression change) {
+        return change == null || change.getEnd().isPresent() && check.getBegin().isPresent()
+                && check.getBegin().get().isAfter(change.getEnd().get());
     }
 
     private boolean isKeyFromKeySet(VariableDeclarator variable) {

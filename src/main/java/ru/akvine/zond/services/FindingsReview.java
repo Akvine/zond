@@ -97,6 +97,7 @@ final class FindingsReview {
         }
         ArrayList<String> summary = new ArrayList<>(coverage);
         if (enabled) {
+            summary.addAll(run.coverage().dependencyDetails());
             summary.addAll(run.summary());
             if (run.store.enabled()) {
                 summary.add("Повторно использовано сводок · " + run.store.hits());

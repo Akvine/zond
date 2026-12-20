@@ -10,7 +10,9 @@ import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.nodeTypes.NodeWithType;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -179,6 +181,25 @@ public final class CallGraph {
      */
     public List<Call> callsTo(MethodDeclaration method) {
         return incoming.getOrDefault(method, List.of());
+    }
+
+    /**
+     * Все методы, из которых по графу достижима хотя бы одна цель, включая сами цели.
+     * Разные реализации и структурно одинаковые объявления остаются разными узлами.
+     * Это фильтр для дальнейшего анализа, достижимость конкретного пути проверяет правило.
+     */
+    public Set<MethodDeclaration> callersReaching(Collection<MethodDeclaration> goals) {
+        Set<MethodDeclaration> reachable = Collections.newSetFromMap(new IdentityHashMap<>());
+        reachable.addAll(goals);
+        ArrayDeque<MethodDeclaration> pending = new ArrayDeque<>(reachable);
+        while (!pending.isEmpty()) {
+            for (Call call : callsTo(pending.removeFirst())) {
+                if (reachable.add(call.caller())) {
+                    pending.addLast(call.caller());
+                }
+            }
+        }
+        return Collections.unmodifiableSet(reachable);
     }
 
     /**

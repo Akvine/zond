@@ -87,6 +87,7 @@ public final class FlowState {
     // Пометка в Implication.variable: условие связи - не переменная, а выражение с известным значением
     private static final String FACT = "?";
     private static final String THIS = "this.";
+    private static final String READ_COPY = "#copy";
 
     public FlowState copy() {
         FlowState copy = new FlowState(accessorLookup);
@@ -250,6 +251,19 @@ public final class FlowState {
     public FlowValue fact(String expression) {
         Fact fact = facts.get(expression);
         return fact == null ? null : fact.value();
+    }
+
+    /**
+     * Связь между чтением и его локальной копией исчезает при записи в получатель (префикс выражения)
+     * или при смене переменной (names). При слиянии ветвей сохраняются только одинаковые связи.
+     */
+    public void rememberReadCopy(String expression, String variable) {
+        learn(expression + READ_COPY, FlowValue.unknown(), Set.of(variable));
+    }
+
+    public FlowValue readCopy(String expression) {
+        Fact copy = facts.get(expression + READ_COPY);
+        return copy == null ? null : values.get(copy.names().iterator().next());
     }
 
     public void learn(String expression, FlowValue value, Set<String> names) {

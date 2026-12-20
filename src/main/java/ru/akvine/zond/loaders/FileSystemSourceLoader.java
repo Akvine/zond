@@ -1,6 +1,7 @@
 package ru.akvine.zond.loaders;
 
 import com.github.javaparser.JavaParser;
+import com.github.javaparser.ParseResult;
 import com.github.javaparser.ParserConfiguration;
 import com.github.javaparser.Range;
 import com.github.javaparser.ast.CompilationUnit;
@@ -14,6 +15,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
@@ -21,10 +24,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.models.JavaParseDiagnostic;
 import ru.akvine.zond.models.LoadResult;
 import ru.akvine.zond.models.ModuleClasspath;
 import ru.akvine.zond.models.SourceFile;
@@ -75,7 +80,7 @@ public class FileSystemSourceLoader implements SourceLoader {
         } else {
             failures = attachModules(sources, modules, classpath);
         }
-        return new LoadResult(sources, loaded.failedFiles(), copies, failures);
+        return new LoadResult(sources, loaded.failedFiles(), copies, failures, loaded.diagnostics());
     }
 
     public List<Path> attachModules(List<SourceFile> sources, ModuleClasspath modules, List<Path> classpath) {
@@ -138,11 +143,15 @@ public class FileSystemSourceLoader implements SourceLoader {
     public LoadResult parseFiles(List<Path> files, TypeSolver solver, int threads) {
         ParserConfiguration configuration = configuration();
         Set<Path> reusable = incremental ? cache.plan(files) : Set.of();
+        List<JavaParseDiagnostic> diagnostics = Collections.synchronizedList(new ArrayList<>());
+        Consumer<JavaParseDiagnostic> report = diagnostics::add;
         SourceBatchParser batch = new SourceBatchParser(() -> {
             JavaParser parser = new JavaParser(configuration);
-            return file -> parse(file, parser, solver, reusable.contains(file));
+            return file -> parse(file, parser, solver, reusable.contains(file), report);
         });
-        return batch.parse(files, threads);
+        LoadResult parsed = batch.parse(files, threads);
+        diagnostics.sort(Comparator.comparing(JavaParseDiagnostic::file));
+        return new LoadResult(parsed.sources(), parsed.failedFiles(), parsed.copies(), parsed.failedLibraries(), diagnostics);
     }
 
     public void attachIndexes(List<SourceFile> sources, ProjectTypeSolver typeSolver) {
@@ -179,22 +188,42 @@ public class FileSystemSourceLoader implements SourceLoader {
     }
 
     public Optional<CompilationUnit> parse(Path file, JavaParser parser, TypeSolver solver, boolean reusable) {
+        // Без канала диагностики допускается только строгий разбор.
+        return parse(file, parser, solver, reusable, null);
+    }
+
+    public Optional<CompilationUnit> parse(Path file, JavaParser parser, TypeSolver solver, boolean reusable,
+                                           Consumer<JavaParseDiagnostic> report) {
+        JavaParseDiagnostic diagnostic;
+        Optional<CompilationUnit> result;
         try {
-            Optional<CompilationUnit> result =
-                    reusable ? cache.parse(file, parser) : IncrementalJava.result(parser.parse(file));
-            if (result.isEmpty()) {
+            ParseResult<CompilationUnit> parsed = reusable ? cache.parseResult(file, parser) : parser.parse(file);
+            if (parsed.isSuccessful()) {
+                return Optional.of(prepare(parsed.getResult().orElseThrow(), solver));
+            }
+            if (report == null) {
                 return Optional.empty();
             }
-            CompilationUnit unit = result.get();
-            unit.setData(Node.SYMBOL_RESOLVER_KEY, new JavaSymbolSolver(solver));
-            unit.setData(TYPE_SOLVER, solver);
-            // Настраиваем печать до того, как дерево будут читать несколько потоков.
-            AstPrinting.prepare(unit);
-            dropTokens(unit);
-            return result;
+            JavaSyntaxRecovery.Attempt attempt = JavaSyntaxRecovery.afterFailure(file, parser, parsed);
+            result = attempt.unit().map(unit -> prepare(unit, solver));
+            diagnostic = attempt.diagnostic();
         } catch (IOException | RuntimeException | StackOverflowError exception) {
-            return Optional.empty();
+            result = Optional.empty();
+            diagnostic = JavaSyntaxRecovery.failure(file, exception);
         }
+        if (report != null) {
+            report.accept(diagnostic);
+        }
+        return result;
+    }
+
+    private CompilationUnit prepare(CompilationUnit unit, TypeSolver solver) {
+        unit.setData(Node.SYMBOL_RESOLVER_KEY, new JavaSymbolSolver(solver));
+        unit.setData(TYPE_SOLVER, solver);
+        // Настраиваем печать до того, как дерево будут читать несколько потоков.
+        AstPrinting.prepare(unit);
+        dropTokens(unit);
+        return unit;
     }
 
     /**

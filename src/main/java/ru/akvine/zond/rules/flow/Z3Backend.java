@@ -212,6 +212,11 @@ final class Z3Backend implements SmtBackend {
         private Set<BoolExpr> premises;
         private Set<BitVecExpr> locals;
 
+        private Answer unverified() {
+            incomplete = true;
+            return new Answer(Status.UNKNOWN, Map.of());
+        }
+
         public Answer fresh(BoolExpr[] common, BoolExpr goal) {
             Solver local = solver();
             local.add(common);
@@ -264,14 +269,14 @@ final class Z3Backend implements SmtBackend {
                     if (violated.isEmpty()) {
                         for (BoolExpr clause : required) {
                             if (!model.eval(clause, true).isTrue()) {
-                                return new Answer(Status.UNKNOWN, Map.of());
+                                return unverified();
                             }
                         }
                         // SAT принимаем после подстановки модели во все утверждения исходного
                         // запроса.
                         for (BoolExpr clause : solver.getAssertions()) {
                             if (!model.eval(clause, true).isTrue()) {
-                                return new Answer(Status.UNKNOWN, Map.of());
+                                return unverified();
                             }
                         }
                         return new Answer(status, options.counterexamples() ? example(model) : Map.of());
@@ -286,7 +291,7 @@ final class Z3Backend implements SmtBackend {
                     pending.removeAll(refine);
                     refinements++;
                 }
-                return new Answer(Status.UNKNOWN, Map.of());
+                return unverified();
             } finally {
                 if (incomplete) {
                     // После тайм-аута Z3 может десятки секунд восстанавливать предыдущий
@@ -389,6 +394,13 @@ final class Z3Backend implements SmtBackend {
 
         public BitVecExpr term(Term term) {
             if (term instanceof Input input) {
+                if (input.kind() == Kind.LENGTH) {
+                    BitVecExpr nullness = variables.get(new Input(input.name(), Kind.NULLNESS));
+                    if (nullness != null) {
+                        // Ограничение относится только к той ветке, в которой вычисляется length.
+                        defined.add(ctx.mkEq(nullness, ctx.mkBV(0, 32)));
+                    }
+                }
                 return variables.get(input);
             }
             if (term instanceof Literal n) {

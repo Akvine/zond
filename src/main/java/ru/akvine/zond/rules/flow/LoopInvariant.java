@@ -14,7 +14,6 @@ import java.math.BigInteger;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
-import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
 
 /** Индукция по единственному безусловному обновлению счётчика. Границы считаются без переполнения. */
@@ -168,16 +167,12 @@ record LoopInvariant(String counter, long first, long step, IntegralRange head, 
                 return null;
             }
             end = before.get(bound);
-        } else if (limit.isFieldAccessExpr()
-                && limit.asFieldAccessExpr().getNameAsString().equals("length")
-                && limit.asFieldAccessExpr().getScope().isNameExpr()) {
-            Expression array = limit.asFieldAccessExpr().getScope();
-            if (LocalTypes.typeOf(array).filter(t -> t.endsWith("[]")).isEmpty()
-                    || before.get(array.toString()) == null
-                    || changes(body, array.toString(), null)) {
+        } else if (limit.isFieldAccessExpr() && limit.asFieldAccessExpr().getNameAsString().equals("length")) {
+            String array = arrayKey(limit.asFieldAccessExpr().getScope());
+            if (array == null || before.get(array) == null || changes(body, array, null)) {
                 return null;
             }
-            long length = before.get(array.toString()).length();
+            long length = before.get(array).length();
             end = length >= 0 ? FlowValue.number(length, length) : FlowValue.number(0, Integer.MAX_VALUE);
             bound = array + ".length";
         } else {

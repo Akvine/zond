@@ -34,11 +34,14 @@ import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import ru.akvine.zond.loaders.ProjectDeclarations;
 import ru.akvine.zond.models.AnalysisRun;
 import ru.akvine.zond.rules.support.ControlFlow;
 import ru.akvine.zond.rules.support.Loggers;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.Types;
 
 /** Отдельное состояние ссылок для каждого пути от входа в catch до throw. */
 public final class ExceptionCauses {
@@ -109,18 +112,32 @@ public final class ExceptionCauses {
         }
     }
 
-    public record Path(ControlFlow.Block block, Map<String, Value> bindings, Escape escape) {}
+    public record Path(ControlFlow.Block block, Map<String, Value> bindings, Escape escape, ControlFlow.Block log) {}
 
     private final Map<ThrowStmt, String> lost = new IdentityHashMap<>();
     private final Set<MethodDeclaration> activeFactories = Collections.newSetFromMap(new IdentityHashMap<>());
     private final CatchClause clause;
     private int factoryCalls;
+    private MethodCallExpr rethrown;
 
     public ExceptionCauses(CatchClause clause) {
         this.clause = clause;
     }
 
     public Map<ThrowStmt, String> analyze() {
+        return traverse(false);
+    }
+
+    /** На одном пути стек записан в журнал и сохранился при выходе из catch. */
+    public Optional<MethodCallExpr> logBeforeRethrow() {
+        traverse(true);
+        return Optional.ofNullable(rethrown);
+    }
+
+    private Map<ThrowStmt, String> traverse(boolean trackLogs) {
+        lost.clear();
+        rethrown = null;
+        factoryCalls = 0;
         ControlFlow flow = new ControlFlow(clause.getBody());
         if (!flow.complete()) {
             AnalysisRun.limit(clause, "Неполный граф обработчика исключений");
@@ -128,16 +145,21 @@ public final class ExceptionCauses {
             return Map.of();
         }
         ArrayDeque<Path> pending = new ArrayDeque<>();
-        Path entry = new Path(flow.entry(), Map.of(clause.getParameter().getNameAsString(), caught()), null);
+        Path entry = new Path(flow.entry(), Map.of(clause.getParameter().getNameAsString(), caught()), null, null);
         pending.add(entry);
         Set<Path> seen = new HashSet<>();
         seen.add(entry);
         while (!pending.isEmpty()) {
             Path path = pending.removeFirst();
             Escape escape = path.escape();
+            ControlFlow.Block log = path.log();
             if (path.block() == flow.exit()) {
                 // Только при выходе из catch известно, не заменил ли finally исключение и сохранилась ли причина.
-                if (escape != null && escape.losesCause()) {
+                if (escape != null && log != null && escape.thrown().saved()) {
+                    rethrown = Nodes.unwrap((Expression) log.node()).asMethodCallExpr();
+                    return lost;
+                }
+                if (escape != null && log == null && escape.losesCause()) {
                     lost.putIfAbsent((ThrowStmt) escape.origin().node(), escape.thrown().type());
                 }
                 continue;
@@ -159,9 +181,15 @@ public final class ExceptionCauses {
             } else if (node instanceof ReturnStmt || escape != null && leavesFinally(node, escape)) {
                 escape = null;
             } else if (node instanceof Expression step) {
-                if (record(step, values, MAX_DEPTH)) {
-                    // На этом пути исходное исключение записано в журнал целиком.
-                    continue;
+                if (record(step, values, MAX_DEPTH) || trackLogs && logsStackTrace(step, values)) {
+                    // Для поиска потери причины достаточно записи стека. Для jr:191 нужно
+                    // дойти до реального выхода и проверить именно выбрасываемый объект.
+                    if (!trackLogs) {
+                        continue;
+                    }
+                    if (log == null && Loggers.isEnabledLevel(Nodes.unwrap(step).asMethodCallExpr())) {
+                        log = path.block();
+                    }
                 }
                 if (escape != null) {
                     escape = escape.afterAliasUpdates(values);
@@ -174,7 +202,7 @@ public final class ExceptionCauses {
                 if (bindings == null) {
                     continue;
                 }
-                Path next = new Path(outgoing.get(i), bindings, escape);
+                Path next = new Path(outgoing.get(i), bindings, escape, log);
                 if (seen.add(next)) {
                     if (seen.size() > MAX_STATES) {
                         AnalysisRun.limit(clause, "Лимит путей обработчика исключений");
@@ -225,6 +253,23 @@ public final class ExceptionCauses {
             if (cursor instanceof ForStmt || cursor instanceof ForEachStmt || cursor instanceof WhileStmt
                     || cursor instanceof DoStmt || node instanceof BreakStmt && cursor instanceof SwitchStmt) {
                 return false;
+            }
+        }
+        return false;
+    }
+
+    private boolean logsStackTrace(Expression step, Map<String, Value> values) {
+        if (!(Nodes.unwrap(step) instanceof MethodCallExpr call)
+                || !Loggers.isEnabledLevel(call) || !Loggers.isLogCall(call)) {
+            return false;
+        }
+        for (Expression argument : call.getArguments()) {
+            if (Nodes.unwrap(argument) instanceof MethodCallExpr stack
+                    && stack.getNameAsString().equals("getStackTrace") && stack.getArguments().isEmpty()
+                    && stack.getScope().map(Nodes::unwrap).filter(Expression::isNameExpr)
+                            .map(scope -> values.get(scope.asNameExpr().getNameAsString()))
+                            .filter(Value::saved).isPresent()) {
+                return true;
             }
         }
         return false;
@@ -319,29 +364,76 @@ public final class ExceptionCauses {
         return UNKNOWN;
     }
 
-    /** Локальный метод с прямолинейным телом и одним return. */
-    public Value factory(MethodCallExpr call, Map<String, Value> values, int depth) {
+    private MethodDeclaration factoryDeclaration(MethodCallExpr call) {
+        if (call.getParentNode().orElse(null) instanceof ThrowStmt) {
+            MethodDeclaration imported = Types.declaration(call).filter(MethodDeclaration::isStatic).orElse(null);
+            if (imported != null) {
+                return imported;
+            }
+        }
         TypeDeclaration<?> owner = call.findAncestor(TypeDeclaration.class).orElse(null);
         if (call.getScope().isPresent() && !call.getScope().get().isThisExpr()) {
             Expression scope = call.getScope().get();
             if (!scope.isNameExpr()) {
-                return UNKNOWN;
+                return null;
             }
             owner = localType(call, scope.asNameExpr().getNameAsString());
         }
         if (owner == null) {
-            return UNKNOWN;
+            return null;
         }
         List<MethodDeclaration> methods = owner.getMethodsByName(call.getNameAsString()).stream()
                 .filter(method -> method.getParameters().size() == call.getArguments().size()).toList();
-        if (methods.size() != 1) {
+        if (methods.isEmpty() && call.getScope().isEmpty() && call.getParentNode().orElse(null) instanceof ThrowStmt
+                && !Types.isLibraryCall(call)) {
+            return importedFactory(call);
+        }
+        return methods.size() == 1 ? methods.getFirst() : null;
+    }
+
+    /** При неполном classpath общий параметр throws T может помешать разрешению перегрузки. */
+    private MethodDeclaration importedFactory(MethodCallExpr call) {
+        String name = call.getNameAsString();
+        List<String> imports = call.findCompilationUnit().stream()
+                .flatMap(unit -> unit.getImports().stream())
+                .filter(item -> item.isStatic() && !item.isAsterisk() && item.getName().getIdentifier().equals(name))
+                .flatMap(item -> item.getName().getQualifier().stream()).map(qualifier -> qualifier.asString())
+                .distinct().toList();
+        if (imports.size() != 1) {
+            return null;
+        }
+        TypeDeclaration<?> declaration = ProjectDeclarations.of(call).find(imports.getFirst(), call).orElse(null);
+        if (declaration == null) {
+            return null;
+        }
+        List<MethodDeclaration> candidates = declaration.getMethodsByName(name).stream()
+                .filter(MethodDeclaration::isStatic)
+                .filter(method -> method.getParameters().size() == call.getArguments().size()).toList();
+        return candidates.size() == 1 ? candidates.getFirst() : null;
+    }
+
+    /** Прямолинейная фабрика, включая статический метод, который сам бросает переданный объект. */
+    public Value factory(MethodCallExpr call, Map<String, Value> values, int depth) {
+        MethodDeclaration method = factoryDeclaration(call);
+        if (method == null || method.getParameters().size() != call.getArguments().size()
+                || method.getParameters().stream().anyMatch(Parameter::isVarArgs)) {
             return UNKNOWN;
         }
-        MethodDeclaration method = methods.getFirst();
         BlockStmt body = method.getBody().orElse(null);
-        if (body == null || body.getStatements().isEmpty() || !(body.getStatements().getLast().orElse(null) instanceof ReturnStmt result)
-                || result.getExpression().isEmpty() || method.getParameters().stream().anyMatch(Parameter::isVarArgs)
-                || !activeFactories.add(method)) {
+        if (body == null || body.getStatements().isEmpty()) {
+            return UNKNOWN;
+        }
+        Node exit = body.getStatements().getLast().orElse(null);
+        Expression result;
+        if (exit instanceof ReturnStmt returned && returned.getExpression().isPresent()) {
+            result = returned.getExpression().get();
+        } else if (exit instanceof ThrowStmt thrown && call.getParentNode().orElse(null) instanceof ThrowStmt
+                && (method.isStatic() || method.isPrivate() || method.isFinal())) {
+            result = thrown.getExpression();
+        } else {
+            return UNKNOWN;
+        }
+        if (!activeFactories.add(method)) {
             return UNKNOWN;
         }
         try {
@@ -361,7 +453,7 @@ public final class ExceptionCauses {
                     return UNKNOWN;
                 }
             }
-            Value wrapped = value(result.getExpression().get(), locals, depth - 1);
+            Value wrapped = value(result, locals, depth - 1);
             // Повторные вызовы фабрики дают разные объекты. Возврат переданного аргумента сохраняет его имя.
             if (wrapped.allocation() == null || values.containsValue(wrapped)) {
                 return wrapped;

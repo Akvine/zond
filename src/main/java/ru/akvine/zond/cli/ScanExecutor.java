@@ -7,6 +7,7 @@ import ru.akvine.zond.loaders.GitChangedFiles;
 import ru.akvine.zond.loaders.GitComparison;
 import ru.akvine.zond.loaders.GitSnapshot;
 import ru.akvine.zond.loaders.HashChangedFiles;
+import ru.akvine.zond.loaders.BootArtifacts;
 import ru.akvine.zond.loaders.MavenClasspathResolver;
 import ru.akvine.zond.loaders.ScanInputs;
 import ru.akvine.zond.models.ScanInsights;
@@ -92,10 +93,12 @@ public class ScanExecutor {
         }
         Changed changed = changedFilesOf(target, settings);
         // Изменений нет - проверять нечего: проект даже не читаем, но отчет пишем, чтобы его было видно
-        ScanResult result = changed.isNothing()
-                ? emptyResult(target, settings)
-                : scanner.scan(target, optionsOf(target, settings).withChangedFiles(changed.files()));
-        return publish(result, settings, reportToConsole, changed);
+        try (BootArtifacts packaged = new BootArtifacts()) {
+            ScanResult result = changed.isNothing()
+                    ? emptyResult(target, settings)
+                    : scanner.scan(target, optionsOf(target, settings, packaged).withChangedFiles(changed.files()));
+            return publish(result, settings, reportToConsole, changed);
+        }
     }
 
     public ScanResult scanBranch(Path target, SessionSettings settings) {
@@ -122,7 +125,8 @@ public class ScanExecutor {
                 return emptyResult(target, settings, selection.description());
             }
             Path input = singleFile ? root.resolve(target.getFileName()) : root;
-            ScanOptions branchOptions = optionsOf(input, settings).withChangedFiles(included);
+            // Снимок ветки не должен использовать содержимое target из рабочего дерева.
+            ScanOptions branchOptions = optionsOf(input, settings, null).withChangedFiles(included);
             ScanResult scan = scanner.scanSnapshot(input, branchOptions,
                     context -> MigrationBaseline.attach(context, directory, selection, branchOptions));
             return new BranchReport(root, directory).restore(scan, target, selection.description());
@@ -199,17 +203,19 @@ public class ScanExecutor {
 
     // К библиотекам из настроек добавляются найденные по pom.xml проекта: с ними правила узнают типы
     // из Spring, JPA и других зависимостей, а не судят о них по именам
-    private ScanOptions optionsOf(Path target, SessionSettings settings) {
+    private ScanOptions optionsOf(Path target, SessionSettings settings, BootArtifacts packaged) {
         ScanOptions options = settings.toScanOptions();
         if (!settings.isAutoClasspath()) {
             return options;
         }
-        MavenClasspathResolver.Resolved resolved = classpathResolver.resolve(target);
+        MavenClasspathResolver.Resolved resolved = classpathResolver.resolve(target, packaged);
         if (resolved.modules().modules().isEmpty()) {
             return options;
         }
-        System.out.println("Библиотеки проекта: найдено " + resolved.jars().size() + " в " + resolved.repository()
+        System.out.println("Библиотеки проекта: найдено " + resolved.jars().size() + ". Репозитории: " + resolved.repository()
                 + resolved.gradleCache().map(cache -> " и " + cache).orElse("")
+                + (packaged != null && packaged.resolvedCount() > 0
+                        ? ", в том числе из локальных сборок Spring Boot: " + packaged.resolvedCount() : "")
                 + (resolved.missing().isEmpty() ? "" : "; не найдено " + resolved.missing().size() + ": "
                 + String.join(", ", resolved.missing().subList(0, Math.min(SHOWN_MISSING, resolved.missing().size())))
                 + (resolved.missing().size() > SHOWN_MISSING ? " и другие" : "")));

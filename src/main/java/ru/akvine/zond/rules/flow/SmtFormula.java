@@ -2,6 +2,11 @@ package ru.akvine.zond.rules.flow;
 
 import static com.github.javaparser.ast.expr.BinaryExpr.Operator.*;
 
+import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.FieldDeclaration;
+import com.github.javaparser.ast.body.Parameter;
+import com.github.javaparser.ast.body.TypeDeclaration;
+import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.*;
 import java.util.HashSet;
 import java.util.List;
@@ -135,7 +140,7 @@ final class SmtFormula {
         Term size;
         if (length >= 0) {
             size = new Literal(length, false);
-        } else if (array != null && !array.startsWith("this.")) {
+        } else if (array != null && stableArray(index, array)) {
             Input input = new Input(array, Kind.LENGTH);
             reader.inputs.add(input);
             size = input;
@@ -148,6 +153,50 @@ final class SmtFormula {
             return null;
         }
         return new Fact(new InBounds(position, size), Set.copyOf(reader.inputs), reader.nodes + 1, reader.complex);
+    }
+
+    private static boolean stableArray(Expression index, String array) {
+        if (!array.startsWith("this.")) {
+            return true;
+        }
+        return index.getParentNode().orElse(null) instanceof ArrayAccessExpr access
+                && array.equals(arrayKey(access.getName()));
+    }
+
+    /**
+     * Длина привязана к ссылке на массив. У параметра и одноимённого поля разные ключи
+     * в FlowState. Поле можно связывать между чтениями только у своего объекта и при
+     * неизменяемой ссылке. Изменение элементов массива его длину не меняет.
+     */
+    public static String arrayKey(Expression expression) {
+        Expression array = Nodes.unwrap(expression);
+        if (!(array instanceof NameExpr)
+                && !(array instanceof FieldAccessExpr access
+                        && access.getScope() instanceof ThisExpr receiver
+                        && receiver.getTypeName().isEmpty())) {
+            return null;
+        }
+        Node declaration = LocalTypes.findDeclaration(array).orElse(null);
+        if (declaration instanceof VariableDeclarator variable
+                && variable.getParentNode().orElse(null) instanceof FieldDeclaration field) {
+            if (!variable.getType().isArrayType()
+                    || !field.isFinal()
+                    || field.isVolatile()
+                    || !(field.getParentNode().orElse(null) instanceof TypeDeclaration<?> owner)
+                    || Nodes.enclosingCallable(array).flatMap(Node::getParentNode).orElse(null) != owner) {
+                return null;
+            }
+            return "this." + variable.getNameAsString();
+        }
+        if (declaration == null || !(array instanceof NameExpr name)) {
+            return null;
+        }
+        if (declaration instanceof Parameter parameter && (parameter.getType().isArrayType() || parameter.isVarArgs())
+                || declaration instanceof VariableDeclarator variable && variable.getType().isArrayType()
+                || LocalTypes.typeOf(array).filter(type -> type.endsWith("[]")).isPresent()) {
+            return name.getNameAsString();
+        }
+        return null;
     }
 
     private final class Reader {
@@ -199,13 +248,12 @@ final class SmtFormula {
                 IntegralRange limit = IntegralRange.limit(owner.getNameAsString(), access.getNameAsString());
                 return limit == null ? null : new Literal(limit.min(), limit.wide());
             }
-            if (e instanceof FieldAccessExpr f
-                    && f.getNameAsString().equals("length")
-                    && Nodes.unwrap(f.getScope()) instanceof NameExpr array
-                    && LocalTypes.typeOf(array)
-                            .filter(type -> type.endsWith("[]"))
-                            .isPresent()) {
-                Input input = new Input(array.getNameAsString(), Kind.LENGTH);
+            if (e instanceof FieldAccessExpr f && f.getNameAsString().equals("length")) {
+                String key = arrayKey(f.getScope());
+                if (key == null) {
+                    return null;
+                }
+                Input input = new Input(key, Kind.LENGTH);
                 inputs.add(input);
                 return input;
             }

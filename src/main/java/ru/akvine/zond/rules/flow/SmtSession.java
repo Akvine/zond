@@ -18,17 +18,24 @@ final class SmtSession implements AutoCloseable {
     private static final System.Logger LOG = System.getLogger(SmtSession.class.getName());
     private final SmtOptions options;
     private final Supplier<SmtBackend> factory;
+    private final boolean useExamples;
     private final Map<Query, Proof> cache = new HashMap<>();
-    private final Map<Expression, Verdict> probes = new IdentityHashMap<>();
+    private final Map<Expression, Verdict> integerProbes = new IdentityHashMap<>();
+    private final Map<Expression, Verdict> floatingProbes = new IdentityHashMap<>();
     private final Map<CallableDeclaration<?>, Integer> used = new IdentityHashMap<>();
     private SmtBackend backend;
     private boolean disabled;
 
     public SmtSession(SmtOptions options) {
-        this(options, () -> new Z3Backend(options));
+        this(options, () -> new Z3Backend(options), true);
     }
 
     public SmtSession(SmtOptions options, Supplier<SmtBackend> factory) {
+        this(options, factory, false);
+    }
+
+    private SmtSession(SmtOptions options, Supplier<SmtBackend> factory, boolean useExamples) {
+        this.useExamples = useExamples;
         this.options = options;
         this.factory = factory;
         disabled = !options.enabled() || options.maxQueriesPerMethod() == 0;
@@ -40,31 +47,38 @@ final class SmtSession implements AutoCloseable {
 
     public Verdict violation(CallableDeclaration<?> method, Expression expr, boolean floating) {
         // Проба заново строит путь от параметров метода без подстановок из места вызова.
+        if (disabled) {
+            return Verdict.UNKNOWN;
+        }
+        Map<Expression, Verdict> probes = floating ? floatingProbes : integerProbes;
         if (probes.containsKey(expr)) {
             return probes.get(expr);
         }
         int count = used.getOrDefault(method, 0);
-        if (disabled) {
-            return Verdict.UNKNOWN;
-        }
         if (count >= options.maxQueriesPerMethod()) {
             AnalysisRun.limit(method, "Лимит запросов SMT");
             return Verdict.UNKNOWN;
         }
-        used.put(method, count + 1);
         try {
             if (backend == null) {
                 backend = factory.get();
             }
             if (backend instanceof Z3Backend z3) {
                 z3.budget(floating ? 60 : 30, count, options.maxQueriesPerMethod());
-                AnalysisRun.of(method).ifPresent(r -> r.count("Запросы SMT"));
                 TheoryProbe probe = z3.probe();
                 Verdict verdict = probe.violation(method, expr, floating);
+                if (probe.queried()) {
+                    used.put(method, count + 1);
+                    AnalysisRun.of(method).ifPresent(r -> r.count("Запросы SMT"));
+                }
+                if (probe.incomplete()) {
+                    AnalysisRun.limit(method, probe.constructionLimit()
+                            ? "Лимит построения формулы теории SMT" : "SMT не завершил проверку теории");
+                }
                 if (probe.refinements() > 0) {
                     AnalysisRun.of(method).ifPresent(r -> r.count("Запросы с уточнением CEGAR"));
                 }
-                if (options.cache() && probes.size() + cache.size() < CACHE_LIMIT) {
+                if (!probe.incomplete() && canCache()) {
                     probes.put(expr, verdict);
                 }
                 return verdict;
@@ -97,7 +111,7 @@ final class SmtSession implements AutoCloseable {
         List<Fact> path = state.smt.facts();
         Map<Input, IntegralRange> domains = new HashMap<>();
         for (Input input : goal.inputs()) {
-            domains.put(input, input.domain(state));
+            addDomain(domains, input, state);
         }
         int cost = goal.cost();
         for (Fact fact : path) {
@@ -107,7 +121,7 @@ final class SmtSession implements AutoCloseable {
             }
             for (Input input : fact.inputs()) {
                 if (!domains.containsKey(input)) {
-                    domains.put(input, input.domain(state));
+                    addDomain(domains, input, state);
                 }
             }
         }
@@ -129,10 +143,22 @@ final class SmtSession implements AutoCloseable {
         if (disk != null) {
             Proof prior = disk.read();
             if (prior != null && (!options.counterexamples() || SmtWitness.verifies(query, prior))) {
-                if (cache.size() + probes.size() < CACHE_LIMIT) {
+                if (canCache()) {
                     cache.put(query, prior);
                 }
                 return prior;
+            }
+        }
+        if (useExamples) {
+            Proof decision = new SmtExamples(query).classify().orElse(null);
+            if (decision != null) {
+                Proof result = options.counterexamples() ? decision : new Proof(decision.verdict(), Map.of());
+                if (canCache()) {
+                    cache.put(query, result);
+                }
+                AnalysisRun.of(method).ifPresent(run -> run.count(decision.verdict() == Verdict.UNKNOWN
+                        ? "Условия с двумя достижимыми исходами" : "Доказано по ограничениям пути"));
+                return result;
             }
         }
         int count = used.getOrDefault(method, 0);
@@ -176,7 +202,7 @@ final class SmtSession implements AutoCloseable {
             }
             if (backend instanceof Z3Backend z3 && z3.incomplete()) {
                 AnalysisRun.limit(method, "SMT не завершил проверку");
-            } else if (options.cache() && cache.size() + probes.size() < CACHE_LIMIT) {
+            } else if (canCache()) {
                 cache.put(query, result);
             }
             return result;
@@ -190,11 +216,29 @@ final class SmtSession implements AutoCloseable {
         }
     }
 
+    private static void addDomain(Map<Input, IntegralRange> domains, Input input, FlowState state) {
+        domains.put(input, input.domain(state));
+        if (input.kind() == Kind.LENGTH) {
+            FlowValue value = state.get(input.name());
+            if (value != null && value.isNull()) {
+                // На альтернативной ветви длина может не вычисляться. Нужна проверка
+                // определённости именно в месте чтения, а не запрет всего пути.
+                Input reference = new Input(input.name(), Kind.NULLNESS);
+                domains.put(reference, reference.domain(state));
+            }
+        }
+    }
+
+    private boolean canCache() {
+        return options.cache() && cache.size() + integerProbes.size() + floatingProbes.size() < CACHE_LIMIT;
+    }
+
     @Override
     public void close() {
         disabled = true;
         cache.clear();
-        probes.clear();
+        integerProbes.clear();
+        floatingProbes.clear();
         used.clear();
         if (backend == null) {
             return;

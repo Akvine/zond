@@ -101,7 +101,7 @@ public class AccuracyRegressionTest {
     @Test
     public void malformedAndBinarySourcesDoNotHideFindingsInValidFiles() throws IOException {
         fixture("SessionCase.java");
-        Files.writeString(root.resolve("Malformed.java"), "class Malformed { List<`Item`> items; }");
+        Files.writeString(root.resolve("Malformed.java"), "class Malformed { List<`Item> items; }");
         String padding = Character.toString(0).repeat(4096);
         Files.writeString(root.resolve("Binary.java"), padding + "class Binary {}" + padding);
 
@@ -113,6 +113,38 @@ public class AccuracyRegressionTest {
         assertThat(result.violations()).extracting(Violation::ruleCode).containsExactly("jr:323", "jr:323");
         assertThat(result.insights().summary())
                 .anyMatch(line -> line.contains("Malformed.java") && line.contains("Binary.java"));
+    }
+
+    @Test
+    public void recoveredIdentifierKeepsFindingsAndLocationButCannotReplaceACompleteBaseline() throws IOException {
+        Scanner scanner = scanner();
+        Path snapshot = root.resolve("baseline.txt");
+        setField(scanner, "saveBaseline", snapshot.toString());
+        Path file = root.resolve("Malformed.java");
+        Files.writeString(file, "class Malformed {}");
+        scanner.scan(root);
+        byte[] before = Files.readAllBytes(snapshot);
+
+        String source = """
+                class Malformed {
+                    List<`Item`> items;
+                    int size() {
+                        String value = null;
+                        return value.length();
+                    }
+                }
+                """;
+        Files.writeString(file, source);
+        ScanResult result = scanner.scan(root, ScanOptions.defaults().withThreads(2));
+        assertThat(result.insights().partial()).isTrue();
+        assertThat(result.failedFiles()).isEmpty();
+        assertThat(result.violations()).extracting(Violation::ruleCode).containsExactly("jr:323");
+        assertThat(result.violations()).extracting(Violation::line).containsExactly(5);
+        assertThat(result.insights().summary())
+                .anyMatch(line -> line.contains("Частично восстановлен") && line.contains("Malformed.java:2:10"))
+                .anyMatch(line -> line.contains("Снимок не обновлён"));
+        assertThat(Files.readAllBytes(snapshot)).isEqualTo(before);
+        assertThat(Files.readString(file)).isEqualTo(source);
     }
 
     @Test

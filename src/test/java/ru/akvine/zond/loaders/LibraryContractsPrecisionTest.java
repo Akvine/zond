@@ -1,5 +1,6 @@
 package ru.akvine.zond.loaders;
 
+import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -8,6 +9,7 @@ import org.junit.jupiter.api.io.TempDir;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.rules.flow.BytecodeContracts;
 import ru.akvine.zond.rules.flow.FlowAnalysis;
+import ru.akvine.zond.rules.support.Nodes;
 
 import javax.tools.ToolProvider;
 import java.io.IOException;
@@ -77,6 +79,27 @@ public class LibraryContractsPrecisionTest {
                     @NullMarked public static String needed(String arg) { return arg; }
                 }
                 """).toString());
+        options.add(source(directory, "Action.java", """
+                package ext;
+                import org.jspecify.annotations.*;
+                @NullUnmarked public class Action {
+                    protected String shortcut;
+                    private volatile String changed;
+                    @Nullable public String getShortcut() { return shortcut; }
+                    @Nullable public String getChanged() { return changed; }
+                    @Nullable public String getNext() { String previous = shortcut; shortcut = null; return previous; }
+                    @Nullable public String resetAndReturn() { shortcut = null; return shortcut; }
+                    public void reset() { shortcut = null; }
+                }
+                """).toString());
+        options.add(source(directory, "Target.java", """
+                package ext;
+                import org.jspecify.annotations.*;
+                @NullUnmarked public interface Target {
+                    @Nullable Object getItems();
+                    void reset();
+                }
+                """).toString());
         assertThat(ToolProvider.getSystemJavaCompiler().run(null, null, null, options.toArray(String[]::new))).isZero();
         library = directory.resolve("contracts.jar");
         try (JarOutputStream out = new JarOutputStream(Files.newOutputStream(library));
@@ -98,6 +121,87 @@ public class LibraryContractsPrecisionTest {
     public BytecodeContracts.Annotations metadata(Path directory, String expression) throws IOException {
         SourceFile source = use(directory, expression);
         return source.unit().getData(BytecodeContracts.KEY).annotations(source.nodesOf(MethodCallExpr.class).getFirst());
+    }
+
+    @Test
+    public void trustsStableGetterGuardsUntilTheReceiverChanges(@TempDir Path directory) throws IOException {
+        source(directory, "Caller.java", """
+                import ext.Action;
+                import ext.Target;
+                class Caller extends Action {
+                    int implicit() {
+                        if (getShortcut() != null) { return getShortcut().length(); }
+                        return 0;
+                    }
+                    int explicitThis() {
+                        if (this.getShortcut() == null) { return 0; }
+                        return getShortcut().length();
+                    }
+                    int narrowed(Target target) {
+                        if (!(target.getItems() instanceof String)) { throw new IllegalStateException(); }
+                        String items = (String) target.getItems();
+                        return items.length();
+                    }
+                    int copied(Action event) {
+                        String previous = event.getShortcut();
+                        if (previous != null) { return event.getShortcut().length(); }
+                        return 0;
+                    }
+                    int selfMutation() {
+                        if (getShortcut() == null) { return 0; }
+                        reset();
+                        return getShortcut().length();
+                    }
+                    int directWrite() {
+                        if (getShortcut() == null) { return 0; }
+                        this.shortcut = null;
+                        return getShortcut().length();
+                    }
+                    int annotatedMutation(Action event) {
+                        if ((event).getShortcut() == null) { return 0; }
+                        event.resetAndReturn();
+                        return (event).getShortcut().length();
+                    }
+                    int mutationBeforeCheck(Action event) {
+                        String previous = event.getShortcut();
+                        event.reset();
+                        if (previous != null) { return event.getShortcut().length(); }
+                        return 0;
+                    }
+                    int reassigned(Action event, String replacement) {
+                        String previous = event.getShortcut();
+                        previous = replacement;
+                        if (previous != null) { return event.getShortcut().length(); }
+                        return 0;
+                    }
+                    int differentReceiver(Target target, Target other) {
+                        if (!(target.getItems() instanceof String)) { return 0; }
+                        return ((String) other.getItems()).length();
+                    }
+                    int throughAlias(Target target) {
+                        Target alias = target;
+                        if (!(target.getItems() instanceof String)) { return 0; }
+                        alias.reset();
+                        return ((String) target.getItems()).length();
+                    }
+                    int volatileRead() {
+                        if (getChanged() != null) { return getChanged().length(); }
+                        return 0;
+                    }
+                    int advancing() {
+                        if (getNext() != null) { return getNext().length(); }
+                        return 0;
+                    }
+                }
+                """);
+        List<SourceFile> sources = new FileSystemSourceLoader().load(directory, path -> true, List.of(library)).sources();
+        List<FlowAnalysis.Located> findings = FlowAnalysis.of(sources)
+                .findings(Set.of(FlowAnalysis.Kind.POSSIBLE_NULL_DEREFERENCE));
+        assertThat(findings).extracting(issue -> Nodes.enclosingCallable(issue.finding().node())
+                        .map(MethodDeclaration.class::cast).orElseThrow().getNameAsString())
+                .containsExactlyInAnyOrder("selfMutation", "directWrite", "annotatedMutation",
+                        "mutationBeforeCheck", "reassigned", "differentReceiver", "throughAlias", "volatileRead",
+                        "advancing");
     }
 
     @Test

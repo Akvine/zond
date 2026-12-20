@@ -6,6 +6,7 @@ import static ru.akvine.zond.rules.flow.SmtFormula.*;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * Независимая от Z3 проверка примера из ответа или дискового кеша.
@@ -54,6 +55,60 @@ public final class SmtWitness {
         throw new IllegalArgumentException("Значение вне области булевой переменной");
     }
 
+    /**
+     * Проверяет конкретный набор входов. Равенства присваиваний помогают подобрать
+     * значения временных переменных, но затем проверяются заново вместе со всем путём.
+     */
+    public Optional<Boolean> evaluate(Query query, Map<Input, Long> candidate) {
+        variables.clear();
+        variables.putAll(candidate);
+        try {
+            for (Fact fact : query.path()) {
+                if (fact.condition() instanceof Comparison comparison
+                        && comparison.op() == com.github.javaparser.ast.expr.BinaryExpr.Operator.EQUALS
+                        && comparison.left() instanceof Input input
+                        && !(comparison.right() instanceof Input)) {
+                    variables.put(input, value(comparison.right()));
+                }
+            }
+            for (Map.Entry<Input, IntegralRange> entry : query.domains().entrySet()) {
+                Long number = variables.get(entry.getKey());
+                if (number == null || !valid(entry.getKey().kind(), number) || !entry.getValue().contains(number)) {
+                    return Optional.empty();
+                }
+            }
+            if (!satisfies(query.path())) {
+                return Optional.empty();
+            }
+            return Optional.of(test(query.goal()));
+        } catch (ArithmeticException | IllegalArgumentException invalid) {
+            return Optional.empty();
+        }
+    }
+
+    private static boolean valid(Kind kind, long value) {
+        return switch (kind) {
+            case FLAG, NULLNESS -> value == 0 || value == 1;
+            case INT -> value == (int) value;
+            case LENGTH -> value >= 0 && value <= Integer.MAX_VALUE;
+            case LONG -> true;
+        };
+    }
+
+    public Proof proof(boolean truth) {
+        Map<String, String> example = new HashMap<>();
+        variables.forEach((input, value) -> {
+            String name = input.name() + (input.kind() == Kind.LENGTH ? ".length" : "");
+            String text = switch (input.kind()) {
+                case FLAG -> value == 1 ? "true" : "false";
+                case NULLNESS -> value == 1 ? "null" : "не null";
+                default -> value.toString();
+            };
+            example.put(name, text);
+        });
+        return new Proof(truth ? Verdict.ALWAYS : Verdict.NEVER, Map.copyOf(example));
+    }
+
     public boolean satisfies(List<Fact> facts) {
         try {
             for (Fact fact : facts) {
@@ -74,7 +129,8 @@ public final class SmtWitness {
         }
         if (condition instanceof InBounds bounds) {
             long index = value(bounds.index());
-            return index >= 0 && index < value(bounds.length());
+            long length = value(bounds.length());
+            return index >= 0 && index < length;
         }
         Comparison comparison = (Comparison) condition;
         long left = value(comparison.left());
@@ -92,6 +148,9 @@ public final class SmtWitness {
 
     public long value(Term term) {
         if (term instanceof Input input) {
+            if (input.kind() == Kind.LENGTH && Long.valueOf(1).equals(variables.get(new Input(input.name(), Kind.NULLNESS)))) {
+                throw new ArithmeticException("Попытка чтения длины null");
+            }
             Long result = variables.get(input);
             if (result == null) {
                 throw new IllegalArgumentException("Нет значения " + input.name());

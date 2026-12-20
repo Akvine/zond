@@ -16,7 +16,9 @@ public final class AnalysisCoverage {
     private final Map<Path, Set<Gap>> gaps = new ConcurrentHashMap<>();
     private final Set<String> missing = ConcurrentHashMap.newKeySet();
     private final Set<String> reasons = ConcurrentHashMap.newKeySet();
+    private List<String> missingModels = List.of();
     private List<Path> failedFiles = List.of();
+    private List<JavaParseDiagnostic> diagnostics = List.of();
 
     public record Gap(int start, int end, String reason) {}
 
@@ -31,11 +33,23 @@ public final class AnalysisCoverage {
 
     public void inputs(LoadResult loaded, Collection<String> unresolved) {
         failedFiles = List.copyOf(loaded.failedFiles());
+        diagnostics = loaded.diagnostics();
+        for (JavaParseDiagnostic diagnostic : diagnostics) {
+            if (diagnostic.recovered()) {
+                gaps.computeIfAbsent(diagnostic.file(), ignored -> ConcurrentHashMap.newKeySet())
+                        .add(new Gap(diagnostic.line(), diagnostic.line(), diagnostic.message()));
+            }
+        }
         missing.addAll(unresolved);
         loaded.failedLibraries().forEach(path -> missing.add(path.toString()));
     }
 
     public void libraries(ModuleClasspath classpath) {
+        missingModels = classpath.missingModels();
+        if (!missingModels.isEmpty()) {
+            reasons.add("Недоступны модели зависимостей · " + missingModels.size() + " ("
+                    + String.join(", ", missingModels.stream().sorted().limit(5).toList()) + ")");
+        }
         List<String> guessed = classpath.modules().values().stream().flatMap(scope -> scope.estimated().stream())
                 .map(path -> path.getFileName().toString()).distinct().sorted().toList();
         if (!guessed.isEmpty()) {
@@ -52,7 +66,7 @@ public final class AnalysisCoverage {
     }
 
     public boolean missingInputs() {
-        return !failedFiles.isEmpty() || !missing.isEmpty();
+        return !failedFiles.isEmpty() || !diagnostics.isEmpty() || !missing.isEmpty() || !missingModels.isEmpty();
     }
 
     public boolean partial() {
@@ -68,12 +82,24 @@ public final class AnalysisCoverage {
         return false;
     }
 
+    /** Первые пять примеров есть в кратком отчёте. В подробном приводим и остальные координаты. */
+    public List<String> dependencyDetails() {
+        List<String> details = new ArrayList<>();
+        missingModels.stream().sorted().skip(5).forEach(model -> details.add("Недоступная модель · " + model));
+        missing.stream().sorted().skip(5).forEach(name -> details.add("Недоступная зависимость · " + name));
+        return List.copyOf(details);
+    }
+
     public List<String> summary() {
         List<String> result = new ArrayList<>();
         if (!failedFiles.isEmpty()) {
             String examples = String.join(", ", failedFiles.stream().map(Path::getFileName)
                     .map(Path::toString).sorted().limit(5).toList());
             result.add("Не удалось разобрать файлов · " + failedFiles.size() + " (" + examples + ")");
+        }
+        for (JavaParseDiagnostic diagnostic : diagnostics) {
+            String status = diagnostic.recovered() ? "Частично восстановлен синтаксис Java" : "Ошибка разбора Java";
+            result.add(status + " · " + diagnostic.description());
         }
         if (!missing.isEmpty()) {
             result.add("Недоступные зависимости · " + missing.size() + " ("

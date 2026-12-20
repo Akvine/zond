@@ -513,7 +513,15 @@ public final class FlowInterpreter {
         if (hasAnnotation(field.getAnnotations(), NULLABLE_ANNOTATIONS)) {
             return FlowValue.maybeNull("поле помечено @Nullable", variable);
         }
-        if (hasAnnotation(field.getAnnotations(), NON_NULL_ANNOTATIONS)) {
+        boolean nonNull = hasAnnotation(field.getAnnotations(), NON_NULL_ANNOTATIONS);
+        if (field.isFinal() && variable.getType().isArrayType()) {
+            long length = initialArrayLength(variable.getInitializer().orElse(null));
+            if (length >= 0) {
+                String reason = nonNull ? "поле помечено @NonNull" : "поле задано при объявлении";
+                return FlowValue.array(length, variable).withReason(reason, variable);
+            }
+        }
+        if (nonNull) {
             return FlowValue.notNull("поле помечено @NonNull", variable);
         }
         // final-поле, заданное при объявлении, другим уже не станет
@@ -527,6 +535,29 @@ public final class FlowInterpreter {
         return isCreated ? FlowValue.notNull("поле задано при объявлении", variable) : FlowValue.unknown();
     }
 
+    // У многомерного массива здесь известна только длина внешнего измерения.
+    private static long initialArrayLength(Expression initializer) {
+        if (initializer instanceof ArrayInitializerExpr values) {
+            return values.getValues().size();
+        }
+        if (!(initializer instanceof ArrayCreationExpr creation)) {
+            return FlowValue.NO_LENGTH;
+        }
+        if (creation.getInitializer().isPresent()) {
+            return creation.getInitializer().get().getValues().size();
+        }
+        if (creation.getLevels().isEmpty()
+                || !(creation.getLevels().get(0).getDimension().orElse(null) instanceof IntegerLiteralExpr size)) {
+            return FlowValue.NO_LENGTH;
+        }
+        try {
+            long length = size.asNumber().longValue();
+            return length >= 0 && length <= Integer.MAX_VALUE ? length : FlowValue.NO_LENGTH;
+        } catch (IllegalArgumentException malformedLiteral) {
+            return FlowValue.NO_LENGTH;
+        }
+    }
+
     private static boolean hasAnnotation(NodeList<AnnotationExpr> annotations, Set<String> names) {
         return annotations.stream()
                 .anyMatch(annotation -> names.contains(annotation.getName().getIdentifier()));
@@ -534,6 +565,9 @@ public final class FlowInterpreter {
 
     // Вызванный метод мог изменить поля: о них известно только то, что было на входе
     private void flushFields(FlowState state) {
+        if (state.hasFacts()) {
+            state.forgetObservations("this");
+        }
         fields.restore(state, currentMethod instanceof ConstructorDeclaration);
     }
 
@@ -1949,6 +1983,13 @@ public final class FlowInterpreter {
         if (primitiveTypes.containsKey(name) && state.get(name).numeric()) {
             state.paths.assume(name, BinaryExpr.Operator.EQUALS, symbol(source, state));
         }
+        if (bytecode != null && !name.startsWith(THIS)
+                && state.get(name).nullness() == FlowValue.Nullness.MAYBE_NULL
+                && unwrap(source) instanceof MethodCallExpr call
+                && state.get(name).origin() == call && stableLibraryRead(call)
+                && !FlowAccesses.namesIn(call).contains(name)) {
+            state.rememberReadCopy(readExpression(call), name);
+        }
     }
 
     // boolean isOwner = user != null && user.isOwner(): под условием if (isOwner) переменная user не null.
@@ -2164,6 +2205,12 @@ public final class FlowInterpreter {
     private FlowValue evaluateAssignment(AssignExpr assignment, FlowState state) {
         Expression target = assignment.getTarget();
         String name = key(target, state);
+        // Поле унаследованного класса может отсутствовать среди объявлений текущего файла.
+        if (state.hasFacts() && (name != null && name.startsWith(THIS)
+                || name == null && (target instanceof NameExpr
+                || target instanceof FieldAccessExpr access && access.getScope().isThisExpr()))) {
+            state.forgetObservations("this");
+        }
         if (name == null) {
             if (target instanceof ArrayAccessExpr access) {
                 evaluateArrayAccess(access, state);
@@ -3212,28 +3259,41 @@ public final class FlowInterpreter {
                 if (modeled == null && !meta.pure() && !arguments.isEmpty() && (meta.nullable() || meta.required())) {
                     escapeArguments(call, state);
                 }
+                if (modeled == null && meta.nullable() && JmixCallbackContracts.nonNullResult(call)) {
+                    modeled = FlowValue.notNull("контракт обработчика Jmix", call);
+                }
                 if (modeled == null && meta.nullable()) {
                     modeled = FlowValue.maybeNull("контракт @Nullable из JAR", call);
-                    if (state.hasFacts() && meta.read() != BytecodeContracts.Read.NONE
-                            && receiverOf(call).isPresent()
+                    if (state.hasFacts() && meta.read() != BytecodeContracts.Read.NONE && simpleReceiver(call)
                             && isRepeatableRead(call)) {
-                        FlowValue prior = state.fact(expressionText.render(call));
-                        // У интерфейса нет тела. Используем только явную проверку значения,
-                        // предыдущее обращение само по себе контракт не усиливает.
-                        if (prior != null
-                                && prior.isNotNull()
-                                && (meta.read() == BytecodeContracts.Read.FIELD
-                                        || prior.origin() instanceof BinaryExpr
-                                        || prior.origin() instanceof MethodCallExpr guard
-                                                && guard.getArguments().stream()
-                                                        .map(Nodes::unwrap)
-                                                        .anyMatch(call::equals))) {
+                        String expression = readExpression(call);
+                        FlowValue prior = state.fact(expression);
+                        if (checkedLibraryRead(prior, call, meta.read())) {
                             modeled = prior;
+                        } else {
+                            FlowValue copy = state.readCopy(expression);
+                            if (copy != null && copy.isNotNull() && (copy.origin() instanceof BinaryExpr
+                                    || copy.origin() instanceof InstanceOfExpr)) {
+                                modeled = copy;
+                            }
                         }
                     }
                 }
                 if (modeled == null && meta.required()) {
                     modeled = FlowValue.notNull("контракт ненулевого результата из JAR", call);
+                }
+                // Аннотация результата не доказывает, что сам получатель остался неизменным.
+                if (modeled != null && state.hasFacts() && !meta.pure()
+                        && meta.read() == BytecodeContracts.Read.NONE && !FlowLibrary.isQuery(method)) {
+                    Expression scope = call.getScope().map(this::unwrap).orElse(null);
+                    if (scope == null || scope.isThisExpr() || scope.isSuperExpr()) {
+                        state.forgetObservations("this");
+                    } else {
+                        String receiver = key(scope, state);
+                        if (receiver != null) {
+                            state.forgetObservations(receiver, true);
+                        }
+                    }
                 }
             }
             if (modeled == null) {
@@ -3491,9 +3551,39 @@ public final class FlowInterpreter {
                 names);
     }
 
-    /**
-     * @return как записан объект, у которого вызван метод, если это переменная либо поле: errors, this.items
-     */
+    private boolean simpleReceiver(MethodCallExpr call) {
+        Expression scope = call.getScope().map(this::unwrap).orElse(null);
+        return scope == null || scope.isThisExpr() && scope.asThisExpr().getTypeName().isEmpty()
+                || scope.isNameExpr() || scope instanceof FieldAccessExpr access && access.getScope().isThisExpr();
+    }
+
+    private boolean stableLibraryRead(MethodCallExpr call) {
+        return bytecode != null && call.getArguments().isEmpty() && simpleReceiver(call)
+                && bytecode.annotations(call).read() != BytecodeContracts.Read.NONE && isRepeatableRead(call);
+    }
+
+    // Унаследованный getX() читает тот же объект, что и this.getX(). Общий префикс снимает
+    // проверку после вызова, который мог поменять поля этого объекта.
+    private String readExpression(Expression expression) {
+        if (expression instanceof MethodCallExpr call
+                && (call.getScope().isEmpty() || call.getScope().orElseThrow().isEnclosedExpr())
+                && stableLibraryRead(call)) {
+            String receiver = call.getScope().map(this::unwrap).map(expressionText::render).orElse("this");
+            return receiver + "." + call.getNameAsString() + "()";
+        }
+        return expressionText.render(expression);
+    }
+
+    // У абстрактного геттера нет тела. Предыдущее обращение само по себе контракт не усиливает.
+    private boolean checkedLibraryRead(FlowValue prior, MethodCallExpr call, BytecodeContracts.Read read) {
+        return prior != null && prior.isNotNull()
+                && (read == BytecodeContracts.Read.FIELD || prior.origin() instanceof BinaryExpr
+                || prior.origin() instanceof InstanceOfExpr
+                || prior.origin() instanceof MethodCallExpr guard
+                && guard.getArguments().stream().map(Nodes::unwrap).anyMatch(call::equals));
+    }
+
+    /** Возвращает запись получателя вызова, например errors или this.items. */
     private Optional<String> receiverOf(MethodCallExpr call) {
         return call.getScope()
                 .map(this::unwrap)
@@ -4194,7 +4284,7 @@ public final class FlowInterpreter {
             boolean isRead = checked instanceof MethodCallExpr || checked instanceof FieldAccessExpr;
             if (isRead && isRepeatableRead(checked)) {
                 state.learn(
-                        checked.toString(),
+                        readExpression(checked),
                         value.withNullness(FlowValue.Nullness.NOT_NULL, "значение уже проверено на null", check),
                         FlowAccesses.namesIn(checked));
             }
@@ -4483,6 +4573,8 @@ public final class FlowInterpreter {
         String variable = key(checked, whenTrue);
         if (variable != null) {
             whenTrue.refine(variable, matched);
+        } else if (checked instanceof MethodCallExpr call && stableLibraryRead(call)) {
+            whenTrue.learn(readExpression(call), matched, FlowAccesses.namesIn(call));
         }
         instanceOf
                 .getPattern()
@@ -4667,7 +4759,7 @@ public final class FlowInterpreter {
         }
         FlowState notNullState = resultForNull ? whenFalse : whenTrue;
         notNullState.learn(
-                argument.toString(),
+                readExpression(argument),
                 FlowValue.unknown()
                         .withNullness(
                                 FlowValue.Nullness.NOT_NULL,

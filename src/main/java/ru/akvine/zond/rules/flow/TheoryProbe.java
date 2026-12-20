@@ -43,6 +43,9 @@ final class TheoryProbe {
     private final List<BoolExpr> path = new ArrayList<>();
     private final List<BoolExpr> branchDefinitions = new ArrayList<>();
     private int refinements;
+    private boolean incomplete;
+    private boolean queried;
+    private boolean constructionLimit;
     private static final int MAX_REFINEMENTS = 3;
     private final BitVecSort word;
     private int budget = 100;
@@ -81,7 +84,10 @@ final class TheoryProbe {
             for (Node parent = child.getParentNode().orElse(null);
                     parent != method;
                     parent = child.getParentNode().orElse(null)) {
-                if (parent == null || steps.size() > 24) {
+                if (steps.size() > 24) {
+                    throw limitExceeded();
+                }
+                if (parent == null) {
                     throw new Unsupported();
                 }
                 if (parent instanceof BlockStmt block) {
@@ -176,6 +182,13 @@ final class TheoryProbe {
                         .isPresent()) {
             throw new Unsupported();
         }
+        // Java вычисляет левую часть раньше знаменателя. Не доказываем ошибку
+        // деления на пути, который уже завершился исключением.
+        if (left.findFirst(ArrayAccessExpr.class).isPresent()
+                || left.findFirst(BinaryExpr.class, nested -> nested.getOperator() == BinaryExpr.Operator.DIVIDE
+                        || nested.getOperator() == BinaryExpr.Operator.REMAINDER).isPresent()) {
+            integer(left);
+        }
         return floating ? z.mkFPIsZero(fp(op.getRight())) : z.mkEq(integer(op.getRight()), bv(0));
     }
 
@@ -183,53 +196,88 @@ final class TheoryProbe {
         return refinements;
     }
 
+    public boolean incomplete() {
+        return incomplete;
+    }
+
+    public boolean constructionLimit() {
+        return constructionLimit;
+    }
+
+    private void consumeStep() {
+        if (--budget < 0) {
+            throw limitExceeded();
+        }
+    }
+
+    private Unsupported limitExceeded() {
+        incomplete = true;
+        constructionLimit = true;
+        return new Unsupported();
+    }
+
+    public boolean queried() {
+        return queried;
+    }
+
     private Status check(BoolExpr goal) {
         long start = System.nanoTime();
         solver.push();
         try {
-            solver.add(new BoolExpr[] {goal});
-            for (int pass = 0; pass <= MAX_REFINEMENTS; pass++) {
-                if (!branchDefinitions.isEmpty()) {
-                    long elapsed = (System.nanoTime() - start) / 1_000_000L;
-                    if (elapsed >= timeoutMillis) {
-                        return Status.UNKNOWN;
-                    }
-                    Params limits = z.mkParams();
-                    limits.add("timeout", timeoutMillis - (int) elapsed);
-                    solver.setParameters(limits);
-                }
-                Status status = solver.check();
-                if (status != Status.SATISFIABLE) {
-                    return status;
-                }
-                Model model = solver.getModel();
-                for (BoolExpr clause : solver.getAssertions()) {
-                    if (!model.eval(clause, true).isTrue()) {
-                        return Status.UNKNOWN;
-                    }
-                }
-                if (branchDefinitions.isEmpty()) {
-                    return status;
-                }
-                // Сначала результат ветвления свободен. Контрпример должен пройти
-                // все реальные присваивания. Нарушенные равенства уточняют запрос.
-                List<BoolExpr> violated = branchDefinitions.stream()
-                        .filter(clause -> !model.eval(clause, true).isTrue())
-                        .toList();
-                if (violated.isEmpty()) {
-                    return status;
-                }
-                if (pass == MAX_REFINEMENTS) {
+            Status result = checkModel(goal, start);
+            incomplete = result == Status.UNKNOWN;
+            return result;
+        } finally {
+            if (incomplete) {
+                solver.reset();
+            } else {
+                solver.pop();
+            }
+        }
+    }
+
+    private Status checkModel(BoolExpr goal, long start) {
+        solver.add(new BoolExpr[] {goal});
+        for (int pass = 0; pass <= MAX_REFINEMENTS; pass++) {
+            if (!branchDefinitions.isEmpty()) {
+                long elapsed = (System.nanoTime() - start) / 1_000_000L;
+                if (elapsed >= timeoutMillis) {
                     return Status.UNKNOWN;
                 }
-                List<BoolExpr> learned = pass == MAX_REFINEMENTS - 1 ? branchDefinitions : violated;
-                solver.add(learned.toArray(BoolExpr[]::new));
-                refinements++;
+                Params limits = z.mkParams();
+                limits.add("timeout", timeoutMillis - (int) elapsed);
+                solver.setParameters(limits);
             }
-            return Status.UNKNOWN;
-        } finally {
-            solver.pop();
+            queried = true;
+            Status status = solver.check();
+            if (status != Status.SATISFIABLE) {
+                return status;
+            }
+            Model model = solver.getModel();
+            for (BoolExpr clause : solver.getAssertions()) {
+                if (!model.eval(clause, true).isTrue()) {
+                    return Status.UNKNOWN;
+                }
+            }
+            if (branchDefinitions.isEmpty()) {
+                return status;
+            }
+            // Сначала результат ветвления свободен. Контрпример должен пройти
+            // все реальные присваивания. Нарушенные равенства уточняют запрос.
+            List<BoolExpr> violated = branchDefinitions.stream()
+                    .filter(clause -> !model.eval(clause, true).isTrue())
+                    .toList();
+            if (violated.isEmpty()) {
+                return status;
+            }
+            if (pass == MAX_REFINEMENTS) {
+                return Status.UNKNOWN;
+            }
+            List<BoolExpr> learned = pass == MAX_REFINEMENTS - 1 ? branchDefinitions : violated;
+            solver.add(learned.toArray(BoolExpr[]::new));
+            refinements++;
         }
+        return Status.UNKNOWN;
     }
 
     public static AssignExpr assignment(Statement statement) {
@@ -277,9 +325,7 @@ final class TheoryProbe {
     }
 
     private void statement(Statement statement) {
-        if (--budget < 0) {
-            throw new Unsupported();
-        }
+        consumeStep();
         if (statement instanceof IfStmt guard && guard.getElseStmt().isEmpty()) {
             Statement yes = guard.getThenStmt();
             if (yes instanceof BlockStmt b && b.getStatements().size() == 1) {
@@ -448,9 +494,7 @@ final class TheoryProbe {
     }
 
     private BitVecExpr integer(Expression raw) {
-        if (--budget < 0) {
-            throw new Unsupported();
-        }
+        consumeStep();
         Expression e = Nodes.unwrap(raw);
         if (e instanceof IntegerLiteralExpr i) {
             return bv(i.asNumber().intValue());
@@ -500,9 +544,7 @@ final class TheoryProbe {
     }
 
     private SeqExpr<CharSort> string(Expression raw) {
-        if (--budget < 0) {
-            throw new Unsupported();
-        }
+        consumeStep();
         Expression expr = Nodes.unwrap(raw);
         if (expr instanceof NameExpr n && strings.containsKey(n.getNameAsString())) {
             return strings.get(n.getNameAsString());
@@ -573,9 +615,7 @@ final class TheoryProbe {
     }
 
     private FPExpr fp(Expression raw) {
-        if (--budget < 0) {
-            throw new Unsupported();
-        }
+        consumeStep();
         Expression expr = Nodes.unwrap(raw);
         if (expr instanceof NameExpr n && floats.containsKey(n.getNameAsString())) {
             return floats.get(n.getNameAsString());
@@ -605,9 +645,7 @@ final class TheoryProbe {
     }
 
     private BoolExpr condition(Expression raw) {
-        if (--budget < 0) {
-            throw new Unsupported();
-        }
+        consumeStep();
         Expression e = Nodes.unwrap(raw);
         if (e instanceof UnaryExpr u && u.getOperator() == UnaryExpr.Operator.LOGICAL_COMPLEMENT) {
             return z.mkNot(condition(u.getExpression()));

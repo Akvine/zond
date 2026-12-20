@@ -6,12 +6,17 @@ import java.util.Map;
 import java.util.Set;
 
 /** Результат разрешения зависимостей одного запуска. Корни модулей — абсолютные пути. */
-public record ModuleClasspath(Map<Path, Scope> modules) {
+public record ModuleClasspath(Map<Path, Scope> modules, List<String> missingModels) {
     public static final ModuleClasspath EMPTY = new ModuleClasspath(Map.of());
     public static final Scope UNASSIGNED = new Scope(List.of(), List.of(), Set.of());
 
+    public ModuleClasspath(Map<Path, Scope> modules) {
+        this(modules, List.of());
+    }
+
     public ModuleClasspath {
         modules = Map.copyOf(modules);
+        missingModels = List.copyOf(missingModels);
     }
 
     /** Порядок библиотек и модулей соответствует порядку поиска классов. */

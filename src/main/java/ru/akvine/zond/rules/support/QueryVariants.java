@@ -91,6 +91,13 @@ public final class QueryVariants {
                 AnalysisRun.limit(use, "SQL/JPQL: неизвестные условия сборки запроса");
                 return UNKNOWN;
             }
+            if (result.plan().fitsExampleBudget()) {
+                SymbolicQuery.Examples examples = result.plan().expand();
+                result = new QueryFragments(result.plan(), examples.variants());
+                if (examples.exhaustive()) {
+                    return result;
+                }
+            }
             AnalysisRun.limit(use, "SQL/JPQL: проверены отдельные сочетания условий");
         }
         return result;

@@ -13,7 +13,9 @@ import ru.akvine.zond.rules.codesmell.DeprecatedLibraryCallRule;
 import ru.akvine.zond.rules.flow.BytecodeContracts;
 
 import javax.tools.ToolProvider;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -67,6 +69,268 @@ public class ModuleClasspathPrecisionTest {
 
     public ModuleClasspath.Scope scope(Path module) {
         return resolver.resolve(root).modules().forFile(module.resolve("src/main/java/demo/Read.java"));
+    }
+
+    private String variant(String name, String version, String options) {
+        return dependency(name, version).replace("</dependency>", options + "</dependency>");
+    }
+
+    @Test
+    public void mavenKeepsClassifierVersionsAndManagementSeparateFromMainJar() throws IOException {
+        Path main = install("lib", "1", "");
+        Path other = install("lib", "2", "");
+        Path fixtures = Files.createFile(other.resolveSibling("lib-2-tests.jar"));
+        Path classifier = Files.createFile(main.resolveSibling("lib-1-linux.jar"));
+        String managed = "<dependencyManagement><dependencies>" + dependency("lib", "1")
+                + variant("lib", "2", "<type>test-jar</type>") + "</dependencies></dependencyManagement>";
+        Path client = module("app", dependency("lib", "") + variant("lib", "", "<type>test-jar</type>")
+                + variant("lib", "1", "<classifier>${platform}</classifier>")
+                + variant("lib", "2", "<classifier>windows</classifier>"),
+                "<properties><platform>linux</platform></properties>" + managed);
+
+        MavenClasspathResolver.Resolved resolved = resolver.resolve(root);
+        ModuleClasspath.Scope scope = resolved.modules().forFile(client.resolve("Source.java"));
+        assertThat(scope.jars()).containsExactly(main, fixtures, classifier);
+        assertThat(scope.estimated()).isEmpty();
+        assertThat(resolved.missing()).containsExactly("demo:lib:2:windows");
+    }
+
+    @Test
+    public void mavenDoesNotReplaceClassifiedJarWithReactorSourcesAndExcludesAllVariants() throws IOException {
+        module("lib", "", "");
+        Path main = install("lib", "1", "");
+        Path tests = Files.createFile(main.resolveSibling("lib-1-tests.jar"));
+        String classified = variant("lib", "1", "<classifier>tests</classifier>");
+        Path parent = install("parent", "1", classified);
+        Path client = module("client", classified, "");
+        Path filtered = module("filtered", variant("parent", "1", """
+                <exclusions><exclusion><groupId>demo</groupId><artifactId>lib</artifactId></exclusion></exclusions>
+                """), "");
+
+        MavenClasspathResolver.Resolved resolved = resolver.resolve(root);
+        ModuleClasspath.Scope scope = resolved.modules().forFile(client.resolve("Source.java"));
+        assertThat(scope.jars()).containsExactly(tests);
+        assertThat(scope.sources()).containsExactly(client);
+        assertThat(resolved.modules().forFile(filtered.resolve("Source.java")).jars()).containsExactly(parent);
+        assertThat(resolved.missing()).isEmpty();
+    }
+
+    @Test
+    public void gradleResolvesExactStringAndMapVariantsWithoutSubstitutingMainJar() throws IOException {
+        Path main = install("lib", "1", "");
+        Path linux = Files.createFile(main.resolveSibling("lib-1-linux.jar"));
+        Path tests = Files.createFile(Files.createDirectories(folder.resolve("cache/demo/lib/1/hash"))
+                .resolve("lib-1-tests.jar"));
+        Files.writeString(root.resolve("gradle.properties"), "os=linux\n");
+        Files.writeString(root.resolve("build.gradle"), """
+                implementation 'demo:lib:1'
+                implementation 'demo:lib:1:tests@jar'
+                implementation 'demo:lib:1:unknown'
+                implementation 'demo:lib:1@zip'
+                implementation group: 'demo', name: 'lib', classifier: os,
+                               version: '1', ext: 'jar'
+                """);
+
+        MavenClasspathResolver.Resolved resolved = resolver.resolve(root);
+        assertThat(resolved.jars()).containsExactly(main, tests, linux);
+        assertThat(resolved.missing()).containsExactlyInAnyOrder("demo:lib:1:unknown", "demo:lib:1@zip");
+    }
+
+    @Test
+    public void gradleArtifactOnlyUsesLockedVersionAndSkipsTransitives() throws IOException {
+        Path lib = install("lib", "1", dependency("leaf", "1"));
+        Path tests = Files.createFile(lib.resolveSibling("lib-1-tests.jar"));
+        install("leaf", "1", "");
+        install("lib", "2", "");
+        Files.writeString(root.resolve("gradle.lockfile"), "demo:lib:1=compileClasspath\n");
+        Files.writeString(root.resolve("build.gradle.kts"), "implementation(\"demo:lib:2:tests@jar\")\n");
+
+        ModuleClasspath.Scope scope = scope(root);
+        assertThat(scope.jars()).containsExactly(tests);
+        assertThat(scope.estimated()).isEmpty();
+    }
+
+    @Test
+    public void gradleExplicitJarIsMissingWhenOnlyPomPackagingExists() throws IOException {
+        platform("demo", "platform", "1", "");
+        Files.writeString(root.resolve("build.gradle"), "implementation 'demo:platform:1@jar'\n");
+
+        MavenClasspathResolver.Resolved resolved = resolver.resolve(root);
+        assertThat(resolved.jars()).isEmpty();
+        assertThat(resolved.missing()).containsExactly("demo:platform:1");
+    }
+
+    @Test
+    public void gradleMultilineTestClassifierStaysInTestScope() throws IOException {
+        Path production = install("production", "1", "");
+        Path main = install("lib", "1", "");
+        Path fixtures = Files.createFile(main.resolveSibling("lib-1-fixtures.jar"));
+        Path tests = Files.createDirectories(root.resolve("src/test"));
+        Files.writeString(root.resolve("build.gradle.kts"), """
+                testImplementation(
+                    group = "demo", name = "lib", version = "1",
+                    classifier = "fixtures",
+                    ext = "jar"
+                )
+                implementation("demo:production:1")
+                """);
+
+        MavenClasspathResolver.Resolved resolved = resolver.resolve(root);
+        assertThat(resolved.modules().forFile(root.resolve("src/main/App.java")).jars()).containsExactly(production);
+        assertThat(resolved.modules().forFile(tests.resolve("AppTest.java")).jars()).containsExactly(production, fixtures);
+        assertThat(resolved.missing()).isEmpty();
+    }
+
+    @Test
+    public void estimatesOnlyFromBinariesWithTheRequestedClassifier() throws IOException {
+        Path lib = install("lib", "1", "");
+        Path tests = Files.createFile(lib.resolveSibling("lib-1-tests.jar"));
+        install("lib", "2", "");
+        Path app = module("client", variant("lib", "[1,2]", "<classifier>tests</classifier>"), "");
+
+        ModuleClasspath.Scope scope = scope(app);
+        assertThat(scope.jars()).containsExactly(tests);
+        assertThat(scope.estimated()).containsExactly(tests);
+    }
+
+    @Test
+    public void bootJarCannotSupplyAnEstimatedVersionAClassifierOrAPom() throws IOException {
+        Path local = install("lib", "1", "");
+        Files.createFile(Files.createDirectories(repository.resolve("demo/lib/2")).resolve("lib-2.jar.lastUpdated"));
+        Path app = module("app", dependency("lib", "") + variant("lib", "2", "<classifier>tests</classifier>")
+                + variant("lib", "2", "<type>pom</type>"), "");
+        ByteArrayOutputStream library = new ByteArrayOutputStream();
+        try (JarOutputStream jar = new JarOutputStream(library)) {
+            jar.putNextEntry(new JarEntry("META-INF/maven/demo/lib/pom.properties"));
+            jar.write("groupId=demo\nartifactId=lib\nversion=2\n".getBytes(StandardCharsets.UTF_8));
+            jar.closeEntry();
+        }
+        Path built = Files.createDirectories(app.resolve("target")).resolve("app.jar");
+        try (JarOutputStream jar = new JarOutputStream(Files.newOutputStream(built))) {
+            jar.putNextEntry(new JarEntry("BOOT-INF/lib/lib-2.jar"));
+            jar.write(library.toByteArray());
+            jar.closeEntry();
+        }
+        try (BootArtifacts packaged = new BootArtifacts()) {
+            MavenClasspathResolver.Resolved resolved = resolver.resolve(root, packaged);
+            assertThat(resolved.jars()).containsExactly(local);
+            assertThat(resolved.modules().forFile(app.resolve("Source.java")).estimated()).containsExactly(local);
+            assertThat(resolved.missing()).containsExactlyInAnyOrder("demo:lib:2:tests", "demo:lib:2");
+            assertThat(packaged.resolvedCount()).isZero();
+            assertThat(packaged.find("demo", "lib", "2")).isPresent();
+        }
+    }
+
+    @Test
+    public void estimatesOnlyFromAvailableBinariesAcrossBothCaches() throws IOException {
+        install("lib", "1", "");
+        Path available = Files.createFile(Files.createDirectories(folder.resolve("cache/demo/lib/2/hash"))
+                .resolve("lib-2.jar"));
+        Files.createFile(Files.createDirectories(repository.resolve("demo/lib/unknown"))
+                .resolve("lib-unknown.jar.lastUpdated"));
+        Files.createFile(Files.createDirectories(repository.resolve("demo/lib/3")).resolve("lib-3.pom"));
+        Files.createFile(Files.createDirectories(folder.resolve("cache/demo/lib/4/hash")).resolve("lib-4-sources.jar"));
+        Path client = module("client", dependency("lib", ""), "");
+        Path bounded = module("bounded", dependency("lib", "[2,4]"), "");
+        module("exact", dependency("lib", "3"), "");
+        module("outside", dependency("lib", "[3,5)"), "");
+
+        MavenClasspathResolver.Resolved resolved = resolver.resolve(root);
+        for (Path consumer : List.of(client, bounded)) {
+            ModuleClasspath.Scope scope = resolved.modules().forFile(consumer.resolve("Source.java"));
+            assertThat(scope.jars()).containsExactly(available);
+            assertThat(scope.estimated()).containsExactly(available);
+        }
+        assertThat(resolved.missing()).containsExactlyInAnyOrder("demo:lib:3", "demo:lib");
+    }
+
+    @Test
+    public void usesJmixPlatformInDeclaredProjectsOnlyAndFollowsItsImportedBom() throws IOException {
+        Path exact = install("lib", "1", "");
+        Path fallback = install("lib", "2", "");
+        platform("demo", "base", "8", dependency("lib", "1"));
+        platform("io.jmix.bom", "jmix-bom", "1.3.0", """
+                <dependency>
+                    <groupId>demo</groupId><artifactId>base</artifactId><version>8</version>
+                    <type>pom</type><scope>import</scope>
+                </dependency>
+                """);
+        Files.writeString(root.resolve("settings.gradle"), "include 'addon', 'dynamic'\n");
+        Files.writeString(root.resolve("build.gradle"), """
+                subprojects {
+                    apply plugin: 'io.jmix'
+                    repositories { maven { url = 'https://example.test/maven' } }
+                    jmix { bomVersion = '1.3.0' }
+                }
+                """);
+        Path addon = Files.createDirectory(root.resolve("addon"));
+        Path dynamic = Files.createDirectory(root.resolve("dynamic"));
+        Path unrelated = Files.createDirectory(root.resolve("unrelated"));
+        Path single = Files.createDirectory(root.resolve("single"));
+        Files.writeString(addon.resolve("build.gradle"), "api 'demo:lib'\n");
+        Files.writeString(dynamic.resolve("build.gradle"), """
+                jmix.bomVersion = '1.3.0' + qualifier
+                api 'demo:lib'
+                """);
+        Files.writeString(unrelated.resolve("build.gradle"), """
+                // jmix { bomVersion = '1.3.0' }
+                /* jmix { bomVersion = '1.3.0' } */
+                other { bomVersion = '1.3.0' }
+                implementation 'demo:lib'
+                """);
+        Files.writeString(single.resolve("gradle.properties"), "jmixVersion=1.3.0\n");
+        Files.writeString(single.resolve("build.gradle.kts"), """
+                jmix {
+                    bomVersion = "$jmixVersion"
+                }
+                implementation("demo:lib")
+                """);
+
+        ModuleClasspath modules = resolver.resolve(root).modules();
+        for (Path module : List.of(addon, single)) {
+            ModuleClasspath.Scope scope = modules.forFile(module.resolve("Sample.java"));
+            assertThat(scope.jars()).containsExactly(exact);
+            assertThat(scope.estimated()).isEmpty();
+        }
+        assertThat(modules.forFile(unrelated.resolve("Sample.java")).estimated()).containsExactly(fallback);
+        assertThat(modules.forFile(dynamic.resolve("Sample.java")).estimated()).containsExactly(fallback);
+    }
+
+    @Test
+    public void testPlatformGovernsDirectAndTransitiveVersionsWithoutAffectingMain() throws IOException {
+        Path production = install("lib", "1", "");
+        Path runner = install("runner", "2", dependency("helper", "1"));
+        Path testing = install("lib", "3", "");
+        install("runner", "4", "");
+        install("helper", "1", "");
+        Path helper = install("helper", "2", "");
+        platform("demo", "testing", "5",
+                dependency("lib", "3") + dependency("runner", "2") + dependency("helper", "2"));
+        Files.createDirectories(root.resolve("src/test/java"));
+        Files.writeString(root.resolve("build.gradle"), """
+                implementation platform('demo:main:1')
+                implementation 'demo:lib'
+                testImplementation platform("demo:testing:5")
+                testImplementation 'demo:runner'
+                """);
+        platform("demo", "main", "1", dependency("lib", "1"));
+
+        MavenClasspathResolver.Resolved result = resolver.resolve(root);
+        assertThat(result.missing()).isEmpty();
+        ModuleClasspath.Scope main = result.modules().forFile(root.resolve("src/main/java/App.java"));
+        ModuleClasspath.Scope tests = result.modules().forFile(root.resolve("src/test/java/AppTest.java"));
+        assertThat(main.jars()).containsExactly(production);
+        assertThat(tests.jars()).containsExactly(testing, runner, helper);
+        assertThat(tests.estimated()).isEmpty();
+    }
+
+    private void platform(String group, String name, String version, String constraints) throws IOException {
+        Path directory = Files.createDirectories(folder.resolve("cache").resolve(group)
+                .resolve(name).resolve(version).resolve("pom-hash"));
+        Files.writeString(directory.resolve(name + "-" + version + ".pom"),
+                "<project><groupId>" + group + "</groupId><artifactId>" + name + "</artifactId><version>"
+                        + version + "</version><packaging>pom</packaging><dependencyManagement><dependencies>"
+                        + constraints + "</dependencies></dependencyManagement></project>");
     }
 
     @Test
@@ -167,6 +431,114 @@ public class ModuleClasspathPrecisionTest {
         assertThat(scope(shared).jars()).containsExactly(old);
         assertThat(scope(client).jars()).containsExactly(locked);
         assertThat(scope(client).sources()).containsExactly(client, shared);
+    }
+
+    @Test
+    public void gradleSelectsHigherNumericRequestsWithinTheSameClasspathWithoutALock() throws IOException {
+        Path older = install("lib", "1.9", "");
+        Path newer = install("lib", "1.10", "");
+        Files.createDirectories(root.resolve("src/test/java"));
+        Files.writeString(root.resolve("build.gradle"), """
+                implementation 'demo:lib:1.9'
+                testImplementation 'demo:lib:1.10'
+                """);
+        ModuleClasspath scopes = resolver.resolve(root).modules();
+        assertThat(scopes.forFile(root.resolve("src/main/java/App.java")).jars()).containsExactly(older);
+        ModuleClasspath.Scope tests = scopes.forFile(root.resolve("src/test/java/AppTest.java"));
+        assertThat(tests.jars()).containsExactly(newer);
+        assertThat(tests.estimated()).isEmpty();
+
+        Files.writeString(root.resolve("build.gradle"), """
+                implementation 'demo:lib:1.10'
+                implementation 'demo:lib:1.9'
+                """);
+        assertThat(scope(root).jars()).containsExactly(newer);
+    }
+
+    @Test
+    public void conflictingGradleQualifiersCannotSupplyExactBytecodeContractsWithoutALock() throws IOException {
+        Path first = install("lib", "1.0-beta", "");
+        Path second = install("lib", "1.0-rc", "");
+        Files.writeString(root.resolve("build.gradle"), """
+                implementation 'demo:lib:1.0-beta'
+                implementation 'demo:lib:1.0-rc'
+                """);
+        ModuleClasspath.Scope ambiguous = scope(root);
+        assertThat(ambiguous.jars()).containsExactly(first);
+        assertThat(ambiguous.estimated()).containsExactly(first);
+
+        Files.writeString(root.resolve("gradle.lockfile"), "demo:lib:1.0-rc=compileClasspath\n");
+        ModuleClasspath.Scope resolved = scope(root);
+        assertThat(resolved.jars()).containsExactly(second);
+        assertThat(resolved.estimated()).isEmpty();
+    }
+
+    @Test
+    public void compileAndTestLocksSelectDifferentVersionsOfTheSameDependency() throws IOException {
+        Path production = install("lib", "1", "");
+        Path testing = install("lib", "2", "");
+        Path shared = install("shared", "3", "");
+        Files.createDirectories(root.resolve("src/test/java"));
+        Files.writeString(root.resolve("build.gradle"), """
+                implementation 'demo:lib:1'
+                implementation 'demo:shared'
+                testImplementation 'demo:lib:2'
+                """);
+        Files.writeString(root.resolve("gradle.lockfile"), """
+                demo:lib:1=compileClasspath
+                demo:lib:2=testCompileClasspath
+                demo:lib:9=testRuntimeClasspath
+                demo:shared:3=compileClasspath,testCompileClasspath
+                """);
+        MavenClasspathResolver.Resolved resolved = resolver.resolve(root);
+        assertThat(resolved.missing()).isEmpty();
+        ModuleClasspath.Scope main = resolved.modules().forFile(root.resolve("src/main/java/App.java"));
+        ModuleClasspath.Scope tests = resolved.modules().forFile(root.resolve("src/test/java/AppTest.java"));
+        assertThat(main.jars()).containsExactly(production, shared);
+        assertThat(tests.jars()).containsExactly(testing, shared);
+        assertThat(main.estimated()).isEmpty();
+        assertThat(tests.estimated()).isEmpty();
+    }
+
+    @Test
+    public void gradleLocksAndMissingPlatformsCannotChangeMavenModelInTheSameDirectory() throws IOException {
+        install("lib", "1", "");
+        Path maven = install("lib", "2", "");
+        Path client = module("app", dependency("lib", "2"), "");
+        Files.createDirectories(client.resolve("src/test/java"));
+        Files.writeString(client.resolve("build.gradle"), """
+                implementation platform('demo:unused:1')
+                implementation 'demo:lib:1'
+                """);
+        Files.writeString(client.resolve("gradle.lockfile"), "demo:lib:1=compileClasspath,testCompileClasspath\n");
+        ModuleClasspath modules = resolver.resolve(root).modules();
+        assertThat(modules.forFile(client.resolve("src/main/java/App.java")).jars()).containsExactly(maven);
+        assertThat(modules.forFile(client.resolve("src/test/java/AppTest.java")).jars()).containsExactly(maven);
+        assertThat(modules.missingModels()).isEmpty();
+    }
+
+    @Test
+    public void multilineTestPlatformNeverGovernsProduction() throws IOException {
+        Path production = install("lib", "1", "");
+        Path testing = install("lib", "2", "");
+        platform("demo", "main", "1", dependency("lib", "1"));
+        platform("demo", "tests", "2", dependency("lib", "2"));
+        Files.createDirectories(root.resolve("src/test/java"));
+        for (String platform : List.of("platform", "enforcedPlatform")) {
+            Files.writeString(root.resolve("build.gradle.kts"), """
+                    testImplementation(
+                        %s(
+                            "demo:tests:2"
+                        )
+                    )
+                    implementation(platform("demo:main:1"))
+                    implementation("demo:lib")
+                    """.formatted(platform));
+            ModuleClasspath modules = resolver.resolve(root).modules();
+            assertThat(modules.forFile(root.resolve("src/main/java/App.java")).jars()).containsExactly(production);
+            assertThat(modules.forFile(root.resolve("src/test/java/AppTest.java")).jars()).containsExactly(testing);
+            assertThat(modules.missingModels()).isEmpty();
+        }
     }
 
     @Test

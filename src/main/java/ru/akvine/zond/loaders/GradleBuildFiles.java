@@ -7,6 +7,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -40,15 +41,18 @@ final class GradleBuildFiles {
             "(?:implementation|api|compile|compileOnly|compileOnlyApi|runtimeOnly|runtime|provided|providedCompile)";
     private static final Pattern TEST_CONFIGURATION = Pattern.compile(
             "(?m)^\\h*test(Implementation|CompileOnly|Compile|Api)\\b");
+    private static final Pattern MAP_FIELD = Pattern.compile("^\\h*\\w+\\h*[:=]");
     private static final Pattern PROJECT = Pattern.compile(
             "(?m)^\\s*" + CONFIGURATIONS + "\\s*\\(?\\s*project\\s*\\(?\\s*(?:path\\s*[:=]\\s*)?['\"]"
                     + "(:[\\w.-]+(?::[\\w.-]+)*)['\"]");
     private static final Pattern STRING_NOTATION = Pattern.compile(
             "(?m)^\\s*" + CONFIGURATIONS + "\\s*\\(?\\s*(?:platform\\(|enforcedPlatform\\()?\\s*['\"]"
-                    + "([^'\"\\s:]+):([^'\"\\s:]+)(?::([^'\"\\s:@]+))?[^'\"]*['\"]");
+                    + "([^'\"\\s]+)['\"]");
     private static final Pattern MAP_NOTATION = Pattern.compile(
             "(?m)^\\s*" + CONFIGURATIONS + "\\s*\\(?\\s*group\\s*[:=]\\s*['\"]([^'\"]+)['\"]\\s*,\\s*name\\s*[:=]\\s*"
-                    + "['\"]([^'\"]+)['\"](?:\\s*,\\s*version\\s*[:=]\\s*['\"]([^'\"]+)['\"])?");
+                    + "['\"]([^'\"]+)['\"]");
+    private static final Pattern MAP_OPTION = Pattern.compile(
+            "\\s*,\\s*(\\w+)\\s*[:=]\\s*(?:['\"]([^'\"]*)['\"]|([^,\\s)]+))");
     private static final Pattern CATALOG_NOTATION = Pattern.compile(
             "(?m)^\\s*" + CONFIGURATIONS + "\\s*\\(?\\s*(?:platform\\(|enforcedPlatform\\()?\\s*libs\\.([\\w.]+)");
     private static final Pattern PLATFORM = Pattern.compile(
@@ -67,7 +71,10 @@ final class GradleBuildFiles {
      * @param artifact  имя артефакта
      * @param version   версия либо пустая строка, если ее задает BOM
      */
-    public record Coordinate(String group, String artifact, String version) {
+    public record Coordinate(String group, String artifact, String version, String classifier, String extension) {
+        public Coordinate(String group, String artifact, String version) {
+            this(group, artifact, version, "", "");
+        }
     }
 
     /**
@@ -84,7 +91,13 @@ final class GradleBuildFiles {
     private GradleBuildFiles() {
     }
 
-    public record Module(Declared libraries, List<Coordinate> tests, List<Path> projects, Map<String, String> locked) {}
+    public record Locks(Map<String, String> compile, Map<String, String> testCompile) {
+        public static final Locks EMPTY = new Locks(Map.of(), Map.of());
+    }
+
+    public record Module(Declared libraries, Declared tests, List<Path> projects, Locks locks) {}
+
+    public record Scripts(String production, String tests) {}
 
     /** Свойства и каталог корня доступны дочерним проектам. Одноимённые свойства соседей не смешиваются. */
     public static Map<Path, Module> modules(Path root) {
@@ -115,26 +128,67 @@ final class GradleBuildFiles {
                     projects.add(target);
                 }
             }
-            Declared declared = read(text, variables, catalog);
+            Scripts scripts = separateTests(text);
+            Declared declared = readDeclarations(scripts.production(), variables, catalog);
+            List<Coordinate> platforms = new ArrayList<>(declared.platforms());
+            JmixBom.version(text, false)
+                    .or(() -> JmixBom.version(layout.parentScript(module), true))
+                    .filter(version -> !version.isEmpty())
+                    .map(version -> new Coordinate("io.jmix.bom", "jmix-bom", substitute(version, variables)))
+                    .ifPresent(platforms::add);
             List<Coordinate> external = new ArrayList<>();
             for (Coordinate library : declared.dependencies()) {
-                Path target = layout.included(module, library);
+                Path target = library.classifier().isEmpty() && library.extension().isEmpty()
+                        ? layout.included(module, library) : null;
                 if (target != null) {
                     projects.add(target);
                 } else {
                     external.add(library);
                 }
             }
-            List<Coordinate> tests = new ArrayList<>();
+            Declared tests = new Declared(List.of(), List.of());
             if (Files.isDirectory(module.resolve("src/test"))) {
-                StringBuilder testScript = new StringBuilder();
-                text.lines().filter(line -> TEST_CONFIGURATION.matcher(line).find()).forEach(line ->
-                        testScript.append(TEST_CONFIGURATION.matcher(line).replaceFirst("implementation")).append('\n'));
-                tests.addAll(read(testScript.toString(), variables, catalog).dependencies());
+                tests = readDeclarations(scripts.tests(), variables, catalog);
             }
-            modules.put(module, new Module(new Declared(external, declared.platforms()), tests, projects, lockedVersions(module)));
+            modules.put(module, new Module(new Declared(external, platforms), tests, projects, lockedVersions(module)));
         }
         return modules;
+    }
+
+    // Убираем из основного скрипта всю тестовую зависимость, включая platform(...) на следующей строке.
+    private static Scripts separateTests(String text) {
+        if (!text.contains("test")) {
+            return new Scripts(text, "");
+        }
+        StringBuilder production = new StringBuilder();
+        StringBuilder tests = new StringBuilder();
+        Iterator<String> lines = text.lines().iterator();
+        boolean argument = false;
+        boolean option = false;
+        while (lines.hasNext()) {
+            String line = lines.next().stripTrailing();
+            if (line.isEmpty()) {
+                continue;
+            }
+            Matcher test = TEST_CONFIGURATION.matcher(line);
+            if (test.find()) {
+                tests.append("implementation").append(line, test.end(), line.length());
+            } else if (argument || option && MAP_FIELD.matcher(line).find()) {
+                // classifier или ext могут быть на следующей строке той же тестовой зависимости.
+                tests.append(line);
+            } else {
+                if (!line.stripLeading().startsWith("test")) {
+                    production.append(line).append('\n');
+                }
+                argument = false;
+                option = false;
+                continue;
+            }
+            tests.append('\n');
+            argument = line.endsWith("(");
+            option = line.endsWith(",");
+        }
+        return new Scripts(production.toString(), tests.toString());
     }
 
     public static void readVariables(String text, Map<String, String> variables) {
@@ -144,26 +198,44 @@ final class GradleBuildFiles {
         }
     }
 
-    public static Map<String, String> lockedVersions(Path directory) {
-        Map<String, String> versions = new HashMap<>();
+    public static Locks lockedVersions(Path directory) {
+        Map<String, String> compile = new HashMap<>();
+        Map<String, String> testCompile = new HashMap<>();
         readText(directory.resolve("gradle.lockfile")).ifPresent(text -> text.lines().forEach(line -> {
             String[] entry = line.strip().split("=", 2);
             if (entry.length != 2 || entry[0].startsWith("#")) {
                 return;
             }
             String[] parts = entry[0].split(":");
-            if (parts.length == 3 && List.of(entry[1].split(",")).contains("compileClasspath")) {
-                versions.put(parts[0] + ":" + parts[1], parts[2]);
+            if (parts.length != 3 || parts[2].isBlank()) {
+                return;
+            }
+            String module = parts[0] + ":" + parts[1];
+            for (String configuration : entry[1].split(",")) {
+                switch (configuration.strip()) {
+                    case "compileClasspath" -> compile.put(module, parts[2]);
+                    case "testCompileClasspath" -> testCompile.put(module, parts[2]);
+                }
             }
         }));
-        return Map.copyOf(versions);
+        return new Locks(Map.copyOf(compile), Map.copyOf(testCompile));
     }
 
     public static Declared read(String text, Map<String, String> variables, Map<String, Coordinate> catalog) {
+        return readDeclarations(separateTests(text).production(), variables, catalog);
+    }
+
+    private static Declared readDeclarations(String text, Map<String, String> variables, Map<String, Coordinate> catalog) {
         List<Coordinate> dependencies = new ArrayList<>();
         List<Coordinate> platforms = new ArrayList<>();
-        collect(STRING_NOTATION.matcher(text), variables, dependencies);
-        collect(MAP_NOTATION.matcher(text), variables, dependencies);
+        Matcher string = STRING_NOTATION.matcher(text);
+        while (string.find()) {
+            notation(substitute(string.group(1), variables)).ifPresent(dependencies::add);
+        }
+        Matcher map = MAP_NOTATION.matcher(text);
+        while (map.find()) {
+            dependencies.add(mapCoordinate(text, map, variables));
+        }
         Matcher alias = CATALOG_NOTATION.matcher(text);
         while (alias.find()) {
             Coordinate coordinate = catalog.get(normalize(alias.group(1)));
@@ -174,9 +246,7 @@ final class GradleBuildFiles {
                 }
             }
         }
-        String production = text.lines().filter(line -> !line.stripLeading().startsWith("test"))
-                .collect(java.util.stream.Collectors.joining("\n"));
-        collect(PLATFORM.matcher(production), variables, platforms);
+        collect(PLATFORM.matcher(text), variables, platforms);
         Matcher boot = SPRING_BOOT_PLUGIN.matcher(text);
         while (boot.find()) {
             platforms.add(new Coordinate(SPRING_BOOT_GROUP, SPRING_BOOT_BOM, substitute(boot.group(1), variables)));
@@ -186,6 +256,33 @@ final class GradleBuildFiles {
             dependencies.removeAll(excluded);
         }
         return new Declared(dependencies, platforms);
+    }
+
+    private static Optional<Coordinate> notation(String value) {
+        String[] parts = value.split("@", -1);
+        String[] module = parts[0].split(":", -1);
+        if (parts.length > 2 || module.length < 2 || module.length > 4 || module[0].isEmpty() || module[1].isEmpty()) {
+            return Optional.empty();
+        }
+        String version = module.length > 2 ? module[2] : "";
+        String classifier = module.length > 3 ? module[3] : "";
+        String extension = parts.length > 1 ? parts[1] : "";
+        return Optional.of(new Coordinate(module[0], module[1], version, classifier, extension));
+    }
+
+    private static Coordinate mapCoordinate(String text, Matcher map, Map<String, String> variables) {
+        Matcher option = MAP_OPTION.matcher(text).region(map.end(), text.length());
+        Map<String, String> values = new HashMap<>();
+        while (option.lookingAt()) {
+            String value = option.group(2) == null
+                    ? variables.getOrDefault(option.group(3), "$" + option.group(3))
+                    : substitute(option.group(2), variables);
+            values.put(option.group(1), value);
+            option.region(option.end(), text.length());
+        }
+        return new Coordinate(substitute(map.group(1), variables), substitute(map.group(2), variables),
+                values.getOrDefault("version", ""), values.getOrDefault("classifier", ""),
+                values.getOrDefault("ext", values.getOrDefault("extension", "")));
     }
 
     private static void collect(Matcher matcher, Map<String, String> variables, List<Coordinate> into) {
@@ -253,10 +350,7 @@ final class GradleBuildFiles {
 
     private static Optional<Coordinate> parseLibrary(String value, Map<String, String> versions) {
         if (value.startsWith("\"")) {
-            String[] parts = unquote(value).split(":");
-            return parts.length >= 2
-                    ? Optional.of(new Coordinate(parts[0], parts[1], parts.length > 2 ? parts[2] : ""))
-                    : Optional.empty();
+            return notation(unquote(value));
         }
         String module = field(value, "module");
         String group = module.contains(":") ? module.substring(0, module.indexOf(':')) : field(value, "group");
