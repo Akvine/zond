@@ -1,5 +1,11 @@
 package accuracy;
 
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.Arrays;
 import java.util.stream.IntStream;
 import org.springframework.stereotype.Repository;
@@ -11,12 +17,30 @@ public final class NextCases {
         private int writes;
 
         public int findById(int id) {
-            reads++;
-            return id;
+            try (Connection db = DriverManager.getConnection("jdbc:h2:mem:");
+                 PreparedStatement statement = db.prepareStatement("select cast(? as integer)")) {
+                statement.setInt(1, id);
+                try (ResultSet rows = statement.executeQuery()) {
+                    rows.next();
+                    reads++;
+                    return rows.getInt(1);
+                }
+            } catch (SQLException failure) {
+                throw new IllegalStateException(failure);
+            }
         }
 
         public void save(int id) {
-            writes++;
+            try (Connection db = DriverManager.getConnection("jdbc:h2:mem:");
+                 Statement ddl = db.createStatement()) {
+                ddl.executeUpdate("create table orders (id integer primary key)");
+                try (PreparedStatement insert = db.prepareStatement("insert into orders (id) values (?)")) {
+                    insert.setInt(1, id);
+                    writes += insert.executeUpdate();
+                }
+            } catch (SQLException failure) {
+                throw new IllegalStateException(failure);
+            }
         }
 
         public String counts() {

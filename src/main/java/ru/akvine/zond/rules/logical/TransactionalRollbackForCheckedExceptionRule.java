@@ -2,8 +2,7 @@ package ru.akvine.zond.rules.logical;
 
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.MethodCallExpr;
-import com.github.javaparser.ast.nodeTypes.NodeWithSimpleName;
-import com.github.javaparser.ast.type.ReferenceType;
+import com.github.javaparser.ast.expr.AnnotationExpr;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
@@ -13,7 +12,8 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.Rule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Annotations;
-import ru.akvine.zond.rules.support.ExceptionKinds;
+import ru.akvine.zond.rules.support.CheckedExceptionPaths;
+import ru.akvine.zond.rules.support.TestTransactions;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.TransactionalAnnotations;
 
@@ -57,69 +57,36 @@ public class TransactionalRollbackForCheckedExceptionRule implements Rule {
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
         for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
-            // Приватные не учитываем: на них @Transactional не работает в принципе, это ловит отдельное правило
-            if (method.isPrivate()) {
+            if (method.isPrivate() || method.getThrownExceptions().isEmpty() && !Annotations.has(method, SNEAKY_THROWS)) {
                 continue;
             }
-
-            // Проверяемые наверняка и те, о которых ничего не известно: вторые сами по себе дают только подозрение
-            List<String> checkedExceptions = findExceptions(method, Set.of(ExceptionKinds.Kind.CHECKED));
-            List<String> unknownExceptions = findExceptions(method, Set.of(ExceptionKinds.Kind.UNKNOWN));
-            // Lombok пробрасывает проверяемое исключение мимо компилятора: в сигнатуре его нет, но оно есть
-            boolean sneaky = Annotations.has(method, SNEAKY_THROWS) && !callsOnlySafeFunctions(method);
-            if (checkedExceptions.isEmpty() && unknownExceptions.isEmpty() && sneaky) {
-                TransactionalAnnotations.transactionOf(method)
-                        .filter(annotation -> !TransactionalAnnotations.supportsOnly(annotation))
-                        .filter(annotation -> !TransactionalAnnotations.hasRollbackRule(annotation))
-                        .ifPresent(annotation -> violations.add(violation(sourceFile, method,
-                                "@SneakyThrows на @Transactional-методе '" + method.getNameAsString()
-                                        + "': Lombok пробрасывает проверяемое исключение без throws в сигнатуре,"
-                                        + " а на проверяемых исключениях Spring транзакцию не откатывает - она будет"
-                                        + " зафиксирована с частично выполненной работой; задайте"
-                                        + " rollbackFor = Exception.class либо оборачивайте исключение в непроверяемое")));
-            }
-            if (checkedExceptions.isEmpty() && unknownExceptions.isEmpty()) {
+            AnnotationExpr transaction = TransactionalAnnotations.transactionOf(method).orElse(null);
+            if (transaction == null || TransactionalAnnotations.supportsOnly(transaction)
+                    || TestTransactions.completion(method) != TestTransactions.Completion.APPLICATION) {
                 continue;
             }
-
-            boolean certain = !checkedExceptions.isEmpty();
-            List<String> thrown = certain
-                    ? findExceptions(method, Set.of(ExceptionKinds.Kind.CHECKED, ExceptionKinds.Kind.UNKNOWN))
-                    : unknownExceptions;
-            TransactionalAnnotations.transactionOf(method)
-                    .filter(annotation -> !TransactionalAnnotations.supportsOnly(annotation))
-                    .ifPresent(
-                            annotation -> {
-                                List<String> uncovered =
-                                        thrown.stream()
-                                                .filter(
-                                                        name ->
-                                                                !TransactionalAnnotations
-                                                                        .coversChecked(
-                                                                                annotation,
-                                                                                method,
-                                                                                name))
-                                                .toList();
-                                if (uncovered.isEmpty()) {
-                                    return;
-                                }
-                                boolean known =
-                                        uncovered.stream().anyMatch(checkedExceptions::contains);
-                                Violation violation =
-                                        violation(
-                                                sourceFile,
-                                                method,
-                                                "@Transactional без подходящего rollbackFor над методом '"
-                                                        + method.getNameAsString()
-                                                        + "', который бросает checked-исключение "
-                                                        + String.join(", ", uncovered)
-                                                        + ": транзакция не откатится, а будет зафиксирована"
-                                                        + (known ? "" : UNKNOWN_NOTE));
-                                violations.add(
-                                        known
-                                                ? violation
-                                                : violation.withConfidence(Confidence.SUSPICION));
-                            });
+            List<CheckedExceptionPaths.Exit> exits = CheckedExceptionPaths.escaping(method);
+            if (exits.isEmpty()) {
+                if (Annotations.has(method, SNEAKY_THROWS) && !callsOnlySafeFunctions(method)
+                        && !TransactionalAnnotations.hasRollbackRule(transaction)) {
+                    violations.add(violation(sourceFile, method, "@SneakyThrows на @Transactional-методе '"
+                            + method.getNameAsString() + "' может пробросить проверяемое исключение без throws."
+                            + " Задайте rollbackFor для исключений, при которых требуется откат"));
+                }
+                continue;
+            }
+            List<CheckedExceptionPaths.Exit> uncovered = exits.stream()
+                    .filter(exit -> !TransactionalAnnotations.coversChecked(transaction, method, exit.type()))
+                    .toList();
+            if (uncovered.isEmpty()) {
+                continue;
+            }
+            boolean known = uncovered.stream().anyMatch(CheckedExceptionPaths.Exit::checked);
+            String names = uncovered.stream().map(CheckedExceptionPaths.Exit::type).collect(Collectors.joining(", "));
+            Violation finding = violation(sourceFile, method, "@Transactional без подходящего rollbackFor над методом '"
+                    + method.getNameAsString() + "', который может бросить checked-исключение " + names
+                    + ". При таком выходе Spring по умолчанию не откатит транзакцию" + (known ? "" : UNKNOWN_NOTE));
+            violations.add(known ? finding : finding.withConfidence(Confidence.SUSPICION));
         }
         return violations;
     }
@@ -139,19 +106,6 @@ public class TransactionalRollbackForCheckedExceptionRule implements Rule {
                 method.getBegin().map(position -> position.line).orElse(0), message);
     }
 
-    private List<String> findExceptions(MethodDeclaration method, Set<ExceptionKinds.Kind> kinds) {
-        // throws E, где E - параметр типа метода: чем он окажется, неизвестно
-        Set<String> typeParameters = method.getTypeParameters().stream()
-                .map(NodeWithSimpleName::getNameAsString)
-                .collect(Collectors.toSet());
-
-        return method.getThrownExceptions().stream()
-                .filter(exception -> kinds.contains(ExceptionKinds.of(exception)))
-                .map(this::simpleName)
-                .filter(exception -> !typeParameters.contains(exception))
-                .toList();
-    }
-
     // execute(Runnable task) { task.run(); }: все вызовы в теле - методы функциональных интерфейсов из параметров
     private boolean callsOnlySafeFunctions(MethodDeclaration method) {
         Set<String> safeParameters = method.getParameters().stream()
@@ -164,10 +118,5 @@ public class TransactionalRollbackForCheckedExceptionRule implements Rule {
                         .filter(scope -> scope.isNameExpr()
                                 && safeParameters.contains(scope.asNameExpr().getNameAsString()))
                         .isPresent());
-    }
-
-    // java.io.IOException -> IOException
-    private String simpleName(ReferenceType type) {
-        return type.isClassOrInterfaceType() ? type.asClassOrInterfaceType().getNameAsString() : type.asString();
     }
 }

@@ -38,6 +38,16 @@ public class UnusedMethodRule extends AbstractUnusedDeclarationRule {
             return;
         }
         for (MethodDeclaration method : type.getMethods()) {
+            Set<String> tests = usages.testCallersOf(method);
+            if (!tests.isEmpty()) {
+                String users = String.join(", ", tests.stream().limit(3).toList());
+                violations.add(violation(sourceFile, method,
+                        "Метод '" + type.getNameAsString() + "." + method.getSignature().asString()
+                                + "' вызывается только в тестах (" + users + "). Проверьте, подключён ли он"
+                                + " к приложению или нужен внешним потребителям API.")
+                        .withConfidence(Confidence.SUSPICION));
+                continue;
+            }
             if (!usages.isMethodDead(method)) {
                 continue;
             }
@@ -54,6 +64,9 @@ public class UnusedMethodRule extends AbstractUnusedDeclarationRule {
                     // Имена идут по алфавиту: порядок в множестве от запуска к запуску разный, а текст находки
                     // должен оставаться тем же
                     : "вызывается только из неиспользуемого кода (" + String.join(", ", new TreeSet<>(callers)) + ")";
+            if (usages.isModuleApi(method)) {
+                reason = "не имеет достижимых вызовов в проверенных исходниках и может быть частью публичного API модуля";
+            }
             String signature = type.getMethodsByName(method.getNameAsString()).size() > 1
                     ? " (" + method.getSignature().asString() + ")" : "";
             violations.add(violation(sourceFile, method,

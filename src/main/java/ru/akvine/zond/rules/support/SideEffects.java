@@ -226,13 +226,14 @@ public final class SideEffects {
             return false;
         }
         // builder.append(x).append(y), где builder создан здесь же
-        if (receiverRoot(call).filter(this::freshLocal).isPresent()) {
-            return true;
-        }
+        boolean localBuilder = receiverRoot(call).filter(this::freshLocal).isPresent();
         boolean getter = call.getArguments().isEmpty() && startsWithWord(method, GETTER_PREFIXES);
         boolean stringMethod = STRING_METHODS.contains(method)
                 && call.getScope().flatMap(LocalTypes::typeOf).filter(STRING::equals).isPresent();
-        return getter || stringMethod || READING_METHODS.contains(method);
+        // Внешний getSingleResult() может выполнять запрос, даже если у него нет аргументов.
+        boolean read = localBuilder || getter || stringMethod || READING_METHODS.contains(method)
+                || MethodEffects.valueOperation(call);
+        return read && !graph.operations().hasIoEffect(call);
     }
 
     public Optional<Expression> receiverRoot(MethodCallExpr call) {

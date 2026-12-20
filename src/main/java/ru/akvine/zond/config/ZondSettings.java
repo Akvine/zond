@@ -247,6 +247,11 @@ public class ZondSettings {
         return path.isEmpty() ? Optional.empty() : Optional.of(Path.of(path));
     }
 
+    public Optional<Path> classpathFile() {
+        String path = environment.getProperty("zond.scan.classpath-file", "").trim();
+        return path.isEmpty() ? Optional.empty() : Optional.of(Path.of(path));
+    }
+
     public static List<Path> parseClasspath(String classpath) {
         return Arrays.stream(classpath.split(CLASSPATH_SEPARATOR))
                 .map(String::trim)

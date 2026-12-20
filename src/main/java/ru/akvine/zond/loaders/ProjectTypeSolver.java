@@ -53,9 +53,15 @@ class ProjectTypeSolver {
     }
 
     public ProjectTypeSolver(List<Path> classpath, Map<Path, LibraryTypes.Index> shared) {
+        this(classpath, shared, List.of());
+    }
+
+    public ProjectTypeSolver(List<Path> classpath, Map<Path, LibraryTypes.Index> shared, List<Path> exported) {
         // Только классы JDK: классы самого zond и его зависимостей к проверяемому проекту отношения не имеют
         solver.add(new ReflectionTypeSolver());
-        jars = findJars(classpath).stream().distinct().toList();
+        List<Path> entries = findJars(classpath);
+        entries.addAll(exported);
+        jars = entries.stream().distinct().toList();
         List<LibraryTypes.Index> indexes = new ArrayList<>();
         for (Path jar : jars) {
             try {

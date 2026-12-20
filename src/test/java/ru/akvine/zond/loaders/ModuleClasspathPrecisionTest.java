@@ -710,4 +710,67 @@ public class ModuleClasspathPrecisionTest {
         assertThat(ProjectDeclarations.of(source.unit()).find("Value", source.unit()).orElseThrow()
                 .findCompilationUnit().orElseThrow().getStorage().orElseThrow().getPath()).startsWith(two);
     }
+
+    @Test
+    public void importedClasspathPreservesOrderAndDoesNotLeakTestLibraries() throws IOException {
+        Path older = library("1", "String", "\"value\"", "@Deprecated");
+        Path newer = library("2", "Integer", "42", "");
+        Path app = module("app", "", "");
+        consumer(app);
+        Path tests = Files.createDirectories(app.resolve("src/test/java/demo"));
+        Files.writeString(tests.resolve("TestUse.java"),
+                "package demo; import ext.Api; class TestUse { Object read() { return Api.read(); } }");
+        Path consumer = module("client", "", "");
+        consumer(consumer);
+        Path classes = folder.resolve("compiled1");
+        Path export = Files.writeString(folder.resolve("classpath.txt"), "\ufeff# exported\n"
+                + "@module app\n" + newer + ";" + older + ";" + newer + "\n"
+                + "@test app\n" + older + "\n" + newer + "\n"
+                + "@module client\n@source app\n" + classes.getFileName() + "\nmissing.jar\n");
+        BuildClasspath.Export cp = BuildClasspath.read(root, export);
+        assertThat(cp.entries()).isEqualTo(3);
+        assertThat(cp.modules().forFile(app.resolve("src/main/java/demo/Use.java")).jars())
+                .containsExactly(newer, older);
+        assertThat(cp.modules().forFile(tests.resolve("TestUse.java")).sources()).containsExactly(app);
+        assertThat(cp.missing()).containsExactly(folder.resolve("missing.jar").toString());
+        LoadResult result = new FileSystemSourceLoader().load(root, path -> true, List.of(), 3, cp.modules());
+        assertThat(result.failedLibraries()).isEmpty();
+        assertThat(result.sources()).hasSize(3);
+        for (SourceFile source : result.sources()) {
+            boolean main = source.path().startsWith(app.resolve("src/main"));
+            assertThat(call(source).calculateResolvedType().describe()).as(source.path().toString())
+                    .isEqualTo(main ? "java.lang.Integer" : "java.lang.String");
+            assertThat(new DeprecatedLibraryCallRule().check(source)).hasSize(main ? 0 : 1);
+        }
+    }
+
+    @Test
+    public void plainMavenAndGradleExportsSupportSpacesAndDriveLetters() throws IOException {
+        assertThat(BuildClasspath.entries("C:\\repo one\\dep.jar;D:\\build\\classes"))
+                .containsExactly("C:\\repo one\\dep.jar", "D:\\build\\classes");
+        assertThat(BuildClasspath.entries("C:\\one\\dep.jar")).containsExactly("C:\\one\\dep.jar");
+        assertThat(BuildClasspath.entries("/repo/first.jar:/repo/second path.jar"))
+                .containsExactly("/repo/first.jar", "/repo/second path.jar");
+        Path one = library("1", "String", "\"abc\"", "");
+        Path two = library("2", "Integer", "42", "");
+        Path file = Files.writeString(folder.resolve("maven.txt"), one + ";" + two);
+        assertThat(BuildClasspath.read(root, file).modules().forFile(root.resolve("A.java")).jars())
+                .containsExactly(one, two);
+        Files.writeString(file, two + "\n" + one);
+        assertThat(BuildClasspath.read(root, file).modules().forFile(root.resolve("A.java")).jars())
+                .containsExactly(two, one);
+    }
+
+    @Test
+    public void rejectsBrokenExportsAndModuleEscapesInsteadOfUsingAnotherClasspath() throws IOException {
+        Path file = Files.writeString(folder.resolve("invalid.txt"), "@module ../\nmissing.jar");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> BuildClasspath.read(root, file))
+                .isInstanceOf(IllegalArgumentException.class);
+        Files.writeString(file, " \n# no classpath");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> BuildClasspath.read(root, file))
+                .isInstanceOf(IllegalArgumentException.class);
+        Files.writeString(file, "@unknown data");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> BuildClasspath.read(root, file))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
 }

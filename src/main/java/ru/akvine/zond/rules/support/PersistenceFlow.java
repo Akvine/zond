@@ -858,8 +858,8 @@ public final class PersistenceFlow {
             boolean proxy = TransactionScopes.throughProxy(call, method);
             boolean inherited = activeAt(call) && !TransactionScopes.leavesTransaction(call, method)
                     && !(proxy && differentManager(call, method));
-            boolean opens = TransactionScopes.isTransactional(method)
-                    && (proxy || TransactionalAnnotations.transactionOf(method).isEmpty());
+            boolean opens = TransactionScopes.containerManaged(method)
+                    || proxy && SpringContexts.entryScope(method).established();
             callee.transactionActive = inherited || opens;
             callee.transactionManager = inherited && TransactionScopes.enclosingCallback(call).isEmpty() ? transactionManager
                     : opens ? TransactionFacts.namedManager(method) : "";
@@ -938,9 +938,8 @@ public final class PersistenceFlow {
     }
 
     private boolean activeAt(MethodCallExpr call) {
-        Optional<MethodCallExpr> template = TransactionScopes.enclosingCallback(call);
-        if (template.isPresent()) {
-            return !CodeContexts.isDeferred(call, template.get());
+        if (Nodes.enclosingCallable(call).orElse(null) instanceof MethodDeclaration owner) {
+            return scan.graph().contexts().of(owner).activeAt(call, transactionActive);
         }
         return transactionActive && !CodeContexts.isDeferred(call);
     }

@@ -17,6 +17,9 @@ import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.CallChains;
 import ru.akvine.zond.rules.support.CallGraph;
 import ru.akvine.zond.rules.support.CodeContexts;
+import ru.akvine.zond.rules.support.DatabaseExecution;
+import ru.akvine.zond.rules.support.DatabaseIterations;
+import ru.akvine.zond.rules.support.IterationBounds;
 import ru.akvine.zond.rules.support.Lifecycle;
 import ru.akvine.zond.rules.support.Loops;
 import ru.akvine.zond.rules.support.MethodReferences;
@@ -27,6 +30,7 @@ import ru.akvine.zond.rules.support.Repositories;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalLong;
 
 @Component
 public class RepositoryCallInLoopRule extends AbstractRule implements ProjectRule {
@@ -65,8 +69,8 @@ public class RepositoryCallInLoopRule extends AbstractRule implements ProjectRul
                     continue;
                 }
                 describe(reference, graph, classes)
-                        .filter(problem -> !lifecycle.isAtStartupOrShutdown(reference))
-                        .ifPresent(problem -> violations.add(violation(sourceFile, reference, problem.text() + BATCH_ADVICE)
+                        .filter(problem -> !lifecycle.isAtStartupOrShutdown(reference) && !DatabaseIterations.fixedTestCases(reference))
+                        .ifPresent(problem -> violations.add(violation(sourceFile, reference, problem.text() + repetitions(reference) + BATCH_ADVICE)
                                 .withEvidence(problem.evidence(reference))
                                 .withConfidence(problem.confidence())));
             }
@@ -77,21 +81,38 @@ public class RepositoryCallInLoopRule extends AbstractRule implements ProjectRul
                 // @PostConstruct другого бина; вызов, за которым цикл кончается, - тоже
                 // Задача, которую в цикле только ставят в расписание, выполняется позже и не по числу элементов
                 if (!CodeContexts.isRepeatedOverData(call) || CodeContexts.isInCatch(call) || Loops.endsIteration(call)
-                        || CodeContexts.isInScheduledTask(call)) {
+                        || DatabaseIterations.excluded(call) || DatabaseIterations.batchCursor(call, graph)) {
                     continue;
                 }
                 describe(call, graph)
-                        .filter(problem -> !lifecycle.isAtStartupOrShutdown(call))
-                        .ifPresent(problem -> violations.add(violation(sourceFile, call, problem.text() + BATCH_ADVICE)
-                                // Каждый элемент отдан пулу потоков отдельной задачей: она сама читает свое
-                                // состояние в своей транзакции, и собрать запросы в один может быть нельзя
-                                .withEvidence(problem.evidence(call))
-                                .withConfidence(CodeContexts.isInExecutorTask(call)
-                                        ? Confidence.SUSPICION
-                                        : problem.confidence())));
+                        .filter(problem -> !lifecycle.isAtStartupOrShutdown(call) && !DatabaseIterations.fixedTestCases(call))
+                        .ifPresent(problem -> violations.add(report(sourceFile, call, problem)));
             }
         }
         return violations;
+    }
+
+    private Violation report(SourceFile file, MethodCallExpr call, LoopOperation problem) {
+        Confidence confidence = problem.confidence();
+        String advice = BATCH_ADVICE;
+        if (DatabaseExecution.managedChange(call)) {
+            confidence = Confidence.SUSPICION;
+            advice = ". Контекст персистентности может отложить запись до flush или объединить несколько изменений."
+                    + " Проверьте фактическое число команд SQL и настройки пакетной записи.";
+        } else if (DatabaseIterations.insideTestAssertion(call)) {
+            confidence = Confidence.SUSPICION;
+            advice = ". Запрос выполняется внутри тестовой проверки. Оцените число итераций на тестовых данных.";
+        } else if (problem.chain().filter(CallChains.Found::conditional).isPresent()) {
+            confidence = confidence == Confidence.CONFIRMED ? Confidence.PROBABLE : confidence;
+            advice = ". Путь к операции зависит от ветвления или вызова обработчика."
+                    + " Проверьте, как часто выполняется запрос и есть ли риск N+1.";
+        }
+        // Каждый элемент отдан пулу отдельной задачей, возможно, со своей транзакцией.
+        if (CodeContexts.isInExecutorTask(call)) {
+            confidence = Confidence.SUSPICION;
+        }
+        return violation(file, call, problem.text() + repetitions(call) + advice)
+                .withEvidence(problem.evidence(call)).withConfidence(confidence);
     }
 
     @Override
@@ -104,22 +125,37 @@ public class RepositoryCallInLoopRule extends AbstractRule implements ProjectRul
         return ErrorType.PERFORMANCE;
     }
 
+    private String repetitions(Node operation) {
+        OptionalLong bound = IterationBounds.repetitionBound(operation);
+        return bound.isPresent() ? ". Верхняя граница числа элементов за проход — " + bound.getAsLong() : "";
+    }
+
     public Optional<LoopOperation> describe(MethodCallExpr call, CallGraph graph) {
-        if (Repositories.isRepositoryCall(call)) {
+        if (graph.operations().repositoryAccess(call) || DatabaseIterations.repeatedSql(call, graph.operations())) {
             // Репозиторий, опознанный только по имени объекта (параметр лямбды repository без типа), - не улика
             // уровня "подтверждено"
             return Optional.of(new LoopOperation(
-                    "Обращение к репозиторию '" + describeCall(call) + "' в цикле",
-                    Repositories.isRepositoryByType(call) ? Confidence.CONFIRMED : Confidence.PROBABLE));
+                    operationName(call, graph) + " '" + describeCall(call) + "' в цикле",
+                    DatabaseIterations.repeatedSql(call, graph.operations()) || Repositories.isRepositoryByType(call)
+                            ? Confidence.CONFIRMED : Confidence.PROBABLE));
+        }
+
+        Optional<CallChains.Found> callback = CallChains.callbackOperation(graph, call, value(MAX_CALL_DEPTH),
+                edge -> false, node -> describeRepositoryCall(node, graph));
+        if (callback.isPresent()) {
+            return Optional.of(new LoopOperation(
+                    "Вызов '" + call.getNameAsString() + "(...)' в цикле выполняет обработчик из "
+                            + callback.get().chain() + " с операцией БД '" + callback.get().operation() + "'",
+                    Confidence.PROBABLE, callback));
         }
 
         // enrich(order) в цикле, а запрос к БД - внутри enrich или еще глубже
         for (MethodDeclaration target : graph.targetsOf(call)) {
-            Optional<CallChains.Found> found = CallChains.find(graph, target, value(MAX_CALL_DEPTH), method -> false,
-                    this::describeRepositoryCall, CodeContexts::isInScheduledTask);
+            Optional<CallChains.Found> found = CallChains.operation(graph, target, value(MAX_CALL_DEPTH), edge -> false,
+                    node -> describeRepositoryCall(node, graph), DatabaseIterations::excluded);
             if (found.isPresent()) {
                 return Optional.of(new LoopOperation(
-                        "Вызов '" + call.getNameAsString() + "(...)' в цикле обращается к репозиторию '"
+                        "Вызов '" + call.getNameAsString() + "(...)' в цикле приводит к операции с БД '"
                                 + found.get().operation() + "' (через вызов " + found.get().chain() + ")",
                         found.get().confidence(graph.isExact(call)), found));
             }
@@ -132,14 +168,15 @@ public class RepositoryCallInLoopRule extends AbstractRule implements ProjectRul
                 .filter(parent -> parent instanceof MethodCallExpr)
                 .map(parent -> ((MethodCallExpr) parent).getNameAsString())
                 .orElse("");
-        if (Repositories.isRepositoryReference(reference)) {
+        List<MethodDeclaration> targets = MethodReferences.targets(reference, classes);
+        if (Repositories.isRepositoryReference(reference) && graph.operations().effects().mayAccessDatabase(targets)) {
             return Optional.of(new LoopOperation(
                     "Обращение к репозиторию по ссылке '" + Nodes.text(reference) + "' в операции " + operation + "(...)",
                     Confidence.PROBABLE));
         }
-        for (MethodDeclaration target : MethodReferences.targets(reference, classes)) {
-            Optional<CallChains.Found> found = CallChains.find(graph, target, value(MAX_CALL_DEPTH), method -> false,
-                    this::describeRepositoryCall, CodeContexts::isInScheduledTask);
+        for (MethodDeclaration target : targets) {
+            Optional<CallChains.Found> found = CallChains.operation(graph, target, value(MAX_CALL_DEPTH), edge -> false,
+                    node -> describeRepositoryCall(node, graph), DatabaseIterations::excluded);
             if (found.isPresent()) {
                 return Optional.of(new LoopOperation(
                         "Ссылка на метод '" + Nodes.text(reference) + "' в операции " + operation + "(...) обращается к"
@@ -150,10 +187,15 @@ public class RepositoryCallInLoopRule extends AbstractRule implements ProjectRul
         return Optional.empty();
     }
 
-    private Optional<String> describeRepositoryCall(Node node) {
-        return node instanceof MethodCallExpr call && Repositories.isRepositoryCall(call)
+    private Optional<String> describeRepositoryCall(Node node, CallGraph graph) {
+        return node instanceof MethodCallExpr call
+                && (graph.operations().repositoryAccess(call) || DatabaseIterations.repeatedSql(call, graph.operations()))
                 ? Optional.of(describeCall(call))
                 : Optional.empty();
+    }
+
+    private String operationName(MethodCallExpr call, CallGraph graph) {
+        return graph.operations().executesSql(call) ? "Операция с БД" : "Обращение к репозиторию";
     }
 
     private String describeCall(MethodCallExpr call) {

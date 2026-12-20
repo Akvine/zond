@@ -12,6 +12,7 @@ import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import java.util.Collections;
 import java.util.IdentityHashMap;
@@ -59,6 +60,12 @@ public class TransactionScopes {
         Node child = node;
         Node current = node.getParentNode().orElse(null);
         while (current != null) {
+            if (child instanceof MethodReferenceExpr || child instanceof LambdaExpr && !(current instanceof MethodCallExpr)) {
+                Optional<MethodCallExpr> template = TransactionCallbacks.invocation(child);
+                if (template.isPresent()) {
+                    return template;
+                }
+            }
             boolean isCallbackBody = child instanceof LambdaExpr || child instanceof ObjectCreationExpr;
             if (isCallbackBody
                     && current instanceof MethodCallExpr call
@@ -81,47 +88,41 @@ public class TransactionScopes {
         if (tx.isPresent() && !TransactionalAnnotations.supportsOnly(tx.get())) {
             return true;
         }
-        boolean isContainerManaged = method.getParentNode()
+        return containerManaged(method) || hasManualTransaction(method);
+    }
+
+    public boolean containerManaged(MethodDeclaration method) {
+        return method.getParentNode()
                 .filter(TypeDeclaration.class::isInstance)
                 .map(parent -> (TypeDeclaration<?>) parent)
                 .filter(type -> Annotations.hasAny(type, CONTAINER_MANAGED))
                 .isPresent();
-        return isContainerManaged || hasManualTransaction(method);
     }
 
     /**
      * @return true, если код в этом месте выполняется в транзакции - своей либо открытой выше по цепочке вызовов
      */
     public boolean isInTransaction(Node node, CallGraph graph) {
-        Optional<MethodCallExpr> callback = enclosingCallback(node);
-        if (callback.isPresent()) {
-            // Задача может открыть свою транзакцию, а может быть запущена из транзакции.
-            return !CodeContexts.isDeferred(node, callback.get());
-        }
-        if (CodeContexts.isDeferred(node)) {
-            return false;
-        }
         return Nodes.enclosingCallable(node)
                 .filter(MethodDeclaration.class::isInstance)
                 .map(MethodDeclaration.class::cast)
-                .filter(method -> opensTransaction(method, graph)
-                        || isAlwaysInTransaction(
+                .filter(method -> !CodeContexts.isDeferred(node) || enclosingCallback(node).isPresent())
+                .filter(method -> opensTransaction(node, method, graph)
+                        || !CodeContexts.isDeferred(node) && enclosingCallback(node).isEmpty()
+                                && isAlwaysInTransaction(
                                 method, graph, CALLER_DEPTH, Collections.newSetFromMap(new IdentityHashMap<>())))
                 .isPresent();
     }
 
-    private boolean opensTransaction(MethodDeclaration method, CallGraph graph) {
-        if (!isTransactional(method)) {
+    private boolean opensTransaction(Node node, MethodDeclaration method, CallGraph graph) {
+        SpringContexts.Scope scope = graph.contexts().of(method).at(node);
+        if (!scope.established()) {
             return false;
         }
-        if (TransactionalAnnotations.transactionOf(method).isEmpty()) {
+        if (scope != SpringContexts.Scope.DECLARATIVE || containerManaged(method)) {
             return true;
         }
-        if (method.isPrivate() || method.isStatic()) {
-            return hasManualTransaction(method);
-        }
-        return graph.callsTo(method).stream().allMatch(call -> throughProxy(call.site(), method))
-                || hasManualTransaction(method);
+        return graph.callsTo(method).stream().allMatch(call -> throughProxy(call.site(), method));
     }
 
     public boolean isAsync(MethodDeclaration method) {
@@ -203,7 +204,7 @@ public class TransactionScopes {
     }
 
     // transactionTemplate.execute(status -> ...), new TransactionTemplate(manager).executeWithoutResult(...)
-    private boolean isCallback(MethodCallExpr call) {
+    public boolean isCallback(MethodCallExpr call) {
         String name = call.getNameAsString();
         if (CALLBACK_METHOD.matcher(name).matches()) {
             return true;
@@ -274,20 +275,27 @@ public class TransactionScopes {
             MethodDeclaration method, CallGraph graph, int depth, Set<MethodDeclaration> seen) {
         List<CallGraph.Call> callers = graph.callsTo(method);
         // Метод без вызовов в проекте вызывает кто-то снаружи; замкнутая цепочка транзакцию не открывает
-        if (callers.isEmpty() || depth == 0 || !seen.add(method)) {
+        if (depth == 0 || !seen.add(method)) {
             return false;
         }
         try {
+            if (callers.isEmpty()) {
+                return graph.templateCallbacks().coversReferences(method, graph);
+            }
+            if (graph.templateCallbacks().hasIncoming(method)
+                    && !graph.templateCallbacks().coversReferences(method, graph)) {
+                return false;
+            }
             return callers.stream().allMatch(call -> {
                 if (leavesTransaction(call.site(), method)) {
                     return false;
                 }
                 Optional<MethodCallExpr> callback = enclosingCallback(call.site());
                 if (callback.isPresent()) {
-                    return !CodeContexts.isDeferred(call.site(), callback.get());
+                    return graph.contexts().of(call.caller()).at(call.site()).established();
                 }
                 return !CodeContexts.isDeferred(call.site())
-                        && (opensTransaction(call.caller(), graph)
+                        && (opensTransaction(call.site(), call.caller(), graph)
                                 || isAlwaysInTransaction(call.caller(), graph, depth - 1, seen));
             });
         } finally {

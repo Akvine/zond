@@ -7,6 +7,8 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.InitializerDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
+import com.github.javaparser.ast.expr.AnnotationExpr;
+import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.ast.expr.Name;
@@ -58,7 +60,6 @@ import java.util.stream.Stream;
 public final class ProjectUsages {
     private static final Pattern LINE_COMMENT = Pattern.compile("#.*");
     private static final Pattern IDENTIFIER = Pattern.compile("[A-Za-z_$][A-Za-z0-9_$]*");
-    private static final String TEST_DIRECTORY = "test";
     private static final String MAIN = "main";
     private static final String SOURCE_DIRECTORY = "src";
     private static final Path SERVICES_DIRECTORY = Path.of("src", "main", "resources", "META-INF", "services");
@@ -123,7 +124,10 @@ public final class ProjectUsages {
     private final List<TypeDeclaration<?>> types = new ArrayList<>();
 
     // Слова из строк: Class.forName("demo.Report"), @PreAuthorize("@access.check(#id)")
+    private static final Set<String> NAME_REFERENCES = Set.of(
+            "MethodSource", "Bean", "Qualifier", "Resource", "Value", "ContextConfiguration", "SpringBootTest");
     private final Set<String> stringWords = new HashSet<>();
+    private final Set<String> productionWords = new HashSet<>();
     // Слово из строки -> классы приложения, в коде которых стоит эта строка; у слова из шаблона или файла настроек
     // владелец пустой. Упоминание класса в его собственном сообщении ("OrderMapper: unknown mode") и в строке
     // теста - не использование в приложении
@@ -151,6 +155,7 @@ public final class ProjectUsages {
 
     private final Set<TypeDeclaration<?>> liveTypes = identitySet();
     private final Set<MethodDeclaration> liveMethods = identitySet();
+    private final Map<MethodDeclaration, Set<String>> testOnlyMethods = new IdentityHashMap<>();
     // То же, что liveTypes, но без тестов: до этих классов доходит сам код приложения
     private final Set<TypeDeclaration<?>> productionTypes = identitySet();
     // Класс, нужный только тестам, -> другие такие же классы, которые нужны только ему. Ключи - вершины: классы,
@@ -194,7 +199,7 @@ public final class ProjectUsages {
         resolver = new UsageReferences(classes);
         CallGraph graph = CallGraph.of(sources);
         for (SourceFile source : sources) {
-            if (isInTestDirectory(source)) {
+            if (ExecutionSources.test(source)) {
                 testUnits.add(source.unit());
             }
             if (TestPaths.isSample(source.path())) {
@@ -222,7 +227,7 @@ public final class ProjectUsages {
         new HashSet<>(moduleOf.values()).forEach(this::readViewWords);
         // Приложение из примеров (activiti-examples/DemoApplication) библиотеку приложением не делает
         types.stream()
-                .filter(type -> !isInTests(type) && isApplication(type))
+                .filter(type -> !isInTests(type) && !isInSamples(type) && isApplication(type))
                 .forEach(type -> type.findCompilationUnit().map(moduleOf::get).ifPresent(modulesWithEntry::add));
         // activiti-engine со служебным DbSchemaCreate.main - все равно библиотека: им пользуются другие модули
         modulesWithEntry.removeIf(this::isUsedByOtherModules);
@@ -240,6 +245,9 @@ public final class ProjectUsages {
                         && !isInTests(call));
         markLiveTypes();
         markLiveMethods(graph);
+        if (!testUnits.isEmpty()) {
+            detectTestOnlyMethods(graph);
+        }
         groupTestOnlyTypes();
     }
 
@@ -393,29 +401,50 @@ public final class ProjectUsages {
             identifiers.computeIfAbsent(name.getIdentifier(), key -> new ArrayList<>()).add(name);
         } else if (node instanceof Name name) {
             identifiers.computeIfAbsent(name.getIdentifier(), key -> new ArrayList<>()).add(name);
+        } else if (node instanceof MethodCallExpr call) {
+            UsageReferences.lookupName(call).filter(argument -> isInTests(call))
+                    .ifPresent(argument -> indexLookup(call, argument));
         } else if (node instanceof StringLiteralExpr literal) {
             List<MethodDeclaration> targets = resolver.reflection(literal);
-            if (targets.isEmpty()) {
-                collectWords(literal.getValue(), literal);
-            } else {
+            if (!targets.isEmpty()) {
                 link(literal, targets);
+            } else if (isApplicationReference(literal)) {
+                collectWords(literal.getValue(), literal);
             }
-        } else if (node instanceof TextBlockLiteralExpr literal) {
+        } else if (node instanceof TextBlockLiteralExpr literal && isApplicationReference(literal)) {
             collectWords(literal.getValue(), literal);
         }
+    }
+
+    private boolean isApplicationReference(Node literal) {
+        return !isInTests(literal) || literal.findAncestor(AnnotationExpr.class)
+                .filter(annotation -> NAME_REFERENCES.contains(annotation.getName().getIdentifier())).isPresent();
+    }
+
+    private void indexLookup(MethodCallExpr call, Expression argument) {
+        if (argument instanceof StringLiteralExpr literal && !resolver.reflection(literal).isEmpty()) {
+            // Точный вызов по классу и сигнатуре уже учитывает index. Не активируем все перегрузки.
+            return;
+        }
+        ConstantValues.evaluate(argument).filter(String.class::isInstance).map(String.class::cast)
+                .ifPresent(name -> collectWords(name, call));
     }
 
     private void collectWords(String text, Node literal) {
         Matcher matcher = IDENTIFIER.matcher(text);
         String owner = null;
+        boolean production = !isInTests(literal);
         while (matcher.find()) {
             String word = matcher.group();
             stringWords.add(word);
+            if (production) {
+                productionWords.add(word);
+            }
             // Имя класса начинается с заглавной буквы: остальные слова владельца не запоминают
             if (Character.isUpperCase(word.charAt(0))) {
                 Set<String> owners = stringWordOwners.computeIfAbsent(word, key -> new HashSet<>());
                 // Строка из теста коду приложения ничего не доказывает: ее владелец не запоминается
-                if (!isInTests(literal)) {
+                if (production) {
                     if (owner == null) {
                         owner = outermostTypeName(literal);
                     }
@@ -470,6 +499,9 @@ public final class ProjectUsages {
             return;
         }
 
+        if (graph.operations().simulated(call)) {
+            return;
+        }
         String name = call.getNameAsString();
         List<MethodDeclaration> targets = graph.targetsOf(call);
         Optional<MethodDeclaration> declaration = graph.declarationOf(call);
@@ -609,34 +641,78 @@ public final class ProjectUsages {
         return Optional.ofNullable(outermost);
     }
 
+    public Set<String> testCallersOf(MethodDeclaration method) {
+        return testOnlyMethods.getOrDefault(method, Set.of());
+    }
+
+    private void detectTestOnlyMethods(CallGraph graph) {
+        Set<MethodDeclaration> application = identitySet();
+        Set<String> possible = new HashSet<>();
+        Set<String> called = new HashSet<>();
+        traverseMethods(graph, application, possible, called, true);
+        for (MethodDeclaration method : liveMethods) {
+            if (application.contains(method) || isInTests(method)
+                    || method.getBody().isEmpty() && called.contains(method.getNameAsString())
+                    || possible.contains(method.getNameAsString()) || isModuleApi(method)
+                    || Annotations.has(method, "VisibleForTesting")
+                    || ownerOf(method).filter(productionTypes::contains).isEmpty()) {
+                continue;
+            }
+            // Называем только установленных вызывающих. Совпадения по имени недостаточно.
+            Set<String> tests = new java.util.TreeSet<>();
+            for (CallGraph.Call invocation : graph.testCallsTo(method)) {
+                if (liveMethods.contains(invocation.caller())
+                        && (graph.declarationOf(invocation.site()).orElse(null) == method
+                        || graph.targetsOf(invocation.site()).size() == 1)) {
+                    ownerOf(invocation.caller()).ifPresent(type -> tests.add(type.getNameAsString()));
+                }
+            }
+            if (!tests.isEmpty()) {
+                testOnlyMethods.put(method, Collections.unmodifiableSet(tests));
+            }
+        }
+    }
+
     public void markLiveMethods(CallGraph graph) {
+        traverseMethods(graph, liveMethods, livePossibleNames, liveCalledNames, false);
+    }
+
+    private void traverseMethods(CallGraph graph, Set<MethodDeclaration> reachable, Set<String> possible,
+                                 Set<String> called, boolean productionOnly) {
         Set<MethodDeclaration> invoked = identitySet();
         Deque<Calls> queue = new ArrayDeque<>();
         for (List<MethodDeclaration> methods : methodsByName.values()) {
             for (MethodDeclaration method : methods) {
-                boolean isRoot = ownerOf(method).map(owner -> isEntryPoint(method, owner)).orElse(true);
-                if (isRoot && liveMethods.add(method)) {
+                if (productionOnly && isInTests(method)) {
+                    continue;
+                }
+                boolean isRoot = ownerOf(method).map(owner -> isEntryPoint(method, owner, productionOnly)).orElse(true);
+                if (isRoot && reachable.add(method)) {
                     queue.add(callsByMethod.getOrDefault(method, new Calls()));
                 }
             }
         }
         // Конструкторы и инициализаторы выполняются, если используется их класс
         for (SiteOutsideMethod outside : sitesOutsideMethods) {
-            if (isInLiveCode(outside.site())) {
+            if (isInLiveCode(outside.site(), productionOnly ? productionTypes : liveTypes)
+                    && (!productionOnly || !isInTests(outside.site()))) {
                 queue.add(outside.calls());
             }
         }
 
         while (!queue.isEmpty()) {
             Calls calls = queue.poll();
-            liveCalledNames.addAll(calls.calledNames());
-            livePossibleNames.addAll(calls.possibleNames());
+            called.addAll(calls.calledNames());
+            possible.addAll(calls.possibleNames());
 
             List<MethodDeclaration> reached = new ArrayList<>(calls.targets());
             calls.possibleNames().forEach(name -> reached.addAll(methodsByName.getOrDefault(name, List.of())));
             for (MethodDeclaration method : reached) {
+                if (productionOnly && isInTests(method)) {
+                    continue;
+                }
                 invoked.add(method);
-                if (liveMethods.add(method)) {
+                if (reachable.add(method)) {
                     queue.add(callsByMethod.getOrDefault(method, new Calls()));
                 }
             }
@@ -644,12 +720,12 @@ public final class ProjectUsages {
 
         // Вызов через конкретный класс также использует сигнатуру в интерфейсе. Само наличие
         // реализации без вызовов не означает, что контракт нужен.
-        for (TypeDeclaration<?> type : liveTypes) {
+        for (TypeDeclaration<?> type : productionOnly ? productionTypes : liveTypes) {
             for (MethodDeclaration declaration : type.getMethods()) {
-                if (declaration.getBody().isEmpty() && !liveMethods.contains(declaration)
+                if (declaration.getBody().isEmpty() && !reachable.contains(declaration)
                         && graph.overrides(declaration).stream().anyMatch(implementation ->
                         invoked.contains(implementation) || ApplicationEntrypoints.registered(implementation))) {
-                    liveMethods.add(declaration);
+                    reachable.add(declaration);
                 }
             }
         }
@@ -671,7 +747,11 @@ public final class ProjectUsages {
      * Метод, который вызывает не код проекта. В неиспользуемом классе точек входа нет: туда никто не попадет
      */
     private boolean isEntryPoint(MethodDeclaration method, TypeDeclaration<?> owner) {
-        if (!liveTypes.contains(owner)) {
+        return isEntryPoint(method, owner, false);
+    }
+
+    private boolean isEntryPoint(MethodDeclaration method, TypeDeclaration<?> owner, boolean productionOnly) {
+        if (!(productionOnly ? productionTypes : liveTypes).contains(owner)) {
             return false;
         }
         String name = method.getNameAsString();
@@ -684,7 +764,7 @@ public final class ProjectUsages {
                 || STANDARD_METHODS.contains(name)
                 || isFxmlHandler(method)
                 || isStaplerWebMethod(method)
-                || stringWords.contains(name)
+                || (productionOnly ? productionWords : stringWords).contains(name)
                 || library && (method.isPublic() || method.isProtected()) && isPublicApi(owner)
                 || mayOverride(method, owner, new HashSet<>());
     }
@@ -833,6 +913,7 @@ public final class ProjectUsages {
             while (matcher.find()) {
                 String word = matcher.group();
                 stringWords.add(word);
+                productionWords.add(word);
                 // Слово из шаблона или файла настроек: классу оно заведомо не принадлежит
                 if (Character.isUpperCase(word.charAt(0))) {
                     stringWordOwners.computeIfAbsent(word, key -> new HashSet<>()).add("");
@@ -880,28 +961,19 @@ public final class ProjectUsages {
         return "";
     }
 
-    private boolean isInTestDirectory(SourceFile source) {
-        for (Path part : source.path()) {
-            if (TEST_DIRECTORY.equals(part.toString())) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     // Места, где записано имя класса, за пределами самого класса
     private List<Node> referencesTo(TypeDeclaration<?> type) {
         return references.getOrDefault(type, List.of());
     }
 
     // Код внутри используемого класса; import и package относятся ко всем классам файла сразу
-    private boolean isInLiveCode(Node node) {
+    private boolean isInLiveCode(Node node, Set<TypeDeclaration<?>> reachable) {
         Optional<TypeDeclaration<?>> type = innermostType(node);
         if (type.isPresent()) {
-            return liveTypes.contains(type.get());
+            return reachable.contains(type.get());
         }
         return node.findCompilationUnit()
-                .filter(unit -> unit.getTypes().stream().anyMatch(liveTypes::contains))
+                .filter(unit -> unit.getTypes().stream().anyMatch(reachable::contains))
                 .isPresent();
     }
 

@@ -1,7 +1,6 @@
 package ru.akvine.zond.rules.performance;
 
 import com.github.javaparser.ast.body.MethodDeclaration;
-import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
@@ -9,7 +8,6 @@ import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
-import ru.akvine.zond.models.TestPaths;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.ProjectRule;
@@ -17,12 +15,12 @@ import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
-import ru.akvine.zond.rules.support.TransactionScopes;
-import ru.akvine.zond.rules.support.TransactionalAnnotations;
+import ru.akvine.zond.rules.support.CallGraph;
+import ru.akvine.zond.rules.support.ExecutionSources;
+import ru.akvine.zond.rules.support.SpringContexts;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -43,9 +41,6 @@ public class ConnectionBypassesTransactionRule extends AbstractRule implements P
     private static final Pattern DATA_SOURCE_NAME = Pattern.compile(".*datasource$|^ds$", Pattern.CASE_INSENSITIVE);
     // Такой источник данных сам отдает соединение текущей транзакции
     private static final String TRANSACTION_AWARE_PROXY = "TransactionAwareDataSourceProxy";
-    // Транзакции в методе нет: вызывающая приостановлена
-    private static final Set<String> SUSPENDING = Set.of("NOT_SUPPORTED", "NEVER");
-
     @Override
     public String code() {
         return RuleCodes.CONNECTION_BYPASSES_TRANSACTION_RULE_CODE;
@@ -60,6 +55,7 @@ public class ConnectionBypassesTransactionRule extends AbstractRule implements P
     @Override
     public List<Violation> checkProject(List<SourceFile> sourceFiles) {
         boolean usesAwareProxy = sourceFiles.stream()
+                .filter(source -> !ExecutionSources.test(source))
                 .anyMatch(source -> source.nodesOf(ClassOrInterfaceType.class).stream()
                         .anyMatch(type -> TRANSACTION_AWARE_PROXY.equals(type.getNameAsString())));
         if (usesAwareProxy) {
@@ -67,8 +63,9 @@ public class ConnectionBypassesTransactionRule extends AbstractRule implements P
         }
 
         List<Violation> violations = new ArrayList<>();
+        SpringContexts contexts = CallGraph.of(sourceFiles).contexts();
         for (SourceFile sourceFile : sourceFiles) {
-            if (TestPaths.isTest(sourceFile.path())) {
+            if (ExecutionSources.test(sourceFile)) {
                 continue;
             }
             for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
@@ -77,7 +74,7 @@ public class ConnectionBypassesTransactionRule extends AbstractRule implements P
                     continue;
                 }
                 Expression source = Nodes.unwrap(call.getScope().get());
-                if (isApplicationDataSource(source) && isInOwnTransaction(call)) {
+                if (isApplicationDataSource(source) && isInOwnTransaction(call, contexts)) {
                     violations.add(violation(sourceFile, call,
                             "'" + Nodes.text(call) + "' внутри транзакции берет из пула второе соединение: запросы"
                                     + " на нем идут мимо транзакции - фиксируются сразу и не откатываются вместе"
@@ -118,12 +115,11 @@ public class ConnectionBypassesTransactionRule extends AbstractRule implements P
     }
 
     // Транзакцию открывает сам метод: аннотацией либо обратным вызовом TransactionTemplate вокруг вызова
-    private boolean isInOwnTransaction(MethodCallExpr call) {
-        if (TransactionScopes.enclosingCallback(call).isPresent()) {
-            return true;
+    private boolean isInOwnTransaction(MethodCallExpr call, SpringContexts contexts) {
+        if (!(Nodes.enclosingCallable(call).orElse(null) instanceof MethodDeclaration method)) {
+            return false;
         }
-        Optional<AnnotationExpr> annotation = call.findAncestor(MethodDeclaration.class)
-                .flatMap(TransactionalAnnotations::findEffective);
-        return annotation.filter(found -> SUSPENDING.stream().noneMatch(found.toString()::contains)).isPresent();
+        SpringContexts.Scope scope = contexts.of(method).at(call);
+        return scope == SpringContexts.Scope.DECLARATIVE || scope == SpringContexts.Scope.CALLBACK;
     }
 }

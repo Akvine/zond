@@ -14,6 +14,7 @@ import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.files.ConfigKeys;
 import ru.akvine.zond.rules.files.GitIgnore;
 import ru.akvine.zond.rules.support.SpringPropertyCoverage;
+import ru.akvine.zond.rules.support.ExecutionSources;
 import ru.akvine.zond.rules.support.TestClasses;
 import ru.akvine.zond.rules.support.ValuePlaceholders;
 
@@ -55,7 +56,7 @@ public class ValueWithoutDefaultRule extends AbstractContextRule {
                 if (!ValuePlaceholders.isValue(annotation)) {
                     continue;
                 }
-                boolean inTest = TestClasses.isInside(annotation);
+                boolean inTest = ExecutionSources.test(sourceFile) || TestClasses.isInside(annotation);
                 ValuePlaceholders.of(annotation).stream()
                         .filter(placeholder -> !placeholder.hasDefault())
                         .map(placeholder -> describe(annotation, placeholder.key(), context.configFiles(), inTest, ignore))
@@ -101,6 +102,11 @@ public class ValueWithoutDefaultRule extends AbstractContextRule {
         List<ConfigFile> defining = configFiles.stream()
                 .filter(file -> ValuePlaceholders.isDefinedIn(key, file))
                 .toList();
+        // Тестовый профиль не меняет ни доступность основного профиля, ни статус .gitignore.
+        // Когда значение найдено только в тестах, оставляем его как причину отсутствия при развёртывании.
+        if (!inTest && defining.stream().anyMatch(file -> !TestPaths.isTest(file.path()))) {
+            defining = defining.stream().filter(file -> !TestPaths.isTest(file.path())).toList();
+        }
         // Основной файл читается при любом профиле; настройки тестов коду приложения не достаются
         boolean inMainFile = defining.stream()
                 .anyMatch(file -> ConfigKeys.profile(file.path()).isEmpty() && (inTest || !file.isNonProduction()));

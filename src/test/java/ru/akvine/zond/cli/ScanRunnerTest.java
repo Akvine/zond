@@ -642,4 +642,14 @@ class ScanRunnerTest {
         return new ScanRunner(
                 executor, mainMenu, new ZondSettings(reportPath, "", "", "", "", "", "", environment), catalog, uiServer);
     }
+
+    @Test
+    public void buildClasspathIsAvailableToUiAndCommandLineSessions() throws Exception {
+        Path file = dir.resolve("build classpath.txt");
+        ScanRunner runner = runner("");
+        runner.run(new DefaultApplicationArguments("--ui=true", "--path=" + dir, "--classpath-file=" + file,
+                "--auto-classpath=false"));
+        assertThat(pageSettings.getClasspathFile()).isEqualTo(file);
+        assertThat(pageSettings.isAutoClasspath()).isFalse();
+    }
 }

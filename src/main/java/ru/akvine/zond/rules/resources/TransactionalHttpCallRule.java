@@ -6,7 +6,7 @@ import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.rules.AbstractTransactionalBlockingCallRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.support.HttpCalls;
+import ru.akvine.zond.rules.support.OperationIndex;
 
 import java.util.Optional;
 
@@ -34,13 +34,13 @@ public class TransactionalHttpCallRule extends AbstractTransactionalBlockingCall
     }
 
     @Override
-    protected Optional<String> describeBlockingCall(Node node) {
-        return HttpCalls.describe(node);
+    protected Optional<String> describeBlockingCall(Node node, OperationIndex operations) {
+        return operations.network(node);
     }
 
     @Override
-    protected String message(String method, String call) {
-        return "HTTP-вызов '" + call + "' внутри @Transactional-метода '" + method + "': транзакция и соединение"
+    protected String message(String location, String call) {
+        return "HTTP-вызов '" + call + "' внутри " + location + ": транзакция и соединение"
                 + " с БД удерживаются все время сетевого вызова, при медленном ответе пул соединений исчерпается;"
                 + " вынесите вызов за пределы транзакции";
     }

@@ -8,8 +8,7 @@ import org.springframework.asm.Type;
 import java.io.IOException;
 import java.util.HashSet;
 import java.util.Set;
-import java.util.jar.JarEntry;
-import java.util.jar.JarFile;
+import ru.akvine.zond.loaders.ClassFiles;
 
 import static org.springframework.asm.Opcodes.ASM9;
 
@@ -43,13 +42,13 @@ public final class LibraryNullness {
     }
 
     /** package-info действует только внутри своего пакета. Не берём аннотацию из соседнего JAR. */
-    public static boolean packageMarked(JarFile jar, String name) {
-        JarEntry entry = jar.getJarEntry(name);
-        if (entry == null || entry.getSize() < 0 || entry.getSize() > 128_000) {
-            return false;
-        }
+    public static boolean packageMarked(ClassFiles source, String name) {
         try {
-            ClassReader reader = new ClassReader(jar.getInputStream(entry));
+            byte[] data = source.read(name, 128_000);
+            if (data == null) {
+                return false;
+            }
+            ClassReader reader = new ClassReader(data);
             if (!name.equals(reader.getClassName() + ".class")) {
                 return false;
             }

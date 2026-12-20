@@ -384,7 +384,14 @@ public class Types {
         if (method.isPresent()) {
             try {
                 Optional<Node> declaration = method.get().toAst();
-                target = new CallTarget(method, declaration, declaration.isEmpty());
+                // Решатель иногда выбирает Runnable для блока с return value. В таком
+                // случае оставляем выбор перегрузки графу вызовов по видимым кандидатам.
+                if (declaration.orElse(null) instanceof MethodDeclaration selected
+                        && !LambdaArguments.compatible(selected, call)) {
+                    target = CallTarget.UNRESOLVED;
+                } else {
+                    target = new CallTarget(method, declaration, declaration.isEmpty());
+                }
             } catch (RuntimeException | StackOverflowError exception) {
                 // Дескриптор уже известен. Ошибка чтения AST не доказывает библиотечное происхождение.
                 target = new CallTarget(method, Optional.empty(), false);

@@ -133,15 +133,16 @@ public class HttpCallInLoopRule extends AbstractRule implements ProjectRule {
     private static final Pattern URL_OPENING = Pattern.compile("\\.open(Stream|Connection)$");
 
     public Optional<LoopOperation> describe(MethodCallExpr call, CallGraph graph) {
-        Optional<String> direct = describeBlocking(call);
+        Optional<String> direct = describeBlocking(call, graph);
         if (direct.isPresent()) {
             return Optional.of(new LoopOperation("Сетевой вызов '" + direct.get() + "' в цикле", certainty(direct.get())));
         }
 
         // enrich(order) в цикле, а запрос к внешнему сервису - внутри enrich или еще глубже
         for (MethodDeclaration target : graph.targetsOf(call)) {
-            Optional<CallChains.Found> found = CallChains.find(
-                    graph, target, value(MAX_CALL_DEPTH), method -> false, HttpCallInLoopRule::describeBlocking);
+            Optional<CallChains.Found> found = CallChains.operation(
+                    graph, target, value(MAX_CALL_DEPTH), edge -> false, node -> describeBlocking(node, graph),
+                    node -> false);
             if (found.isPresent()) {
                 return Optional.of(new LoopOperation(
                         "Вызов '" + call.getNameAsString() + "(...)' в цикле делает сетевой вызов '"
@@ -165,8 +166,9 @@ public class HttpCallInLoopRule extends AbstractRule implements ProjectRule {
                     "Сетевой вызов по ссылке '" + direct.get() + "' в операции " + operation + "(...)", Confidence.PROBABLE));
         }
         for (MethodDeclaration target : MethodReferences.targets(reference, classes)) {
-            Optional<CallChains.Found> found = CallChains.find(
-                    graph, target, value(MAX_CALL_DEPTH), method -> false, HttpCallInLoopRule::describeBlocking);
+            Optional<CallChains.Found> found = CallChains.operation(
+                    graph, target, value(MAX_CALL_DEPTH), edge -> false, node -> describeBlocking(node, graph),
+                    node -> false);
             if (found.isPresent()) {
                 return Optional.of(new LoopOperation(
                         "Ссылка на метод '" + Nodes.text(reference) + "' в операции " + operation + "(...) делает сетевой вызов '"
@@ -187,8 +189,8 @@ public class HttpCallInLoopRule extends AbstractRule implements ProjectRule {
         return URL_OPENING.matcher(operation).find();
     }
 
-    private static Optional<String> describeBlocking(Node node) {
-        return node instanceof MethodCallExpr call && isAnsweredByListener(call) ? Optional.empty() : HttpCalls.describe(node);
+    private static Optional<String> describeBlocking(Node node, CallGraph graph) {
+        return node instanceof MethodCallExpr call && isAnsweredByListener(call) ? Optional.empty() : graph.operations().network(node);
     }
 
     // projectClient.admin().indices().rolloverIndex(request, listener): обработчик стоит в любом звене цепочки

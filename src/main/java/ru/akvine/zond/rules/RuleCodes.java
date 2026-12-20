@@ -730,4 +730,11 @@ public class RuleCodes {
     public static final String REPEATED_GROWTH_COPY_RULE_CODE = "jr:721";
     public static final String BUFFER_PREPEND_IN_LOOP_RULE_CODE = "jr:722";
     public static final String REBUILT_LOOKUP_IN_LOOP_RULE_CODE = "jr:723";
+    public static final String JDBC_SCALAR_PROJECTION_RULE_CODE = "jr:724";
+    public static final String RESULT_SET_COLUMN_INDEX_RULE_CODE = "jr:725";
+    public static final String RESULT_SET_COLUMN_LABEL_RULE_CODE = "jr:726";
+    public static final String NULLABLE_AGGREGATE_UNBOXING_RULE_CODE = "jr:727";
+    public static final String JDBC_BEAN_PROPERTY_MAPPING_RULE_CODE = "jr:728";
+    public static final String JDBC_COLUMN_TYPE_MISMATCH_RULE_CODE = "jr:729";
+    public static final String JDBC_LOSSY_CONVERSION_RULE_CODE = "jr:730";
 }

@@ -18,6 +18,9 @@ import com.github.javaparser.ast.stmt.ReturnStmt;
 import com.github.javaparser.ast.type.Type;
 import lombok.experimental.UtilityClass;
 
+import ru.akvine.zond.loaders.ProjectDeclarations;
+import ru.akvine.zond.loaders.TypeImports;
+
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -262,6 +265,10 @@ public class LocalTypes {
                     continue;
                 }
                 Optional<VariableDeclarator> field = DeclaredMembers.of(type).field(name);
+                if (field.isEmpty() && type.isClassOrInterfaceDeclaration()
+                        && !type.asClassOrInterfaceDeclaration().getExtendedTypes().isEmpty()) {
+                    field = inheritedField(type, name);
+                }
                 if (field.isPresent() || qualifier != null) {
                     return field;
                 }
@@ -275,6 +282,27 @@ public class LocalTypes {
             }
         }
         return Optional.empty();
+    }
+
+    private Optional<VariableDeclarator> inheritedField(TypeDeclaration<?> owner, String name) {
+        for (TypeDeclaration<?> parent : ProjectDeclarations.of(owner).ancestors(owner)) {
+            Optional<VariableDeclarator> candidate = DeclaredMembers.of(parent).field(name);
+            if (candidate.isPresent() && candidate.get().getParentNode().orElse(null) instanceof FieldDeclaration field) {
+                if (field.isPrivate()) {
+                    return Optional.empty();
+                }
+                if (field.isPublic() || field.isProtected() || samePackage(owner, parent)) {
+                    return candidate;
+                }
+                return Optional.empty();
+            }
+        }
+        return Optional.empty();
+    }
+
+    private boolean samePackage(Node left, Node right) {
+        return left.findCompilationUnit().map(TypeImports::of).map(TypeImports::packageName)
+                .equals(right.findCompilationUnit().map(TypeImports::of).map(TypeImports::packageName));
     }
 
     public Optional<VariableDeclarator> memberField(Iterable<BodyDeclaration<?>> members, String name) {

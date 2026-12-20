@@ -17,6 +17,7 @@ p{max-width:95ch;color:#49616d}
 nav{margin:24px 0 12px}
 input[type=search]{border:1px solid #bccace;background:white;padding:11px 16px;border-radius:7px;width:min(420px,100%);font:inherit}
 input{accent-color:#12695e}
+details{margin-top:22px}summary{cursor:pointer;font-weight:600;padding:12px 0}
 main{overflow:auto;max-height:68vh;border:1px solid #d9e2e4;border-radius:10px;background:white}
 table{width:100%;border-spacing:0;font:14px/1.4 system-ui;font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
 th,td{padding:10px 13px;border-bottom:1px solid #e4eced}
@@ -36,7 +37,7 @@ th[aria-sort=ascending] button::after{content:" ↑"}
 <article>Правил с разметкой<b>{measured}</b></article>
 </section>
 <p>Точность, полнота и F1 рассчитаны по переданной разметке. Прочерк означает, что данных недостаточно.
-Память отражает объём выделений в рабочем потоке за время проверки. Общие вычисления относятся к правилу, которое их запустило.</p>
+Память отражает объём выделений в рабочем потоке за время проверки. В общее время входят собственная работа правила, построение разделяемых индексов и ожидание их готовности. Вложенные индексы учитываются по одному разу.</p>
 <nav><input id="query" type="search" aria-label="Поиск" placeholder="Код или название правила">
 <label><input id="hits" type="checkbox"> Только с находками</label>
 <label><input id="rated" type="checkbox"> Только с разметкой</label>
@@ -44,11 +45,17 @@ th[aria-sort=ascending] button::after{content:" ↑"}
 <main><table>
 <thead><tr>
 <th><button>Код</button></th><th><button>Правило</button></th><th><button>Находки</button></th>
-<th><button>Время, мс</button></th><th><button>Выделено, МиБ</button></th>
+<th><button>Всего, мс</button></th><th><button>Выделено, МиБ</button></th>
+<th><button>Правило, мс</button></th><th><button>Индексы, мс</button></th>
+<th><button>Ожидание, мс</button></th><th><button>Правило, МиБ</button></th>
 <th><button>Точность</button></th><th><button>Полнота</button></th><th><button>F1</button></th><th>TP / FP / FN / TN</th>
 </tr></thead>
 <tbody>{rows}</tbody>
 </table></main>
+<details><summary>Построение общих индексов</summary>
+<div style="overflow:auto;max-height:50vh"><table>
+<thead><tr><th>Правило</th><th>Индекс</th><th>Построений</th><th>Работа, мс</th><th>Ожидание, мс</th><th>Выделено, МиБ</th></tr></thead>
+<tbody>{indexes}</tbody></table></div></details>
 <script>
 const body = document.querySelector("tbody");
 const rows = Array.from(body.rows);
@@ -60,7 +67,7 @@ function filterRows() {
     const cells = row.cells;
     row.hidden = !(cells[0].textContent + " " + cells[1].textContent).toLowerCase().includes(part)
       || (byId("hits").checked && cells[2].textContent === "0")
-      || (byId("rated").checked && cells[8].textContent === "—");
+      || (byId("rated").checked && cells[cells.length - 1].textContent === "—");
     if (!row.hidden) { total++; }
   }
   byId("count").textContent = "Показано " + total + " из " + rows.length;

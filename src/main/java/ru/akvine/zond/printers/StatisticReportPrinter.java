@@ -79,6 +79,7 @@ public class StatisticReportPrinter implements Printer {
     public void print(ScanResult result) {
         try (XSSFWorkbook workbook = new XSSFWorkbook()) {
             write(workbook.createSheet(SHEET), result, new Styles(workbook, unit));
+            IndexProfileSheets.write(workbook, result.timings());
 
             Path parent = reportFile.toAbsolutePath().getParent();
             if (parent != null) {

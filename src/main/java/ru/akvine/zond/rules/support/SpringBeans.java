@@ -253,6 +253,9 @@ public class SpringBeans {
         }
         for (String type : types) {
             for (MethodDeclaration factory : factories.byType.getOrDefault(type, List.of())) {
+                if (ExecutionSources.test(factory) && !ExecutionSources.test(receiver)) {
+                    continue;
+                }
                 ClassOrInterfaceDeclaration config =
                         factory.findAncestor(ClassOrInterfaceDeclaration.class).orElseThrow();
                 SpringConditions.Match active = conditions.match(config);

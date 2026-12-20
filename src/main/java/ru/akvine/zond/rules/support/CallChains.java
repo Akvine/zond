@@ -2,6 +2,7 @@ package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.expr.MethodCallExpr;
 import ru.akvine.zond.enums.Confidence;
 import lombok.experimental.UtilityClass;
 import ru.akvine.zond.models.AnalysisCoverage;
@@ -27,11 +28,13 @@ public class CallChains {
     /**
      * @param operation что нашли: описание операции (restTemplate.getForObject)
      * @param path      через какие методы до нее дошли, от первого вызванного к тому, где она стоит
+     * @param conditional путь к операции проходит через условие или вложенный обработчик
      * @param exact     все вызовы внутри цепочки найдены по типам
      */
-    public record Found(String operation, List<String> path, boolean exact, List<FindingEvidence.Origin> origins) {
+    public record Found(String operation, List<String> path, boolean exact,
+                        List<FindingEvidence.Origin> origins, boolean conditional) {
         public Found(String operation, List<String> path, boolean exact) {
-            this(operation, path, exact, List.of());
+            this(operation, path, exact, List.of(), false);
         }
 
         public FindingEvidence evidence(Node site) {
@@ -82,7 +85,7 @@ public class CallChains {
             Function<Node, Optional<String>> operation,
             Predicate<Node> outside) {
         return skip.test(method) ? Optional.empty()
-                : search(graph, method, depth, call -> skip.test(call.target()), operation, outside);
+                : search(graph, method, depth, call -> skip.test(call.target()), operation, outside, false);
     }
 
     /** Решение о переходе зависит от места вызова: например, this.save() обходит прокси. */
@@ -94,10 +97,46 @@ public class CallChains {
             Function<Node, Optional<String>> operation,
             Predicate<Node> outside) {
         return depth <= 0 || outside.test(first.site()) || skip.test(first) ? Optional.empty()
-                : search(graph, first.target(), depth, skip, operation, outside);
+                : search(graph, first.target(), depth, skip, operation, outside, false);
+    }
+
+    /** Для правил, у которых операция всегда является вызовом метода или конструктора. */
+    public Optional<Found> operation(
+            CallGraph graph,
+            MethodDeclaration method,
+            int depth,
+            Predicate<CallGraph.Call> skip,
+            Function<Node, Optional<String>> operation,
+            Predicate<Node> outside) {
+        return search(graph, method, depth, skip, operation, outside, true);
+    }
+
+    public Optional<Found> callbackOperation(CallGraph graph, MethodCallExpr call, int depth,
+                                              Predicate<CallGraph.Call> skip, Function<Node, Optional<String>> operation) {
+        if (call.getArguments().size() == 1 && (call.getArgument(0).isMethodReferenceExpr()
+                || call.getArgument(0).isNameExpr() || call.getArgument(0).isCastExpr()
+                || call.getArgument(0).isEnclosedExpr()) && TransactionScopes.isCallback(call)) {
+            Optional<TransactionCallbacks.Binding> callback = graph.templateCallbacks().at(call);
+            if (callback.isPresent()) {
+                return operation(graph, callback.get().target(), depth, skip, operation, CodeContexts::isDeferred);
+            }
+        }
+        return ReturnedCallbacks.invoked(call, graph).flatMap(invocation ->
+                operation(graph, invocation.factory(), depth, skip, operation, invocation::excludes));
     }
 
     public record Step(MethodDeclaration method, Step previous, int depth, boolean exact, Node incoming) {
+        public boolean conditional(Node last) {
+            Node site = last;
+            for (Step step = this; step != null; step = step.previous()) {
+                if (Branches.isConditionalWithin(site, step.method())) {
+                    return true;
+                }
+                site = step.incoming();
+            }
+            return false;
+        }
+
         public List<FindingEvidence.Origin> origins(Node last) {
             List<FindingEvidence.Origin> sites = new ArrayList<>();
             AnalysisCoverage.origin(last).ifPresent(sites::add);
@@ -123,7 +162,8 @@ public class CallChains {
             int depth,
             Predicate<CallGraph.Call> skip,
             Function<Node, Optional<String>> operation,
-            Predicate<Node> outside) {
+            Predicate<Node> outside,
+            boolean indexed) {
         if (depth <= 0 || method.getBody().isEmpty()) {
             return Optional.empty();
         }
@@ -135,11 +175,14 @@ public class CallChains {
         queue.add(new Step(method, null, 1, true, null));
         while (!queue.isEmpty()) {
             Step step = queue.removeFirst();
-            for (Node node : step.method().getBody().orElseThrow().findAll(Node.class)) {
+            List<Node> sites = indexed ? graph.operations().sitesOf(step.method())
+                    : step.method().getBody().orElseThrow().findAll(Node.class);
+            for (Node node : sites) {
                 Optional<String> found = operation.apply(node);
                 if (found.isPresent() && !outside.test(node)
                         && Nodes.enclosingCallable(node).orElse(null) == step.method()) {
-                    return Optional.of(new Found(found.get(), step.path(), step.exact(), step.origins(node)));
+                    return Optional.of(new Found(found.get(), step.path(), step.exact(), step.origins(node),
+                            step.conditional(node)));
                 }
             }
             if (step.depth() == depth) {

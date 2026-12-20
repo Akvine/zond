@@ -8,6 +8,7 @@ import ru.akvine.zond.loaders.GitComparison;
 import ru.akvine.zond.loaders.GitSnapshot;
 import ru.akvine.zond.loaders.HashChangedFiles;
 import ru.akvine.zond.loaders.BootArtifacts;
+import ru.akvine.zond.loaders.BuildClasspath;
 import ru.akvine.zond.loaders.MavenClasspathResolver;
 import ru.akvine.zond.loaders.ScanInputs;
 import ru.akvine.zond.models.ScanInsights;
@@ -205,6 +206,12 @@ public class ScanExecutor {
     // из Spring, JPA и других зависимостей, а не судят о них по именам
     private ScanOptions optionsOf(Path target, SessionSettings settings, BootArtifacts packaged) {
         ScanOptions options = settings.toScanOptions();
+        if (settings.getClasspathFile() != null) {
+            BuildClasspath.Export exported = BuildClasspath.read(target, settings.getClasspathFile());
+            System.out.println("Импорт classpath сборки из " + settings.getClasspathFile()
+                    + ". Доступно путей " + exported.entries() + ", отсутствует " + exported.missing().size());
+            return options.withModules(exported.modules()).withMissingDependencies(exported.missing());
+        }
         if (!settings.isAutoClasspath()) {
             return options;
         }

@@ -144,25 +144,11 @@ public class TransactionalAnnotations {
         if (!hasRollbackRule(annotation)) {
             return false;
         }
-        ArrayList<String> hierarchy = new java.util.ArrayList<String>();
-        hierarchy.add(name);
-        ProjectDeclarations declarations = ProjectDeclarations.of(method);
-        declarations.find(name, method).ifPresent(type -> declarations
-                .ancestors(type)
-                .forEach(parent -> hierarchy.add(parent.getNameAsString())));
-        if (Set.of(
-                        "FileNotFoundException",
-                        "EOFException",
-                        "UnsupportedEncodingException",
-                        "InterruptedIOException",
-                        "MalformedURLException")
-                .contains(name)) {
-            hierarchy.add("IOException");
-        }
-        if (!hierarchy.contains("Exception")) {
+        List<String> hierarchy = new ArrayList<>(ExceptionHierarchy.of(method, name));
+        if (!hierarchy.contains("Exception") && !hierarchy.contains("Throwable")) {
             hierarchy.add("Exception");
+            hierarchy.add("Throwable");
         }
-        hierarchy.add("Throwable");
         List<Expression> include = AnnotationValues.expressions(annotation, ROLLBACK_ATTRIBUTES);
         List<Expression> exclude = AnnotationValues.expressions(
                 annotation, Set.of("noRollbackFor", "noRollbackForClassName", "dontRollbackOn"));

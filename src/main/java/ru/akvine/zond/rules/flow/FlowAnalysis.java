@@ -12,9 +12,6 @@ import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.AssignExpr;
-import com.github.javaparser.ast.expr.BinaryExpr;
-import com.github.javaparser.ast.expr.CastExpr;
-import com.github.javaparser.ast.expr.EnclosedExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
@@ -40,7 +37,7 @@ import ru.akvine.zond.models.SourceIndexes;
 import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.CallGraph;
 import ru.akvine.zond.rules.support.DeclaredMembers;
-import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.ExecutionSources;
 import ru.akvine.zond.rules.support.PerSources;
 import ru.akvine.zond.rules.support.ProjectClasses;
 import ru.akvine.zond.rules.support.TestClasses;
@@ -62,24 +59,10 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
 
     // Проверять, что вернет метод для null, имеет смысл только у коротких методов-проверок
     private static final int MAX_CHECKED_PARAMETERS = 3;
-    // Соглашение проекта видно, когда вызовов хотя бы столько, а проверяют на null меньше пятой части из них
-    private static final int MIN_CALLS_FOR_CONVENTION = 5;
-    private static final int CHECKED_SHARE_DIVISOR = 5;
-    private static final Set<String> NULL_AWARE_WRAPPERS = Set.of(
-            "ofNullable",
-            "requireNonNull",
-            "requireNonNullElse",
-            "isNull",
-            "nonNull",
-            "defaultIfNull",
-            "firstNonNull",
-            "checkNotNull",
-            "notNull");
-
     private record Request(SmtOptions options, FlowDemand demand) {}
 
     private static final PerSources<Map<Request, FlowAnalysis>> ANALYSES = new PerSources<>();
-    private static final SourceIndexes.Key<Map<Request, List<Located>>> SCAN_FINDINGS = new SourceIndexes.Key<>();
+    private static final SourceIndexes.Key<Map<Request, SourceIndexes.Slot<List<Located>>>> SCAN_FINDINGS = new SourceIndexes.Key<>();
     private final SmtSession smt;
 
     public enum Kind {
@@ -147,14 +130,13 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
 
     public record Specialization(FlowSummary summary, List<Finding> errors) {}
 
-    // Имя и число параметров -> сколько таких методов в проекте
+    // Сигнатуры тестовых реализаций не меняют определённость вызовов в приложении.
     private final Map<String, Integer> signatures = new HashMap<>();
+    private final Map<String, Integer> testSignatures = new HashMap<>();
     private final List<Located> findings = new ArrayList<>();
     // Имена методов проекта, помеченных @Nullable либо @NonNull: только их вызовы стоит разрешать ради аннотации
     private final Set<String> annotatedMethods = new HashSet<>();
     private final Map<MethodCallExpr, Optional<FlowSummary>> resolved = new IdentityHashMap<>();
-    // Метод -> результат почти нигде не проверяют на null
-    private final Map<MethodDeclaration, Boolean> usuallyUnchecked = new IdentityHashMap<>();
 
     public static FlowAnalysis of(List<SourceFile> sources) {
         return of(sources, SmtOptions.DEFAULT);
@@ -185,10 +167,11 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
             // При вызове правила отдельно сохраняем общий кеш с публичным API анализа.
             return select(forRules(sources, options, requested).findings, reported);
         }
-        Map<Request, List<Located>> reports =
+        Map<Request, SourceIndexes.Slot<List<Located>>> reports =
                 run.indexes().get(SCAN_FINDINGS, sources, ignored -> new ConcurrentHashMap<>());
         Request request = new Request(options, FlowDemand.forRules(requested));
-        List<Located> results = reports.computeIfAbsent(request, key -> analyze(sources, key).findings);
+        List<Located> results = reports.computeIfAbsent(request, key -> new SourceIndexes.Slot<>())
+                .get("FlowAnalysis", () -> analyze(sources, request).findings);
         return select(results, reported);
     }
 
@@ -208,9 +191,7 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
                 ? Optional.<AnalysisRun>empty()
                 : AnalysisRun.of(sources.getFirst().unit());
         this.contextLimit = runInfo.map(AnalysisRun::contextLimit).orElse(MAX_CONTEXTS_PER_SCAN);
-        this.persisted = runInfo.filter(run -> run.store.enabled())
-                .map(run -> new IncrementalSummary(run.store, this::targetOf))
-                .orElse(null);
+        this.persisted = new IncrementalSummary(runInfo.map(run -> run.store).orElse(null), this::targetOf);
         this.callGraph = CallGraph.of(sources);
         this.classes = ProjectClasses.of(sources);
         this.allocations = new AllocationFlow(callGraph, classes, this::constructorFields);
@@ -218,17 +199,25 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
             for (MethodDeclaration method : source.nodesOf(MethodDeclaration.class)) {
                 // Объявление без тела (метод интерфейса) другого поведения не дает: считаем только тела
                 if (method.getBody().isPresent()) {
-                    signatures.merge(signature(method), 1, Integer::sum);
+                    Map<String, Integer> counts = callGraph.testMethod(method) ? testSignatures : signatures;
+                    counts.merge(signature(method), 1, Integer::sum);
                 }
                 if (annotatedReturn(method) != null) {
                     annotatedMethods.add(method.getNameAsString());
                 }
             }
         }
-        Set<MethodDeclaration> roots = demand.roots(sources, callGraph);
+        Set<MethodDeclaration> roots = demand.kinds().isEmpty() ? null : demand.roots(sources, callGraph);
+        // Лимит специализаций сначала расходуется на приложение независимо от порядка загрузки файлов.
+        List<SourceFile> tests = new ArrayList<>();
         for (SourceFile source : sources) {
-            analyze(source, demand.kinds().isEmpty() ? null : roots);
+            if (ExecutionSources.test(source)) {
+                tests.add(source);
+            } else {
+                analyze(source, roots);
+            }
         }
+        tests.forEach(source -> analyze(source, roots));
         removeRepeatedCalls();
         contexts.clear();
         fieldLayouts.clear();
@@ -326,6 +315,7 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
         // Аннотация - обещание автора, она важнее того, что видно в теле, и действует для переопределяемых методов
         if (annotatedMethods.contains(call.getNameAsString())) {
             FlowValue annotated = Types.declaration(call)
+                    .filter(method -> !callGraph.testMethod(method) || ExecutionSources.test(call))
                     .map(this::annotatedReturn)
                     .orElseGet(() -> target.map(this::annotatedReturn).orElse(null));
             if (annotated != null) {
@@ -393,58 +383,6 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
             selected = candidate;
         }
         return selected;
-    }
-
-    @Override
-    public boolean isUsuallyUnchecked(MethodCallExpr call) {
-        List<MethodDeclaration> targets = callGraph.targetsOf(call);
-        return targets.size() == 1 && usuallyUnchecked.computeIfAbsent(targets.get(0), this::computeUsuallyUnchecked);
-    }
-
-    // Вызовов достаточно, чтобы судить о соглашении, и почти ни один не сравнивает результат с null
-    private boolean computeUsuallyUnchecked(MethodDeclaration method) {
-        List<CallGraph.Call> calls = callGraph.callsTo(method);
-        if (calls.size() < MIN_CALLS_FOR_CONVENTION) {
-            return false;
-        }
-        long checked =
-                calls.stream().filter(call -> isCheckedForNull(call.site())).count();
-        return checked * CHECKED_SHARE_DIVISOR < calls.size();
-    }
-
-    // current() != null, Element e = current(); if (e == null) ..., Optional.ofNullable(current())
-    private boolean isCheckedForNull(MethodCallExpr site) {
-        Node parent = site.getParentNode().orElse(null);
-        while (parent instanceof EnclosedExpr || parent instanceof CastExpr) {
-            parent = parent.getParentNode().orElse(null);
-        }
-        if (parent instanceof BinaryExpr comparison && isNullComparison(comparison)) {
-            return true;
-        }
-        if (parent instanceof MethodCallExpr wrapper && NULL_AWARE_WRAPPERS.contains(wrapper.getNameAsString())) {
-            return true;
-        }
-        String variable = parent instanceof VariableDeclarator declarator
-                ? declarator.getNameAsString()
-                : parent instanceof AssignExpr assignment
-                                && assignment.getTarget().isNameExpr()
-                        ? assignment.getTarget().asNameExpr().getNameAsString()
-                        : null;
-        if (variable == null) {
-            return false;
-        }
-        return Nodes.enclosingCallable(site).stream()
-                .flatMap(callable -> callable.findAll(BinaryExpr.class).stream())
-                .filter(this::isNullComparison)
-                .anyMatch(comparison -> comparison.getLeft().toString().equals(variable)
-                        || comparison.getRight().toString().equals(variable));
-    }
-
-    private boolean isNullComparison(BinaryExpr comparison) {
-        return (comparison.getOperator() == BinaryExpr.Operator.EQUALS
-                        || comparison.getOperator() == BinaryExpr.Operator.NOT_EQUALS)
-                && (comparison.getLeft().isNullLiteralExpr()
-                        || comparison.getRight().isNullLiteralExpr());
     }
 
     /**
@@ -532,12 +470,17 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
             contextCount++;
             int interruptionsBefore = interruptedSpecializations;
             try {
-                FlowInterpreter interpreter = new FlowInterpreter(this, true, smt);
-                FlowSummary summary = interpreter.run(target, input.parameters(), input);
-                List<Finding> errors = interpreter.findings().stream()
-                        .filter(this::isCallError)
-                        .toList();
-                result = new Specialization(summary, errors);
+                FlowSummary constant = persisted.reuse(target, arguments);
+                if (constant != null) {
+                    result = new Specialization(constant, List.of());
+                } else {
+                    FlowInterpreter interpreter = new FlowInterpreter(this, true, smt);
+                    FlowSummary summary = interpreter.run(target, input.parameters(), input);
+                    List<Finding> errors = interpreter.findings().stream()
+                            .filter(this::isCallError)
+                            .toList();
+                    result = new Specialization(summary, errors);
+                }
                 if (interruptionsBefore == interruptedSpecializations) {
                     cache.put(input, result);
                 }
@@ -728,7 +671,12 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
         if (method.isPrivate() || callGraph.isInjected(call)) {
             return true;
         }
-        boolean unique = signatures.getOrDefault(signature(method), 0) == 1;
+        String key = signature(method);
+        int implementations = signatures.getOrDefault(key, 0);
+        if (!testSignatures.isEmpty() && (callGraph.testMethod(method) || ExecutionSources.test(call))) {
+            implementations += testSignatures.getOrDefault(key, 0);
+        }
+        boolean unique = implementations == 1;
         if (!unique && !callGraph.isExact(call)) {
             return false;
         }
@@ -805,11 +753,9 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
     }
 
     private FlowSummary compute(MethodDeclaration method) {
-        if (persisted != null) {
-            FlowSummary cached = persisted.reuse(method);
-            if (cached != null) {
-                return cached;
-            }
+        FlowSummary cached = persisted.reuse(method);
+        if (cached != null) {
+            return cached;
         }
         FlowSummary base = new FlowInterpreter(this, false, smt).run(method, Map.of());
         if (base.returned().isNullish() && method.getParameters().size() <= MAX_CHECKED_PARAMETERS) {

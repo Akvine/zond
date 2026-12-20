@@ -11,15 +11,16 @@ import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
-import java.util.jar.JarEntry;
-import java.util.jar.JarFile;
 import org.springframework.asm.*;
+import ru.akvine.zond.loaders.ClassFiles;
+import ru.akvine.zond.loaders.ParserSession;
 import ru.akvine.zond.rules.support.Types;
 
 /** Читает тела по фактически разрешённому дескриптору. Зависимости не загружаются в JVM. */
 public final class BytecodeContracts {
     public static final DataKey<BytecodeContracts> KEY = new DataKey<>() {};
     private final Function<String, Optional<Path>> libraryForClass;
+    private final ClassFiles.Pool archives = ParserSession.archives();
     private final Map<MethodCallExpr, List<Instruction>> sites = new IdentityHashMap<>();
     private final Map<String, Map<String, List<Instruction>>> classes = new ConcurrentHashMap<>();
     private final Map<PackageInfo, Boolean> packages = new ConcurrentHashMap<>();
@@ -130,10 +131,10 @@ public final class BytecodeContracts {
 
     private record Item(FlowValue value, SmtFormula.Term term) {}
 
-    private static Optional<Path> locate(List<Path> jars, String classFile) {
+    private Optional<Path> locate(List<Path> jars, String classFile) {
         for (Path jar : jars) {
-            try (JarFile file = new JarFile(jar.toFile(), false)) {
-                if (file.getJarEntry(classFile) != null) {
+            try (ClassFiles file = archives.open(jar)) {
+                if (file.contains(classFile)) {
                     return Optional.of(jar);
                 }
             } catch (IOException ignored) {
@@ -148,26 +149,21 @@ public final class BytecodeContracts {
         if (path.isEmpty()) {
             return Map.of();
         }
-        try (JarFile jar = new JarFile(path.get().toFile(), false)) {
-            JarEntry entry = jar.getJarEntry(classFile);
-            if (entry == null || entry.getSize() < 0 || entry.getSize() > 2_000_000) {
+        try (ClassFiles source = archives.open(path.get())) {
+            if (source.versioned(classFile)) {
                 return Map.of();
             }
-            // Сторонний JAR может иметь версионные варианты только для части классов.
-            if (jar.isMultiRelease()) {
-                for (int release = 9; release <= Runtime.version().feature(); release++) {
-                    if (jar.getJarEntry("META-INF/versions/" + release + "/" + classFile) != null) {
-                        return Map.of();
-                    }
-                }
+            byte[] data = source.read(classFile, 2_000_000);
+            if (data == null) {
+                return Map.of();
             }
-            ClassReader reader = new ClassReader(jar.getInputStream(entry));
+            ClassReader reader = new ClassReader(data);
             if (!classFile.equals(reader.getClassName() + ".class")) {
                 return Map.of();
             }
             String packageFile = classFile.substring(0, classFile.lastIndexOf('/') + 1) + "package-info.class";
             boolean packageMarked = packages.computeIfAbsent(new PackageInfo(path.get(), packageFile),
-                    entryKey -> LibraryNullness.packageMarked(jar, entryKey.name()));
+                    entryKey -> LibraryNullness.packageMarked(source, entryKey.name()));
             Map<String, List<Instruction>> result = new HashMap<>();
             reader.accept(
                     new ClassVisitor(ASM9) {

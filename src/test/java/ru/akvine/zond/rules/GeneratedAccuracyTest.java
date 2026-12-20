@@ -27,9 +27,28 @@ public class GeneratedAccuracyTest {
     private static final String HEADER = """
             import java.util.stream.IntStream;
             import java.util.Optional;
+            import java.sql.*;
             class OrderRepository {
-                public int findById(int id) { return id; }
-                public void save(int value) {}
+                PreparedStatement read;
+                PreparedStatement write;
+                public int findById(int id) {
+                    try {
+                        read.setInt(1, id);
+                        try (ResultSet rows = read.executeQuery()) {
+                            return rows.next() ? rows.getInt(1) : -1;
+                        }
+                    } catch (SQLException failure) {
+                        throw new IllegalStateException(failure);
+                    }
+                }
+                public void save(int value) {
+                    try {
+                        write.setInt(1, value);
+                        write.executeUpdate();
+                    } catch (SQLException failure) {
+                        throw new IllegalStateException(failure);
+                    }
+                }
             }
             class Query {
             """;
@@ -65,6 +84,22 @@ public class GeneratedAccuracyTest {
             assertThat(RuleTests.check(mutation.rule(), mutant)).as(mutant)
                     .extracting(Violation::ruleCode).containsExactly(mutation.rule().code());
         }
+    }
+
+    @Test
+    public void repositoryNameAloneDoesNotTurnAnIdentityFunctionIntoAQuery() {
+        String source = """
+                @Repository class OrderRepository {
+                    public int findById(int id) { return id; }
+                }
+                class Query {
+                    public void load(OrderRepository repository, int[] ids) {
+                        for (int id : ids) { repository.findById(id); }
+                        java.util.Arrays.stream(ids).map(repository::findById).sum();
+                    }
+                }
+                """;
+        assertThat(scan(source)).isEmpty();
     }
 
     public static String program(String body) {
@@ -198,8 +233,19 @@ public class GeneratedAccuracyTest {
 
     @Test
     public void reducerKeepsCompilableWitnessAndChecksBudget() {
-        String failing = program("int unused = 0; for (int id : ids) { repository.findById(id); }")
-                .replace("class Query {", "class Query { public void unrelated() {}");
+        String failing = """
+                interface OrderRepository {
+                    public int findById(int id);
+                    public void save(int value);
+                }
+                class Query {
+                    public void unrelated() {}
+                    public void load(OrderRepository repository, int[] ids) {
+                        int unused = 0;
+                        for (int id : ids) { repository.findById(id); }
+                    }
+                }
+                """;
         Predicate<String> reproduces = code -> code.contains("repository.findById") && compiles(code)
                 && scan(code).size() == 1;
         CounterexampleReducer tool = new CounterexampleReducer();

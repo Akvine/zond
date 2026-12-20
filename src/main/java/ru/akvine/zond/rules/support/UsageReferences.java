@@ -15,6 +15,7 @@ import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.SimpleName;
 import com.github.javaparser.ast.expr.StringLiteralExpr;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
+
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -73,6 +74,24 @@ public final class UsageReferences {
             }
         }
         return true;
+    }
+
+    /**
+     * Имя API, переданное фреймворку. Строки ответов, подписи тестов и ключи JSON
+     * сами по себе не подтверждают вызов одноимённого метода приложения.
+     */
+    public static Optional<Expression> lookupName(MethodCallExpr call) {
+        int position = switch (call.getNameAsString()) {
+            case "getMethod", "getDeclaredMethod", "forName", "loadClass", "getBean",
+                    "containsBean", "getDeclaredField", "getField" -> 0;
+            case "invokeMethod", "invokeGetterMethod", "invokeSetterMethod", "findMethod",
+                    "findStatic", "findVirtual", "findSpecial" -> 1;
+            default -> -1;
+        };
+        if (position < 0 || call.getArguments().size() <= position) {
+            return Optional.empty();
+        }
+        return Optional.of(call.getArgument(position));
     }
 
     public List<MethodDeclaration> reflection(StringLiteralExpr literal) {

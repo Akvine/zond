@@ -1,5 +1,10 @@
 package accuracy;
 
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import org.springframework.stereotype.Repository;
 
 public final class OrderQueries {
@@ -12,8 +17,17 @@ public final class OrderQueries {
         }
 
         public int findById(int id) {
-            calls++;
-            return id;
+            try (Connection db = DriverManager.getConnection("jdbc:h2:mem:");
+                 PreparedStatement statement = db.prepareStatement("select cast(? as integer)")) {
+                statement.setInt(1, id);
+                try (ResultSet rows = statement.executeQuery()) {
+                    rows.next();
+                    calls++;
+                    return rows.getInt(1);
+                }
+            } catch (SQLException failure) {
+                throw new IllegalStateException(failure);
+            }
         }
     }
 

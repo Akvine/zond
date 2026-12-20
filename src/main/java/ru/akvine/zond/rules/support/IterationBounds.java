@@ -11,12 +11,14 @@ import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.FieldAccessExpr;
 import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.UnaryExpr;
 import com.github.javaparser.ast.expr.VariableDeclarationExpr;
 import com.github.javaparser.ast.stmt.ForEachStmt;
 import com.github.javaparser.ast.stmt.ForStmt;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 
 /** Верхняя граница числа элементов на входе конкретной операции, до выполнения её лямбды. */
@@ -66,7 +68,33 @@ public final class IterationBounds {
         return atMost(loop, 1);
     }
 
+    /** Число элементов за один запуск ближайшего цикла. Лимит после операции на неё не влияет. */
+    public static OptionalLong repetitionBound(Node site) {
+        long bound = UNKNOWN;
+        if (site instanceof MethodReferenceExpr reference) {
+            bound = MethodReferences.perElementOperation(reference)
+                    .flatMap(IterationBounds::invocationSource)
+                    .map(source -> upperBound(source, MAX_STEPS)).orElse(UNKNOWN);
+        } else {
+            Node iteration = Loops.enclosingIteration(site).orElse(null);
+            if (iteration instanceof ForEachStmt loop) {
+                bound = upperBound(loop.getIterable(), MAX_STEPS);
+            } else if (iteration instanceof ForStmt loop && (loop.getBody() == site || loop.getBody().isAncestorOf(site))) {
+                bound = counterBound(loop);
+            } else if (iteration instanceof LambdaExpr lambda
+                    && lambda.getParentNode().orElse(null) instanceof MethodCallExpr call) {
+                bound = invocationSource(call).map(source -> upperBound(source, MAX_STEPS)).orElse(UNKNOWN);
+            }
+        }
+        return bound >= 0 ? OptionalLong.of(bound) : OptionalLong.empty();
+    }
+
     private static boolean atMost(ForStmt loop, int limit) {
+        long bound = counterBound(loop);
+        return bound != UNKNOWN && bound <= limit;
+    }
+
+    private static long counterBound(ForStmt loop) {
         if (loop.getInitialization().size() != 1 || loop.getUpdate().size() != 1
                 || !(loop.getInitialization().get(0) instanceof VariableDeclarationExpr declaration)
                 || declaration.getVariables().size() != 1
@@ -74,12 +102,12 @@ public final class IterationBounds {
                 || !(test.getLeft() instanceof NameExpr name)
                 || !(loop.getUpdate().get(0) instanceof UnaryExpr update)
                 || !name.equals(update.getExpression())) {
-            return false;
+            return UNKNOWN;
         }
         VariableDeclarator counter = declaration.getVariable(0);
         if (!counter.getNameAsString().equals(name.getNameAsString())
                 || !Set.of("int", "long").contains(counter.getTypeAsString())) {
-            return false;
+            return UNKNOWN;
         }
         long start = counter.getInitializer().map(IterationBounds::nonNegative).orElse(UNKNOWN);
         boolean ascending = update.getOperator() == UnaryExpr.Operator.POSTFIX_INCREMENT
@@ -91,18 +119,21 @@ public final class IterationBounds {
                 ? upperBound(field.getScope(), MAX_STEPS)
                 : nonNegative(test.getRight());
         if (start == UNKNOWN || end == UNKNOWN) {
-            return false;
+            return UNKNOWN;
         }
         long maximum = counter.getTypeAsString().equals("int") ? Integer.MAX_VALUE : Long.MAX_VALUE;
-        boolean bounded = switch (test.getOperator()) {
-            case LESS -> ascending && end <= maximum && end - start <= limit;
-            case LESS_EQUALS -> ascending && end < maximum && end - start < limit;
-            case GREATER -> descending && start - end <= limit;
-            case GREATER_EQUALS -> descending && start - end < limit;
-            default -> false;
+        long bound = switch (test.getOperator()) {
+            case LESS -> ascending && end <= maximum ? Math.max(0, end - start) : UNKNOWN;
+            case LESS_EQUALS -> ascending && end < maximum ? Math.max(0, end - start + 1) : UNKNOWN;
+            case GREATER -> descending ? Math.max(0, start - end) : UNKNOWN;
+            case GREATER_EQUALS -> descending && start - end < Long.MAX_VALUE ? Math.max(0, start - end + 1) : UNKNOWN;
+            default -> UNKNOWN;
         };
-        return bounded && loop.getBody().findFirst(AssignExpr.class, a -> name.equals(a.getTarget())).isEmpty()
-                && loop.getBody().findFirst(UnaryExpr.class, u -> name.equals(u.getExpression())).isEmpty();
+        if (bound < 0 || loop.getBody().findFirst(AssignExpr.class, a -> name.equals(a.getTarget())).isPresent()
+                || loop.getBody().findFirst(UnaryExpr.class, u -> name.equals(u.getExpression())).isPresent()) {
+            return UNKNOWN;
+        }
+        return bound;
     }
 
     public static boolean singleInvocation(MethodCallExpr operation) {

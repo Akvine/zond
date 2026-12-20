@@ -77,6 +77,14 @@ public final class NamedParameterKeys {
             if (EMPTY_MAP_TYPES.contains(type)) {
                 return object.getArguments().isEmpty();
             }
+            if ("BeanPropertySqlParameterSource".equals(type) && object.getArguments().size() == 1) {
+                Optional<BeanProperties> properties = BeanProperties.of(object.getArgument(0));
+                if (properties.isEmpty()) {
+                    return false;
+                }
+                properties.get().readable().keySet().forEach(name -> names.add(":" + name));
+                return true;
+            }
             if ("MapSqlParameterSource".equals(type)) {
                 return switch (object.getArguments().size()) {
                     case 0 -> true;

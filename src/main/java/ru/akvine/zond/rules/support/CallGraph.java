@@ -24,7 +24,9 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import ru.akvine.zond.loaders.ProjectDeclarations;
+import ru.akvine.zond.models.IndexProfile;
 import ru.akvine.zond.models.SourceFile;
+import ru.akvine.zond.models.SourceIndexes;
 
 /**
  * Граф вызовов между методами проекта: кто кого вызывает, в том числе из другого класса и файла.
@@ -40,9 +42,14 @@ public final class CallGraph {
     private final Map<MethodDeclaration, List<Call>> outgoing = new IdentityHashMap<>();
     private final Map<MethodDeclaration, List<Call>> incoming = new IdentityHashMap<>();
 
+    private final Map<MethodDeclaration, List<Call>> testIncoming = new IdentityHashMap<>();
+    private final Set<MethodDeclaration> testMethods = Collections.newSetFromMap(new IdentityHashMap<>());
+
     // Файл и позиция объявления -> метод: по ним находим свой узел для метода, который нашел решатель
     private final Map<String, MethodDeclaration> byLocation = new HashMap<>();
     private final ProjectClasses classes;
+    private final List<SourceFile> sources;
+    private final SourceIndexes.Slot<TransactionCallbacks> templateCallbacks = new SourceIndexes.Slot<>();
     private final SpringBeans.Factories factories;
     private final Map<String, List<MethodDeclaration>> byTypeName = new HashMap<>();
     private final Map<TypeDeclaration<?>, List<TypeDeclaration<?>>> subtypes = new IdentityHashMap<>();
@@ -65,8 +72,10 @@ public final class CallGraph {
 
     // Граф нужен нескольким правилам подряд на одном и том же списке файлов - строим его один раз на сканирование
     private static final PerSources<CallGraph> CACHE = new PerSources<>();
+    private final OperationIndex operations = new OperationIndex(this);
+    private final SpringContexts contexts = new SpringContexts(operations);
     private PendingCalls pending;
-    private boolean complete;
+    private volatile boolean complete;
 
     /**
      * @param site   место вызова
@@ -92,7 +101,20 @@ public final class CallGraph {
         return graph;
     }
 
+    public OperationIndex operations() {
+        return operations;
+    }
+
+    public SpringContexts contexts() {
+        return contexts;
+    }
+
+    public TransactionCallbacks templateCallbacks() {
+        return templateCallbacks.get("TransactionCallbacks", () -> new TransactionCallbacks(sources, this, classes));
+    }
+
     private CallGraph(List<SourceFile> sources) {
+        this.sources = List.copyOf(sources);
         classes = ProjectClasses.of(sources);
         factories = new SpringBeans.Factories(classes);
         for (SourceFile source : sources) {
@@ -113,10 +135,24 @@ public final class CallGraph {
                 && targetsOf(call.site()).getFirst() == target).toList();
     }
 
-    private synchronized void complete(List<SourceFile> sources) {
+    private void complete(List<SourceFile> sources) {
         if (complete) {
             return;
         }
+        long start = System.nanoTime();
+        synchronized (this) {
+            if (complete) {
+                IndexProfile.waited("CallGraph.edges", start);
+                return;
+            }
+            IndexProfile.build("CallGraph.edges", () -> {
+                finish(sources);
+                return this;
+            });
+        }
+    }
+
+    private void finish(List<SourceFile> sources) {
         if (pending == null) {
             candidates(sources, this::link);
         } else {
@@ -180,7 +216,16 @@ public final class CallGraph {
      * @return места в проекте, из которых вызывается метод
      */
     public List<Call> callsTo(MethodDeclaration method) {
-        return incoming.getOrDefault(method, List.of());
+        return testMethods.contains(method) ? testCallsTo(method) : incoming.getOrDefault(method, List.of());
+    }
+
+    /** Вызовы из тестов используются как свидетельство использования API, а не как условие его работы. */
+    public List<Call> testCallsTo(MethodDeclaration method) {
+        return testIncoming.getOrDefault(method, List.of());
+    }
+
+    public boolean testMethod(MethodDeclaration method) {
+        return testMethods.contains(method);
     }
 
     /**
@@ -236,7 +281,11 @@ public final class CallGraph {
     }
 
     private void index(SourceFile source) {
+        boolean tests = ExecutionSources.test(source);
         for (TypeDeclaration<?> type : types(source)) {
+            if (tests || TestClasses.isTestClass(type)) {
+                testMethods.addAll(type.getMethods());
+            }
             for (ClassOrInterfaceType parent : ProjectDeclarations.declaredParents(type)) {
                 classes.resolve(parent)
                         .ifPresent(declared -> subtypes.computeIfAbsent(declared, key -> new ArrayList<>())
@@ -259,11 +308,15 @@ public final class CallGraph {
     }
 
     private void link(MethodDeclaration caller, MethodCallExpr site) {
-        List<MethodDeclaration> declared = resolve(site);
+        boolean testing = testMethods.contains(caller);
+        if (testing && TestDoubles.simulated(site)) {
+            return;
+        }
+        List<MethodDeclaration> declared = visible(resolve(site, testing), testing);
         if (!declared.isEmpty()) {
             linkedSites.add(site);
         }
-        List<MethodDeclaration> targets = withImplementations(declared);
+        List<MethodDeclaration> targets = visible(withImplementations(declared), testing);
         if (declared.size() == 1
                 && declared.getFirst().getBody().isEmpty()
                 && site.getScope().isPresent()
@@ -281,19 +334,32 @@ public final class CallGraph {
         if (!targets.isEmpty()) {
             targetsBySite.put(site, List.copyOf(targets));
         }
+        Map<MethodDeclaration, List<Call>> callers = testing ? testIncoming : incoming;
         for (MethodDeclaration target : targets) {
             Call call = new Call(site, caller, target);
             outgoing.computeIfAbsent(caller, method -> new ArrayList<>()).add(call);
-            incoming.computeIfAbsent(target, method -> new ArrayList<>()).add(call);
+            callers.computeIfAbsent(target, method -> new ArrayList<>()).add(call);
         }
         // Метод без тела - запрос репозитория Spring Data, метод клиента - сам никого не вызывает, но знать,
         // откуда вызывают его, нужно: исходящих вызовов у него нет, входящие записываются на него самого
         for (MethodDeclaration target : declared) {
             if (target.getBody().isEmpty()) {
-                incoming.computeIfAbsent(target, method -> new ArrayList<>())
+                callers.computeIfAbsent(target, method -> new ArrayList<>())
                         .add(new Call(site, caller, target));
             }
         }
+    }
+
+    private List<MethodDeclaration> visible(List<MethodDeclaration> methods, boolean testing) {
+        if (testing || testMethods.isEmpty() || methods.isEmpty()) {
+            return methods;
+        }
+        for (MethodDeclaration method : methods) {
+            if (testMethods.contains(method)) {
+                return methods.stream().filter(target -> !testMethods.contains(target)).toList();
+            }
+        }
+        return methods;
     }
 
     private boolean mayBeProjectMethod(MethodCallExpr site) {
@@ -305,7 +371,7 @@ public final class CallGraph {
                                 .contains(site.getArguments().size()));
     }
 
-    private List<MethodDeclaration> resolve(MethodCallExpr site) {
+    private List<MethodDeclaration> resolve(MethodCallExpr site, boolean testing) {
         Optional<MethodDeclaration> declared = Types.declaration(site);
         if (declared.isPresent()) {
             Optional<MethodDeclaration> resolved =
@@ -315,11 +381,11 @@ public final class CallGraph {
             }
             return resolved.stream().toList();
         }
-        return Types.isLibraryCall(site) ? List.of() : resolveByNames(site);
+        return Types.isLibraryCall(site) ? List.of() : resolveByNames(site, testing);
     }
 
     // Без решателя: load() и this.load() - метод своего класса, service.load() - метод класса, которым объявлен service
-    private List<MethodDeclaration> resolveByNames(MethodCallExpr site) {
+    private List<MethodDeclaration> resolveByNames(MethodCallExpr site, boolean testing) {
         Optional<Expression> scope = site.getScope().map(Nodes::unwrap);
         Optional<String> typeName;
         if (scope.isEmpty() || scope.get().isThisExpr()) {
@@ -336,6 +402,7 @@ public final class CallGraph {
 
         List<MethodDeclaration> candidates =
                 typeName.map(name -> byTypeName.getOrDefault(name, List.of())).orElse(List.of()).stream()
+                        .filter(method -> testing || !testMethods.contains(method))
                         .filter(method -> MethodCalls.matches(method, site))
                         .toList();
         if (candidates.isEmpty()) {
@@ -459,12 +526,16 @@ public final class CallGraph {
                 result.add(target);
                 continue;
             }
-            result.addAll(overrides(target));
+            result.addAll(allOverrides(target));
         }
         return result;
     }
 
     public List<MethodDeclaration> overrides(MethodDeclaration method) {
+        return visible(allOverrides(method), testMethods.contains(method));
+    }
+
+    private List<MethodDeclaration> allOverrides(MethodDeclaration method) {
         List<MethodDeclaration> result = new ArrayList<>();
         enclosingType(method)
                 .ifPresent(type -> collectImplementations(

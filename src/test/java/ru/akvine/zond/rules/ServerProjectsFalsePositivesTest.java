@@ -325,7 +325,7 @@ class ServerProjectsFalsePositivesTest {
     }
 
     @Test
-    public void methodWhoseResultProjectNeverChecksIsConvention() {
+    public void uncheckedCallsCannotCancelAnExplicitNullBranch() {
         String code = """
                 class TreeBuilder {
                     private final List<Element> stack = new ArrayList<>();
@@ -354,8 +354,9 @@ class ServerProjectsFalsePositivesTest {
                 }
                 """;
 
-        // currentElement() не проверяет никто - так принято в проекте; lookup() проверяют почти все, кроме h()
-        assertThat(RuleTests.lines(new PossibleNullDereferenceRule(), code)).containsExactly(22);
+        // В новом TreeBuilder стек пуст. Число обращений не меняет результат currentElement().
+        assertThat(RuleTests.lines(new PossibleNullDereferenceRule(), code))
+                .containsExactly(15, 16, 17, 18, 19, 22);
     }
 
     @Test

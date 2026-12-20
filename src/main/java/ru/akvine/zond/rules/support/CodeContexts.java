@@ -47,7 +47,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
-import java.util.stream.Stream;
 
 /**
  * Обстоятельства, в которых выполняется код: запуск приложения, обработка ошибки, цикл повторных попыток,
@@ -288,17 +287,26 @@ public class CodeContexts {
      * в этом месте код уже ждет и обрабатывает. Блоки catch и finally того же try не считаются
      */
     public boolean isCaught(Node node, Set<String> exceptions) {
+        return catchingClause(node, exceptions).isPresent();
+    }
+
+    /** Первая подходящая ветка catch. Инициализация ресурса тоже защищена этим try. */
+    public Optional<CatchClause> catchingClause(Node node, Set<String> exceptions) {
         Node child = node;
         Node current = node.getParentNode().orElse(null);
         while (current != null && !(current instanceof BodyDeclaration<?>)) {
-            if (current instanceof TryStmt tryStatement && tryStatement.getTryBlock() == child
-                    && catchesAny(tryStatement, exceptions)) {
-                return true;
+            if (current instanceof TryStmt attempt
+                    && (attempt.getTryBlock() == child || resourceOf(attempt, child))) {
+                for (CatchClause clause : attempt.getCatchClauses()) {
+                    if (catchesAny(clause, exceptions)) {
+                        return Optional.of(clause);
+                    }
+                }
             }
             child = current;
             current = current.getParentNode().orElse(null);
         }
-        return false;
+        return Optional.empty();
     }
 
     /**
@@ -325,14 +333,16 @@ public class CodeContexts {
                 .anyMatch(call -> UNLOCK.matcher(call.getNameAsString()).matches());
     }
 
-    private boolean catchesAny(TryStmt tryStatement, Set<String> exceptions) {
-        return tryStatement.getCatchClauses().stream()
-                .map(clause -> clause.getParameter().getType())
-                .flatMap(type -> type.isUnionType()
-                        ? type.asUnionType().getElements().stream().map(element -> (Type) element)
-                        : Stream.of(type))
-                .map(LocalTypes::typeName)
-                .anyMatch(exceptions::contains);
+    private boolean resourceOf(TryStmt attempt, Node node) {
+        return !attempt.getResources().isEmpty() && attempt.getResources().stream().anyMatch(resource -> resource == node);
+    }
+
+    private boolean catchesAny(CatchClause clause, Set<String> exceptions) {
+        Type type = clause.getParameter().getType();
+        if (type.isUnionType()) {
+            return type.asUnionType().getElements().stream().map(LocalTypes::typeName).anyMatch(exceptions::contains);
+        }
+        return exceptions.contains(LocalTypes.typeName(type));
     }
 
     /**
@@ -863,7 +873,8 @@ public class CodeContexts {
 
     public static boolean isDeferred(Node node, Node boundary) {
         return isInsideTask(node, boundary, call -> isExecutorCall(call)
-                || SCHEDULING_METHODS.contains(call.getNameAsString()), true);
+                || SCHEDULING_METHODS.contains(call.getNameAsString()), true)
+                || ReturnedCallbacks.deferred(node, boundary);
     }
 
     private boolean isInsideTask(Node node, Node boundary, Predicate<MethodCallExpr> accepts, boolean threads) {

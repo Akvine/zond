@@ -13,6 +13,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.net.URL;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -20,26 +21,25 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.jar.JarEntry;
-import java.util.jar.JarFile;
 
-/** Индекс имён одного JAR общий для всех модулей. Описание типа создаётся с решателем вызывающего модуля. */
+/** Индекс имён одного JAR или каталога общий для всех модулей. Описание типа создаётся с решателем вызывающего модуля. */
 public final class LibraryTypes implements TypeSolver {
     public static final class Index implements ClassPath {
         private static final int MAX_CLASS_SIZE = 8 * 1024 * 1024;
         // Для обычных классов полное имя совпадает с запросом. Хранить его вместе с префиксом пакета незачем.
         private static final String USE_QUERY_NAME = "";
         private final Path file;
+        private final ClassFiles.Pool archives = ParserSession.archives();
+        private final boolean directory;
         private final Map<String, Map<String, String>> byOwner;
         private ClassPool pool;
 
         public Index(Path file) throws IOException {
             this.file = file;
+            directory = Files.isDirectory(file);
             Map<String, Map<String, String>> classes = new HashMap<>();
-            try (JarFile jar = new JarFile(file.toFile(), false)) {
-                jar.stream().map(JarEntry::getName)
-                        .filter(name -> name.endsWith(".class") && !name.startsWith("META-INF/"))
-                        .forEach(name -> indexEntry(classes, name));
+            try (ClassFiles input = new ClassFiles(file)) {
+                input.forEachClass(name -> indexEntry(classes, name));
             }
             classes.replaceAll((owner, names) -> Map.copyOf(names));
             byOwner = Map.copyOf(classes);
@@ -70,15 +70,9 @@ public final class LibraryTypes implements TypeSolver {
         @Override
         public InputStream openClassfile(String name) throws NotFoundException {
             String entryName = name.replace('.', '/') + ".class";
-            try (JarFile jar = new JarFile(file.toFile(), false)) {
-                JarEntry entry = jar.getJarEntry(entryName);
-                if (entry == null || entry.getSize() < 0 || entry.getSize() > MAX_CLASS_SIZE) {
-                    return null;
-                }
-                try (InputStream input = jar.getInputStream(entry)) {
-                    byte[] content = input.readNBytes((int) entry.getSize());
-                    return new ByteArrayInputStream(content);
-                }
+            try (ClassFiles source = archives.open(file)) {
+                byte[] content = source.read(entryName, MAX_CLASS_SIZE);
+                return content == null ? null : new ByteArrayInputStream(content);
             } catch (IOException error) {
                 throw new NotFoundException(name, error);
             }
@@ -93,6 +87,9 @@ public final class LibraryTypes implements TypeSolver {
                 return null;
             }
             try {
+                if (directory) {
+                    return file.resolve(name.replace('.', '/') + ".class").toUri().toURL();
+                }
                 return URI.create("jar:" + file.toUri().toASCIIString() + "!/" + name.replace('.', '/') + ".class")
                         .toURL();
             } catch (IOException | IllegalArgumentException error) {

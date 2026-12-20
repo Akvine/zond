@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.function.Function;
 import java.util.function.IntConsumer;
 import ru.akvine.zond.concurrent.ParallelWork;
+import ru.akvine.zond.models.IndexProfile;
 import ru.akvine.zond.models.RuleTiming;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractFlowRule;
@@ -88,7 +89,8 @@ public final class RuleExecutor {
         long elapsed;
         long allocated;
         List<Violation> issues;
-        try {
+        IndexProfile profile = new IndexProfile(allocations);
+        try (profile) {
             issues = evaluate.apply(rule);
         } catch (RuntimeException | StackOverflowError failure) {
             throw new RuleFailedException(rule, failure);
@@ -97,7 +99,7 @@ public final class RuleExecutor {
             allocated = startBytes < 0 ? -1L : Math.max(-1L, allocations.getCurrentThreadAllocatedBytes() - startBytes);
             progress.onRuleFinished(number, total, rule, elapsed);
         }
-        return new CompletedRule(issues, new RuleTiming(rule.code(), rule.name(), elapsed, allocated));
+        return new CompletedRule(issues, new RuleTiming(rule.code(), rule.name(), elapsed, allocated, profile.snapshot()));
     }
 
     public record CompletedRule(List<Violation> violations, RuleTiming timing) {}

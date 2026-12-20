@@ -12,6 +12,7 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractTransactionalBlockingCallRule;
 import ru.akvine.zond.rules.ContextRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.OperationIndex;
 import ru.akvine.zond.rules.support.Messaging;
 import ru.akvine.zond.rules.support.ProjectWords;
 import ru.akvine.zond.rules.support.TransactionalAnnotations;
@@ -83,7 +84,7 @@ public class MessageSentInTransactionRule extends AbstractTransactionalBlockingC
     }
 
     @Override
-    protected Optional<String> describeBlockingCall(Node node) {
+    protected Optional<String> describeBlockingCall(Node node, OperationIndex operations) {
         if (!(node instanceof MethodCallExpr call) || runsAfterCommit(call)) {
             return Optional.empty();
         }
@@ -91,8 +92,8 @@ public class MessageSentInTransactionRule extends AbstractTransactionalBlockingC
     }
 
     @Override
-    protected String message(String method, String call) {
-        return "Сообщение отправляется ('" + call + "') внутри @Transactional-метода '" + method + "', до коммита:"
+    protected String message(String location, String call) {
+        return "Сообщение отправляется ('" + call + "') внутри " + location + ", до коммита:"
                 + " получатель может прочитать его раньше, чем данные появятся в базе, а если транзакция откатится,"
                 + " сообщение уже ушло; отправляйте после коммита (@TransactionalEventListener, afterCommit)"
                 + " либо через таблицу исходящих сообщений";

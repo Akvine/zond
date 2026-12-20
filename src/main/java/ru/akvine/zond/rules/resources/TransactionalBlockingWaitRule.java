@@ -1,14 +1,18 @@
 package ru.akvine.zond.rules.resources;
 
 import com.github.javaparser.ast.Node;
-import com.github.javaparser.ast.body.CallableDeclaration;
+import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.stmt.TryStmt;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.rules.AbstractTransactionalBlockingCallRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.ConstantValues;
+import ru.akvine.zond.rules.support.Guards;
+import ru.akvine.zond.rules.support.OperationIndex;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
@@ -58,12 +62,12 @@ public class TransactionalBlockingWaitRule extends AbstractTransactionalBlocking
     }
 
     @Override
-    protected Optional<String> describeBlockingCall(Node node) {
+    protected Optional<String> describeBlockingCall(Node node, OperationIndex operations) {
         if (!(node instanceof MethodCallExpr call) || call.getScope().isEmpty()) {
             return Optional.empty();
         }
         Expression scope = Nodes.unwrap(call.getScope().get());
-        return waits(call, scope) && isFirstWait(call)
+        return waits(call, scope) && !alreadyCompleted(call, scope)
                 ? Optional.of(MethodCalls.receiverName(scope) + "." + call.getNameAsString())
                 : Optional.empty();
     }
@@ -81,20 +85,51 @@ public class TransactionalBlockingWaitRule extends AbstractTransactionalBlocking
     }
 
     @Override
-    protected String message(String method, String call) {
-        return "Ожидание '" + call + "' внутри @Transactional-метода '" + method + "': пока поток ждет, транзакция"
-                + " открыта и держит соединение с БД и блокировки строк, под нагрузкой пул соединений исчерпается;"
-                + " вынесите ожидание за пределы транзакции";
+    protected String message(String location, String call) {
+        return "Ожидание '" + call + "' внутри " + location + " может удерживать соединение с БД"
+                + " и блокировки строк. Под нагрузкой это создаёт риск исчерпания пула."
+                + " По возможности вынесите ожидание за пределы транзакции";
     }
 
-    // Повторный future.join() той же задачи уже ничего не ждет: результат готов
-    private boolean isFirstWait(MethodCallExpr call) {
-        return call.findAncestor(CallableDeclaration.class)
-                .flatMap(callable -> callable.findAll(MethodCallExpr.class).stream()
-                        .filter(other -> other.toString().equals(call.toString()))
-                        .findFirst())
-                .filter(first -> first == call)
-                .isPresent();
+    @Override
+    protected Optional<String> testCoordination(Node site, String operation) {
+        if (!(site instanceof MethodCallExpr invocation) || !operation.contains(".await")) {
+            return Optional.empty();
+        }
+        TryStmt attempt = site.findAncestor(TryStmt.class).orElse(null);
+        if (attempt == null || attempt.getFinallyBlock().isEmpty() || !attempt.getTryBlock().isAncestorOf(site)) {
+            return Optional.empty();
+        }
+        for (MethodCallExpr release : attempt.getFinallyBlock().get().findAll(MethodCallExpr.class)) {
+            if (!release.getNameAsString().equals("countDown") || release.getScope().isEmpty()
+                    || LocalTypes.typeOf(release.getScope().get()).filter("CountDownLatch"::equals).isEmpty()) {
+                continue;
+            }
+            Node latch = LocalTypes.findDeclaration(release.getScope().get()).orElse(null);
+            if (latch != null && (invocation.getScope().flatMap(LocalTypes::findDeclaration).orElse(null) == latch
+                    || invocation.getArguments().stream().anyMatch(arg -> LocalTypes.findDeclaration(arg).orElse(null) == latch))) {
+                return Optional.of("Ожидание '" + operation + "' в транзакции синхронизирует потоки теста."
+                        + " В finally есть countDown для той же защёлки. Проверьте ограничение времени ожидания.");
+            }
+        }
+        return Optional.empty();
+    }
+
+    // Повторный get или join безопасен лишь после успешного ожидания той же задачи на всех путях.
+    private boolean alreadyCompleted(MethodCallExpr call, Expression scope) {
+        if (!FUTURE_WAITS.contains(call.getNameAsString())) {
+            return false;
+        }
+        Node declared = LocalTypes.findDeclaration(scope).orElse(null);
+        if (declared instanceof Parameter parameter ? ConstantValues.isReassigned(parameter)
+                : LocalTypes.stableLocal(scope).isEmpty()) {
+            return false;
+        }
+        return Guards.isProven(call, (condition, truth) -> truth && condition instanceof MethodCallExpr test
+                        && test.getNameAsString().equals("isDone") && test.getArguments().isEmpty()
+                        && test.getScope().flatMap(LocalTypes::findDeclaration).orElse(null) == declared,
+                previous -> FUTURE_WAITS.contains(previous.getNameAsString())
+                        && previous.getScope().flatMap(LocalTypes::findDeclaration).orElse(null) == declared);
     }
 
     // Thread.sleep(ms), TimeUnit.SECONDS.sleep(1), SECONDS.sleep(1)

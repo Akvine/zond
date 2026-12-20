@@ -8,11 +8,13 @@ import ru.akvine.zond.models.ConfigFile;
 import ru.akvine.zond.models.ConfigProperty;
 import ru.akvine.zond.models.ScanContext;
 import ru.akvine.zond.models.SourceFile;
+import ru.akvine.zond.models.TestPaths;
 import ru.akvine.zond.models.TextFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractContextRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.files.ConfigKeys;
+import ru.akvine.zond.rules.support.ExecutionSources;
 import ru.akvine.zond.rules.support.SpringBinding;
 import ru.akvine.zond.rules.support.StringLiterals;
 
@@ -85,13 +87,21 @@ public class UnusedConfigPropertyRule extends AbstractContextRule {
         Map<String, List<Place>> unused = new LinkedHashMap<>();
         // Разделы настроек (первое слово ключа), из которых код читает хотя бы одно свойство
         Set<String> ownSections = new HashSet<>();
+        boolean testsExcluded = ExecutionSources.testsExcluded(context.sources().getFirst());
         for (ConfigFile configFile : context.configFiles()) {
+            boolean missingReaders = testsExcluded && (isTestFile(configFile.path())
+                    || TEST_DIRECTORY.equalsIgnoreCase(ConfigKeys.profile(configFile.path())));
             for (ConfigProperty property : configFile.properties()) {
                 String key = ConfigKeys.normalize(property.key());
                 SpringBinding.Problem problem = binding.check(property, key).orElse(null);
                 if (problem != null && !problem.unknownKey()) {
                     violations.add(violation(configFile.path(), property.line(), problem.message())
                             .withLevel(ErrorLevel.MAJOR));
+                    continue;
+                }
+                // application-test.* часто лежит в main/resources. При исключённых тестах
+                // проверяем тип значения, но не судим об отсутствии потребителей профиля.
+                if (missingReaders) {
                     continue;
                 }
                 if (problem != null && !haystack.contains(key)) {
@@ -116,7 +126,9 @@ public class UnusedConfigPropertyRule extends AbstractContextRule {
                     .min(Comparator.comparing((Place place) -> isTestFile(place.file().path()))
                             .thenComparing(place -> !ConfigKeys.profile(place.file().path()).isEmpty()))
                     .orElseThrow();
-            long others = places.stream().map(place -> place.file().path()).distinct().count() - 1;
+            boolean testProperty = isTestFile(shown.file().path());
+            long others = places.stream().map(place -> place.file().path())
+                    .filter(path -> isTestFile(path) == testProperty).distinct().count() - 1;
             // Из этого раздела код не читает ничего: скорее всего, весь раздел принадлежит библиотеке
             boolean foreignSection = !ownSections.contains(sectionOf(ConfigKeys.normalize(shown.property().key())));
             Violation violation = violation(shown.file().path(), shown.property().line(),
@@ -152,12 +164,7 @@ public class UnusedConfigPropertyRule extends AbstractContextRule {
     }
 
     public boolean isTestFile(Path path) {
-        for (Path part : path) {
-            if (TEST_DIRECTORY.equals(part.toString())) {
-                return true;
-            }
-        }
-        return false;
+        return TestPaths.isTest(path);
     }
 
     // В коде записана только часть ключа: @ConfigurationProperties("app.mail") читает все свойства app.mail.*,

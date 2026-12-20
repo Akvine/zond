@@ -25,6 +25,10 @@ public class Repositories {
     private final static String REPOSITORY_ANNOTATION = "Repository";
 
     // Имя объекта либо типа: userRepository, orderDao, JpaRepository
+    private static final Set<String> SPRING_DATA = Set.of(
+            "JpaRepository", "CrudRepository", "ListCrudRepository", "PagingAndSortingRepository",
+            "ListPagingAndSortingRepository", "MongoRepository");
+
     private final static Pattern REPOSITORY = Pattern.compile(".*(repository|repo|dao)$", Pattern.CASE_INSENSITIVE);
 
     private final static Pattern REPOSITORY_ACTION = Pattern.compile(
@@ -154,7 +158,8 @@ public class Repositories {
             return true;
         }
         boolean looksLikeRepository = Types.matches(scope, type -> REPOSITORY.matcher(type).matches())
-                .orElseGet(() -> isRepository(MethodCalls.receiverName(scope)) && !isLibraryType(scope)
+                .orElseGet(() -> (isRepository(MethodCalls.receiverName(scope))
+                        || LocalTypes.typeOf(scope).filter(SPRING_DATA::contains).isPresent()) && !isLibraryType(scope)
                         && !isDeclaredAsOtherType(scope)
                         && (!Nodes.unwrap(scope).isMethodCallExpr() || isPersistenceFile(scope)));
         // Дорогие проверки - только для того, что уже похоже на репозиторий

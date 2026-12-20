@@ -1,15 +1,19 @@
 package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.ConditionalExpr;
+import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.stmt.BlockStmt;
 import com.github.javaparser.ast.stmt.BreakStmt;
+import com.github.javaparser.ast.stmt.CatchClause;
 import com.github.javaparser.ast.stmt.ContinueStmt;
 import com.github.javaparser.ast.stmt.IfStmt;
 import com.github.javaparser.ast.stmt.ReturnStmt;
 import com.github.javaparser.ast.stmt.Statement;
 import com.github.javaparser.ast.stmt.SwitchEntry;
 import com.github.javaparser.ast.stmt.ThrowStmt;
+import com.github.javaparser.ast.stmt.TryStmt;
 import com.github.javaparser.ast.stmt.YieldStmt;
 import lombok.experimental.UtilityClass;
 
@@ -122,6 +126,39 @@ public class Branches {
     private boolean isBefore(Node left, Node right) {
         return left.getBegin().isPresent() && right.getBegin().isPresent()
                 && left.getBegin().get().isBefore(right.getBegin().get());
+    }
+
+    /** После проверки порядка и взаимоисключения определяет, можно ли дойти до site в обход event. */
+    public boolean isConditionalBefore(Node event, Node site) {
+        return conditional(event, site, null);
+    }
+
+    /** Проверяет только путь от участка к границе метода, включая явные ветвления. */
+    public boolean isConditionalWithin(Node event, Node boundary) {
+        return conditional(event, null, boundary);
+    }
+
+    private boolean conditional(Node event, Node site, Node boundary) {
+        Node child = event;
+        Node parent = event.getParentNode().orElse(null);
+        while (parent != null && parent != boundary && (site == null || !parent.isAncestorOf(site))) {
+            if (parent instanceof IfStmt branch && branch.getCondition() != child
+                    || parent instanceof SwitchEntry || parent instanceof CatchClause || parent instanceof LambdaExpr
+                    || parent instanceof ConditionalExpr choice && choice.getCondition() != child
+                    || parent instanceof TryStmt attempt && attempt.getFinallyBlock().orElse(null) != child
+                    || parent instanceof BinaryExpr binary && shortCircuited(binary, child)
+                    || Nodes.isLoop(parent)) {
+                return true;
+            }
+            child = parent;
+            parent = parent.getParentNode().orElse(null);
+        }
+        return false;
+    }
+
+    private boolean shortCircuited(BinaryExpr binary, Node child) {
+        return binary.getRight() == child
+                && (binary.getOperator() == BinaryExpr.Operator.AND || binary.getOperator() == BinaryExpr.Operator.OR);
     }
 
     private List<Node> pathFromRoot(Node node) {

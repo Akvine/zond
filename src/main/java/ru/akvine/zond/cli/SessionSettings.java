@@ -98,6 +98,7 @@ public class SessionSettings {
      * Библиотеки проверяемого проекта, по которым разрешаются типы
      */
     private List<Path> classpath = List.of();
+    private Path classpathFile;
 
     /**
      * Искать библиотеки проекта самому: по его pom.xml в локальном репозитории Maven

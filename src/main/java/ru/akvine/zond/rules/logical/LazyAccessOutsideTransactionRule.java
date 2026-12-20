@@ -140,7 +140,8 @@ public class LazyAccessOutsideTransactionRule extends AbstractRule implements Co
         List<Violation> violations = new ArrayList<>();
         for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
             if (method.getBody().isEmpty() || TestClasses.isInside(method)
-                    || TransactionScopes.isInTransaction(method.getBody().get(), project.graph())) {
+                    || !project.graph().contexts().of(method).templates().hasCallbacks()
+                    && TransactionScopes.isInTransaction(method.getBody().get(), project.graph())) {
                 continue;
             }
 
@@ -151,7 +152,7 @@ public class LazyAccessOutsideTransactionRule extends AbstractRule implements Co
                 }
                 String entity = variable.getNameAsString();
                 for (Node access : findRelationAccesses(method, entity, relations)) {
-                    if (TransactionScopes.enclosingCallback(access).isEmpty()) {
+                    if (!TransactionScopes.isInTransaction(access, project.graph())) {
                         violations.add(report(sourceFile, access, describe(access), entity, method, project));
                     }
                 }
@@ -159,7 +160,7 @@ public class LazyAccessOutsideTransactionRule extends AbstractRule implements Co
                 // Сущность отдана другому методу, и к связи обращается уже он - тоже без транзакции
                 for (MethodCallExpr call : method.findAll(MethodCallExpr.class)) {
                     findAccessInCallee(call, entity, relations, project.graph())
-                            .filter(access -> TransactionScopes.enclosingCallback(call).isEmpty())
+                            .filter(access -> !TransactionScopes.isInTransaction(call, project.graph()))
                             .ifPresent(access -> violations.add(report(sourceFile, call,
                                     access + " в методе '" + call.getNameAsString() + "'", entity, method, project)));
                 }

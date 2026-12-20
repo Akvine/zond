@@ -10,6 +10,7 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.ExecutionSources;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -40,6 +41,21 @@ public class PackageCycleRule extends AbstractRule implements ProjectRule {
 
     @Override
     public List<Violation> checkProject(List<SourceFile> sourceFiles) {
+        List<SourceFile> application = new ArrayList<>();
+        List<SourceFile> tests = new ArrayList<>();
+        for (SourceFile source : sourceFiles) {
+            (ExecutionSources.test(source) ? tests : application).add(source);
+        }
+        List<Violation> violations = new ArrayList<>();
+        checkCycles(application, violations);
+        checkCycles(tests, violations);
+        return violations;
+    }
+
+    private void checkCycles(List<SourceFile> sourceFiles, List<Violation> violations) {
+        if (sourceFiles.size() < 2) {
+            return;
+        }
         Set<String> packages = new HashSet<>();
         for (SourceFile sourceFile : sourceFiles) {
             packages.add(packageOf(sourceFile));
@@ -58,7 +74,6 @@ public class PackageCycleRule extends AbstractRule implements ProjectRule {
             }
         }
 
-        List<Violation> violations = new ArrayList<>();
         dependencies.forEach((from, targets) -> targets.forEach((to, dependency) -> {
             // О паре сообщаем один раз - со стороны пакета, который идет первым по алфавиту
             boolean mutual = dependencies.getOrDefault(to, Map.of()).containsKey(from);
@@ -69,7 +84,6 @@ public class PackageCycleRule extends AbstractRule implements ProjectRule {
                         .confirmedBySyntax("Найдены импорты в обоих направлениях."));
             }
         }));
-        return violations;
     }
 
     @Override

@@ -53,6 +53,9 @@ public class UnusedClassRule extends AbstractUnusedDeclarationRule {
         String reason = users.isEmpty()
                 ? "нигде в проекте не используется"
                 : "используется только в неиспользуемых классах (" + String.join(", ", users) + ")";
+        if (usages.isModuleApi(type)) {
+            reason = "не имеет достижимых ссылок в проверенных исходниках и может быть частью публичного API модуля";
+        }
         String kind = type instanceof ClassOrInterfaceDeclaration owner && owner.isInterface()
                 ? "Интерфейс" : "Класс";
         violations.add(violation(sourceFile, type,

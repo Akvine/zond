@@ -47,7 +47,7 @@ public class TestClasses {
         return false;
     }
 
-    private boolean isTestMethod(MethodDeclaration method) {
+    public boolean isTestMethod(MethodDeclaration method) {
         for (AnnotationExpr annotation : method.getAnnotations()) {
             if (TEST_METHOD_ANNOTATIONS.contains(annotation.getName().getIdentifier())) {
                 return true;

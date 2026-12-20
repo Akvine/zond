@@ -123,21 +123,22 @@ public class MultipleWritesWithoutTransactionRule extends AbstractRule implement
         if (method.isPrivate() || method.getBody().isEmpty()) {
             return false;
         }
-        return !TransactionScopes.isInTransaction(method.getBody().get(), graph);
+        return graph.contexts().of(method).templates().hasCallbacks()
+                || !TransactionScopes.isInTransaction(method.getBody().get(), graph);
     }
 
     private List<Write> findWrites(MethodDeclaration method, CallGraph graph, Stores stores) {
         List<Write> writes = new ArrayList<>();
         for (MethodCallExpr call : method.findAll(MethodCallExpr.class)) {
             describeWrite(call, stores)
-                    .filter(operation -> isOutsideCallback(call))
+                    .filter(operation -> outsideTransaction(call, graph))
                     .ifPresent(operation -> writes.add(new Write(operation, call)));
         }
         // Записи во вспомогательных методах того же класса - часть этого же действия. Вызовы других бинов
         // не считаем: у них свои границы транзакций, и судить о них отсюда нельзя
         Node owner = method.getParentNode().orElse(null);
         for (CallGraph.Call call : graph.callsFrom(method)) {
-            if (call.target() != method && isOutsideCallback(call.site())) {
+            if (call.target() != method && outsideTransaction(call.site(), graph)) {
                 CallChains.find(graph, call.target(), value(MAX_CALL_DEPTH),
                                 callee -> callee.getParentNode().orElse(null) != owner
                                         || TransactionScopes.isTransactional(callee),
@@ -150,8 +151,8 @@ public class MultipleWritesWithoutTransactionRule extends AbstractRule implement
 
     // transactionTemplate.execute(status -> { a.save(x); b.save(y); }): транзакция уже есть, и ее границы
     // автор выбрал сам
-    private boolean isOutsideCallback(Node site) {
-        return TransactionScopes.enclosingCallback(site).isEmpty();
+    private boolean outsideTransaction(Node site, CallGraph graph) {
+        return !TransactionScopes.isInTransaction(site, graph) && !CodeContexts.isDeferred(site);
     }
 
     /**

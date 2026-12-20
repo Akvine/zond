@@ -20,7 +20,11 @@ public record ModuleClasspath(Map<Path, Scope> modules, List<String> missingMode
     }
 
     /** Порядок библиотек и модулей соответствует порядку поиска классов. */
-    public record Scope(List<Path> jars, List<Path> sources, Set<Path> estimated) {
+    public record Scope(List<Path> jars, List<Path> sources, Set<Path> estimated, boolean exported) {
+        public Scope(List<Path> jars, List<Path> sources, Set<Path> estimated) {
+            this(jars, sources, estimated, false);
+        }
+
         public Scope {
             jars = List.copyOf(jars);
             sources = List.copyOf(sources);

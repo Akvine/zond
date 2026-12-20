@@ -105,14 +105,16 @@ public class Nodes {
     public Optional<Node> enclosingLoop(Node node) {
         Node current = node.getParentNode().orElse(null);
         while (current != null && !(current instanceof BodyDeclaration<?>) && !(current instanceof LambdaExpr)) {
-            if (current instanceof ForStmt
-                    || current instanceof ForEachStmt
-                    || current instanceof WhileStmt
-                    || current instanceof DoStmt) {
+            if (isLoop(current)) {
                 return Optional.of(current);
             }
             current = current.getParentNode().orElse(null);
         }
         return Optional.empty();
+    }
+
+    public boolean isLoop(Node node) {
+        return node instanceof ForStmt || node instanceof ForEachStmt
+                || node instanceof WhileStmt || node instanceof DoStmt;
     }
 }

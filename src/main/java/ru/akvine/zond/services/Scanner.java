@@ -22,6 +22,7 @@ import ru.akvine.zond.models.ScanOptions;
 import ru.akvine.zond.models.ScanResult;
 import ru.akvine.zond.models.TextFile;
 import ru.akvine.zond.rules.Rule;
+import ru.akvine.zond.rules.support.ExecutionSources;
 
 @Service
 @RequiredArgsConstructor
@@ -87,6 +88,7 @@ public class Scanner {
             ConfidenceCalibration calibration = ConfidenceCalibration.load(labels);
             LoadResult loaded = sourceLoader.load(
                     root, file -> options.includes(root, file), options.classpath(), options.threadCount(), options.modules());
+            ExecutionSources.register(root, loaded.sources(), options);
             ScanContext context = loadContext(root, loaded, options);
             prepare.accept(context);
             ScanContext local = context.forLocalRules(options);

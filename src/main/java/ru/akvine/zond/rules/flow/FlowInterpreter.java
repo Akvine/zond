@@ -2,7 +2,6 @@ package ru.akvine.zond.rules.flow;
 
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.NodeList;
-import com.github.javaparser.ast.body.BodyDeclaration;
 import com.github.javaparser.ast.body.CallableDeclaration;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.ConstructorDeclaration;
@@ -11,7 +10,6 @@ import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
-import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.ArrayAccessExpr;
 import com.github.javaparser.ast.expr.ArrayCreationExpr;
 import com.github.javaparser.ast.expr.ArrayInitializerExpr;
@@ -20,17 +18,13 @@ import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.BinaryExpr.Operator;
 import com.github.javaparser.ast.expr.BooleanLiteralExpr;
 import com.github.javaparser.ast.expr.CastExpr;
-import com.github.javaparser.ast.expr.CharLiteralExpr;
 import com.github.javaparser.ast.expr.ConditionalExpr;
-import com.github.javaparser.ast.expr.DoubleLiteralExpr;
 import com.github.javaparser.ast.expr.EnclosedExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.FieldAccessExpr;
 import com.github.javaparser.ast.expr.InstanceOfExpr;
-import com.github.javaparser.ast.expr.IntegerLiteralExpr;
 import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.LiteralExpr;
-import com.github.javaparser.ast.expr.LongLiteralExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.ast.expr.NameExpr;
@@ -88,6 +82,24 @@ import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.Types;
+import static ru.akvine.zond.rules.flow.FlowAccessPaths.THIS;
+import static ru.akvine.zond.rules.flow.FlowAccessPaths.LENGTH;
+import static ru.akvine.zond.rules.flow.FlowAccessPaths.isStaticStyle;
+import static ru.akvine.zond.rules.flow.FlowAccessPaths.simpleReceiver;
+import static ru.akvine.zond.rules.flow.FlowAccessPaths.receiverOf;
+import static ru.akvine.zond.rules.flow.FlowObservations.IS_PRESENT_CALL;
+import static ru.akvine.zond.rules.flow.FlowObservations.SIZE_CALL;
+import static ru.akvine.zond.rules.flow.FlowObservations.learnSize;
+import static ru.akvine.zond.rules.flow.FlowObservations.learnPresence;
+import static ru.akvine.zond.rules.flow.FlowInitialValues.BOOLEAN_TYPE;
+import static ru.akvine.zond.rules.flow.FlowInitialValues.INTEGRAL_TYPES;
+import static ru.akvine.zond.rules.flow.FlowInitialValues.describeFields;
+import static ru.akvine.zond.rules.flow.FlowInitialValues.declaredType;
+import static ru.akvine.zond.rules.flow.FlowInitialValues.typedUnknown;
+import static ru.akvine.zond.rules.flow.FlowInitialValues.literalValue;
+import static ru.akvine.zond.rules.flow.FlowRangeRefinement.negate;
+import static ru.akvine.zond.rules.flow.FlowRangeRefinement.narrow;
+import static ru.akvine.zond.rules.flow.FlowLibraryCalls.MATH_TYPES;
 
 /**
  * Исполняет тело метода не на настоящих значениях, а на том, что о них известно: null или не null, в каком
@@ -99,41 +111,15 @@ import ru.akvine.zond.rules.support.Types;
  * тело цикла и код после него. Вместе с локальными переменными отслеживаются поля своего объекта.
  */
 public final class FlowInterpreter {
-    private static final Set<String> NULLABLE_ANNOTATIONS = Set.of("Nullable", "CheckForNull");
-    private static final Set<String> INTEGRAL_TYPES = Set.of("int", "long", "short", "byte", "char");
-    private static final String BOOLEAN_TYPE = "boolean";
-    private static final Set<String> MATH_TYPES =
-            Set.of("Math", "StrictMath", "java.lang.Math", "java.lang.StrictMath");
-    private static final String HAS = "has";
     // Разбор чужих данных: parseObject, readValue, fromJson, deserialize
     private static final Pattern INPUT_PARSING =
             Pattern.compile("(parse|read|from|deserialize|decode|unmarshal)[A-Z].*|parse|deserialize");
-    private static final String LENGTH = "length";
 
     private static final String IS_NULL = "isNull";
     private static final String NON_NULL = "nonNull";
     private static final Set<String> EQUALS_METHODS = Set.of("equals", "equalsIgnoreCase", "contentEquals");
-    private static final Set<String> SIZE_METHODS = Set.of("size", "length");
     // value.isEmpty(), StringUtils.isBlank(value), Strings.isNullOrEmpty(value)
     private static final Set<String> EMPTINESS_CHECKS = Set.of("isEmpty", "isBlank", "isNullOrEmpty");
-    private static final Set<String> SIZED_TYPES = Set.of(
-            "String",
-            "StringBuilder",
-            "StringBuffer",
-            "CharSequence",
-            "Collection",
-            "Iterable",
-            "Queue",
-            "Deque",
-            "Stack",
-            "Vector",
-            "BitSet",
-            "File",
-            "Path");
-    // ArrayList, HashMap, LinkedHashSet, ConcurrentLinkedQueue и массивы
-    private static final Pattern SIZED_SUFFIX = Pattern.compile("(List|Set|Map|Queue|Deque|Collection|\\[])$");
-    private static final Set<String> INDEX_CONSUMERS = Set.of("charAt", "substring");
-    private static final String OR_ELSE = "orElse";
     private static final Set<BinaryExpr.Operator> CHECK_OPERATORS = Set.of(
             BinaryExpr.Operator.AND,
             BinaryExpr.Operator.OR,
@@ -146,9 +132,6 @@ public final class FlowInterpreter {
     // assertFalse(x == null), assertEquals(a != null, b), checkNotNull(...): условие в аргументе значит другое
     private static final Pattern ASSERTION_OF_OTHER_KIND =
             Pattern.compile("False|Not|Equal|Same|Null|Throw|That|Timeout|Unless|Fail|Empty|Blank");
-    // throwNotFound(id), rethrow(e), sneakyThrow(e): метод только бросает исключение (но не throwIfInvalid(x))
-    private static final Pattern THROWING_HELPER =
-            Pattern.compile("(re)?throw(?!If|When|Unless|On)[A-Z]\\w*|rethrow|sneakyThrow");
     private static final Set<String> NULL_POINTER = Set.of("NullPointerException");
     private static final String PEEK = "peek";
     // Вызовы, после которых тот же метод вернет другое значение: iterator.next(), queue.poll(), reader.readLine()
@@ -160,16 +143,10 @@ public final class FlowInterpreter {
     private static final String SIZE = "size";
     private static final String CLEAR = "clear";
     private static final String SETTER_PREFIX = "set";
-    private static final String IS_EMPTY_CALL = ".isEmpty()";
-    private static final String IS_PRESENT_CALL = ".isPresent()";
-    private static final String SIZE_CALL = ".size()";
     private static final String OPTIONAL = "Optional";
     private static final String OPTIONAL_EMPTY = "empty";
     private static final String OPTIONAL_OF = "of";
-    static final Set<String> OPTIONAL_ACCESS = Set.of("get", "orElseThrow", "getAsInt", "getAsLong", "getAsDouble");
-    private static final Set<String> NON_NULL_ANNOTATIONS = Set.of("NonNull", "Nonnull");
-    // Под таким именем в состоянии хранится поле своего объекта
-    private static final String THIS = "this.";
+    public static final Set<String> OPTIONAL_ACCESS = Set.of("get", "orElseThrow", "getAsInt", "getAsLong", "getAsDouble");
     private static final String CHECKED_FOR_NULL = "значение проверено на null";
     // Столько проходов по телу цикла хватает, чтобы состояние в его начале перестало меняться
     private static final int MAX_LOOP_PASSES = 6;
@@ -219,14 +196,6 @@ public final class FlowInterpreter {
 
         public default Optional<FlowSummary> summaryOf(MethodCallExpr call, FlowState state) {
             return summaryOf(call);
-        }
-
-        /**
-         * @return true, если результат метода в проекте почти никогда не проверяют на null: так принято,
-         * и непроверенный вызов - не отклонение от правил проекта
-         */
-        public default boolean isUsuallyUnchecked(MethodCallExpr call) {
-            return false;
         }
 
         public default Optional<FlowAnalysis.Specialization> specialize(
@@ -295,9 +264,7 @@ public final class FlowInterpreter {
     private BlockStmt methodBody;
     private FlowAccesses accesses;
     private BranchCorrelations correlations;
-    private boolean validated;
-    private SparseSsa ssa;
-    private final Set<String> computed = new HashSet<>();
+    private FlowRangeRefinement ranges;
     private FlowState trueExit;
     private FlowState falseExit;
     private int mappingDepth;
@@ -362,6 +329,7 @@ public final class FlowInterpreter {
         }
 
         FlowState state = new FlowState(host::accessorTarget);
+        boolean validated = false;
         if (callable instanceof MethodDeclaration method) {
             returnType = method.getType().asString();
             validated = ValidationBounds.applies(method, host);
@@ -372,7 +340,7 @@ public final class FlowInterpreter {
             Parameter parameter = parameters.get(index);
             parameterNames.add(parameter.getNameAsString());
             rememberType(parameter.getNameAsString(), parameter.getType());
-            FlowValue input = overrides.containsKey(index) ? overrides.get(index) : parameterValue(parameter, index);
+            FlowValue input = overrides.containsKey(index) ? overrides.get(index) : FlowInitialValues.parameterValue(parameter, index, validated);
             inputs.add(input);
             state.assign(parameter.getNameAsString(), input);
             if (symbolic()) {
@@ -384,12 +352,13 @@ public final class FlowInterpreter {
                         context == null ? null : context.runtimeTypes().get(index);
                 state.heap.allocate(parameter.getNameAsString(), runtimeType, index, null);
                 if (!overrides.containsKey(index) && callable instanceof MethodDeclaration m) {
-                    validatedInput(m, parameter, state);
+                    FlowInitialValues.validatedInput(m, parameter, state, host, validated);
                 }
             }
         }
 
         methodBody = body.get();
+        ranges = new FlowRangeRefinement(methodBody, primitiveTypes);
         fields = callable.findAncestor(TypeDeclaration.class)
                 .map(host::initialFields)
                 .orElse(FlowFields.EMPTY);
@@ -479,90 +448,6 @@ public final class FlowInterpreter {
         return Map.copyOf(result);
     }
 
-    // Поля объявившего метод класса. Поля volatile не отслеживаются: их меняют другие потоки
-    private static FlowFields describeFields(TypeDeclaration<?> owner) {
-        List<FlowFields.Field> fields = new ArrayList<>();
-        for (BodyDeclaration<?> member : owner.getMembers()) {
-            if (!(member instanceof FieldDeclaration field) || field.isVolatile()) {
-                continue;
-            }
-            for (VariableDeclarator variable : field.getVariables()) {
-                Type type = variable.getType();
-                Expression initializer = variable.getInitializer().orElse(null);
-                boolean createsOwner = field.isStatic()
-                        && initializer instanceof ObjectCreationExpr creation
-                        && creation.getType().getNameAsString().equals(owner.getNameAsString());
-                Sequence fixed = field.isFinal() && !type.isPrimitiveType() ? literalCollection(initializer) : null;
-                fields.add(new FlowFields.Field(
-                        THIS + variable.getNameAsString(),
-                        declaredType(type),
-                        type.isPrimitiveType(),
-                        fieldValue(field, variable),
-                        createsOwner,
-                        fixed));
-            }
-        }
-        return fields.isEmpty() ? FlowFields.EMPTY : new FlowFields(fields);
-    }
-
-    private static FlowValue fieldValue(FieldDeclaration field, VariableDeclarator variable) {
-        FlowValue typed = typedUnknown(variable.getType());
-        if (typed.numeric() || typed.fp() != null) {
-            return typed;
-        }
-        if (hasAnnotation(field.getAnnotations(), NULLABLE_ANNOTATIONS)) {
-            return FlowValue.maybeNull("поле помечено @Nullable", variable);
-        }
-        boolean nonNull = hasAnnotation(field.getAnnotations(), NON_NULL_ANNOTATIONS);
-        if (field.isFinal() && variable.getType().isArrayType()) {
-            long length = initialArrayLength(variable.getInitializer().orElse(null));
-            if (length >= 0) {
-                String reason = nonNull ? "поле помечено @NonNull" : "поле задано при объявлении";
-                return FlowValue.array(length, variable).withReason(reason, variable);
-            }
-        }
-        if (nonNull) {
-            return FlowValue.notNull("поле помечено @NonNull", variable);
-        }
-        // final-поле, заданное при объявлении, другим уже не станет
-        boolean isCreated = field.isFinal()
-                && variable.getInitializer()
-                        .filter(initializer -> initializer.isObjectCreationExpr()
-                                || initializer.isArrayCreationExpr()
-                                || initializer.isArrayInitializerExpr()
-                                || initializer.isLiteralExpr() && !initializer.isNullLiteralExpr())
-                        .isPresent();
-        return isCreated ? FlowValue.notNull("поле задано при объявлении", variable) : FlowValue.unknown();
-    }
-
-    // У многомерного массива здесь известна только длина внешнего измерения.
-    private static long initialArrayLength(Expression initializer) {
-        if (initializer instanceof ArrayInitializerExpr values) {
-            return values.getValues().size();
-        }
-        if (!(initializer instanceof ArrayCreationExpr creation)) {
-            return FlowValue.NO_LENGTH;
-        }
-        if (creation.getInitializer().isPresent()) {
-            return creation.getInitializer().get().getValues().size();
-        }
-        if (creation.getLevels().isEmpty()
-                || !(creation.getLevels().get(0).getDimension().orElse(null) instanceof IntegerLiteralExpr size)) {
-            return FlowValue.NO_LENGTH;
-        }
-        try {
-            long length = size.asNumber().longValue();
-            return length >= 0 && length <= Integer.MAX_VALUE ? length : FlowValue.NO_LENGTH;
-        } catch (IllegalArgumentException malformedLiteral) {
-            return FlowValue.NO_LENGTH;
-        }
-    }
-
-    private static boolean hasAnnotation(NodeList<AnnotationExpr> annotations, Set<String> names) {
-        return annotations.stream()
-                .anyMatch(annotation -> names.contains(annotation.getName().getIdentifier()));
-    }
-
     // Вызванный метод мог изменить поля: о них известно только то, что было на входе
     private void flushFields(FlowState state) {
         if (state.hasFacts()) {
@@ -571,164 +456,12 @@ public final class FlowInterpreter {
         fields.restore(state, currentMethod instanceof ConstructorDeclaration);
     }
 
-    /**
-     * @return имя, под которым значение выражения хранится в состоянии: локальная переменная, параметр
-     * либо поле своего объекта (field и this.field); null - выражение не отслеживается
-     */
     public static String key(Expression expression, FlowState state) {
-        Expression unwrapped = Nodes.unwrap(expression);
-        if (unwrapped instanceof NameExpr name) {
-            String local = name.getNameAsString();
-            if (state.has(local)) {
-                return local;
-            }
-            return state.has(THIS + local) ? THIS + local : null;
-        }
-        if (unwrapped instanceof FieldAccessExpr access
-                && access.getScope().isThisExpr()
-                && state.has(THIS + access.getNameAsString())) {
-            return THIS + access.getNameAsString();
-        }
-        return null;
-    }
-
-    private static MethodDeclaration localGetter(MethodCallExpr call) {
-        TypeDeclaration<?> type = LocalTypes.typeOf(call.getScope().orElseThrow())
-                .flatMap(name -> ru.akvine.zond.loaders.ProjectDeclarations.of(call).find(name, call))
-                .orElse(null);
-        if (type == null) {
-            return null;
-        }
-        MethodDeclaration candidate = null;
-        for (MethodDeclaration method : DeclaredMembers.of(type).methods(call.getNameAsString())) {
-            if (!method.getParameters().isEmpty()) {
-                continue;
-            }
-            if (candidate != null) {
-                return null;
-            }
-            candidate = method;
-        }
-        return candidate;
+        return FlowAccessPaths.key(expression, state);
     }
 
     public static String heapName(Expression expression, FlowState state) {
-        Expression current = Nodes.unwrap(expression);
-        String suffix = "";
-        for (int depth = 0; depth <= 10; depth++) {
-            String name = key(current, state);
-            if (name != null) {
-                return name + suffix;
-            }
-            if (current instanceof FieldAccessExpr access) {
-                suffix = "." + access.getNameAsString() + suffix;
-                current = Nodes.unwrap(access.getScope());
-            } else if (current instanceof MethodCallExpr call
-                    && call.getArguments().isEmpty()
-                    && call.getScope().isPresent()) {
-                boolean beanGetter = call.getNameAsString().startsWith("get") && call.getNameAsString().length() > 3;
-                MethodDeclaration getter = beanGetter
-                        ? Types.declaration(call).orElseGet(() -> localGetter(call))
-                        : state.accessorTarget(call);
-                if (getter == null || getter.isStatic() || getter.getBody().isEmpty()) {
-                    return null;
-                }
-                BlockStmt body = getter.getBody().get();
-                if (body.getStatements().size() != 1 || !(body.getStatement(0) instanceof ReturnStmt ret)) {
-                    return null;
-                }
-                Expression value = ret.getExpression().orElse(null);
-                String field = value instanceof NameExpr n
-                        ? n.getNameAsString()
-                        : value instanceof FieldAccessExpr f && f.getScope().isThisExpr() ? f.getNameAsString() : null;
-                if (field == null
-                        || !(getter.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration c)
-                        || !beanGetter && !getter.isFinal() && !getter.isPrivate() && !c.isFinal()
-                        || FlowFields.declaration(c, field)
-                                .filter(f -> !f.isStatic() && !f.isVolatile())
-                                .isEmpty()) {
-                    return null;
-                }
-                suffix = "." + field + suffix;
-                current = Nodes.unwrap(call.getScope().get());
-            } else if (current instanceof ArrayAccessExpr access
-                    && access.getIndex().isIntegerLiteralExpr()) {
-                suffix = ".["
-                        + access.getIndex().asIntegerLiteralExpr().asNumber().intValue() + "]" + suffix;
-                current = Nodes.unwrap(access.getName());
-            } else {
-                break;
-            }
-        }
-        return null;
-    }
-
-    private void validatedInput(MethodDeclaration m, Parameter p, FlowState state) {
-        String name = p.getNameAsString();
-        if (validated) {
-            IntegralRange size = ValidationBounds.size(p);
-            if (size != null) {
-                FlowValue length = FlowValue.number(size).withReason("ограничение размера Bean Validation", p);
-                if (p.getType().isArrayType()) {
-                    state.learn(name + ".length", length, Set.of(name));
-                } else if (p.getTypeAsString().equals("String")) {
-                    state.learn(name + ".length()", length, Set.of(name));
-                } else {
-                    learnSize(name, length, Set.of(name), state);
-                }
-            }
-        }
-        if (!ValidationBounds.cascades(m, p, host, validated)) {
-            return;
-        }
-        host.dto(p.getTypeAsString()).ifPresent(dto -> {
-            for (FieldDeclaration field : dto.getFields()) {
-                if (field.isStatic()) {
-                    continue;
-                }
-                for (VariableDeclarator v : field.getVariables()) {
-                    String type = v.getTypeAsString();
-                    if (INTEGRAL_TYPES.contains(type)) {
-                        IntegralRange base = IntegralRange.type(type);
-                        IntegralRange range = ValidationBounds.limit(field, base);
-                        if (!base.equals(range)) {
-                            state.heap.seed(
-                                    name,
-                                    v.getNameAsString(),
-                                    FlowValue.number(range).withReason("поле проверено через @Valid", field));
-                        }
-                    } else if (ValidationBounds.required(field)) {
-                        state.heap.seed(
-                                name, v.getNameAsString(), FlowValue.notNull("поле проверено через @Valid", field));
-                    }
-                }
-            }
-        });
-    }
-
-    private FlowValue parameterValue(Parameter parameter, int index) {
-        String type = parameter.getType().asString();
-        if (parameter.isVarArgs()) {
-            return FlowValue.unknown();
-        }
-        if (INTEGRAL_TYPES.contains(type)) {
-            IntegralRange range = IntegralRange.type(type);
-            return FlowValue.number(validated ? ValidationBounds.limit(parameter, range) : range);
-        }
-        if (BOOLEAN_TYPE.equals(type)) {
-            return FlowValue.bool();
-        }
-        if (FloatingValue.supports(type)) {
-            return FlowValue.floating(FloatingValue.unknown(type));
-        }
-        if (validated && ValidationBounds.required(parameter)) {
-            return FlowValue.notNull("параметр проверяется Bean Validation", parameter);
-        }
-        if (hasAnnotation(parameter.getAnnotations(), NON_NULL_ANNOTATIONS)) {
-            return FlowValue.notNull("параметр помечен @NonNull", parameter);
-        }
-        boolean isNullable = hasAnnotation(parameter.getAnnotations(), NULLABLE_ANNOTATIONS);
-        return isNullable ? FlowValue.maybeNull("параметр помечен @Nullable", parameter) : FlowValue.parameter(index);
+        return FlowAccessPaths.heapName(expression, state);
     }
 
     // ---------------------------------------------------------------------------------------------- операторы
@@ -1713,38 +1446,6 @@ public final class FlowInterpreter {
         return FlowValue.unknown();
     }
 
-    private static FlowValue literalValue(LiteralExpr literal) {
-        try {
-            if (literal instanceof DoubleLiteralExpr decimal) {
-                String text = decimal.getValue().replace("_", "");
-                boolean single = text.endsWith("f") || text.endsWith("F");
-                return FlowValue.floating(
-                        FloatingValue.of(single ? Float.parseFloat(text) : Double.parseDouble(text), single));
-            }
-            if (literal instanceof IntegerLiteralExpr integer) {
-                long value = integer.asNumber().longValue();
-                return FlowValue.number(IntegralRange.constant(value, false));
-            }
-            if (literal instanceof LongLiteralExpr longLiteral) {
-                long value = longLiteral.asNumber().longValue();
-                return FlowValue.number(IntegralRange.constant(value, true));
-            }
-            if (literal instanceof CharLiteralExpr character) {
-                return FlowValue.number(character.asChar(), character.asChar());
-            }
-        } catch (RuntimeException exception) {
-            // Запись числа, которую JavaParser не разобрал: значение неизвестно
-            if (literal instanceof DoubleLiteralExpr) {
-                return FlowValue.unknown();
-            }
-            return FlowValue.number(IntegralRange.full(literal instanceof LongLiteralExpr));
-        }
-        if (literal instanceof BooleanLiteralExpr bool) {
-            return bool.getValue() ? FlowValue.number(1, 1) : FlowValue.number(0, 0);
-        }
-        return FlowValue.notNull("литерал", literal);
-    }
-
     private void declare(VariableDeclarator variable, FlowState state) {
         String name = variable.getNameAsString();
         rememberType(name, variable.getType());
@@ -1903,7 +1604,7 @@ public final class FlowInterpreter {
             state.smt = state.smt.assume(formulas.definition(name, source, primitiveTypes));
         }
         if ((source instanceof BinaryExpr || source instanceof NameExpr) && primitiveTypes.containsKey(name)) {
-            computed.add(name);
+            ranges.computed(name);
         }
         if (primitiveTypes.containsKey(name) || state.get(name).isNull()) {
             return;
@@ -2047,10 +1748,6 @@ public final class FlowInterpreter {
         }
     }
 
-    private static String declaredType(Type type) {
-        return type.isClassOrInterfaceType() ? type.asClassOrInterfaceType().getNameAsString() : type.asString();
-    }
-
     private void rememberType(String name, Type type) {
         String typeName = declaredType(type);
         declaredTypes.put(name, typeName);
@@ -2088,16 +1785,6 @@ public final class FlowInterpreter {
     }
 
     // Значение, о котором известен только тип: у чисел это полный диапазон, у boolean - false либо true
-    private static FlowValue typedUnknown(Type type) {
-        String name = type.asString();
-        if (INTEGRAL_TYPES.contains(name)) {
-            return FlowValue.number(IntegralRange.type(name));
-        }
-        if (FloatingValue.supports(name)) {
-            return FlowValue.floating(FloatingValue.unknown(name));
-        }
-        return BOOLEAN_TYPE.equals(name) ? FlowValue.bool() : FlowValue.unknown();
-    }
 
     // Значение в том виде, в каком оно хранится в переменной: число остается числом, даже если
     // справа стоит вызов с неизвестным результатом; у null запоминается место присваивания
@@ -2821,23 +2508,6 @@ public final class FlowInterpreter {
 
     // ------------------------------------------------------------------------------------------------ вызовы
 
-    private static Sequence literalCollection(Expression expression) {
-        if (!(expression instanceof MethodCallExpr call)
-                || call.getScope().isEmpty()
-                || !"of".equals(call.getNameAsString())
-                || call.getArguments().size() > Sequence.LIMIT
-                || !call.getArguments().stream().allMatch(Expression::isStringLiteralExpr)) {
-            return null;
-        }
-        SequenceOps.Result result = SequenceOps.factory(
-                call.getScope().get().toString(),
-                "of",
-                call.getArguments().stream()
-                        .map(arg -> literalValue(arg.asStringLiteralExpr()))
-                        .toList());
-        return result != null && result.sequence().collection() ? result.sequence() : null;
-    }
-
     private void bindElements(String name, Sequence source, FlowState state) {
         if (source == null || source.values().isEmpty()) {
             return;
@@ -3259,6 +2929,9 @@ public final class FlowInterpreter {
                 if (modeled == null && !meta.pure() && !arguments.isEmpty() && (meta.nullable() || meta.required())) {
                     escapeArguments(call, state);
                 }
+                if (modeled == null && meta.nullable() && JdbcCallbackContracts.nonNull(call, null)) {
+                    modeled = FlowValue.notNull("ResultSetExtractor возвращает значение", call);
+                }
                 if (modeled == null && meta.nullable() && JmixCallbackContracts.nonNullResult(call)) {
                     modeled = FlowValue.notNull("контракт обработчика Jmix", call);
                 }
@@ -3527,36 +3200,6 @@ public final class FlowInterpreter {
         return false;
     }
 
-    // Размер коллекции и связанные с ним ответы isEmpty() и isPresent()
-    private void learnSize(String receiver, FlowValue size, Set<String> names, FlowState state) {
-        state.learn(receiver + SIZE_CALL, size, names);
-        if (size.min() >= 1) {
-            state.learn(
-                    receiver + IS_EMPTY_CALL, FlowValue.number(0, 0).withReason(size.reason(), size.origin()), names);
-        } else if (size.max() == 0) {
-            state.learn(
-                    receiver + IS_EMPTY_CALL, FlowValue.number(1, 1).withReason(size.reason(), size.origin()), names);
-        }
-    }
-
-    private void learnPresence(
-            String receiver, boolean present, String reason, Node origin, Set<String> names, FlowState state) {
-        state.learn(
-                receiver + IS_PRESENT_CALL,
-                FlowValue.number(present ? 1 : 0, present ? 1 : 0).withReason(reason, origin),
-                names);
-        state.learn(
-                receiver + IS_EMPTY_CALL,
-                FlowValue.number(present ? 0 : 1, present ? 0 : 1).withReason(reason, origin),
-                names);
-    }
-
-    private boolean simpleReceiver(MethodCallExpr call) {
-        Expression scope = call.getScope().map(this::unwrap).orElse(null);
-        return scope == null || scope.isThisExpr() && scope.asThisExpr().getTypeName().isEmpty()
-                || scope.isNameExpr() || scope instanceof FieldAccessExpr access && access.getScope().isThisExpr();
-    }
-
     private boolean stableLibraryRead(MethodCallExpr call) {
         return bytecode != null && call.getArguments().isEmpty() && simpleReceiver(call)
                 && bytecode.annotations(call).read() != BytecodeContracts.Read.NONE && isRepeatableRead(call);
@@ -3581,16 +3224,6 @@ public final class FlowInterpreter {
                 || prior.origin() instanceof InstanceOfExpr
                 || prior.origin() instanceof MethodCallExpr guard
                 && guard.getArguments().stream().map(Nodes::unwrap).anyMatch(call::equals));
-    }
-
-    /** Возвращает запись получателя вызова, например errors или this.items. */
-    private Optional<String> receiverOf(MethodCallExpr call) {
-        return call.getScope()
-                .map(this::unwrap)
-                .filter(scope -> scope.isNameExpr()
-                        || scope.isFieldAccessExpr()
-                                && scope.asFieldAccessExpr().getScope().isThisExpr())
-                .map(Expression::toString);
     }
 
     private String describeFact(FlowValue fact) {
@@ -3800,7 +3433,7 @@ public final class FlowInterpreter {
         if (specialized && returned.isNull()) {
             return FlowValue.nullValue("метод '" + method + "' с этими аргументами возвращает null", call);
         }
-        if (returned.isNullish() && (isAfterHasCheck(call) || isIndexWithinSize(call))) {
+        if (returned.isNullish() && !returned.isNull() && NullableResultGuards.excludesNull(call, host)) {
             return FlowValue.unknown();
         }
         // getString(KEY, DEFAULT_VALUE): метод возвращает null, только если null передали в запасное значение
@@ -3811,13 +3444,13 @@ public final class FlowInterpreter {
             return FlowValue.unknown();
         }
         if (returned.isNullish()) {
+            if (!arguments.isEmpty() && JdbcCallbackContracts.nonNull(call, host.accessorTarget(call))) {
+                return FlowValue.notNull("ResultSetExtractor возвращает значение", call);
+            }
             if (returned.origin() instanceof MethodDeclaration) {
                 return FlowValue.maybeNull("метод '" + method + "' помечен @Nullable", call);
             }
-            // tb.currentElement() в Jsoup: null возможен лишь в краевом случае, и десятки вызовов его не проверяют
-            if (host.isUsuallyUnchecked(call)) {
-                return FlowValue.unknown();
-            }
+            // Частота проверок в других местах не исключает null на данном пути.
             int line = returned.line();
             return FlowValue.maybeNull(
                     "метод '" + method + "' может вернуть null"
@@ -3835,164 +3468,14 @@ public final class FlowInterpreter {
                 : FlowValue.unknown();
     }
 
-    /**
-     * reader.peek() внутри while (reader.hasNext()): null у такого метода значит "элементов больше нет", а их
-     * наличие проверено тем же объектом
-     */
-    private boolean isAfterHasCheck(MethodCallExpr call) {
-        if (call.getScope().isEmpty()) {
-            return false;
-        }
-        String receiver = call.getScope().get().toString();
-        return Guards.isGuarded(call, check -> check.findAll(MethodCallExpr.class).stream()
-                .anyMatch(has -> has.getNameAsString().startsWith(HAS)
-                        && has.getScope()
-                                .filter(scope -> scope.toString().equals(receiver))
-                                .isPresent()));
-    }
-
-    /**
-     * table.shard(i) в for (int i = 0; i < table.size(); i++): null такой метод отдает за пределами размера,
-     * а цикл идет по размеру того же объекта
-     */
-    private boolean isIndexWithinSize(MethodCallExpr call) {
-        if (call.getScope().isEmpty()
-                || call.getArguments().size() != 1
-                || !call.getArgument(0).isNameExpr()) {
-            return false;
-        }
-        String receiver = call.getScope().get().toString();
-        String index = call.getArgument(0).asNameExpr().getNameAsString();
-        Node boundary = Nodes.enclosingCallable(call).orElse(null);
-        Node current = call.getParentNode().orElse(null);
-        while (current != null && current != boundary) {
-            if (current instanceof ForStmt loop
-                    && loop.getCompare()
-                            .filter(compare -> isBelowSizeOf(compare, index, receiver))
-                            .isPresent()) {
-                return true;
-            }
-            current = current.getParentNode().orElse(null);
-        }
-        return false;
-    }
-
-    // i < table.size(), i < shards.length
-    private boolean isBelowSizeOf(Expression compare, String index, String receiver) {
-        if (!compare.isBinaryExpr()
-                || compare.asBinaryExpr().getOperator() != BinaryExpr.Operator.LESS
-                || !compare.asBinaryExpr().getLeft().toString().equals(index)) {
-            return false;
-        }
-        Expression bound = compare.asBinaryExpr().getRight();
-        if (bound.isMethodCallExpr()) {
-            return SIZE_METHODS.contains(bound.asMethodCallExpr().getNameAsString())
-                    && bound.asMethodCallExpr()
-                            .getScope()
-                            .filter(scope -> scope.toString().equals(receiver))
-                            .isPresent();
-        }
-        return bound.isFieldAccessExpr()
-                && SIZE_METHODS.contains(bound.asFieldAccessExpr().getNameAsString())
-                && bound.asFieldAccessExpr().getScope().toString().equals(receiver);
-    }
-
-    // Пользовательские length() и size() могут возвращать отрицательное число или null.
-    private boolean hasSizeContract(Expression scope) {
-        return LocalTypes.typeOf(scope)
-                .filter(type ->
-                        SIZED_TYPES.contains(type) || SIZED_SUFFIX.matcher(type).find())
-                .isPresent();
-    }
-
-    // Методы JDK и библиотек, поведение которых известно заранее
-    private FlowValue mathCall(String method, List<FlowValue> arguments) {
-        if (arguments.isEmpty() || !arguments.getFirst().numeric()) {
-            return FlowValue.unknown();
-        }
-        IntegralRange a = arguments.getFirst().range();
-        if ("abs".equals(method) && arguments.size() == 1) {
-            if (a.single()) {
-                return FlowValue.number(IntegralRange.constant(Math.abs(a.min()), a.wide()));
-            }
-            if (a.min() == IntegralRange.full(a.wide()).min()) {
-                return FlowValue.number(IntegralRange.full(a.wide()));
-            }
-            long low = a.min() >= 0 ? a.min() : a.max() <= 0 ? -a.max() : 0;
-            return FlowValue.number(IntegralRange.of(low, Math.max(-a.min(), a.max()), a.wide()));
-        }
-        if (arguments.size() != 2 || !arguments.get(1).numeric()) {
-            return FlowValue.unknown();
-        }
-        IntegralRange b = arguments.get(1).range();
-        boolean wide = a.wide() || b.wide();
-        return switch (method) {
-            case "min" -> FlowValue.number(
-                    IntegralRange.of(Math.min(a.min(), b.min()), Math.min(a.max(), b.max()), wide));
-            case "max" -> FlowValue.number(
-                    IntegralRange.of(Math.max(a.min(), b.min()), Math.max(a.max(), b.max()), wide));
-            case "floorMod" -> {
-                if (b.contains(0)) {
-                    yield FlowValue.number(IntegralRange.full(b.wide()));
-                }
-                if (a.single() && b.single()) {
-                    yield FlowValue.number(IntegralRange.constant(Math.floorMod(a.min(), b.min()), b.wide()));
-                }
-                yield FlowValue.number(
-                        IntegralRange.of(b.min() < 0 ? b.min() + 1 : 0, b.max() > 0 ? b.max() - 1 : 0, b.wide()));
-            }
-            default -> FlowValue.unknown();
-        };
-    }
-
     public FlowValue libraryCall(MethodCallExpr call, String method, List<FlowValue> arguments, FlowState state) {
-        if (call.getScope().isPresent()
-                && key(call.getScope().get(), state) == null
-                && MATH_TYPES.contains(expressionText.typeName(call.getScope().get()))) {
-            return mathCall(method, arguments);
-        }
-        if (FlowLibrary.assertsNotNull(method) && isStaticStyle(call, state) && !arguments.isEmpty()) {
-            Expression first = call.getArgument(0);
-            String variable = key(first, state);
-            if (variable != null) {
-                state.refine(
-                        variable,
-                        arguments
-                                .get(0)
-                                .withNullness(
-                                        FlowValue.Nullness.NOT_NULL, "значение проверено вызовом " + method, call));
-            }
-            return FlowValue.notNull("значение проверено вызовом " + method, call);
-        }
-        if (FlowLibrary.neverReturns(method) && isStaticStyle(call, state)) {
+        FlowLibraryCalls.Result result = FlowLibraryCalls.evaluate(call, method, arguments, state, expressionText);
+        if (result.action() == FlowLibraryCalls.Action.NEVER_RETURNS) {
             terminate("вызов '" + method + "' на строке " + lineOf(call) + " не возвращает управление");
-            return FlowValue.unknown();
-        }
-        // ctxt.reportBadDefinition(...) в Jackson, throwNotFound(id) без видимого тела: выполнение дальше не идет.
-        // Это догадка по имени, поэтому о недостижимом коде после такого вызова не сообщаем
-        boolean isThrowingHelper = THROWING_HELPER.matcher(method).matches()
-                && isStaticStyle(call, state)
-                && call.getParentNode().filter(ExpressionStmt.class::isInstance).isPresent();
-        if (FlowLibrary.alwaysThrows(method) || isThrowingHelper) {
+        } else if (result.action() == FlowLibraryCalls.Action.THROWS) {
             terminated = true;
             deathReason = "";
-            return FlowValue.unknown();
-        }
-        if (OR_ELSE.equals(method) && arguments.size() == 1 && arguments.get(0).isNull()) {
-            return FlowValue.maybeNull("orElse(null) возвращает null, когда значения нет", call);
-        }
-        if (SearchIndex.appliesTo(call)) {
-            return SearchIndex.resultOf(call);
-        }
-        if (SIZE_METHODS.contains(method)
-                && arguments.isEmpty()
-                && call.getScope().isPresent()
-                && hasSizeContract(call.getScope().get())) {
-            return FlowValue.number(0, FlowValue.MAX);
-        }
-        if (INDEX_CONSUMERS.contains(method)
-                && !arguments.isEmpty()
-                && call.getScope().isPresent()) {
+        } else if (result.action() == FlowLibraryCalls.Action.CHECK_INDEX) {
             if (symbolic()
                     && arguments.size() <= 2
                     && LocalTypes.typeOf(call.getScope().get())
@@ -4008,37 +3491,7 @@ public final class FlowInterpreter {
                 arguments.forEach(argument -> checkIndex(argument, FlowValue.NO_LENGTH, call));
             }
         }
-        return FlowValue.unknown();
-    }
-
-    // Objects.requireNonNull(x) либо статически импортированный requireNonNull(x), но не list.notEmpty(x)
-    private boolean isStaticStyle(MethodCallExpr call, FlowState state) {
-        Optional<Expression> scope = call.getScope();
-        if (scope.isEmpty()) {
-            return true;
-        }
-        if (scope.get() instanceof NameExpr name) {
-            return !state.has(name.getNameAsString())
-                    && Character.isUpperCase(name.getNameAsString().charAt(0));
-        }
-        // org.springframework.util.Assert.notNull(...): класс назван вместе с пакетом
-        return scope.get() instanceof FieldAccessExpr type
-                && Character.isUpperCase(type.getNameAsString().charAt(0))
-                && isPackageName(type.getScope(), state);
-    }
-
-    // org.springframework.util: цепочка имен со строчной буквы, которая начинается не с переменной
-    private boolean isPackageName(Expression expression, FlowState state) {
-        Expression current = expression;
-        while (current instanceof FieldAccessExpr part) {
-            if (!Character.isLowerCase(part.getNameAsString().charAt(0))) {
-                return false;
-            }
-            current = part.getScope();
-        }
-        return current instanceof NameExpr root
-                && Character.isLowerCase(root.getNameAsString().charAt(0))
-                && !state.has(root.getNameAsString());
+        return result.value();
     }
 
     private void terminate(String reason) {
@@ -4384,8 +3837,8 @@ public final class FlowInterpreter {
             outcome = state.linear.classify(testRow, negate(op), state);
         }
         LinearDomain before = state.linear;
-        FlowState whenTrue = outcome == Verdict.NEVER ? null : restrict(state.copy(), a, left, op, b, right);
-        FlowState whenFalse = outcome == Verdict.ALWAYS ? null : restrict(state, a, left, negate(op), b, right);
+        FlowState whenTrue = outcome == Verdict.NEVER ? null : ranges.restrict(state.copy(), a, left, op, b, right);
+        FlowState whenFalse = outcome == Verdict.ALWAYS ? null : ranges.restrict(state, a, left, negate(op), b, right);
         if (testRow != null) {
             SmtFormula.Comparison inverse = new SmtFormula.Comparison(testRow.left(), negate(op), testRow.right());
             if (whenTrue != null && !whenTrue.assumeAlternative(testRow)) {
@@ -4445,118 +3898,12 @@ public final class FlowInterpreter {
         return subject != null && accesses.assignedIn(right).contains(subject);
     }
 
-    // Длину массива можно сравнивать повторно до замены ссылки на массив.
     public static String symbol(Expression expression, FlowState state) {
-        if (expression == null) {
-            return null;
-        }
-        Expression value = Nodes.unwrap(expression);
-        if (value instanceof FieldAccessExpr access && LENGTH.equals(access.getNameAsString())) {
-            String array = key(access.getScope(), state);
-            if (array != null) {
-                return array + ".length";
-            }
-        }
-        return key(value, state);
-    }
-
-    private FlowState restrict(
-            FlowState state, Expression a, FlowValue left, BinaryExpr.Operator op, Expression b, FlowValue right) {
-        String x = symbol(a, state);
-        String y = symbol(b, state);
-        if (!state.paths.allows(x, op, y)) {
-            return null;
-        }
-        IntegralRange first = left.range().restrict(op, right.range());
-        IntegralRange second = right.range().restrict(reverse(op), left.range());
-        if (first == null || second == null) {
-            return null;
-        }
-        if (!solve(a, first, state) || !solve(b, second, state)) {
-            return null;
-        }
-        narrow(state, a, left.withRange(first));
-        narrow(state, b, right.withRange(second));
-        state.paths.assume(x, op, y);
-        return state.propagateBounds() ? state : null;
-    }
-
-    private boolean solve(Expression expression, IntegralRange result, FlowState state) {
-        if (expression instanceof NameExpr name && computed.contains(name.getNameAsString())) {
-            if (ssa == null) {
-                ssa = new SparseSsa(methodBody);
-            }
-            return ssa.refine(name, result, state, primitiveTypes);
-        }
-        if (!(expression instanceof BinaryExpr binary)) {
-            return true;
-        }
-        if (binary.getOperator() == BinaryExpr.Operator.MULTIPLY && !ProductBounds.refine(binary, result, state)) {
-            return false;
-        }
-        AffineConstraint constraint = AffineConstraint.parse(expression, state);
-        return constraint == null || constraint.refine(result, state);
-    }
-
-    private void narrow(FlowState state, Expression expression, FlowValue value) {
-        if (expression == null) {
-            return;
-        }
-        String name = key(expression, state);
-        if (name != null) {
-            FlowValue current = state.get(name);
-            if (current.numeric()) {
-                IntegralRange intersection = current.range().intersect(value.range());
-                if (intersection != null) {
-                    state.refine(name, current.withRange(intersection));
-                }
-            }
-        }
-        narrowSize(state, expression, value);
-    }
-
-    // if (list.size() > 0), if (list.size() == 0): запоминаем, что стало известно о размере
-    private void narrowSize(FlowState state, Expression expression, FlowValue size) {
-        if (expression instanceof FieldAccessExpr access
-                && LENGTH.equals(access.getNameAsString())
-                && key(access.getScope(), state) != null) {
-            String array = key(access.getScope(), state);
-            state.learn(array + ".length", size, Set.of(array));
-        } else if (expression instanceof MethodCallExpr call
-                && call.getArguments().isEmpty()
-                && SIZE.equals(call.getNameAsString())) {
-            receiverOf(call)
-                    .ifPresent(receiver -> learnSize(
-                            receiver,
-                            size.withReason("размер проверен", call),
-                            FlowAccesses.namesIn(call.getScope().get()),
-                            state));
-        }
+        return FlowAccessPaths.symbol(expression, state);
     }
 
     public String describeRange(FlowValue value) {
         return value.isConstant() ? "всегда равно " + value.min() : "в диапазоне " + value.range();
-    }
-
-    private BinaryExpr.Operator negate(BinaryExpr.Operator operator) {
-        return switch (operator) {
-            case EQUALS -> BinaryExpr.Operator.NOT_EQUALS;
-            case NOT_EQUALS -> BinaryExpr.Operator.EQUALS;
-            case LESS -> BinaryExpr.Operator.GREATER_EQUALS;
-            case LESS_EQUALS -> BinaryExpr.Operator.GREATER;
-            case GREATER -> BinaryExpr.Operator.LESS_EQUALS;
-            default -> BinaryExpr.Operator.LESS;
-        };
-    }
-
-    private BinaryExpr.Operator reverse(BinaryExpr.Operator operator) {
-        return switch (operator) {
-            case LESS -> BinaryExpr.Operator.GREATER;
-            case LESS_EQUALS -> BinaryExpr.Operator.GREATER_EQUALS;
-            case GREATER -> BinaryExpr.Operator.LESS;
-            case GREATER_EQUALS -> BinaryExpr.Operator.LESS_EQUALS;
-            default -> operator;
-        };
     }
 
     private Branches splitInstanceOf(InstanceOfExpr instanceOf, FlowState state) {
@@ -4909,20 +4256,11 @@ public final class FlowInterpreter {
         return node.getBegin().map(position -> position.line).orElse(0);
     }
 
-    /**
-     * @return новая карта значений параметров: параметр с этим номером равен null
-     */
     public static Map<Integer, FlowValue> nullParameter(int index, Parameter parameter) {
-        Map<Integer, FlowValue> overrides = new HashMap<>();
-        overrides.put(index, FlowValue.nullValue("параметр равен null", parameter));
-        return overrides;
+        return FlowInitialValues.nullParameter(index, parameter);
     }
 
     public static Map<Integer, FlowValue> nonNullParameter(int index, Parameter parameter) {
-        Map<Integer, FlowValue> overrides = new HashMap<>();
-        overrides.put(
-                index,
-                FlowValue.parameter(index).withNullness(FlowValue.Nullness.NOT_NULL, "параметр не null", parameter));
-        return overrides;
+        return FlowInitialValues.nonNullParameter(index, parameter);
     }
 }

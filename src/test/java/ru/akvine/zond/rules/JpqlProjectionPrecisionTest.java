@@ -87,4 +87,29 @@ public class JpqlProjectionPrecisionTest {
                 }
                 """)).isEmpty();
     }
+
+    @Test
+    public void checksEntityAndAggregateTypesOnlyWhenEveryOverloadIsIncompatible() {
+        List<Violation> issues = check("""
+                record Item(String title, long count) {}
+                record NumberOnly(long count) {}
+                class Both {
+                    public Both(String name) {}
+                    public Both(Long id) {}
+                }
+                """, """
+                @Entity class Bill { Long id; String displayName; }
+                interface Queries {
+                    @Query("select new shop.Item(b.displayName, count(b)) from Bill b") List<Item> valid();
+                    @Query("select new shop.Item(b.id, b.displayName) from Bill b") List<Item> reversed();
+                    @Query("select new shop.Both(b.id) from Bill b") List<Both> overload();
+                    @Query("select new shop.NumberOnly('text') from Bill b") List<NumberOnly> wrongLiteral();
+                    @Query("select new shop.NumberOnly(custom(b.id)) from Bill b") List<NumberOnly> unknown();
+                    @Query("select new shop.NumberOnly(null) from Bill b") List<NumberOnly> nullPrimitive();
+                    @Query("select new shop.Item(count(b), b.id) from Bill b") List<Item> wrongCount();
+                }
+                """);
+        assertThat(issues).extracting(Violation::line).containsExactly(5, 7, 9, 10);
+        assertThat(issues).allSatisfy(issue -> assertThat(issue.message()).contains("аргумент 1"));
+    }
 }

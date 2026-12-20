@@ -31,6 +31,7 @@ public class ScanRunner implements ApplicationRunner, ExitCodeGenerator {
     private static final String MIN_LEVEL_OPTION = "min-level";
     private static final String SKIP_TESTS_OPTION = "skip-tests";
     private static final String CLASSPATH_OPTION = "classpath";
+    private static final String CLASSPATH_FILE_OPTION = "classpath-file";
     private static final String EXCLUDE_OPTION = "exclude";
     private static final String THREADS_OPTION = "threads";
     private static final String AUTO_CLASSPATH_OPTION = "auto-classpath";
@@ -120,6 +121,9 @@ public class ScanRunner implements ApplicationRunner, ExitCodeGenerator {
         // --classpath=... заменяет библиотеки из zond.scan.classpath
         String classpath = optionValue(args, CLASSPATH_OPTION);
         session.setClasspath(classpath == null ? settings.classpath() : ZondSettings.parseClasspath(classpath));
+        String export = optionValue(args, CLASSPATH_FILE_OPTION);
+        session.setClasspathFile(export == null ? settings.classpathFile().orElse(null)
+                : export.isBlank() ? null : Path.of(export.trim()));
 
         // Шаблоны из --exclude=... добавляются к заданным в zond.scan.exclude
         String excluded = optionValue(args, EXCLUDE_OPTION);

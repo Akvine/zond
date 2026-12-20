@@ -39,7 +39,7 @@ class DeadCode {
     /**
      * Строки класса, который не используется
      */
-    private record Range(String type, int begin, int end) {}
+    public record Range(String type, int begin, int end) {}
 
     /**
      * @param parts независимые части проверяемой папки: используется ли класс, решается внутри его части
@@ -62,7 +62,8 @@ class DeadCode {
                     continue;
                 }
                 for (TypeDeclaration<?> type : source.nodesOf(TypeDeclaration.class)) {
-                    boolean unused = usages.isTypeDead(type) && !usages.isModuleApi(type) || usages.isIdleBean(type);
+                    boolean unused = (usages.isTypeDead(type) || usages.isUsedOnlyByTests(type))
+                            && !usages.isModuleApi(type) || usages.isIdleBean(type);
                     if (unused && type.getRange().isPresent()) {
                         int begin = type.getRange().get().begin.line;
                         int end = type.getRange().get().end.line;
@@ -88,8 +89,8 @@ class DeadCode {
                         violation.ruleName(),
                         violation.file(),
                         violation.line(),
-                        violation.message() + " [класс '" + range.type() + "' в проекте не используется, поэтому"
-                                + " ошибка пока проявиться не может: см. находку jr:206 на самом классе]",
+                        violation.message() + " [В приложении не найден путь к классу '" + range.type()
+                                + "'. Проверьте точки входа и внешние вызовы с учётом правила jr:206.]",
                         Confidence.SUSPICION,
                         violation.steps(),
                         violation.evidence());

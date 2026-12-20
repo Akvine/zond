@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Collectors;
+import ru.akvine.zond.models.IndexProfile;
 import ru.akvine.zond.models.RuleTiming;
 import ru.akvine.zond.models.ScanResult;
 import ru.akvine.zond.models.Violation;
@@ -33,6 +34,7 @@ public final class RuleQualityReport {
         Map<String, Long> counts = result.violations().stream()
                 .collect(Collectors.groupingBy(Violation::ruleCode, Collectors.counting()));
         StringBuilder rows = new StringBuilder();
+        StringBuilder indexes = new StringBuilder();
         int measured = 0;
         for (RuleTiming timing : result.timings()) {
             Metrics score = labels.get(timing.code());
@@ -44,6 +46,20 @@ public final class RuleQualityReport {
             cell(rows, counts.getOrDefault(timing.code(), 0L).toString());
             cell(rows, decimal(timing.nanos() / 1e6));
             cell(rows, timing.allocatedBytes() < 0 ? "—" : decimal(timing.allocatedBytes() / 1048576.0));
+            cell(rows, decimal(timing.ownNanos() / 1e6));
+            cell(rows, decimal(timing.indexNanos() / 1e6));
+            cell(rows, decimal(timing.waitingNanos() / 1e6));
+            cell(rows, timing.ownBytes() < 0 ? "—" : decimal(timing.ownBytes() / 1048576.0));
+            for (IndexProfile.Timing index : timing.indexes()) {
+                indexes.append("<tr>");
+                cell(indexes, escape(timing.code()));
+                cell(indexes, escape(index.name()));
+                cell(indexes, Integer.toString(index.builds()));
+                cell(indexes, decimal(index.nanos() / 1e6));
+                cell(indexes, decimal(index.waitingNanos() / 1e6));
+                cell(indexes, index.allocatedBytes() < 0 ? "—" : decimal(index.allocatedBytes() / 1048576.0));
+                indexes.append("</tr>\n");
+            }
             cell(rows, score == null ? "—" : ConfidenceCalibration.percent(score.precision()));
             cell(rows, score == null ? "—" : ConfidenceCalibration.percent(score.recall()));
             cell(rows, score == null ? "—" : ConfidenceCalibration.percent(score.f1()));
@@ -59,6 +75,7 @@ public final class RuleQualityReport {
                     .replace("{rules}", Integer.toString(result.timings().size()))
                     .replace("{measured}", Integer.toString(measured))
                     .replace("{total}", Integer.toString(result.violations().size()))
+                    .replace("{indexes}", indexes.toString())
                     .replace("{rows}", rows.toString());
         }
     }

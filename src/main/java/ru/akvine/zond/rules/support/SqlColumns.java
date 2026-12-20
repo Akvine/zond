@@ -39,6 +39,15 @@ public final class SqlColumns {
         this.sql = sql;
     }
 
+    /** Только доказанные связи псевдонимов с таблицами одного внешнего SELECT. */
+    public static Map<String, String> projectionSources(SqlTokens sql) {
+        SqlColumns block = new SqlColumns(sql);
+        if (!sql.is(0, "select") || !block.collectSources()) {
+            return Map.of();
+        }
+        return Map.copyOf(block.aliases);
+    }
+
     public Map<String, Set<String>> references() {
         if (!sql.singleStatement()) {
             return Map.of();

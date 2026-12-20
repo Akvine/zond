@@ -125,7 +125,8 @@ public class MethodCalls {
         int size = method.getParameters().size();
         int count = call.getArguments().size();
         return method.getNameAsString().equals(call.getNameAsString())
-                && (size == count || size > 0 && method.getParameter(size - 1).isVarArgs() && count >= size - 1);
+                && (size == count || size > 0 && method.getParameter(size - 1).isVarArgs() && count >= size - 1)
+                && LambdaArguments.compatible(method, call);
     }
 
     // В отсутствие решателя не угадываем между приведениями типов, автобоксингом и неизвестными аргументами.

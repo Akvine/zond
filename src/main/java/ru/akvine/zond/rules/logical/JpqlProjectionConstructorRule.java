@@ -13,6 +13,7 @@ import ru.akvine.zond.loaders.ProjectDeclarations;
 import ru.akvine.zond.rules.EnterpriseRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Annotations;
+import ru.akvine.zond.rules.support.JpqlProjectionTypes;
 import ru.akvine.zond.rules.support.Review;
 import ru.akvine.zond.rules.support.SqlSources;
 import ru.akvine.zond.rules.support.SqlTokens;
@@ -29,7 +30,7 @@ public class JpqlProjectionConstructorRule extends EnterpriseRule {
 
     public JpqlProjectionConstructorRule() {
         super(RuleCodes.JPQL_PROJECTION_CONSTRUCTOR_RULE_CODE,
-                "Число аргументов JPQL-проекции не совпадает с конструкторами DTO",
+                "Число или типы аргументов JPQL-проекции несовместимы с конструкторами DTO",
                 ErrorLevel.CRITICAL, ErrorType.LOGICAL, Confidence.PROBABLE);
     }
 
@@ -47,6 +48,7 @@ public class JpqlProjectionConstructorRule extends EnterpriseRule {
         if (!sql.singleStatement() || !sql.is(sql.command(), "select")) {
             return;
         }
+        JpqlProjectionTypes types = new JpqlProjectionTypes(query.text(), sql, scan.classes());
         for (int i = 1; i < sql.size(); i++) {
             if (!sql.is(i, "new") || !sql.identifier(i + 1)) {
                 continue;
@@ -68,6 +70,9 @@ public class JpqlProjectionConstructorRule extends EnterpriseRule {
                         if (count >= 0 && !arities.isEmpty() && !arities.contains(count)) {
                             scan.report(query.file(), query.line(), "Проекция new " + name + " получает аргументов "
                                     + count + ". Число параметров доступных конструкторов " + arities);
+                        } else if (count > 0 && arities.contains(count)) {
+                            types.mismatch(type, open, close).ifPresent(reason ->
+                                    scan.report(query.file(), query.line(), "Проекция new " + name + ", " + reason));
                         }
                     });
         }

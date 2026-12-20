@@ -81,4 +81,22 @@ class DeadCodeTest {
         StaticJavaParser.getParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21);
         return new SourceFile(path, StaticJavaParser.parse(code));
     }
+
+    @Test
+    public void testOnlyReferenceDoesNotChangeTheConfidenceOfAProductionIssue() {
+        SourceFile helper = parse(HELPER, "class TransactionHelper { public void run() {} }");
+        SourceFile test = parse(Path.of("src/test/java/app/HelperTest.java"), """
+                class HelperTest {
+                    @Test public void setup() { new TransactionHelper().run(); }
+                }
+                """);
+        SourceFile entry = parse(Path.of("src/main/java/app/Application.java"),
+                "@SpringBootApplication public class Application {}");
+        ScanContext production = new ScanContext(Path.of("."), List.of(entry, helper), List.of(), List.of());
+        ScanContext both = new ScanContext(Path.of("."), List.of(entry, helper, test), List.of(), List.of());
+        List<Violation> issues = List.of(finding(ErrorType.EXCEPTION, HELPER, 1));
+        List<Violation> expected = DeadCode.demote(issues, List.of(production));
+        assertThat(expected.getFirst().confidence()).isEqualTo(Confidence.SUSPICION);
+        assertThat(DeadCode.demote(issues, List.of(both))).containsExactlyElementsOf(expected);
+    }
 }

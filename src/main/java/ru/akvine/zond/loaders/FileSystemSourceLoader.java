@@ -112,7 +112,9 @@ public class FileSystemSourceLoader implements SourceLoader {
             List<SourceFile> local = groups.get(scope);
             List<Path> jars = new ArrayList<>(classpath);
             jars.addAll(scope.jars());
-            ProjectTypeSolver resolver = new ProjectTypeSolver(jars, libraries);
+            ProjectTypeSolver resolver = scope.exported()
+                    ? new ProjectTypeSolver(classpath, libraries, scope.jars())
+                    : new ProjectTypeSolver(jars, libraries);
             failures.addAll(resolver.failedLibraries());
             List<SourceFile> visible = new ArrayList<>(local);
             List<ProjectDeclarations.Declaration> available = new ArrayList<>(types.get(scope));
