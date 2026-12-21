@@ -57,16 +57,15 @@ public class JmxRemoteWithoutProtectionRule extends AbstractContextRule {
             Optional<Deployments.Line> plain = first(lines, NO_TLS);
             if (open.isPresent()) {
                 add(file, violation(file.path(), open.get().number(),
-                        "Удаленный JMX включен без аутентификации (jmxremote.authenticate=false): любой, кто дойдет"
-                                + " до порта, управляет приложением через MBean-ы - меняет настройки, снимает дампы"
-                                + " памяти, загружает свой код; включите аутентификацию и TLS либо оставьте JMX"
-                                + " доступным только локально").withLevel(ErrorLevel.CRITICAL), violations);
+                                Deployments.optionsCondition(file, open.get().number())
+                                        + "JMX включён без аутентификации (jmxremote.authenticate=false)."
+                                        + " Включите аутентификацию и TLS либо ограничьте JMX локальным доступом.")
+                        .withLevel(ErrorLevel.CRITICAL), violations);
             } else if (plain.isPresent()) {
                 add(file, violation(file.path(), plain.get().number(),
-                        "Удаленный JMX работает без TLS (jmxremote.ssl=false): имя и пароль JMX и все данные идут"
-                                + " по сети открытым текстом, их прочитает любой, кто видит трафик; включите"
-                                + " jmxremote.ssl=true с хранилищем ключей либо не открывайте порт JMX за пределы"
-                                + " пода"), violations);
+                                Deployments.optionsCondition(file, plain.get().number())
+                                        + "JMX работает без TLS (jmxremote.ssl=false). Данные могут передаваться"
+                                        + " открытым текстом. Включите TLS либо ограничьте JMX локальным доступом."), violations);
             }
         }
         return violations;
@@ -84,7 +83,7 @@ public class JmxRemoteWithoutProtectionRule extends AbstractContextRule {
 
     // На стенде разработчика JMX без защиты - обычное дело
     private void add(TextFile file, Violation violation, List<Violation> violations) {
-        violations.add(Deployments.isDevelopment(file.path())
+        violations.add(Deployments.isDevelopment(file.path()) || Deployments.helmJavaOpts(file, violation.line())
                 ? violation.withConfidence(Confidence.SUSPICION)
                 : violation);
     }

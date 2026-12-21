@@ -15,6 +15,7 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.Nodes;
 
 import java.util.ArrayList;
@@ -63,8 +64,10 @@ public class PutIfAbsentWithLogicRule extends AbstractRule {
             String name = variable.getNameAsString();
             for (IfStmt ifStmt : callable.get().findAll(IfStmt.class)) {
                 findNullCheck(ifStmt, operand -> operand.isNameExpr()
-                        && operand.asNameExpr().getNameAsString().equals(name))
+                        && operand.asNameExpr().getNameAsString().equals(name)
+                        && LocalTypes.findDeclaration(operand).orElse(null) == variable)
                         .filter(check -> !isAtomicUpdateOfPrevious(ifStmt, check, name))
+                        .filter(check -> !returnsSharedFuture(ifStmt, check, variable))
                         .ifPresent(check -> violations.add(report(sourceFile, ifStmt)));
             }
         }
@@ -119,6 +122,29 @@ public class PutIfAbsentWithLogicRule extends AbstractRule {
         return !statements.isEmpty() && statements.stream().allMatch(statement -> statement.isExpressionStmt()
                 && statement.asExpressionStmt().getExpression().isMethodCallExpr()
                 && isAtomicUpdate(statement.asExpressionStmt().getExpression().asMethodCallExpr(), previous));
+    }
+
+    // Общий future опубликован в рабочем состоянии. Поток, проигравший вставку,
+    // может сразу вернуть подписчику его копию без ожидания завершения.
+    private boolean returnsSharedFuture(IfStmt branch, BinaryExpr check, VariableDeclarator previous) {
+        if (check.getOperator() != BinaryExpr.Operator.NOT_EQUALS || branch.getElseStmt().isPresent()
+                || Nodes.unwrap(branch.getCondition()) != check
+                || !LibraryTypes.isType(previous.getType(), "java.util.concurrent.CompletableFuture")) {
+            return false;
+        }
+        Statement body = branch.getThenStmt();
+        if (body.isBlockStmt() && body.asBlockStmt().getStatements().size() == 1) {
+            body = body.asBlockStmt().getStatement(0);
+        }
+        if (!body.isReturnStmt() || body.asReturnStmt().getExpression().isEmpty()) {
+            return false;
+        }
+        Expression value = Nodes.unwrap(body.asReturnStmt().getExpression().get());
+        if (value instanceof MethodCallExpr copy && copy.getArguments().isEmpty() && copy.getScope().isPresent()
+                && Set.of("copy", "minimalCompletionStage").contains(copy.getNameAsString())) {
+            value = Nodes.unwrap(copy.getScope().get());
+        }
+        return value.isNameExpr() && LocalTypes.findDeclaration(value).orElse(null) == previous;
     }
 
     private boolean isAtomicUpdate(MethodCallExpr call, String previous) {

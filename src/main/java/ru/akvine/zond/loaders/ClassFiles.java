@@ -146,11 +146,36 @@ public final class ClassFiles implements AutoCloseable {
         return false;
     }
 
+    private static final String CONFIGURATION = "META-INF/spring-configuration-metadata.json";
+    private static final String ADDITIONAL = "META-INF/additional-spring-configuration-metadata.json";
+
+    public boolean hasSpringMetadata() {
+        checkOpen();
+        if (jar != null) {
+            return jar.getJarEntry(CONFIGURATION) != null || jar.getJarEntry(ADDITIONAL) != null;
+        }
+        return Files.isDirectory(root.resolve("META-INF"), LinkOption.NOFOLLOW_LINKS)
+                && (Files.isRegularFile(root.resolve(CONFIGURATION), LinkOption.NOFOLLOW_LINKS)
+                || Files.isRegularFile(root.resolve(ADDITIONAL), LinkOption.NOFOLLOW_LINKS));
+    }
+
+    public byte[] springMetadata(boolean additional) throws IOException {
+        checkOpen();
+        if (jar == null && !Files.isDirectory(root.resolve("META-INF"), LinkOption.NOFOLLOW_LINKS)) {
+            return null;
+        }
+        return readEntry(additional ? ADDITIONAL : CONFIGURATION, 2 * 1024 * 1024);
+    }
+
     public byte[] read(String name, int maximum) throws IOException {
         checkOpen();
         if (!className(name)) {
             return null;
         }
+        return readEntry(name, maximum);
+    }
+
+    private byte[] readEntry(String name, int maximum) throws IOException {
         if (jar != null) {
             JarEntry entry = jar.getJarEntry(name);
             if (entry == null || entry.getSize() < 0 || entry.getSize() > maximum) {

@@ -2,6 +2,7 @@ package ru.akvine.zond.rules.logical;
 
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.CastExpr;
@@ -21,6 +22,7 @@ import ru.akvine.zond.rules.support.Guards;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.NumericTypes;
 import ru.akvine.zond.rules.support.StreamChains;
 import ru.akvine.zond.rules.support.TestClasses;
 
@@ -58,11 +60,6 @@ public class NarrowingCastRule extends AbstractRule {
     private static final Set<AssignExpr.Operator> COMPOUND_OPERATORS = Set.of(
             AssignExpr.Operator.PLUS, AssignExpr.Operator.MINUS, AssignExpr.Operator.MULTIPLY);
 
-    // Остаток от деления, маска и сдвиг заведомо укладывают значение в нужный диапазон
-    private static final Set<BinaryExpr.Operator> BOUNDING_OPERATORS = Set.of(
-            BinaryExpr.Operator.REMAINDER, BinaryExpr.Operator.BINARY_AND,
-            BinaryExpr.Operator.SIGNED_RIGHT_SHIFT, BinaryExpr.Operator.UNSIGNED_RIGHT_SHIFT);
-
     @Override
     public String code() {
         return RuleCodes.NARROWING_CAST_RULE_CODE;
@@ -77,13 +74,14 @@ public class NarrowingCastRule extends AbstractRule {
     @Override
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>(findExplicit(sourceFile));
+        AccumulatorBounds sums = new AccumulatorBounds();
         // count += total, где count - int, а total - long: компилятор сам добавляет приведение (int)
         for (AssignExpr assignment : sourceFile.nodesOf(AssignExpr.class)) {
             if (!COMPOUND_OPERATORS.contains(assignment.getOperator()) || TestClasses.isInside(assignment)) {
                 continue;
             }
             Optional<String> target = LocalTypes.typeOf(assignment.getTarget()).filter(NARROW_TYPES::contains);
-            if (target.isPresent() && isUnboundedLong(Nodes.unwrap(assignment.getValue()))) {
+            if (target.isPresent() && isLong(Nodes.unwrap(assignment.getValue())) && !sums.fits(assignment)) {
                 violations.add(violation(sourceFile, assignment,
                         "'" + Nodes.text(assignment) + "': long неявно приводится к " + target.get() + " - у составного"
                                 + " присваивания приведение скрыто, и компилятор о нем не предупреждает; значение,"
@@ -98,9 +96,10 @@ public class NarrowingCastRule extends AbstractRule {
     private List<Violation> findExplicit(SourceFile sourceFile) {
         return sourceFile.nodesOf(CastExpr.class).stream()
                 .filter(cast -> NARROW_TYPES.contains(cast.getType().asString()))
-                .filter(cast -> isUnboundedLong(Nodes.unwrap(cast.getExpression())) && !TestClasses.isInside(cast))
+                .filter(cast -> isLong(Nodes.unwrap(cast.getExpression())) && !TestClasses.isInside(cast))
+                .filter(cast -> !NarrowingRanges.fits(cast.getExpression(), cast.getTypeAsString()))
                 // (int) Math.min(size, limit): значение перед приведением обрезано до предела
-                .filter(cast -> !isClamped(Nodes.unwrap(cast.getExpression())) && !isRangeChecked(cast)
+                .filter(cast -> !cast.getTypeAsString().equals("int") || !isClamped(Nodes.unwrap(cast.getExpression())) && !isRangeChecked(cast)
                         && !isSmallUnit(Nodes.unwrap(cast.getExpression()))
                         && !isCollectionCount(cast.getExpression(), cast))
                 .filter(cast -> !isHashing(cast) && !isWrittenToBuffer(cast))
@@ -143,7 +142,7 @@ public class NarrowingCastRule extends AbstractRule {
             return false;
         }
         MethodCallExpr call = expression.asMethodCallExpr();
-        return SMALL_UNIT_METHODS.contains(call.getNameAsString())
+        return call.getArguments().isEmpty() && SMALL_UNIT_METHODS.contains(call.getNameAsString())
                 || BETWEEN.equals(call.getNameAsString()) && call.getScope()
                 .filter(scope -> SMALL_UNITS.stream().anyMatch(unit -> scope.toString().endsWith(unit)))
                 .isPresent();
@@ -220,10 +219,33 @@ public class NarrowingCastRule extends AbstractRule {
         return ErrorType.LOGICAL;
     }
 
-    private boolean isUnboundedLong(Expression value) {
-        if (value.isBinaryExpr() && BOUNDING_OPERATORS.contains(value.asBinaryExpr().getOperator())) {
-            return false;
+    private boolean isLong(Expression value) {
+        return numericType(value).filter(WIDE_TYPES::contains).isPresent();
+    }
+
+    private Optional<String> numericType(Expression expression) {
+        Expression value = Nodes.unwrap(expression);
+        Optional<String> type = LocalTypes.typeOf(value);
+        if (type.isPresent()) {
+            return type;
         }
-        return LocalTypes.typeOf(value).filter(WIDE_TYPES::contains).isPresent();
+        if (value instanceof BinaryExpr binary) {
+            return switch (binary.getOperator()) {
+                case PLUS, MINUS, MULTIPLY, DIVIDE, REMAINDER, BINARY_AND, BINARY_OR, XOR ->
+                        numericType(binary.getLeft()).flatMap(left -> numericType(binary.getRight())
+                                .map(right -> NumericTypes.wider(left, right)));
+                default -> Optional.empty();
+            };
+        }
+        if (value instanceof MethodCallExpr call) {
+            if (call.getScope().filter(scope -> !scope.isThisExpr()).isEmpty()) {
+                return call.findAncestor(TypeDeclaration.class)
+                        .flatMap(owner -> MethodCalls.findCallee(call, owner)).map(MethodDeclaration::getTypeAsString);
+            }
+            if (NarrowingLibraryCalls.isTimeConversion(call)) {
+                return Optional.of("long");
+            }
+        }
+        return Optional.empty();
     }
 }

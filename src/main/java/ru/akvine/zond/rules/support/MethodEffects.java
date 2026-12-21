@@ -14,6 +14,7 @@ import java.util.EnumSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -140,14 +141,21 @@ public final class MethodEffects {
             result.add(Effect.FILE);
         } else if (site instanceof MethodCallExpr call) {
             List<MethodDeclaration> targets = graph.targetsOf(call);
-            if (targets.isEmpty() && !valueOperation(call)) {
-                result.add(Effect.UNKNOWN);
+            if (targets.isEmpty() && !valueOperation(call) && !LocalRepositoryOperations.local(call)) {
+                Optional<List<MethodDeclaration>> callbacks = ProviderInitialization.callbacks(call);
+                if (callbacks.isEmpty()) {
+                    result.add(Effect.UNKNOWN);
+                } else {
+                    targets = callbacks.get();
+                }
             }
             for (MethodDeclaration target : targets) {
                 pending.push(new Visit(target, false));
             }
         } else if (site instanceof ObjectCreationExpr creation
-                && !VALUE_TYPES.contains(creation.getType().getNameAsString())) {
+                && !VALUE_TYPES.contains(creation.getType().getNameAsString())
+                && !(creation.getAnonymousClassBody().isEmpty()
+                && LibraryTypes.isType(creation.getType(), "java.lang.IllegalArgumentException"))) {
             result.add(Effect.UNKNOWN);
         }
     }

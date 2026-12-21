@@ -10,6 +10,7 @@ import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.JpaEntities;
+import ru.akvine.zond.rules.support.RejectedTestModels;
 
 import java.util.List;
 import java.util.Set;
@@ -37,9 +38,10 @@ public class EntityWithoutIdRule extends AbstractRule {
         return JpaEntities.findEntities(sourceFile).stream()
                 .filter(entity -> !JpaEntities.hasParent(entity))
                 .filter(entity -> !hasId(entity))
+                .filter(entity -> !RejectedTestModels.onlyInNegativeAssertions(sourceFile, entity))
                 .map(entity -> violation(sourceFile, entity,
-                        "Сущность '" + entity.getNameAsString() + "' без @Id: JPA требует идентификатор у каждой"
-                                + " сущности, приложение не стартует; добавьте поле с @Id или @EmbeddedId"))
+                        "У сущности '" + entity.getNameAsString() + "' не найден идентификатор."
+                                + " Для регистрации в JPA требуется @Id, @EmbeddedId или отображение в XML."))
                 .toList();
     }
 

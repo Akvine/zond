@@ -313,6 +313,7 @@ class OpenSourceFalsePositivesTest {
                         }
                         return keep ? value : null;
                     }
+                    static final Boolean UNIQUE = false;
                 }
                 """;
 

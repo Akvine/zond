@@ -27,6 +27,9 @@ public class CommentedOutCodeRule extends SyntaxRule {
                     + "|[a-z_][\\w.]*\\s*=[^=]"
                     + "|[A-Za-z_][\\w.]*\\(.*\\)).*;$");
 
+    private static final Pattern METHOD_BOUNDARY = Pattern.compile(
+            "^(?:@(Test|Bean|Override)\\b|(?:public|private|protected|void)\\s+[^=;()]*\\w\\s*\\().*");
+
     // Заголовок блока: if (...) {, } else {, } catch (...) {
     private static final Pattern BLOCK_HEADER = Pattern.compile(
             "^(\\}\\s*)?(if|for|while|try|else|switch|do|catch|finally)\\b.*\\{$");
@@ -48,24 +51,44 @@ public class CommentedOutCodeRule extends SyntaxRule {
     public List<Violation> check(SourceFile sourceFile) {
         List<Comment> comments = sourceFile.unit().getAllComments().stream()
                 .filter(comment -> !comment.isJavadocComment())
-                .filter(this::looksLikeCode)
-                .filter(comment -> !isIllustration(comment))
                 .sorted(Comparator.comparingInt(this::line))
                 .toList();
 
-        // Несколько закомментированных строк подряд - это один фрагмент, сообщаем о нем один раз
         List<Violation> violations = new ArrayList<>();
-        int previousLine = -1;
+        Comment first = null;
+        Comment previous = null;
         for (Comment comment : comments) {
-            int line = line(comment);
-            if (line != previousLine + 1) {
-                violations.add(violation(sourceFile, comment,
-                        "Закомментированный код: читающий не знает, можно ли его удалить и почему он оставлен,"
-                                + " а сам код устаревает; удалите его - прежняя версия останется в истории git"));
+            if (previous != null && !continuesFragment(previous, comment)) {
+                if (first != null) {
+                    violations.add(report(sourceFile, first, previous));
+                    first = null;
+                }
             }
-            previousLine = comment.getEnd().map(position -> position.line).orElse(line);
+            if (first == null && looksLikeCode(comment) && !isIllustration(comment)) {
+                first = comment;
+            }
+            previous = comment;
+        }
+        if (first != null) {
+            violations.add(report(sourceFile, first, previous));
         }
         return violations;
+    }
+
+    private boolean continuesFragment(Comment previous, Comment next) {
+        if (!previous.isLineComment() || !next.isLineComment() || line(next) != line(previous) + 1) {
+            return false;
+        }
+        String text = next.getContent().trim();
+        return !METHOD_BOUNDARY.matcher(text).matches() && (text.isEmpty() || !PROSE.matcher(text).matches()
+                || looksLikeCode(next));
+    }
+
+    private Violation report(SourceFile file, Comment first, Comment last) {
+        int end = last.getEnd().map(position -> position.line).orElse(line(first));
+        String range = end > line(first) ? " в строках " + line(first) + "–" + end : "";
+        return violation(file, first, "Закомментированный код" + range
+                + ". Проверьте, нужен ли фрагмент. Если он устарел, удалите его.");
     }
 
     @Override

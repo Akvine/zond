@@ -157,6 +157,10 @@ public final class FlowInterpreter {
     public interface Host {
         public Optional<FlowSummary> summaryOf(MethodCallExpr call);
 
+        public default boolean requiredDataSource(MethodCallExpr getter) {
+            return false;
+        }
+
         public default FlowFields initialFields(TypeDeclaration<?> owner) {
             return describeFields(owner);
         }
@@ -668,6 +672,7 @@ public final class FlowInterpreter {
         if (thenEnd != null && elseEnd != null && joined != thenEnd) {
             joined.versions.mergeBranches(selector, thenEnd.versions, elseEnd.versions);
             correlations.correlate(statement, thenEnd, elseEnd, joined);
+            FilteredAlternatives.refine(statement, joined);
         }
         return joined;
     }
@@ -892,16 +897,16 @@ public final class FlowInterpreter {
 
     private FlowState executeForEach(ForEachStmt loop, FlowState state) {
         Expression iterable = loop.getIterable();
+        boolean atLeastOnce = CollectionContracts.nonEmpty(iterable, state);
         dereference(iterable, evaluate(iterable, state), iterable, state);
         String label = labelOf(loop);
         FlowState entry = stabilize(
                 loop, state, head -> iterate(loop.getBody(), List.of(), declareLoopVariable(loop, head), label));
 
         int breaksBefore = breaks.size();
-        iterate(loop.getBody(), List.of(), declareLoopVariable(loop, entry.copy()), label);
-        // Цикл заканчивается либо сразу (элементов нет), либо после очередной итерации:
-        // и то и другое - состояние в начале итерации
-        return FlowState.join(entry, takeBreaks(breaksBefore, null));
+        FlowState after = iterate(loop.getBody(), List.of(), declareLoopVariable(loop, entry.copy()), label);
+        // Если коллекция точно непустая, путь с нулём итераций исключён. Учитываем и выход по break.
+        return FlowState.join(atLeastOnce ? after : entry, takeBreaks(breaksBefore, null));
     }
 
     private FlowState declareLoopVariable(ForEachStmt loop, FlowState state) {
@@ -2929,8 +2934,11 @@ public final class FlowInterpreter {
                 if (modeled == null && !meta.pure() && !arguments.isEmpty() && (meta.nullable() || meta.required())) {
                     escapeArguments(call, state);
                 }
-                if (modeled == null && meta.nullable() && JdbcCallbackContracts.nonNull(call, null)) {
-                    modeled = FlowValue.notNull("ResultSetExtractor возвращает значение", call);
+                if (modeled == null && meta.nullable() && host.requiredDataSource(call)) {
+                    modeled = FlowValue.notNull("Spring проверил источник данных при создании JdbcTemplate", call);
+                }
+                if (modeled == null && meta.nullable() && JdbcResultContracts.nonNull(call)) {
+                    modeled = FlowValue.notNull("непустое значение JDBC при нормальном возврате", call);
                 }
                 if (modeled == null && meta.nullable() && JmixCallbackContracts.nonNullResult(call)) {
                     modeled = FlowValue.notNull("контракт обработчика Jmix", call);
@@ -3353,9 +3361,19 @@ public final class FlowInterpreter {
     private FlowValue applySummary(
             MethodCallExpr call, FlowSummary summary, List<FlowValue> arguments, FlowState state, boolean specialized) {
         String method = call.getNameAsString();
-        for (int index : summary.dereferencedParams()) {
+        // Set.copyOf не сохраняет порядок. Диагностики одного вызова выдаём слева направо.
+        Set<Integer> dereferenced = summary.dereferencedParams();
+        int candidates = dereferenced.isEmpty() ? 0 : Math.min(arguments.size(), call.getArguments().size());
+        for (int index = 0; index < candidates; index++) {
+            if (!dereferenced.contains(index)) {
+                continue;
+            }
             FlowValue argument = arguments.get(index);
             Expression expression = call.getArgument(index);
+            MethodDeclaration declaration = argument.isNullish() ? host.accessorTarget(call) : null;
+            if (declaration != null && GuardedLockArguments.safe(call, index, declaration)) {
+                continue;
+            }
             if (suppliedNullish(argument)) {
                 if (silent == 0 && lambdaDepth == 0) {
                     dereferencedParams.add(argument.param());
@@ -3366,7 +3384,8 @@ public final class FlowInterpreter {
                 report(
                         FlowAnalysis.Kind.NULL_ARGUMENT,
                         expression,
-                        "В метод '" + method + "' передаётся null. В одной из веток метод обращается к этому параметру",
+                        "В метод '" + method + "' передаётся null. В одной из веток метод обращается к этому параметру"
+                                + argumentLabel(index, declaration),
                         Confidence.PROBABLE);
             } else if (argument.isNull()) {
                 // И null, и обращение к нему видны прямо в коде
@@ -3374,15 +3393,16 @@ public final class FlowInterpreter {
                         FlowAnalysis.Kind.NULL_ARGUMENT,
                         expression,
                         "В метод '" + method + "' передается null (" + describe(expression, argument) + "), а метод"
-                                + " обращается к этому параметру без проверки: вызов завершится NullPointerException",
+                                + " обращается к этому параметру без проверки. Возможен NullPointerException"
+                                + argumentLabel(index, declaration),
                         Confidence.CONFIRMED);
             } else if (argument.isNullish() && !isAssertedAway(argument)) {
                 report(
                         FlowAnalysis.Kind.NULL_ARGUMENT,
                         expression,
                         "В метод '" + method + "' передается значение, которое может быть null ("
-                                + describe(expression, argument) + "), а метод обращается к этому параметру без"
-                                + " проверки; проверьте значение перед вызовом");
+                                + describe(expression, argument) + "). Метод обращается к параметру без проверки"
+                                + argumentLabel(index, declaration));
             } else if (argument.nullness() == FlowValue.Nullness.UNKNOWN
                     && argument.param() >= 0
                     && conditionDepth == 0
@@ -3499,15 +3519,15 @@ public final class FlowInterpreter {
         deathReason = reason;
     }
 
-    // ------------------------------------------------------------------------------------- обращение к null
+    private static String argumentLabel(int index, MethodDeclaration declaration) {
+        String label = " (аргумент №" + (index + 1);
+        if (declaration == null || index >= declaration.getParameters().size()) {
+            return label + ")";
+        }
+        return label + ", '" + declaration.getParameter(index).getNameAsString() + "')";
+    }
 
-    /**
-     * @param target выражение, к значению которого обращаются: user в user.getName()
-     * @param place  само обращение - на него показывает находка
-     */
-    // null пришел с пути, где assert x != null ложен: автор утверждает, что так не бывает. Но результат разбора
-    // чужих данных (x = JSONUtils.parseObject(schedule, ...); assert x != null) утверждение не защищает: в
-    // рабочей среде оно выключено, а неверный ввод там как раз бывает
+    // Утверждение после чтения внешних данных само по себе не защищает от неверного ввода без -ea.
     private boolean isAssertedAway(FlowValue value) {
         Node origin = value.origin();
         if (origin == null
@@ -3523,6 +3543,10 @@ public final class FlowInterpreter {
                 .isEmpty();
     }
 
+    /**
+     * @param target выражение, к значению которого обращаются, например user в user.getName()
+     * @param place  само обращение, на которое указывает находка
+     */
     private void dereference(Expression target, FlowValue value, Node place, FlowState state) {
         Expression unwrapped = unwrap(target);
         String symbol = key(unwrapped, state);
@@ -3676,7 +3700,9 @@ public final class FlowInterpreter {
                 conditionDepth++;
                 Branches right = branch(binary.getRight(), left.whenTrue());
                 conditionDepth--;
-                return new Branches(right.whenTrue(), FlowState.join(left.whenFalse(), right.whenFalse()));
+                FlowState whenFalse = BranchCorrelations.shortCircuit(
+                        binary.getRight(), true, left.whenFalse(), right.whenFalse());
+                return new Branches(right.whenTrue(), whenFalse);
             }
             case OR: {
                 Branches left = branch(binary.getLeft(), state);
@@ -3686,7 +3712,9 @@ public final class FlowInterpreter {
                 conditionDepth++;
                 Branches right = branch(binary.getRight(), left.whenFalse());
                 conditionDepth--;
-                return new Branches(FlowState.join(left.whenTrue(), right.whenTrue()), right.whenFalse());
+                FlowState whenTrue = BranchCorrelations.shortCircuit(
+                        binary.getRight(), false, left.whenTrue(), right.whenTrue());
+                return new Branches(whenTrue, right.whenFalse());
             }
             case EQUALS:
             case NOT_EQUALS: {
@@ -3797,6 +3825,14 @@ public final class FlowInterpreter {
         if (!left.numeric() || !right.numeric()) {
             String x = key(leftExpression, state), y = key(rightExpression, state);
             Operator operator = comparison.getOperator();
+            if (operator == Operator.EQUALS || operator == Operator.NOT_EQUALS) {
+                if (x != null && left.isNullish() && FlowAccessPaths.isEnumConstant(rightExpression)) {
+                    return compareEnum(comparison, state, x, left);
+                }
+                if (y != null && right.isNullish() && FlowAccessPaths.isEnumConstant(leftExpression)) {
+                    return compareEnum(comparison, state, y, right);
+                }
+            }
             if (x != null
                     && y != null
                     && !primitiveTypes.containsKey(x)
@@ -3887,6 +3923,16 @@ public final class FlowInterpreter {
         return expression;
     }
 
+    private Branches compareEnum(BinaryExpr comparison, FlowState state, String key, FlowValue value) {
+        FlowState equal = null;
+        if (!value.isNull()) {
+            equal = state.copy();
+            equal.refine(key, value.withNullness(FlowValue.Nullness.NOT_NULL, "значение равно константе enum", comparison));
+        }
+        Branches branches = new Branches(equal, state);
+        return comparison.getOperator() == Operator.EQUALS ? branches : branches.swapped();
+    }
+
     private boolean mayChange(Expression left, Expression right, FlowState state) {
         if (right.isLiteralExpr() || right.isNameExpr()) {
             return false;
@@ -3960,6 +4006,12 @@ public final class FlowInterpreter {
 
     // if (list.isEmpty()), if (optional.isPresent()): в каждой ветке ответ известен
     private void learnEmptiness(MethodCallExpr call, FlowState whenTrue, FlowState whenFalse) {
+        if (CollectionContracts.springEmptyCheck(call)) {
+            String name = call.getArgument(0).asNameExpr().getNameAsString();
+            learnSize(name, FlowValue.number(1, FlowValue.MAX).withReason(
+                    "проверено вызовом CollectionUtils.isEmpty()", call), Set.of(name), whenFalse);
+            return;
+        }
         Optional<String> receiver = receiverOf(call);
         if (receiver.isEmpty() || !call.getArguments().isEmpty()) {
             return;
@@ -3986,9 +4038,15 @@ public final class FlowInterpreter {
         if ((NON_NULL.equals(method) || IS_NULL.equals(method)) && call.getArguments().size() == 1) {
             Expression argument = unwrap(call.getArgument(0));
             String variable = key(argument, state);
-            if (variable != null && state.get(variable).dereferenced() && standardNullPredicate(call, state)
-                    && reportLateNullCheck(call, argument, state.get(variable), NON_NULL.equals(method))) {
-                return NON_NULL.equals(method) ? new Branches(state, null) : new Branches(null, state);
+            if (variable != null && standardNullPredicate(call, state)) {
+                FlowValue value = state.get(variable);
+                boolean nonNull = NON_NULL.equals(method);
+                if (value.isNotNull() || value.isNull()) {
+                    if (value.dereferenced()) {
+                        reportLateNullCheck(call, argument, value, nonNull);
+                    }
+                    return value.isNotNull() == nonNull ? new Branches(state, null) : new Branches(null, state);
+                }
             }
         }
         if (result.isConstant(1) || result.isConstant(0)) {

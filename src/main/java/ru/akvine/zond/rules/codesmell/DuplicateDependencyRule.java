@@ -18,6 +18,9 @@ import java.util.Map;
 
 @Component
 public class DuplicateDependencyRule extends AbstractContextRule {
+    public record Key(String coordinates, BuildFiles.Variant variant, String configuration) {
+    }
+
     @Override
     public String code() {
         return RuleCodes.DUPLICATE_DEPENDENCY_RULE_CODE;
@@ -34,25 +37,34 @@ public class DuplicateDependencyRule extends AbstractContextRule {
         for (TextFile file : context.textFiles()) {
             // Что и где объявлено в этом файле. В Gradle одна библиотека в разных конфигурациях
             // (implementation и annotationProcessor) - обычное дело, поэтому конфигурация входит в ключ
-            Map<String, BuildFiles.Dependency> declared = new HashMap<>();
+            Map<Key, BuildFiles.Dependency> declared = new HashMap<>();
             for (BuildFiles.Dependency dependency : BuildFiles.dependencies(file, context.folderFiles())) {
                 if (dependency.managed()) {
                     continue;
                 }
-                String key = dependency.coordinates() + (TextFiles.isGradle(file) ? "@" + dependency.scope() : "");
+                Key key = new Key(dependency.coordinates(), dependency.variant(),
+                        TextFiles.isGradle(file) ? dependency.scope() : "");
                 BuildFiles.Dependency first = declared.putIfAbsent(key, dependency);
                 if (first != null) {
-                    boolean sameVersion = first.version().equals(dependency.version());
                     violations.add(violation(file.path(), dependency.line(),
                             "Зависимость " + dependency.coordinates() + " уже объявлена на строке " + first.line()
-                                    + (sameVersion ? "" : " с другой версией ('" + first.version() + "' и '"
-                                    + dependency.version() + "'): какая из них попадет в сборку, зависит от порядка")
+                                    + versions(first.version(), dependency.version())
                                     + ". Оставьте одно объявление")
                             .confirmedBySyntax("В одном файле сборки найдены два объявления зависимости."));
                 }
             }
         }
         return violations;
+    }
+
+    private static String versions(String first, String second) {
+        if (first.equals(second)) {
+            return "";
+        }
+        if (first.isBlank() || second.isBlank() || first.contains("$") || second.contains("$")) {
+            return ". Версии заданы по-разному. Сверьте итоговую версию с управляемыми зависимостями";
+        }
+        return ". Указаны разные версии '" + first + "' и '" + second + "'";
     }
 
     @Override

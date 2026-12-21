@@ -47,8 +47,8 @@ public class TooManyDependenciesRule extends AbstractRule {
             if (dependencies > value(MAX_DEPENDENCIES)) {
                 violations.add(violation(sourceFile, type,
                         "В бин '" + type.getNameAsString() + "' внедряется " + dependencies + " зависимостей при"
-                                + " допустимых " + value(MAX_DEPENDENCIES) + ": класс делает слишком много; выделите"
-                                + " часть обязанностей в отдельные бины"));
+                                + " допустимых " + value(MAX_DEPENDENCIES) + ". Проверьте, какие зависимости"
+                                + " используются вместе и можно ли выделить соответствующие операции в отдельный бин."));
             }
         }
         return violations;

@@ -4,7 +4,9 @@ import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.stmt.IfStmt;
+import com.github.javaparser.ast.stmt.Statement;
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
@@ -12,6 +14,8 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.CollectionKinds;
+import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.Nodes;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -38,20 +42,27 @@ public class CheckThenActRule extends AbstractRule {
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
         for (IfStmt ifStmt : sourceFile.nodesOf(IfStmt.class)) {
-            Optional<Expression> map = findCheckedMap(ifStmt.getCondition());
-            if (map.isEmpty() || !CollectionKinds.isConcurrentMap(map.get())) {
-                continue;
-            }
-
-            String name = map.get().toString();
-            boolean acts = ifStmt.findAll(MethodCallExpr.class).stream()
-                    .filter(call -> ACTIONS.contains(call.getNameAsString()))
-                    .anyMatch(call -> call.getScope().filter(scope -> scope.toString().equals(name)).isPresent());
-            if (acts) {
-                violations.add(violation(sourceFile, ifStmt,
-                        "Проверка и действие на '" + name + "' отдельными вызовами: каждый вызов потокобезопасен,"
-                                + " а пара - нет, между ними другой поток успеет изменить карту; используйте"
-                                + " одну атомарную операцию: putIfAbsent, computeIfAbsent, compute, remove(key, value)"));
+            for (MethodCallExpr check : ifStmt.getCondition().findAll(MethodCallExpr.class)) {
+                if (check.getArguments().size() != 1 || check.getScope().isEmpty()
+                        || !CONTAINS_KEY.equals(check.getNameAsString()) && !isNullComparedGet(check)) {
+                    continue;
+                }
+                Expression map = check.getScope().get();
+                if (!CollectionKinds.isConcurrentMap(map) || !actsOn(ifStmt, map, check.getArgument(0))) {
+                    continue;
+                }
+                String name = Nodes.text(map);
+                if (writesSameValue(ifStmt, check)) {
+                    violations.add(violation(sourceFile, ifStmt, "Обе ветки записывают одно значение в '" + name
+                            + "'. Если нужна безусловная запись, одного put(key, value) достаточно."
+                            + " При конкурентном удалении replace может ничего не записать.")
+                            .withConfidence(Confidence.SUSPICION));
+                } else {
+                    violations.add(violation(sourceFile, ifStmt, "Проверка и действие на '" + name
+                            + "' выполняются отдельными вызовами. При конкуренции состояние может измениться между ними."
+                            + " Проверьте, подходит ли одна атомарная операция putIfAbsent, compute или remove."));
+                }
+                break;
             }
         }
         return violations;
@@ -67,14 +78,44 @@ public class CheckThenActRule extends AbstractRule {
         return ErrorType.CONCURRENCY;
     }
 
-    // map.containsKey(key), !map.containsKey(key), map.get(key) == null
-    private Optional<Expression> findCheckedMap(Expression condition) {
-        for (MethodCallExpr call : condition.findAll(MethodCallExpr.class)) {
-            if (CONTAINS_KEY.equals(call.getNameAsString()) || isNullComparedGet(call)) {
-                return call.getScope();
-            }
+    private boolean actsOn(IfStmt branch, Expression map, Expression key) {
+        return branch.findAll(MethodCallExpr.class).stream()
+                .filter(call -> !Nodes.isInside(call, branch.getCondition()) && !Nodes.isInNestedScope(call, branch))
+                .filter(call -> ACTIONS.contains(call.getNameAsString()) && !call.getArguments().isEmpty())
+                .filter(call -> call.getScope().filter(scope -> sameMap(scope, map)).isPresent())
+                .map(call -> Nodes.unwrap(call.getArgument(0)))
+                .anyMatch(other -> !key.isStringLiteralExpr() || !other.isStringLiteralExpr() || key.equals(other));
+    }
+
+    private boolean sameMap(Expression left, Expression right) {
+        if (left.equals(right)) {
+            return true;
         }
-        return Optional.empty();
+        return LocalTypes.findDeclaration(left)
+                .filter(declaration -> LocalTypes.findDeclaration(right).orElse(null) == declaration).isPresent();
+    }
+
+    private boolean writesSameValue(IfStmt branch, MethodCallExpr check) {
+        if (branch.getCondition() != check || !CONTAINS_KEY.equals(check.getNameAsString())) {
+            return false;
+        }
+        MethodCallExpr replace = singleAction(branch.getThenStmt()).orElse(null);
+        MethodCallExpr put = branch.getElseStmt().flatMap(this::singleAction).orElse(null);
+        return replace != null && put != null && replace.getNameAsString().equals("replace")
+                && put.getNameAsString().equals("put") && replace.getArguments().size() == 2
+                && check.getArgument(0).equals(replace.getArgument(0))
+                && replace.getArguments().equals(put.getArguments()) && replace.getScope().equals(check.getScope())
+                && put.getScope().equals(check.getScope()) && put.getArguments().stream()
+                .allMatch(value -> value.isLiteralExpr() || value.isNameExpr());
+    }
+
+    private Optional<MethodCallExpr> singleAction(Statement statement) {
+        Statement body = statement;
+        if (statement.isBlockStmt() && statement.asBlockStmt().getStatements().size() == 1) {
+            body = statement.asBlockStmt().getStatement(0);
+        }
+        return body.isExpressionStmt() && body.asExpressionStmt().getExpression() instanceof MethodCallExpr call
+                ? Optional.of(call) : Optional.empty();
     }
 
     private boolean isNullComparedGet(MethodCallExpr call) {

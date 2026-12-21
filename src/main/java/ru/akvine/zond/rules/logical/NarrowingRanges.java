@@ -1,0 +1,217 @@
+package ru.akvine.zond.rules.logical;
+
+import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.FieldDeclaration;
+import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.body.Parameter;
+import com.github.javaparser.ast.body.TypeDeclaration;
+import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.expr.AssignExpr;
+import com.github.javaparser.ast.expr.BinaryExpr;
+import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.MethodReferenceExpr;
+import com.github.javaparser.ast.expr.NameExpr;
+import com.github.javaparser.ast.expr.UnaryExpr;
+import com.github.javaparser.ast.stmt.IfStmt;
+import com.github.javaparser.ast.stmt.ReturnStmt;
+import ru.akvine.zond.rules.flow.IntegralRange;
+import ru.akvine.zond.rules.support.ConstantValues;
+import ru.akvine.zond.rules.support.IntWidening;
+import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.MethodCalls;
+import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.ReachingDefinitions;
+import ru.akvine.zond.rules.support.ShiftBounds;
+
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Map;
+import java.util.Set;
+
+/** Доказательство для одной точки сужения. Циклические зависимости и неизвестные вызовы расширяют диапазон. */
+public final class NarrowingRanges {
+    private static final int MAX_DEPTH = 16;
+    private static final int MAX_EXPRESSIONS = 256;
+    private static final IntegralRange UNKNOWN = IntegralRange.full(true);
+
+    private final Map<Node, IntegralRange> arguments = new IdentityHashMap<>();
+    private final Set<Node> active = Collections.newSetFromMap(new IdentityHashMap<>());
+    private int remaining = MAX_EXPRESSIONS;
+
+    public static boolean fits(Expression expression, String target) {
+        IntegralRange result = new NarrowingRanges().evaluate(expression);
+        IntegralRange limit = IntegralRange.type(target);
+        return result.min() >= limit.min() && result.max() <= limit.max();
+    }
+
+    public IntegralRange evaluate(Expression expression) {
+        Expression value = Nodes.unwrap(expression);
+        if (--remaining < 0 || active.size() >= MAX_DEPTH || !active.add(value)) {
+            return UNKNOWN;
+        }
+        try {
+            return range(value);
+        } finally {
+            active.remove(value);
+        }
+    }
+
+    private IntegralRange range(Expression value) {
+        if (value.isLiteralExpr()) {
+            return ShiftBounds.constant(value).map(n -> IntegralRange.constant(n, value.isLongLiteralExpr()))
+                    .orElse(UNKNOWN);
+        }
+        if (value instanceof BinaryExpr binary) {
+            return evaluate(binary.getLeft()).arithmetic(binary.getOperator(), evaluate(binary.getRight()));
+        }
+        if (value instanceof UnaryExpr unary && unary.getOperator() == UnaryExpr.Operator.MINUS) {
+            return IntegralRange.constant(0, false).arithmetic(BinaryExpr.Operator.MINUS, evaluate(unary.getExpression()));
+        }
+        if (value.isCastExpr()) {
+            return convert(evaluate(value.asCastExpr().getExpression()), value.asCastExpr().getTypeAsString());
+        }
+        if (value.isConditionalExpr()) {
+            return evaluate(value.asConditionalExpr().getThenExpr()).union(evaluate(value.asConditionalExpr().getElseExpr()));
+        }
+        if (value instanceof MethodCallExpr call) {
+            return result(call);
+        }
+        IntegralRange limit = IntWidening.primitiveLimit(value);
+        if (limit != null) {
+            return limit;
+        }
+        Node declared = LocalTypes.findDeclaration(value).orElse(null);
+        if (declared instanceof VariableDeclarator variable) {
+            return convert(variable(value, variable), variable.getTypeAsString());
+        }
+        if (declared instanceof Parameter parameter && !ConstantValues.isReassigned(parameter)) {
+            IntegralRange known = arguments.get(parameter);
+            return convert(known != null ? known : incoming(parameter), parameter.getTypeAsString());
+        }
+        return convert(UNKNOWN, LocalTypes.typeOf(value).orElse(""));
+    }
+
+    private IntegralRange variable(Expression value, VariableDeclarator variable) {
+        if (variable.getParentNode().orElse(null) instanceof FieldDeclaration field && !field.isFinal()) {
+            return UNKNOWN;
+        }
+        if (!ConstantValues.isReassigned(variable)) {
+            return variable.getInitializer().map(this::evaluate).orElse(UNKNOWN);
+        }
+        if (!(value instanceof NameExpr name)) {
+            return UNKNOWN;
+        }
+        Set<Node> writes = Nodes.enclosingCallable(name).flatMap(method ->
+                ReachingDefinitions.of(method).definitionsOf(name)).orElse(Set.of());
+        IntegralRange merged = null;
+        for (Node write : writes) {
+            Expression source;
+            if (write == variable && variable.getInitializer().isPresent()) {
+                source = variable.getInitializer().get();
+            } else if (write instanceof AssignExpr assignment && assignment.getOperator() == AssignExpr.Operator.ASSIGN
+                    && LocalTypes.findDeclaration(assignment.getTarget()).orElse(null) == variable) {
+                source = assignment.getValue();
+            } else {
+                return UNKNOWN;
+            }
+            IntegralRange part = evaluate(source);
+            merged = merged == null ? part : merged.union(part);
+        }
+        return merged == null ? UNKNOWN : merged;
+    }
+
+    private IntegralRange result(MethodCallExpr call) {
+        IntegralRange argument = call.getArguments().size() == 1 ? evaluate(call.getArgument(0)) : UNKNOWN;
+        IntegralRange library = NarrowingLibraryCalls.result(call, argument);
+        if (library != null) {
+            return library;
+        }
+        TypeDeclaration<?> owner = call.findAncestor(TypeDeclaration.class).orElse(null);
+        if (owner != null && call.getScope().filter(scope -> !scope.isThisExpr()).isEmpty()) {
+            MethodDeclaration method = MethodCalls.findCallee(call, owner).orElse(null);
+            if (method != null && method.isPrivate() && !method.getParameters().stream().anyMatch(Parameter::isVarArgs)
+                    && method.getParameters().size() == call.getArguments().size() && active.add(method)) {
+                try {
+                    for (int i = 0; i < method.getParameters().size(); i++) {
+                        Expression actual = call.getArgument(i);
+                        arguments.put(method.getParameter(i), call.getArguments().size() == 1 ? argument : evaluate(actual));
+                    }
+                    return convert(returns(method), method.getTypeAsString());
+                } finally {
+                    method.getParameters().forEach(arguments::remove);
+                    active.remove(method);
+                }
+            }
+        }
+        return convert(UNKNOWN, LocalTypes.typeOf(call).orElse(""));
+    }
+
+    private IntegralRange returns(MethodDeclaration method) {
+        IntegralRange merged = null;
+        for (ReturnStmt exit : method.findAll(ReturnStmt.class)) {
+            if (exit.getExpression().isEmpty() || Nodes.isInNestedScope(exit, method) || excluded(exit, method)) {
+                continue;
+            }
+            IntegralRange part = evaluate(exit.getExpression().get());
+            merged = merged == null ? part : merged.union(part);
+        }
+        return merged == null ? UNKNOWN : merged;
+    }
+
+    private boolean excluded(ReturnStmt exit, MethodDeclaration method) {
+        Node child = exit;
+        while (child != method) {
+            Node parent = child.getParentNode().orElse(null);
+            if (parent == null) {
+                break;
+            }
+            if (parent instanceof IfStmt branch && Nodes.unwrap(branch.getCondition()) instanceof BinaryExpr test
+                    && (test.getOperator() == BinaryExpr.Operator.EQUALS
+                    || test.getOperator() == BinaryExpr.Operator.NOT_EQUALS)) {
+                boolean equality = test.getOperator() == BinaryExpr.Operator.EQUALS;
+                if (equality == (branch.getThenStmt() == child)
+                        && !evaluate(test.getLeft()).overlaps(evaluate(test.getRight()))) {
+                    return true;
+                }
+            }
+            child = parent;
+        }
+        return false;
+    }
+
+    // Для аргумента, используемого прямо в накопителе, учитываются все вызовы приватного метода.
+    private IntegralRange incoming(Parameter parameter) {
+        if (!(parameter.getParentNode().orElse(null) instanceof MethodDeclaration method)
+                || !method.isPrivate() || method.getParameters().stream().anyMatch(Parameter::isVarArgs)
+                || active.contains(method) || method.findCompilationUnit().isEmpty()) {
+            return UNKNOWN;
+        }
+        Node unit = method.findCompilationUnit().get();
+        String name = method.getNameAsString();
+        if (unit.findFirst(MethodReferenceExpr.class, reference -> reference.getIdentifier().equals(name)).isPresent()) {
+            return UNKNOWN;
+        }
+        int index = method.getParameters().indexOf(parameter);
+        IntegralRange merged = null;
+        for (MethodCallExpr call : unit.findAll(MethodCallExpr.class)) {
+            if (!call.getNameAsString().equals(name) || call.getArguments().size() != method.getParameters().size()) {
+                continue;
+            }
+            IntegralRange part = evaluate(call.getArgument(index));
+            merged = merged == null ? part : merged.union(part);
+        }
+        return merged == null ? UNKNOWN : merged;
+    }
+
+    private static IntegralRange convert(IntegralRange result, String type) {
+        return switch (type) {
+            case "Long", "long" -> result.cast("long");
+            case "Integer", "int" -> result.cast("int");
+            case "Short", "short" -> result.cast("short");
+            case "Byte", "byte" -> result.cast("byte");
+            case "Character", "char" -> result.cast("char");
+            default -> UNKNOWN;
+        };
+    }
+}

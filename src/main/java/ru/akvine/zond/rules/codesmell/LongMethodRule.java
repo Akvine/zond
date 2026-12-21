@@ -49,8 +49,7 @@ public class LongMethodRule extends SyntaxRule {
             if (lines > value(MAX_LINES)) {
                 violations.add(violation(sourceFile, method,
                         "Метод '" + method.getNameAsString() + "' занимает " + lines + " строк при допустимых "
-                                + value(MAX_LINES) + ": такой метод делает несколько дел сразу, его трудно читать"
-                                + " и тестировать; разбейте на методы поменьше"));
+                                + value(MAX_LINES) + ". Проверьте, можно ли выделить самостоятельные шаги для отдельного тестирования."));
             }
         }
         return violations;

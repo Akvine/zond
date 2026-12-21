@@ -214,4 +214,28 @@ class TestQualityRulesTest {
                 }
                 """)).isEmpty();
     }
+
+    @Test
+    public void generatedIdsAreIndependentUntilTheSequenceIsObserved() {
+        String source = """
+                import java.util.concurrent.atomic.AtomicInteger;
+                class OrderTest {
+                    private static final AtomicInteger sequence = new AtomicInteger(1000);
+                    @Test public void insert() {
+                        int orderId = sequence.incrementAndGet();
+                        orders.create(orderId);
+                        assertTrue(orders.exists(orderId));
+                    }
+                    @Test public void update() {
+                        record.setExternalId(sequence.incrementAndGet());
+                    }
+                }
+                """;
+        TestSharedStaticStateRule rule = new TestSharedStaticStateRule();
+        assertThat(RuleTests.lines(rule, source)).isEmpty();
+        assertThat(RuleTests.lines(rule, source.replace("orders.create(orderId)", "assertEquals(1001, orderId)")))
+                .containsExactly(5);
+        assertThat(RuleTests.lines(rule, source.replace("orders.create(orderId)", "assertEquals(1001, sequence.get())")))
+                .containsExactly(5);
+    }
 }

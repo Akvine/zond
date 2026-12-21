@@ -9,6 +9,7 @@ import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import com.github.javaparser.ast.type.Type;
 import lombok.experimental.UtilityClass;
 import ru.akvine.zond.loaders.ProjectDeclarations;
+import ru.akvine.zond.loaders.TypeImports;
 
 import java.util.Collections;
 import java.util.IdentityHashMap;
@@ -18,37 +19,80 @@ import java.util.Set;
 /** Сопоставление объявления метода предка с реализацией, в том числе без classpath проекта. */
 @UtilityClass
 public class MethodSignatures {
-    public boolean overrides(MethodDeclaration method, MethodDeclaration declared) {
-        if (method.isStatic() || method.isPrivate() || declared.isStatic() || declared.isPrivate()
-                || !method.getNameAsString().equals(declared.getNameAsString())
-                || method.getParameters().size() != declared.getParameters().size()) {
+    /** Ищет сигнатуру, которую нельзя изменить в одной реализации без изменения контракта. */
+    public boolean inherited(MethodDeclaration method) {
+        if (method.isPrivate() || method.isStatic()
+                || !(method.getParentNode().orElse(null) instanceof TypeDeclaration<?> owner)) {
             return false;
         }
-        for (int i = 0; i < method.getParameters().size(); i++) {
-            if (!sameParameter(method.getParameter(i), declared.getParameter(i))) {
+        for (TypeDeclaration<?> parent : ProjectDeclarations.of(owner).ancestors(owner)) {
+            for (MethodDeclaration declaration : parent.getMethodsByName(method.getNameAsString())) {
+                if (visibleFrom(declaration, owner) && overrides(method, declaration) && knownBindings(method, declaration)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private boolean visibleFrom(MethodDeclaration parent, TypeDeclaration<?> child) {
+        return parent.isPublic() || parent.isProtected()
+                || parent.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration type && type.isInterface()
+                || parent.findCompilationUnit().map(TypeImports::of).map(TypeImports::packageName)
+                        .equals(child.findCompilationUnit().map(TypeImports::of).map(TypeImports::packageName));
+    }
+
+    private boolean knownBindings(MethodDeclaration method, MethodDeclaration declared) {
+        for (int i = 0; i < declared.getParameters().size(); i++) {
+            Type expected = declared.getParameter(i).getType().getElementType();
+            Parameter actual = method.getParameter(i);
+            if (ElementTypes.isTypeVariable(expected) && !ElementTypes.isTypeVariable(actual.getType().getElementType())
+                    && binding(expected, actual).filter(type -> !ElementTypes.isTypeVariable(type.getElementType())).isEmpty()) {
                 return false;
             }
         }
         return true;
     }
 
-    private boolean sameParameter(Parameter actual, Parameter declared) {
+    public boolean overrides(MethodDeclaration method, MethodDeclaration declared) {
+        Node owner = method.getParentNode().orElse(null);
+        return overridesIn(method, declared, owner instanceof TypeDeclaration<?> type ? type : null);
+    }
+
+    /** Реализация может находиться в базовом классе, а подстановка параметров — в его наследнике. */
+    public boolean overridesIn(MethodDeclaration method, MethodDeclaration declared, TypeDeclaration<?> receiver) {
+        if (method.isStatic() || method.isPrivate() || declared.isStatic() || declared.isPrivate()
+                || !method.getNameAsString().equals(declared.getNameAsString())
+                || method.getParameters().size() != declared.getParameters().size()) {
+            return false;
+        }
+        for (int i = 0; i < method.getParameters().size(); i++) {
+            if (!sameParameter(method.getParameter(i), declared.getParameter(i), receiver)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean sameParameter(Parameter actual, Parameter declared, TypeDeclaration<?> receiver) {
         Type expected = declared.getType().getElementType();
         int dimensions = dimensions(declared);
         if (ElementTypes.isTypeVariable(expected)) {
             // Port<T>.send(T) и Writer implements Port<Long>: сравниваем с Long. Если подстановка неизвестна,
             // не отбрасываем возможную реализацию только из-за написания переменной типа.
-            Optional<Type> bound = binding(expected, actual);
+            Optional<Type> bound = binding(expected, receiver);
             if (bound.isEmpty() || ElementTypes.isTypeVariable(bound.get().getElementType())) {
                 return true;
             }
             dimensions += bound.get().getArrayLevel();
             expected = bound.get().getElementType();
         }
-        Type provided = actual.getType().getElementType();
-        if (dimensions != dimensions(actual) || !LocalTypes.typeName(expected).equals(LocalTypes.typeName(provided))) {
+        Type provided = parameterElement(actual, receiver);
+        if (dimensions != dimensions(actual) + provided.getArrayLevel()
+                || !LocalTypes.typeName(expected).equals(LocalTypes.typeName(provided.getElementType()))) {
             return false;
         }
+        provided = provided.getElementType();
         if (!expected.isClassOrInterfaceType()) {
             return true;
         }
@@ -75,16 +119,26 @@ public class MethodSignatures {
     }
 
     private Optional<Type> binding(Type variable, Parameter actual) {
+        Node child = actual.getParentNode().flatMap(Node::getParentNode).orElse(null);
+        return child instanceof TypeDeclaration<?> type ? binding(variable, type) : Optional.empty();
+    }
+
+    public Type parameterElement(Parameter parameter, TypeDeclaration<?> receiver) {
+        Type element = parameter.getType().getElementType();
+        return ElementTypes.isTypeVariable(element) ? binding(element, receiver).orElse(element) : element;
+    }
+
+    private Optional<Type> binding(Type variable, TypeDeclaration<?> receiver) {
+        if (receiver == null) {
+            return Optional.empty();
+        }
         String name = LocalTypes.typeName(variable);
         MethodDeclaration declared = variable.findAncestor(MethodDeclaration.class).orElseThrow();
         if (declared.getTypeParameters().stream().anyMatch(type -> type.getNameAsString().equals(name))
                 || !(declared.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration parent)) {
             return Optional.empty();
         }
-        Node child = actual.getParentNode().flatMap(Node::getParentNode).orElse(null);
-        return child instanceof TypeDeclaration<?> type
-                ? binding(type, parent, name, Collections.newSetFromMap(new IdentityHashMap<>()))
-                : Optional.empty();
+        return binding(receiver, parent, name, Collections.newSetFromMap(new IdentityHashMap<>()));
     }
 
     private Optional<Type> binding(TypeDeclaration<?> child, ClassOrInterfaceDeclaration target, String name,

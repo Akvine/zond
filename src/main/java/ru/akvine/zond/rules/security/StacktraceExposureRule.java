@@ -8,17 +8,20 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractConfigRule;
 import ru.akvine.zond.rules.RuleCodes;
 
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 
 @Component
 public class StacktraceExposureRule extends AbstractConfigRule {
     // Свойство и значение, при котором подробности ошибки попадают в ответ
-    private static final Map<String, String> EXPOSING_VALUES = Map.of(
-            "server.error.include-stacktrace", "always",
-            "server.error.include-exception", "true",
-            "server.error.include-message", "always",
-            "server.error.include-binding-errors", "always");
+    public record Exposure(String enabled, String detail) {}
+
+    private static final Map<String, Exposure> EXPOSING_VALUES = Map.of(
+            "server.error.include-stacktrace", new Exposure("always", "стек вызовов"),
+            "server.error.include-exception", new Exposure("true", "тип исключения"),
+            "server.error.include-message", new Exposure("always", "текст ошибки"),
+            "server.error.include-binding-errors", new Exposure("always", "подробности ошибок привязки параметров"));
 
     @Override
     public String code() {
@@ -36,14 +39,12 @@ public class StacktraceExposureRule extends AbstractConfigRule {
             return List.of();
         }
         return EXPOSING_VALUES.entrySet().stream()
-                .flatMap(exposing -> configFile.find(exposing.getKey())
-                        .filter(property -> exposing.getValue().equalsIgnoreCase(property.value()))
-                        .stream())
-                .sorted((left, right) -> Integer.compare(left.line(), right.line()))
-                .map(property -> violation(configFile, property.line(),
-                        property.key() + "=" + property.value() + ": подробности ошибки уходят клиенту в ответе -"
-                                + " стек и текст исключения раскрывают имена классов, SQL и версии библиотек;"
-                                + " задайте never, а подробности пишите в лог"))
+                .flatMap(setting -> configFile.productionValues(setting.getKey()).stream()
+                        .filter(property -> setting.getValue().enabled().equalsIgnoreCase(property.value()))
+                        .map(property -> violation(configFile, property.line(),
+                                property.key() + "=" + property.value() + ". Стандартный обработчик может включить в ответ "
+                                        + setting.getValue().detail() + ". Проверьте контракт ответа для рабочего профиля.")))
+                .sorted(Comparator.comparingInt(Violation::line))
                 .toList();
     }
 

@@ -102,14 +102,13 @@ public class CircularDependencyRule extends AbstractRule implements ProjectRule,
             Bean bean = entry.getValue();
             String path = cycle.stream().map(key -> beans.get(key).type().getNameAsString())
                     .collect(Collectors.joining(ARROW)) + ARROW + bean.type().getNameAsString();
+            String issue = "Циклическая зависимость бинов " + path + ". ";
             violations.add(allowed
-                    ? violation(bean.sourceFile(), bean.type(), "Циклическая зависимость бинов: " + path
-                            + ": приложение стартует только благодаря " + ALLOW_CIRCULAR_REFERENCES + "=true, а бин"
-                            + " из цикла получает зависимость, которая еще не готова; разорвите цикл, вынеся общую"
-                            + " логику в отдельный бин").withLevel(ErrorLevel.MINOR)
-                    : violation(bean.sourceFile(), bean.type(), "Циклическая зависимость бинов: " + path
-                            + ": Spring не сможет создать их в правильном порядке, с версии Boot 2.6 приложение"
-                            + " не стартует; разорвите цикл, вынеся общую логику в отдельный бин"));
+                    ? violation(bean.sourceFile(), bean.type(), issue + "Включён параметр "
+                            + ALLOW_CIRCULAR_REFERENCES + "=true. Он допускает только часть циклов."
+                            + " Проверьте порядок инициализации или выделите общую зависимость.").withLevel(ErrorLevel.MINOR)
+                    : violation(bean.sourceFile(), bean.type(), issue + "При запрете циклических ссылок"
+                            + " создание контекста может завершиться ошибкой. Выделите общую зависимость."));
         }
         return violations;
     }

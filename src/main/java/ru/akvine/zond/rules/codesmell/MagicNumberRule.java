@@ -33,12 +33,15 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.NamedInitializers;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.TestClasses;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.IntSummaryStatistics;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -141,15 +144,29 @@ public class MagicNumberRule extends AbstractRule {
         literals.addAll(sourceFile.findAll(LongLiteralExpr.class));
         literals.addAll(sourceFile.findAll(DoubleLiteralExpr.class));
 
-        return literals.stream()
-                .filter(literal -> !isAllowed(literal.getValue()))
-                .filter(literal -> !isNamed(literal))
-                .filter(literal -> !isInIgnoredContext(literal))
-                .map(literal -> violation(sourceFile, literal,
-                        "Магическое число " + literal.getValue() + ": без имени непонятно, что оно означает;"
-                                + " вынесите его в константу"))
+        Map<Integer, Integer> counts = new HashMap<>();
+        NamedInitializers initializers = new NamedInitializers();
+        List<LiteralStringValueExpr> candidates = new ArrayList<>();
+        for (LiteralStringValueExpr literal : literals) {
+            if (!isAllowed(literal.getValue()) && !isNamed(literal, initializers)
+                    && !isInIgnoredContext(sourceFile, literal)) {
+                candidates.add(literal);
+                literal.getBegin().ifPresent(position -> counts.merge(position.line, 1, Integer::sum));
+            }
+        }
+        return candidates.stream()
+                .map(literal -> violation(sourceFile, literal, message(literal, counts)))
                 .sorted((left, right) -> Integer.compare(left.line(), right.line()))
                 .toList();
+    }
+
+    private String message(LiteralStringValueExpr literal, Map<Integer, Integer> counts) {
+        String location = literal.getBegin()
+                .filter(position -> counts.getOrDefault(position.line, 0) > 1)
+                .map(position -> " (столбец " + position.column + ")")
+                .orElse("");
+        return "Магическое число " + literal.getValue() + location
+                + ": без имени непонятно, что оно означает; вынесите его в константу";
     }
 
     @Override
@@ -172,17 +189,18 @@ public class MagicNumberRule extends AbstractRule {
     }
 
     // int timeout = 5000; - у числа уже есть имя, это имя переменной
-    private boolean isNamed(Node literal) {
+    private boolean isNamed(Node literal, NamedInitializers initializers) {
         Node parent = literal.getParentNode().orElse(null);
         while (parent instanceof UnaryExpr || parent instanceof EnclosedExpr) {
             parent = parent.getParentNode().orElse(null);
         }
-        return parent instanceof VariableDeclarator;
+        return parent instanceof VariableDeclarator
+                || parent instanceof AssignExpr assignment && initializers.initializesField(assignment);
     }
 
     // Константы и поля, аннотации, enum, hashCode и тесты: там числа либо уже названы, либо уместны как есть.
     // Таблица данных - {1, 2, 3} или GBKFreq[54][125] = 493 - это значения, а не магия: имя у таблицы
-    private boolean isInIgnoredContext(Node literal) {
+    private boolean isInIgnoredContext(SourceFile sourceFile, Node literal) {
         Node current = literal.getParentNode().orElse(null);
         while (current != null) {
             if (current instanceof FieldDeclaration
@@ -196,7 +214,7 @@ public class MagicNumberRule extends AbstractRule {
             }
             current = current.getParentNode().orElse(null);
         }
-        return TestClasses.isInside(literal) || hasUnit(literal) || isUnitFactor(literal) || isPosition(literal)
+        return TestClasses.isFixture(sourceFile, literal) || hasUnit(literal) || isUnitFactor(literal) || isPosition(literal)
                 || isScreenLayout(literal) || isCapacity(literal);
     }
 

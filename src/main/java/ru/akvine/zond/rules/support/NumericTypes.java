@@ -45,6 +45,8 @@ public final class NumericTypes {
         if (expression instanceof BinaryExpr binary) {
             return switch (binary.getOperator()) {
                 case PLUS, MINUS, MULTIPLY, DIVIDE, REMAINDER -> promoted(binary.getLeft(), binary.getRight());
+                case BINARY_AND, BINARY_OR, XOR -> promoted(binary.getLeft(), binary.getRight())
+                        .filter(INTEGRAL::contains);
                 case LEFT_SHIFT, SIGNED_RIGHT_SHIFT, UNSIGNED_RIGHT_SHIFT ->
                         promoted(binary.getLeft()).filter(INTEGRAL::contains);
                 default -> Optional.empty();

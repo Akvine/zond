@@ -8,22 +8,14 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractTaintRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.support.MethodCalls;
+import ru.akvine.zond.rules.support.RegexArguments;
 import ru.akvine.zond.rules.support.Taint;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
 
 @Component
 public class RegexFromRequestRule extends AbstractTaintRule {
-    private static final String PATTERN = "Pattern";
-    private static final String COMPILE = "compile";
-    private static final String MATCHES = "matches";
-
-    // У String шаблон - первый аргумент этих методов
-    private static final Set<String> STRING_REGEX_METHODS = Set.of("replaceAll", "replaceFirst", "split");
-
     @Override
     public String code() {
         return RuleCodes.REGEX_FROM_REQUEST_RULE_CODE;
@@ -38,7 +30,7 @@ public class RegexFromRequestRule extends AbstractTaintRule {
     protected List<Violation> check(SourceFile sourceFile, Taint taint) {
         List<Violation> violations = new ArrayList<>();
         for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
-            if (!takesRegex(call)) {
+            if (!RegexArguments.firstIsPattern(call)) {
                 continue;
             }
             // Pattern.quote(value) превращает значение в обычный текст - данные клиента через него не проходят
@@ -58,16 +50,5 @@ public class RegexFromRequestRule extends AbstractTaintRule {
     @Override
     public ErrorType errorType() {
         return ErrorType.SECURITY;
-    }
-
-    private boolean takesRegex(MethodCallExpr call) {
-        String method = call.getNameAsString();
-        if (call.getArguments().isEmpty() || call.getScope().isEmpty()) {
-            return false;
-        }
-        // text.matches(regex) - один аргумент; passwordEncoder.matches(raw, encoded) к шаблонам не относится
-        return MethodCalls.isCallOn(call, PATTERN, COMPILE)
-                || STRING_REGEX_METHODS.contains(method)
-                || MATCHES.equals(method) && call.getArguments().size() == 1;
     }
 }

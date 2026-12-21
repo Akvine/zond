@@ -6,6 +6,9 @@ import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.MethodReferenceExpr;
+import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.stmt.Statement;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
@@ -13,12 +16,17 @@ import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
+import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.BeanScopes;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Lombok;
+import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.ProjectClasses;
+import ru.akvine.zond.rules.support.TestClasses;
+import ru.akvine.zond.rules.support.Types;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -27,7 +35,7 @@ import java.util.Optional;
 import java.util.Set;
 
 @Component
-public class InternalCollectionExposureRule extends AbstractRule {
+public class InternalCollectionExposureRule extends AbstractRule implements ProjectRule {
     private static final Set<String> MUTABLE_TYPES = Set.of(
             "List", "Set", "Map", "Collection", "ArrayList", "LinkedList", "HashSet", "HashMap", "TreeMap", "Date");
 
@@ -44,10 +52,11 @@ public class InternalCollectionExposureRule extends AbstractRule {
     private static final Set<String> HIDDEN_ACCESS = Set.of("NONE", "PRIVATE");
     private static final String SHARED = " Бин один на все приложение: изменение увидят все запросы и потоки сразу";
 
-    // Коллекция уже неизменяема
-    private static final Set<String> IMMUTABLE_FACTORIES = Set.of(
-            "of", "copyOf", "emptyList", "emptySet", "emptyMap", "unmodifiableList", "unmodifiableSet",
-            "unmodifiableMap", "unmodifiableCollection", "toList");
+    private static final Set<String> COPY_CONSTRUCTORS = Set.of("HashMap", "LinkedHashMap", "TreeMap", "ArrayList",
+            "LinkedList", "HashSet", "LinkedHashSet", "TreeSet");
+    private static final Set<String> READ_ONLY_COLLECTIONS = Set.of("emptyList", "emptySet", "emptyMap",
+            "unmodifiableList", "unmodifiableSet", "unmodifiableMap", "unmodifiableCollection", "singleton",
+            "singletonList", "singletonMap", "unmodifiableSortedSet", "unmodifiableSortedMap");
 
     @Override
     public String code() {
@@ -61,7 +70,12 @@ public class InternalCollectionExposureRule extends AbstractRule {
     }
 
     @Override
-    public List<Violation> check(SourceFile sourceFile) {
+    public List<Violation> checkProject(List<SourceFile> files) {
+        ProjectClasses classes = ProjectClasses.of(files);
+        return files.stream().flatMap(file -> checkFile(file, classes).stream()).toList();
+    }
+
+    private List<Violation> checkFile(SourceFile sourceFile, ProjectClasses classes) {
         List<Violation> violations = new ArrayList<>();
         for (ClassOrInterfaceDeclaration type : sourceFile.nodesOf(ClassOrInterfaceDeclaration.class)) {
             boolean singleton = BeanScopes.isSingletonBean(type);
@@ -80,12 +94,10 @@ public class InternalCollectionExposureRule extends AbstractRule {
                         .filter(this::isMutable)
                         // У поля есть сеттер: класс - носитель данных, и его состояние и так меняют снаружи
                         .filter(field -> !hasSetter(type, field.getNameAsString()))
+                        .filter(field -> !copiedByTestConsumer(sourceFile, type, method, classes))
                         .ifPresent(field -> violations.add(violation(sourceFile, method,
-                                "Метод '" + method.getNameAsString() + "' отдает внутреннее поле '"
-                                        + field.getNameAsString() + "' как есть: вызывающий код сможет менять"
-                                        + " состояние объекта в обход его методов; верните копию или"
-                                        + " неизменяемое представление: List.copyOf(...),"
-                                        + " Collections.unmodifiableList(...)." + (singleton ? SHARED : ""))));
+                                "Метод '" + method.getNameAsString() + "' возвращает ссылку на поле '"
+                                        + field.getNameAsString() + "'. " + advice(field) + (singleton ? SHARED : ""))));
             }
         }
         violations.sort(Comparator.comparingInt(Violation::line));
@@ -109,9 +121,7 @@ public class InternalCollectionExposureRule extends AbstractRule {
                 }
                 violations.add(violation(sourceFile, variable,
                         "Геттер Lombok отдает внутреннее поле '" + name + "' бина '" + type.getNameAsString()
-                                + "' как есть: вызывающий код сможет менять состояние бина в обход его методов;"
-                                + " напишите геттер сами и верните копию или неизменяемое представление:"
-                                + " List.copyOf(...), Collections.unmodifiableList(...)." + SHARED));
+                                + "' без копирования. " + advice(variable) + SHARED));
             }
         }
     }
@@ -131,7 +141,6 @@ public class InternalCollectionExposureRule extends AbstractRule {
         return HIDDEN_ACCESS.stream().anyMatch(getter::contains);
     }
 
-    // Тело метода - единственный оператор return field; либо return this.field;
     private boolean hasSetter(ClassOrInterfaceDeclaration type, String field) {
         String setter = "set" + Character.toUpperCase(field.charAt(0)) + field.substring(1);
         return type.getMethodsByName(setter).stream()
@@ -153,33 +162,77 @@ public class InternalCollectionExposureRule extends AbstractRule {
                 .map(value -> value.asFieldAccessExpr().getNameAsString());
     }
 
+    private String advice(VariableDeclarator field) {
+        if (field.getType().isArrayType()) {
+            return field.getType().asArrayType().getComponentType().isArrayType()
+                    ? "Если массив должен быть защищён, скопируйте также вложенные массивы."
+                    : "Если внешний код не должен менять массив, верните его копию через clone().";
+        }
+        if (LocalTypes.typeName(field.getType()).equals("Date")) {
+            return "Для защиты от изменения даты рассмотрите копию или неизменяемый тип времени.";
+        }
+        return "Если потребители не должны менять коллекцию, верните копию или неизменяемое представление.";
+    }
+
+    private boolean copiedByTestConsumer(SourceFile file, ClassOrInterfaceDeclaration type,
+                                         MethodDeclaration method, ProjectClasses classes) {
+        if (!type.isPrivate() || !method.isProtected() || !Annotations.has(method, "Override")
+                || !TestClasses.isFixture(file, type)) {
+            return false;
+        }
+        ClassOrInterfaceDeclaration parent = classes.parent(type).orElse(null);
+        if (parent == null || parent.getMethodsByName(method.getNameAsString()).stream()
+                .noneMatch(base -> base.isProtected() && base.getParameters().isEmpty())) {
+            return false;
+        }
+        boolean found = false;
+        for (ClassOrInterfaceDeclaration owner : List.of(parent, type)) {
+            if (owner.findFirst(MethodReferenceExpr.class, ref -> ref.getIdentifier().equals(method.getNameAsString())).isPresent()) {
+                return false;
+            }
+            for (MethodCallExpr call : owner.findAll(MethodCallExpr.class)) {
+                if (!call.getNameAsString().equals(method.getNameAsString()) || !call.getArguments().isEmpty()) {
+                    continue;
+                }
+                if (!(call.getParentNode().orElse(null) instanceof ObjectCreationExpr copy)
+                        || !COPY_CONSTRUCTORS.contains(copy.getType().getNameAsString())
+                        || copy.getArguments().size() != 1 || copy.getArgument(0) != call
+                        || classes.resolve(copy.getType()).isPresent()) {
+                    return false;
+                }
+                found = true;
+            }
+        }
+        return found;
+    }
+
     private boolean isMutable(VariableDeclarator field) {
-        boolean mutableType = MUTABLE_TYPES.contains(LocalTypes.typeName(field.getType())) || field.getType().isArrayType();
-        boolean immutableValue = field.getInitializer().filter(this::isImmutable).isPresent()
-                || isAssignedOnlyImmutable(field);
-        return mutableType && !immutableValue;
-    }
-
-    // this.columns = List.copyOf(columns) в конструкторе: снаружи отдают копию, которую нельзя изменить
-    private boolean isAssignedOnlyImmutable(VariableDeclarator field) {
-        String name = field.getNameAsString();
-        List<Expression> values = field.findAncestor(ClassOrInterfaceDeclaration.class).stream()
+        if (!MUTABLE_TYPES.contains(LocalTypes.typeName(field.getType())) && !field.getType().isArrayType()) {
+            return false;
+        }
+        if (field.getInitializer().filter(value -> !isImmutable(value)).isPresent()) {
+            return true;
+        }
+        List<Expression> writes = field.findAncestor(ClassOrInterfaceDeclaration.class).stream()
                 .flatMap(type -> type.findAll(AssignExpr.class).stream())
-                .filter(assignment -> isField(assignment.getTarget(), name))
-                .map(AssignExpr::getValue)
-                .toList();
-        return !values.isEmpty() && field.getInitializer().isEmpty() && values.stream().allMatch(this::isImmutable);
-    }
-
-    private boolean isField(Expression target, String name) {
-        return target.isFieldAccessExpr() && target.asFieldAccessExpr().getScope().isThisExpr()
-                && target.asFieldAccessExpr().getNameAsString().equals(name)
-                || target.isNameExpr() && target.asNameExpr().getNameAsString().equals(name);
+                .filter(assignment -> LocalTypes.findDeclaration(assignment.getTarget()).orElse(null) == field)
+                .map(AssignExpr::getValue).toList();
+        return field.getInitializer().isEmpty() && writes.isEmpty() || writes.stream().anyMatch(value -> !isImmutable(value));
     }
 
     private boolean isImmutable(Expression value) {
-        Expression unwrapped = Nodes.unwrap(value);
-        return unwrapped.isMethodCallExpr()
-                && IMMUTABLE_FACTORIES.contains(unwrapped.asMethodCallExpr().getNameAsString());
+        if (!(Nodes.unwrap(value) instanceof MethodCallExpr call)) {
+            return false;
+        }
+        String method = call.getNameAsString();
+        if (READ_ONLY_COLLECTIONS.contains(method)) {
+            return MethodCalls.isStaticCallOn(call, "java.util.Collections");
+        }
+        if (method.equals("of") || method.equals("ofEntries") || method.equals("copyOf")) {
+            return MethodCalls.isStaticCallOn(call, "java.util.List") || MethodCalls.isStaticCallOn(call, "java.util.Set")
+                    || MethodCalls.isStaticCallOn(call, "java.util.Map");
+        }
+        return method.equals("toList") && call.getArguments().isEmpty() && !Types.isDeclaredInProject(call)
+                && call.getScope().flatMap(LocalTypes::typeOf).filter("Stream"::equals).isPresent();
     }
 }

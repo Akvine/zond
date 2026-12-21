@@ -136,6 +136,20 @@ public class QueryParameterMismatchRule extends AbstractRule {
         return new Signature(bindable, byName, namesKnown, nativeSql, nativeSql || RepositoryBindings.isJpa(method));
     }
 
+    private String missingName(String token, Signature signature, Set<Integer> used) {
+        String javaName = token.substring(1);
+        for (Map.Entry<String, Integer> entry : signature.byName().entrySet()) {
+            Parameter candidate = signature.bindable().get(entry.getValue());
+            if (candidate.getNameAsString().equals(javaName) && Annotations.has(candidate, PARAM)) {
+                // Указываем обе стороны несовпадения в одном сообщении.
+                used.add(entry.getValue());
+                return "для '" + token + "' нет привязки. Java-параметр '" + javaName
+                        + "' связан через @Param(\"" + entry.getKey() + "\"). Согласуйте имена в аннотации и запросе";
+            }
+        }
+        return "параметра '" + token + "' нет среди параметров метода. Проверьте имя и @Param";
+    }
+
     public void checkBindings(String text, Signature signature, Set<Integer> used, Set<String> problems) {
         RepositoryBindings bindings = RepositoryBindings.parse(text);
         if (signature.jpa() && !signature.nativeSql() && bindings.mixesNamedAndPositional()) {
@@ -150,8 +164,7 @@ public class QueryParameterMismatchRule extends AbstractRule {
                 index = signature.byName().getOrDefault(value.substring(1), -1);
                 if (index < 0) {
                     if (signature.namesKnown()) {
-                        problems.add("параметра '" + value + "' нет среди параметров метода — запрос упадет при вызове."
-                                + " Проверьте имя и @Param");
+                        problems.add(missingName(value, signature, used));
                     }
                     continue;
                 }

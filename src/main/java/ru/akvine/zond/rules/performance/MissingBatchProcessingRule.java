@@ -3,12 +3,15 @@ package ru.akvine.zond.rules.performance;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.DatabaseExecution;
+import ru.akvine.zond.rules.support.DatabasePartitions;
 import ru.akvine.zond.rules.support.Loops;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Repositories;
@@ -52,11 +55,21 @@ public class MissingBatchProcessingRule extends AbstractRule {
         return sourceFile.nodesOf(MethodCallExpr.class).stream()
                 .filter(Loops::isRepeated)
                 .flatMap(call -> findAdvice(call)
-                        .map(advice -> violation(sourceFile, call,
-                                "'" + call.getScope().get() + "." + call.getNameAsString() + "(...)' в цикле:"
-                                        + " каждая запись уходит в БД отдельным запросом; " + advice))
+                        .filter(advice -> !DatabasePartitions.bindsChunk(call))
+                        .map(advice -> report(sourceFile, call, advice))
                         .stream())
                 .toList();
+    }
+
+    private Violation report(SourceFile file, MethodCallExpr call, String advice) {
+        String expression = "'" + call.getScope().orElseThrow() + "." + call.getNameAsString() + "(...)' в цикле. ";
+        if (DatabaseExecution.managedChange(call) || ENTITY_MANAGER_WRITES.contains(call.getNameAsString())) {
+            return violation(file, call, expression + "Изменения могут быть отложены до flush или объединены."
+                    + " Проверьте фактический размер пакета и необходимость вызова для уже управляемых объектов.")
+                    .withConfidence(Confidence.SUSPICION);
+        }
+        return violation(file, call, expression + "Возможна отдельная команда SQL для каждого элемента. "
+                + "Для пакетной записи " + advice);
     }
 
     @Override

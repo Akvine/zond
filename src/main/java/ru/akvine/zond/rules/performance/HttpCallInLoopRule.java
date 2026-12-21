@@ -19,6 +19,7 @@ import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.CallChains;
 import ru.akvine.zond.rules.support.CallGraph;
 import ru.akvine.zond.rules.support.CodeContexts;
+import ru.akvine.zond.rules.support.DatabasePartitions;
 import ru.akvine.zond.rules.support.HttpCalls;
 import ru.akvine.zond.rules.support.Lifecycle;
 import ru.akvine.zond.rules.support.Loops;
@@ -82,16 +83,14 @@ public class HttpCallInLoopRule extends AbstractRule implements ProjectRule {
             // ids.stream().map(priceClient::fetch): вызова в коде нет, но запрос уходит на каждый элемент
             for (MethodReferenceExpr reference : sourceFile.nodesOf(MethodReferenceExpr.class)) {
                 Optional<MethodCallExpr> operation = MethodReferences.perElementOperation(reference);
-                if (operation.isEmpty() || CodeContexts.isInCatch(reference) || isConfigurationCode(operation.get())) {
+                if (operation.isEmpty() || DatabasePartitions.consumesBatch(reference)
+                        || CodeContexts.isInCatch(reference) || isConfigurationCode(operation.get())) {
                     continue;
                 }
                 describe(reference, graph, classes)
                         .filter(problem -> !lifecycle.isAtStartupOrShutdown(reference))
                         .filter(problem -> requests.add(Nodes.outerCall(reference)))
-                        .ifPresent(problem -> violations.add(violation(sourceFile, reference, problem.text()
-                                + ": на каждый элемент уходит отдельный сетевой запрос, и время обработки растет"
-                                + " вместе с числом элементов; передайте все элементы одним запросом, если API это"
-                                + " умеет, либо отправляйте запросы параллельно с ограничением числа одновременных")
+                        .ifPresent(problem -> violations.add(violation(sourceFile, reference, problem.text() + advice())
                                 .withEvidence(problem.evidence(reference))
                                 .withConfidence(problem.confidence())));
             }
@@ -102,13 +101,12 @@ public class HttpCallInLoopRule extends AbstractRule implements ProjectRule {
                         || isAsyncResponse(call) || isConfigurationCode(call)) {
                     continue;
                 }
-                describe(call, graph)
+                describe(call, graph, classes)
+                        .filter(problem -> !NetworkLoopContext.batch(call) && !NetworkLoopContext.storedTask(call, graph))
+                        .filter(problem -> !NetworkLoopContext.simulated(call, problem, graph))
                         .filter(problem -> !lifecycle.isAtStartupOrShutdown(call))
                         .filter(problem -> requests.add(Nodes.outerCall(call)))
-                        .ifPresent(problem -> violations.add(violation(sourceFile, call, problem.text()
-                                + ": на каждый элемент уходит отдельный сетевой запрос, и время цикла растет вместе"
-                                + " с числом элементов; передайте все элементы одним запросом, если API это умеет,"
-                                + " либо отправляйте запросы параллельно с ограничением числа одновременных")
+                        .ifPresent(problem -> violations.add(violation(sourceFile, call, advice(call, problem))
                                 .withEvidence(problem.evidence(call))
                                 .withConfidence(problem.confidence())));
             }
@@ -132,7 +130,24 @@ public class HttpCallInLoopRule extends AbstractRule implements ProjectRule {
      */
     private static final Pattern URL_OPENING = Pattern.compile("\\.open(Stream|Connection)$");
 
+    private static String advice(MethodCallExpr call, LoopOperation problem) {
+        if (NetworkLoopContext.parallelTask(call)) {
+            return problem.text() + ". Вызов находится в задаче, переданной исполнителю."
+                    + " Проверьте лимиты параллелизма, длину очереди и ограничения внешнего сервиса.";
+        }
+        return problem.text() + advice();
+    }
+
+    private static String advice() {
+        return ". Число запросов может расти с числом итераций."
+                + " Проверьте возможность пакетной обработки, лимиты сервиса и число одновременных запросов.";
+    }
+
     public Optional<LoopOperation> describe(MethodCallExpr call, CallGraph graph) {
+        return describe(call, graph, null);
+    }
+
+    private Optional<LoopOperation> describe(MethodCallExpr call, CallGraph graph, ProjectClasses classes) {
         Optional<String> direct = describeBlocking(call, graph);
         if (direct.isPresent()) {
             return Optional.of(new LoopOperation("Сетевой вызов '" + direct.get() + "' в цикле", certainty(direct.get())));
@@ -141,13 +156,14 @@ public class HttpCallInLoopRule extends AbstractRule implements ProjectRule {
         // enrich(order) в цикле, а запрос к внешнему сервису - внутри enrich или еще глубже
         for (MethodDeclaration target : graph.targetsOf(call)) {
             Optional<CallChains.Found> found = CallChains.operation(
-                    graph, target, value(MAX_CALL_DEPTH), edge -> false, node -> describeBlocking(node, graph),
-                    node -> false);
+                    graph, target, value(MAX_CALL_DEPTH), edge -> false, node -> describeBlocking(node, graph)
+                            .filter(operation -> !NetworkLoopContext.mockedTransport(call, target, node)),
+                    classes == null ? node -> false : FreshArgumentGuards.excluded(call, target, classes));
             if (found.isPresent()) {
                 return Optional.of(new LoopOperation(
-                        "Вызов '" + call.getNameAsString() + "(...)' в цикле делает сетевой вызов '"
+                        "Вызов '" + call.getNameAsString() + "(...)' в цикле может сделать сетевой вызов '"
                                 + found.get().operation() + "' (через вызов " + found.get().chain() + ")",
-                        isLocalOrRemote(found.get().operation())
+                        found.get().conditional() || isLocalOrRemote(found.get().operation())
                                 ? Confidence.PROBABLE
                                 : found.get().confidence(graph.isExact(call)), found));
             }
@@ -171,7 +187,7 @@ public class HttpCallInLoopRule extends AbstractRule implements ProjectRule {
                     node -> false);
             if (found.isPresent()) {
                 return Optional.of(new LoopOperation(
-                        "Ссылка на метод '" + Nodes.text(reference) + "' в операции " + operation + "(...) делает сетевой вызов '"
+                        "Ссылка на метод '" + Nodes.text(reference) + "' в операции " + operation + "(...) может сделать сетевой вызов '"
                                 + found.get().operation() + "' (через вызов " + found.get().chain() + ")",
                         Confidence.PROBABLE, found));
             }

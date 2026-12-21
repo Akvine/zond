@@ -1,11 +1,9 @@
 package ru.akvine.zond.rules.logical;
 
 import com.github.javaparser.ast.Node;
-import com.github.javaparser.ast.body.EnumDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
-import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.ArrayAccessExpr;
 import com.github.javaparser.ast.expr.AssignExpr;
@@ -19,7 +17,6 @@ import com.github.javaparser.ast.nodeTypes.NodeWithStatements;
 import com.github.javaparser.ast.stmt.ForEachStmt;
 import com.github.javaparser.ast.stmt.Statement;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -30,6 +27,7 @@ import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
+import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.ConstantValues;
 import ru.akvine.zond.rules.support.Guards;
@@ -38,14 +36,9 @@ import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.ReachingDefinitions;
 import ru.akvine.zond.rules.support.TestClasses;
-import ru.akvine.zond.rules.support.Types;
 
 @Component
-public class NullableDereferenceRule extends AbstractRule {
-    private static final Set<String> POSITIVE_TESTS =
-            Set.of("nonNull", "isNotBlank", "isNotEmpty", "hasText", "hasLength");
-    private static final Set<String> NEGATIVE_TESTS = Set.of("isNull", "isEmpty", "isBlank", "isNullOrEmpty");
-    private static final Set<String> ASSERTIONS = Set.of("requireNonNull", "notNull", "checkNotNull", "assertNotNull");
+public class NullableDereferenceRule extends AbstractRule implements ProjectRule {
     private static final String GET = "get";
     private static final String OR_ELSE = "orElse";
     private static final String CONTAINS_KEY = "containsKey";
@@ -95,8 +88,16 @@ public class NullableDereferenceRule extends AbstractRule {
     }
 
     @Override
-    public List<Violation> check(SourceFile sourceFile) {
+    public List<Violation> checkProject(List<SourceFile> files) {
         List<Violation> violations = new ArrayList<>();
+        SpringEnumRegistries registries = new SpringEnumRegistries(files);
+        for (SourceFile sourceFile : files) {
+            checkLookups(sourceFile, registries, violations);
+        }
+        return violations;
+    }
+
+    private void checkLookups(SourceFile sourceFile, SpringEnumRegistries registries, List<Violation> violations) {
         for (VariableDeclarator variable : sourceFile.nodesOf(VariableDeclarator.class)) {
             Optional<String> source = variable.getInitializer().flatMap(this::describeNullableSource);
             Optional<Node> callable = Nodes.enclosingCallable(variable);
@@ -104,15 +105,25 @@ public class NullableDereferenceRule extends AbstractRule {
                 continue;
             }
 
+            NameExpr use = findUncheckedUse(variable, callable.get()).orElse(null);
+            if (use == null) {
+                continue;
+            }
+            MethodCallExpr call = Nodes.unwrap(variable.getInitializer().orElseThrow()).asMethodCallExpr();
+            String evidence = "";
+            if (call.getNameAsString().equals(GET)) {
+                SpringEnumRegistries.Result registration = registries.lookup(call);
+                if (registration.present() || StreamIndexCoverage.contains(call) || MapSelectionCoverage.contains(call)) {
+                    continue;
+                }
+                evidence = registration.evidence();
+            }
             String name = variable.getNameAsString();
-            findUncheckedUse(variable, callable.get())
-                    .ifPresent(use -> violations.add(violation(
-                            sourceFile,
-                            use,
-                            "'" + name + "' получена из " + source.get() + " и может быть null, а '"
-                                    + use.getParentNode().map(Node::toString).orElse(name)
-                                    + "' обращается к ней без проверки: будет"
-                                    + " NullPointerException; проверьте значение на null")));
+            violations.add(violation(sourceFile, use,
+                    "'" + name + "' получена из " + source.get() + " и может быть null. Выражение '"
+                            + use.getParentNode().map(Node::toString).orElse(name)
+                            + "' в этом случае вызовет NullPointerException." + evidence
+                            + " Проверьте значение перед обращением."));
         }
         for (MethodCallExpr get : sourceFile.nodesOf(MethodCallExpr.class)) {
             if (GET.equals(get.getNameAsString()) && get.getArguments().size() == 1
@@ -122,7 +133,6 @@ public class NullableDereferenceRule extends AbstractRule {
                                 + "проверьте его на null или обработайте отсутствие ключа"));
             }
         }
-        return violations;
     }
 
     private boolean dereferenced(MethodCallExpr get) {
@@ -142,7 +152,7 @@ public class NullableDereferenceRule extends AbstractRule {
         Expression scope = get.getScope().orElse(null);
         if (scope == null || !(scope.isNameExpr() || scope.isFieldAccessExpr())
                 || !externalKey(get.getArgument(0)) || TestClasses.isInside(get)
-                || !LibraryTypes.matches(scope, MAP_TYPES) || coversEnum(get)) {
+                || !LibraryTypes.matches(scope, MAP_TYPES) || EnumMapCoverage.coversEnum(get)) {
             return false;
         }
         Expression change = lastChange(get);
@@ -256,10 +266,10 @@ public class NullableDereferenceRule extends AbstractRule {
         boolean isMapGet = GET.equals(method)
                 && arguments == 1
                 && call.getScope()
-                        .filter(scope -> LocalTypes.isAnyOf(scope, MAP_TYPES, () -> false))
+                        .filter(scope -> LibraryTypes.matches(scope, MAP_TYPES) || MapProperty.read(scope).isPresent())
                         .isPresent();
         if (isMapGet) {
-            return coversEnum(call) ? Optional.empty() : Optional.of("Map.get(...)");
+            return EnumMapCoverage.coversEnum(call) ? Optional.empty() : Optional.of("Map.get(...)");
         }
         if (OR_ELSE.equals(method) && arguments == 1 && call.getArgument(0).isNullLiteralExpr()) {
             return Optional.of("orElse(null)");
@@ -272,71 +282,6 @@ public class NullableDereferenceRule extends AbstractRule {
             return Optional.empty();
         }
         return isReadByName(call) ? Optional.of(method + "(...)") : Optional.empty();
-    }
-
-    // У фабрик JDK ни один ключ не связан с null. Если перечислены все константы
-    // именно этого enum, то при нормальном возврате get значение всегда существует.
-    private boolean coversEnum(MethodCallExpr get) {
-        Node variable = get.getScope().flatMap(LocalTypes::findDeclaration).orElse(null);
-        if (!(variable instanceof VariableDeclarator v)) {
-            return false;
-        }
-        if (v.getParentNode().orElse(null) instanceof FieldDeclaration field) {
-            if (!field.isFinal()) {
-                return false;
-            }
-        } else if (ConstantValues.isReassigned(v)) {
-            return false;
-        }
-        if (!(v.getInitializer().map(Nodes::unwrap).orElse(null) instanceof MethodCallExpr factory)
-                || !isMapFactory(factory, "of", "ofEntries")) {
-            return false;
-        }
-        TypeDeclaration<?> type = Types.projectType(get.getArgument(0)).orElse(null);
-        if (!(type instanceof EnumDeclaration enumeration)
-                || enumeration.getEntries().isEmpty()) {
-            return false;
-        }
-        boolean entries = "ofEntries".equals(factory.getNameAsString());
-        int stride = entries ? 1 : 2;
-        if (factory.getArguments().size() != stride * enumeration.getEntries().size()) {
-            return false;
-        }
-        HashSet<String> missing = new HashSet<String>();
-        enumeration.getEntries().forEach(e -> missing.add(e.getNameAsString()));
-        for (int i = 0; i < factory.getArguments().size(); i += stride) {
-            Expression key = Nodes.unwrap(factory.getArgument(i));
-            if (entries) {
-                if (!(key instanceof MethodCallExpr entry)
-                        || entry.getArguments().size() != 2
-                        || !isMapFactory(entry, "entry")) {
-                    return false;
-                }
-                key = Nodes.unwrap(entry.getArgument(0));
-            }
-            if (!(key instanceof FieldAccessExpr access)
-                    || !missing.remove(access.getNameAsString())
-                    || !(access.getScope() instanceof NameExpr owner)
-                    || LocalTypes.findDeclaration(owner).isPresent()
-                    || Types.resolveTypeName(owner).flatMap(Types::projectType).orElse(null) != enumeration) {
-                return false;
-            }
-        }
-        return missing.isEmpty();
-    }
-
-    private boolean isMapFactory(MethodCallExpr call, String... names) {
-        if (!List.of(names).contains(call.getNameAsString())) {
-            return false;
-        }
-        Expression scope = call.getScope().orElse(null);
-        if (scope instanceof NameExpr name && LocalTypes.findDeclaration(name).isEmpty()) {
-            return Types.resolveTypeName(name)
-                    .filter(t -> t.isReferenceType()
-                            && "java.util.Map".equals(t.asReferenceType().getQualifiedName()))
-                    .isPresent();
-        }
-        return scope != null && "java.util.Map".equals(scope.toString());
     }
 
     // request.getParameter("id") может вернуть null. method.getParameter(0), node.getAttribute(index) - элемент
@@ -367,7 +312,7 @@ public class NullableDereferenceRule extends AbstractRule {
                 && update.getArguments().size() == 2 && withoutCast(update.getArgument(1)).isNullLiteralExpr();
         return Guards.isProven(
                 usage,
-                (check, truth) -> after(check, change) && (provesNonNull(check, truth, read)
+                (check, truth) -> after(check, change) && (NonNullChecks.provesNonNull(check, truth, read)
                         || truth && !nullWritten
                                 && GET.equals(get.getNameAsString())
                                 && check instanceof MethodCallExpr contains
@@ -375,7 +320,7 @@ public class NullableDereferenceRule extends AbstractRule {
                                 && contains.getScope().equals(get.getScope())
                                 && contains.getArguments().equals(get.getArguments())
                         || usage == get && MapLookupGuards.proves(get, check, truth, nullWritten)),
-                call -> after(call, change) && (assertsNonNull(call, read)
+                call -> after(call, change) && (NonNullChecks.assertsNonNull(call, read)
                         || usage == get && MapLookupGuards.proves(get, call, null, nullWritten)));
     }
 
@@ -435,37 +380,6 @@ public class NullableDereferenceRule extends AbstractRule {
         return value.isCastExpr() ? Nodes.unwrap(value.asCastExpr().getExpression()) : value;
     }
 
-    private boolean provesNonNull(Expression check, boolean truth, String name) {
-        if (check instanceof BinaryExpr binary
-                && (binary.getOperator() == BinaryExpr.Operator.EQUALS
-                        || binary.getOperator() == BinaryExpr.Operator.NOT_EQUALS)) {
-            boolean equal = truth == (binary.getOperator() == BinaryExpr.Operator.EQUALS);
-            return comparedWith(binary.getLeft(), binary.getRight(), name, equal)
-                    || comparedWith(binary.getRight(), binary.getLeft(), name, equal);
-        }
-        if (check.isInstanceOfExpr()) {
-            return truth
-                    && Nodes.unwrap(check.asInstanceOfExpr().getExpression())
-                            .toString()
-                            .equals(name);
-        }
-        return check instanceof MethodCallExpr test
-                && test.getArguments().size() == 1
-                && (truth ? POSITIVE_TESTS : NEGATIVE_TESTS).contains(test.getNameAsString())
-                && Nodes.unwrap(test.getArgument(0)).toString().equals(name);
-    }
-
-    private boolean comparedWith(Expression left, Expression right, String name, boolean equal) {
-        return (equal ? Nodes.unwrap(right).isThisExpr() : Nodes.unwrap(right).isNullLiteralExpr())
-                && Nodes.unwrap(left).toString().equals(name);
-    }
-
-    private boolean assertsNonNull(MethodCallExpr call, String name) {
-        return ASSERTIONS.contains(call.getNameAsString())
-                && !call.getArguments().isEmpty()
-                && Nodes.unwrap(call.getArgument(0)).toString().equals(name);
-    }
-
     // Первое обращение value.method() или value.field, до которого выполнение доходит без проверки на null
     private Optional<NameExpr> findUncheckedUse(VariableDeclarator variable, Node callable) {
         String name = variable.getNameAsString();
@@ -496,7 +410,7 @@ public class NullableDereferenceRule extends AbstractRule {
                 continue;
             }
             if (!Guards.isProven(
-                    usage, (check, truth) -> provesNonNull(check, truth, name), call -> assertsNonNull(call, name))) {
+                    usage, (check, truth) -> NonNullChecks.provesNonNull(check, truth, name), call -> NonNullChecks.assertsNonNull(call, name))) {
                 return Optional.of(usage);
             }
         }

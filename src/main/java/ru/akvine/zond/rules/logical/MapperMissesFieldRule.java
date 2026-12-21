@@ -4,6 +4,7 @@ import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
@@ -23,7 +24,9 @@ import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.ProjectClasses;
 
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -54,13 +57,14 @@ public class MapperMissesFieldRule extends AbstractRule implements ProjectRule {
         List<Violation> violations = new ArrayList<>();
         for (SourceFile sourceFile : sourceFiles) {
             for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
-                Set<String> available = sourceProperties(method, classes);
+                Map<Parameter, Set<String>> available = sourceProperties(method, classes);
                 if (available.isEmpty()) {
                     continue;
                 }
                 for (Filling filling : fillings(method, classes)) {
                     List<String> missed = filling.settable().stream()
-                            .filter(name -> !filling.filled().contains(name) && available.contains(name))
+                            .filter(name -> !filling.filled().contains(name) && available.entrySet().stream()
+                                    .anyMatch(entry -> !filling.nested().contains(entry.getKey()) && entry.getValue().contains(name)))
                             .toList();
                     // Заполнена меньшая часть полей - объект собирают частично намеренно
                     if (filling.filled().size() < MIN_FILLED || missed.isEmpty() || missed.size() > filling.filled().size()) {
@@ -69,8 +73,8 @@ public class MapperMissesFieldRule extends AbstractRule implements ProjectRule {
                     violations.add(violation(sourceFile, filling.place(),
                             "Метод '" + method.getNameAsString() + "' собирает '" + filling.type() + "', но не заполняет "
                                     + (missed.size() == 1 ? "поле '" : "поля '") + String.join("', '", missed)
-                                    + "', хотя в исходном объекте оно есть: значение потеряется при преобразовании."
-                                    + " Если это намеренно - скройте находку комментарием zond:ignore"));
+                                    + "'. У входного типа есть одноимённые свойства."
+                                    + " Проверьте, должны ли эти значения переноситься в результат"));
                 }
             }
         }
@@ -93,15 +97,19 @@ public class MapperMissesFieldRule extends AbstractRule implements ProjectRule {
      * @param settable поля, которые можно заполнить
      * @param filled   поля, которые метод заполнил
      */
-    private record Filling(Node place, String type, Set<String> settable, Set<String> filled) {
+    public record Filling(Node place, String type, Set<String> settable, Set<String> filled, Set<Parameter> nested) {
     }
 
     // Свойства параметров метода - классов проекта: то, откуда маппер берет значения
-    private Set<String> sourceProperties(MethodDeclaration method, ProjectClasses classes) {
-        Set<String> properties = new LinkedHashSet<>();
-        method.getParameters().forEach(parameter -> classes.find(LocalTypes.typeName(parameter.getType()))
-                .filter(type -> !type.isInterface())
-                .ifPresent(type -> properties.addAll(classes.properties(type).types().keySet())));
+    private Map<Parameter, Set<String>> sourceProperties(MethodDeclaration method, ProjectClasses classes) {
+        Map<Parameter, Set<String>> properties = new IdentityHashMap<>();
+        for (Parameter parameter : method.getParameters()) {
+            if (parameter.getType().isClassOrInterfaceType()) {
+                classes.resolve(parameter.getType().asClassOrInterfaceType())
+                        .filter(type -> !type.isInterface())
+                        .ifPresent(type -> properties.put(parameter, classes.properties(type).types().keySet()));
+            }
+        }
         return properties;
     }
 
@@ -114,20 +122,25 @@ public class MapperMissesFieldRule extends AbstractRule implements ProjectRule {
                     .map(Expression::asObjectCreationExpr)
                     .filter(creation -> creation.getArguments().isEmpty() && creation.getAnonymousClassBody().isEmpty())
                     .map(ObjectCreationExpr::getType)
-                    .flatMap(created -> classes.find(created.getNameAsString()));
-            String name = variable.getNameAsString();
-            if (type.isEmpty() || !isReturned(method, name) || isPassedOn(method, name)) {
+                    .flatMap(classes::resolve);
+            if (type.isEmpty() || !isReturned(method, variable) || isPassedOn(method, variable)) {
                 continue;
             }
             Set<String> filled = new LinkedHashSet<>();
+            Set<Parameter> nested = new LinkedHashSet<>();
             for (MethodCallExpr call : method.findAll(MethodCallExpr.class)) {
-                boolean setter = call.getNameAsString().startsWith(SET_PREFIX) && call.getNameAsString().length() > 3
-                        && call.getScope().filter(scope -> isName(scope, name)).isPresent();
-                if (setter) {
-                    filled.add(uncapitalize(call.getNameAsString().substring(SET_PREFIX.length())));
+                if (call.getArguments().size() == 1 && call.getNameAsString().startsWith(SET_PREFIX)
+                        && call.getNameAsString().length() > SET_PREFIX.length()
+                        && call.getScope().flatMap(LocalTypes::findDeclaration).orElse(null) == variable) {
+                    String property = MapperProperties.setterProperty(type.get(), call);
+                    filled.add(property);
+                    Parameter parameter = MapperProperties.nestedValue(type.get(), property, call);
+                    if (parameter != null) {
+                        nested.add(parameter);
+                    }
                 }
             }
-            fillings.add(new Filling(variable, type.get().getNameAsString(), settable(type.get(), false), filled));
+            fillings.add(new Filling(variable, type.get().getNameAsString(), settable(type.get(), false), filled, nested));
         }
         // Target.builder().a(...).b(...).build()
         for (MethodCallExpr build : method.findAll(MethodCallExpr.class)) {
@@ -144,7 +157,7 @@ public class MapperMissesFieldRule extends AbstractRule implements ProjectRule {
                             .flatMap(owner -> classes.find(owner.asNameExpr().getNameAsString()))
                             .filter(type -> Annotations.hasAny(type, LOMBOK_BUILDERS))
                             .ifPresent(type -> fillings.add(
-                                    new Filling(build, type.getNameAsString(), settable(type, true), filled)));
+                                    new Filling(build, type.getNameAsString(), settable(type, true), filled, Set.of())));
                     break;
                 }
                 filled.add(link.getNameAsString());
@@ -168,7 +181,7 @@ public class MapperMissesFieldRule extends AbstractRule implements ProjectRule {
                 boolean hasSetter = builder ? variable.getInitializer().isEmpty()
                         : lombokSetters || Annotations.hasAny(field, LOMBOK_SETTERS)
                         || !type.getMethodsByName(SET_PREFIX + capitalize(name)).isEmpty();
-                if (hasSetter) {
+                if (hasSetter && !MapperProperties.generated(type, field, variable, builder)) {
                     names.add(name);
                 }
             }
@@ -176,24 +189,14 @@ public class MapperMissesFieldRule extends AbstractRule implements ProjectRule {
         return names;
     }
 
-    private boolean isReturned(MethodDeclaration method, String name) {
-        return method.findAll(ReturnStmt.class).stream()
-                .anyMatch(statement -> statement.getExpression().filter(value -> isName(value, name)).isPresent());
+    private boolean isReturned(MethodDeclaration method, VariableDeclarator variable) {
+        return method.findFirst(ReturnStmt.class, statement -> statement.getExpression().map(Nodes::unwrap)
+                .flatMap(LocalTypes::findDeclaration).orElse(null) == variable).isPresent();
     }
 
-    // Объект отдан другому методу: поля может заполнить он
-    private boolean isPassedOn(MethodDeclaration method, String name) {
-        return method.findAll(MethodCallExpr.class).stream()
-                .anyMatch(call -> call.getArguments().stream().anyMatch(argument -> isName(argument, name)));
-    }
-
-    private boolean isName(Expression expression, String name) {
-        Expression value = Nodes.unwrap(expression);
-        return value.isNameExpr() && value.asNameExpr().getNameAsString().equals(name);
-    }
-
-    private String uncapitalize(String name) {
-        return Character.toLowerCase(name.charAt(0)) + name.substring(1);
+    private boolean isPassedOn(MethodDeclaration method, VariableDeclarator variable) {
+        return method.findFirst(MethodCallExpr.class, call -> call.getArguments().stream().map(Nodes::unwrap)
+                .anyMatch(value -> LocalTypes.findDeclaration(value).orElse(null) == variable)).isPresent();
     }
 
     private String capitalize(String name) {

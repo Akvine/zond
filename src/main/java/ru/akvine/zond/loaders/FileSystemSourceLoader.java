@@ -132,8 +132,10 @@ public class FileSystemSourceLoader implements SourceLoader {
             BytecodeContracts contracts = jars.isEmpty() ? null : new BytecodeContracts(
                     name -> resolver.jarForClass(name).filter(path -> !scope.estimated().contains(path)
                             || explicitClasspath.contains(path)));
+            SpringPropertyMetadata properties = resolver.properties(scope.estimated(), explicitClasspath);
             for (SourceFile source : local) {
                 CompilationUnit unit = source.unit();
+                unit.setData(SpringPropertyMetadata.KEY, properties);
                 unit.setData(Node.SYMBOL_RESOLVER_KEY, symbols);
                 unit.setData(TYPE_SOLVER, resolver.solver());
                 attach(unit, contracts, implementations, declarations);
@@ -164,7 +166,11 @@ public class FileSystemSourceLoader implements SourceLoader {
         Types.shareHierarchies(parsed);
         List<Path> jars = typeSolver.jars();
         BytecodeContracts bytecode = jars.isEmpty() ? null : new BytecodeContracts(typeSolver::jarForClass);
-        sources.forEach(source -> attach(source.unit(), bytecode, subtypes, declarations));
+        SpringPropertyMetadata properties = typeSolver.properties(Set.of(), Set.of());
+        for (SourceFile source : sources) {
+            source.unit().setData(SpringPropertyMetadata.KEY, properties);
+            attach(source.unit(), bytecode, subtypes, declarations);
+        }
     }
 
     public void attach(CompilationUnit unit, BytecodeContracts contracts, ProjectSubtypes subtypes,

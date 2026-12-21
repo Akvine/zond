@@ -8,6 +8,7 @@ import ru.akvine.zond.config.RuleSettings;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.loaders.IncrementalJava;
+import ru.akvine.zond.loaders.JmixScreenDescriptors;
 import ru.akvine.zond.models.ConfigFile;
 import ru.akvine.zond.models.FindingEvidence;
 import ru.akvine.zond.models.ScanContext;
@@ -33,6 +34,10 @@ public final class RuleEvaluator {
         this.perFile = perFile;
         this.requested = AbstractFlowRule.requestedBy(rules);
         this.settings = settings;
+        if (requested.contains(FlowAnalysis.Kind.POSSIBLE_NULL_DEREFERENCE)
+                || requested.contains(FlowAnalysis.Kind.NULL_ARGUMENT)) {
+            parts.forEach(JmixScreenDescriptors::install);
+        }
     }
 
     public List<Violation> evaluate(Rule rule) {

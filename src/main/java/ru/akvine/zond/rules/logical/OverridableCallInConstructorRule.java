@@ -53,9 +53,9 @@ public class OverridableCallInConstructorRule extends AbstractRule implements Pr
                         }
                         findOverride(call, subclasses).ifPresent(subclass -> violations.add(violation(sourceFile, call,
                                 "Конструктор '" + type.getNameAsString() + "' вызывает метод '" + call.getNameAsString()
-                                        + "', переопределенный в '" + subclass + "': он выполнится раньше, чем"
-                                        + " наследник заполнит свои поля, и увидит в них null и нули; сделайте"
-                                        + " метод final или private либо вынесите вызов из конструктора")));
+                                        + "', переопределённый в '" + subclass + "'. До завершения инициализации"
+                                        + " наследника чтение его полей может дать значения по умолчанию."
+                                        + " Проверьте, можно ли перенести вызов за пределы конструктора")));
                     }
                 }
             }

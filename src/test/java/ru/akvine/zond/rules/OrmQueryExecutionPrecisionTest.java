@@ -162,4 +162,108 @@ public class OrmQueryExecutionPrecisionTest {
                 .containsExactly(8);
         assertThat(queries(model.replace("lookup(key);", "em.clear(); lookup(key);"))).containsExactly(8);
     }
+
+    @Test
+    public void anInsertDoesNotFetchAnUnassignedCollectionButAMergeMayDoSo() {
+        String code = """
+                @Entity class Invoice {
+                    @Id @GeneratedValue Long id;
+                    @OneToMany List<Item> items = new ArrayList<>();
+                }
+                interface Invoices extends JpaRepository<Invoice, Long> {}
+                class View { public View(Invoice item) { count = item.getItems().size(); } }
+                class Store {
+                    Invoices invoices;
+                    public void create(List<String> labels) {
+                        for (String label : labels) {
+                            Invoice row = new Invoice().setLabel(label);
+                            Invoice saved = invoices.save(row);
+                            accept(new View(saved));
+                        }
+                    }
+                }
+                """;
+        assertThat(reads(code)).isEmpty();
+        for (String change : List.of(code.replace(".setLabel(label)", ".setId(1L)"),
+                code.replace("new Invoice().setLabel(label)", "invoices.load(label)"),
+                code.replace("Invoice saved", "reset(row); Invoice saved"),
+                code.replace("@GeneratedValue", ""), code.replace("Long id", "Long id = 1L"),
+                code.replace("class Invoice {", "class Invoice implements Persistable<Long> {"))) {
+            assertThat(reads(change)).as(change).containsExactly(13);
+        }
+    }
+
+    @Test
+    public void everyEntryMustBeFreshAndProxySettersKeepTheWarning() {
+        String code = """
+                @Entity class Entry {
+                    @Id @GeneratedValue Long id;
+                    @ManyToOne(fetch=FetchType.LAZY) Account account;
+                }
+                interface Entries extends JpaRepository<Entry, Long> {}
+                class View { public View(Entry row) { name = row.getAccount().getName(); } }
+                class Store {
+                    Entries entries;
+                    public void insert(List<Account> accounts) {
+                        List<Entry> rows = new ArrayList<>();
+                        for (Account account : accounts) {
+                            Entry entry = new Entry().setAccount(account);
+                            rows.add(entry);
+                        }
+                        entries.saveAll(rows).stream().map(View::new).toList();
+                    }
+                }
+                """;
+        assertThat(reads(code)).isEmpty();
+        for (String change : List.of(code.replace("rows.add(entry);", "rows.add(entry); rows.add(load());"),
+                code.replace("setAccount(account)", "setAccount(manager.getReference(Account.class, id))"),
+                code.replace("rows.add(entry);", "entry.setId(1L); rows.add(entry);"),
+                code.replace("rows.add(entry);", "change(rows); rows.add(entry);"))) {
+            assertThat(reads(change)).as(change).containsExactly(15);
+        }
+    }
+
+    @Test
+    public void newRowsPassedToServiceRequireAllCallersToAgree() {
+        String code = """
+                @Entity class Entry { @Id @GeneratedValue Long id; @OneToMany List<Item> items; }
+                interface Entries extends JpaRepository<Entry, Long> {}
+                class View { public View(Entry row) { count = row.getItems().size(); } }
+                class Store {
+                    Entries entries;
+                    public void saveAll(List<Entry> rows) {
+                        entries.saveAll(rows).stream().map(View::new).toList();
+                    }
+                }
+                class Importer {
+                    Store store;
+                    public void create(List<String> names) {
+                        List<Entry> input = names.stream().map(name -> new Entry().setName(name)).toList();
+                        store.saveAll(input);
+                    }
+                }
+                """;
+        assertThat(reads(code)).isEmpty();
+        assertThat(reads(code.replace("store.saveAll(input);", "store.saveAll(input); store.saveAll(existing);")))
+                .containsExactly(7);
+        assertThat(reads(code.replace("new Entry().setName(name)", "find(name)"))).containsExactly(7);
+    }
+
+    @Test
+    public void adjacentReadsShareOneLoadExceptAfterMutationOrIdAccess() {
+        String code = """
+                @Entity class Entry { @ManyToOne(fetch=FetchType.LAZY) Account account; }
+                class Store {
+                    public void read(List<Entry> rows) {
+                        for (Entry entry : rows) {
+                            String name = entry.getAccount().getName();
+                            String login = entry.getAccount().getLogin();
+                        }
+                    }
+                }
+                """;
+        assertThat(reads(code)).containsExactly(5);
+        assertThat(reads(code.replace(".getName();", ".getName(); mutate(entry);"))).containsExactly(5, 6);
+        assertThat(reads(code.replace(".getName();", ".getId();"))).containsExactly(6);
+    }
 }

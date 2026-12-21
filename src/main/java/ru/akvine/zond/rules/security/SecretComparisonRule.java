@@ -1,5 +1,6 @@
 package ru.akvine.zond.rules.security;
 
+import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
@@ -22,6 +23,7 @@ import ru.akvine.zond.rules.support.TestClasses;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 @Component
 public class SecretComparisonRule extends AbstractRule implements ProjectRule {
@@ -50,9 +52,8 @@ public class SecretComparisonRule extends AbstractRule implements ProjectRule {
                         && comparesSecrets(call.getScope().get(), call.getArgument(0), properties))
                 .filter(call -> !TestClasses.isInside(call))
                 .map(call -> violation(sourceFile, call,
-                        "'" + call + "': equals останавливается на первом несовпавшем символе, и по времени ответа"
-                                + " секрет можно подобрать по частям; сравнивайте через MessageDigest.isEqual(...),"
-                                + " а пароли - через PasswordEncoder.matches(...)"))
+                        "Проверьте назначение сравнения через equals. Если оно проверяет секрет,"
+                                + " используйте API безопасной проверки. Для паролей предпочтителен PasswordEncoder.matches(...)."))
                 .toList();
     }
 
@@ -77,7 +78,36 @@ public class SecretComparisonRule extends AbstractRule implements ProjectRule {
         if (Nodes.unwrap(left).isLiteralExpr() || Nodes.unwrap(right).isLiteralExpr()) {
             return false;
         }
-        return isSecret(left, properties) || isSecret(right, properties);
+        return !comparesSubmittedPasswords(Nodes.unwrap(left), Nodes.unwrap(right))
+                && (isSecret(left, properties) || isSecret(right, properties));
+    }
+
+    // Оба введённых значения принадлежат одной форме. Сохранённое значение здесь не участвует.
+    private boolean comparesSubmittedPasswords(Expression left, Expression right) {
+        if (!(left instanceof MethodCallExpr first) || !(right instanceof MethodCallExpr second)
+                || !first.getArguments().isEmpty() || !second.getArguments().isEmpty()
+                || first.getScope().isEmpty() || second.getScope().isEmpty()) {
+            return false;
+        }
+        String a = first.getNameAsString();
+        String b = second.getNameAsString();
+        if (!isPasswordPair(a, b) && !isPasswordPair(b, a)) {
+            return false;
+        }
+        Expression owner = Nodes.unwrap(first.getScope().get());
+        if (!owner.isNameExpr() || !owner.equals(Nodes.unwrap(second.getScope().get()))
+                || !(LocalTypes.findDeclaration(owner).orElse(null) instanceof Parameter parameter)) {
+            return false;
+        }
+        String type = LocalTypes.typeName(parameter.getType());
+        return type.endsWith("Request") || type.endsWith("Form");
+    }
+
+    private boolean isPasswordPair(String first, String second) {
+        return first.equals("getNewPassword") && Set.of("getOldPassword", "getCurrentPassword",
+                "getConfirmPassword", "getPasswordConfirmation", "getRepeatPassword").contains(second)
+                || first.equals("getPassword") && Set.of("getConfirmPassword", "getPasswordConfirmation",
+                "getRepeatPassword").contains(second);
     }
 
     // Хеш и шифртекст подбирать по времени ответа бессмысленно; константа с названием вида значения

@@ -1,10 +1,17 @@
 package ru.akvine.zond.rules.resources;
 
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
+import com.github.javaparser.ast.stmt.CatchClause;
+import com.github.javaparser.ast.stmt.ReturnStmt;
+import com.github.javaparser.ast.stmt.ThrowStmt;
+import com.github.javaparser.ast.stmt.TryStmt;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
@@ -15,6 +22,7 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractContextRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.TestClasses;
 
@@ -44,7 +52,9 @@ public class ExecutorQueueSettingsRule extends AbstractContextRule {
     private static final int WITH_FACTORY_AND_HANDLER = 7;
     private static final Set<String> HANDLER_HINTS = Set.of("Policy", "Handler", "->");
     // Отказ обрабатывают сами: ловят исключение у отправителя
-    private static final Set<String> REJECTION_HANDLING = Set.of("RejectedExecutionException", "TaskRejectedException");
+    private static final Set<String> REJECTION_HANDLING = Set.of("RejectedExecutionException", "RuntimeException",
+            "Exception", "Throwable");
+    private static final Set<String> SUBMISSION = Set.of("execute", "submit", "submitListenable", "invokeAll", "invokeAny");
 
     private static final String MAX_SIZE_KEY = "spring.task.execution.pool.max-size";
     private static final String QUEUE_KEY = "spring.task.execution.pool.queue-capacity";
@@ -67,7 +77,7 @@ public class ExecutorQueueSettingsRule extends AbstractContextRule {
     public List<Violation> checkContext(ScanContext context) {
         List<Violation> violations = new ArrayList<>();
         for (SourceFile sourceFile : context.sources()) {
-            RejectionHandling handling = new RejectionHandling(sourceFile);
+            RejectionHandling handling = new RejectionHandling(sourceFile, context.sources());
             for (ObjectCreationExpr creation : sourceFile.nodesOf(ObjectCreationExpr.class)) {
                 String type = creation.getType().getNameAsString();
                 if (!TASK_EXECUTOR.equals(type) && !THREAD_POOL_EXECUTOR.equals(type)) {
@@ -78,9 +88,9 @@ public class ExecutorQueueSettingsRule extends AbstractContextRule {
                 }
                 if (TASK_EXECUTOR.equals(type)) {
                     checkTaskExecutor(sourceFile, creation, handling, violations);
-                } else if (isBoundedWithoutHandler(creation) && !handling.present()) {
+                } else if (isBoundedWithoutHandler(creation) && !handling.present(creation)) {
                     violations.add(violation(sourceFile, creation,
-                            "new ThreadPoolExecutor(...) с ограниченной очередью без политики отказа: когда очередь"
+                            "new ThreadPoolExecutor(...) с ограниченной очередью без явной политики отказа: когда очередь"
                                     + " и все потоки заняты, очередная задача отклоняется - execute() и submit()"
                                     + " бросают RejectedExecutionException (политика по умолчанию - AbortPolicy)."
                                     + " Задайте политику явно последним аргументом - CallerRunsPolicy притормозит"
@@ -109,20 +119,80 @@ public class ExecutorQueueSettingsRule extends AbstractContextRule {
         return ErrorType.RESOURCE;
     }
 
-    /** Обоим видам пулов достаточно одной проверки текста при первом кандидате в файле. */
+    /** Проверяем отказы у конкретного пула. Импорт класса исключения ничего не говорит об обработке. */
     public static final class RejectionHandling {
         private final SourceFile source;
-        private Boolean found;
 
-        public RejectionHandling(SourceFile source) {
+        private final List<SourceFile> files;
+
+        public RejectionHandling(SourceFile source, List<SourceFile> files) {
             this.source = source;
+            this.files = files;
         }
 
-        public boolean present() {
-            if (found == null) {
-                found = REJECTION_HANDLING.stream().anyMatch(source.text()::contains);
+        public boolean present(ObjectCreationExpr creation) {
+            Node binding = creation.getParentNode().orElse(null);
+            if (binding instanceof AssignExpr write && write.getValue() == creation) {
+                binding = LocalTypes.findDeclaration(write.getTarget()).orElse(null);
             }
-            return found;
+            if (!(binding instanceof VariableDeclarator pool)
+                    || pool.getParentNode().orElse(null) instanceof FieldDeclaration field && !field.isPrivate()) {
+                return false;
+            }
+            boolean submits = false;
+            boolean spring = TASK_EXECUTOR.equals(creation.getType().getNameAsString());
+            String name = pool.getNameAsString();
+            for (Expression ref : source.nodesOf(Expression.class)) {
+                boolean candidate = ref.isNameExpr() && name.equals(ref.asNameExpr().getNameAsString())
+                        || ref.isFieldAccessExpr() && name.equals(ref.asFieldAccessExpr().getNameAsString());
+                if (!candidate || LocalTypes.findDeclaration(ref).orElse(null) != pool) {
+                    continue;
+                }
+                Node parent = ref.getParentNode().orElse(null);
+                if (parent instanceof AssignExpr write && write.getTarget() == ref && write.getValue() == creation) {
+                    continue;
+                }
+                if (parent instanceof ObjectCreationExpr wrapper && ExecutorConsumers.wrapped(files, wrapper,
+                        call -> handled(call, spring))) {
+                    submits = true;
+                    continue;
+                }
+                if (parent instanceof ReturnStmt && spring
+                        && ExecutorConsumers.batchOnly(files, creation)) {
+                    submits = true;
+                    continue;
+                }
+                if (!(parent instanceof MethodCallExpr call) || call.getScope().orElse(null) != ref) {
+                    return false;
+                }
+                if (SUBMISSION.contains(call.getNameAsString())) {
+                    if (!handled(call, spring)) {
+                        return false;
+                    }
+                    submits = true;
+                }
+            }
+            return submits;
+        }
+
+        private boolean handled(MethodCallExpr call, boolean spring) {
+            Node boundary = Nodes.enclosingCallable(call).orElse(null);
+            for (Node node = call; node != null && node != boundary; node = node.getParentNode().orElse(null)) {
+                if (node instanceof LambdaExpr) {
+                    break;
+                }
+                if (node instanceof TryStmt attempt && Nodes.isInside(call, attempt.getTryBlock())) {
+                    for (CatchClause handler : attempt.getCatchClauses()) {
+                        String caught = LocalTypes.typeName(handler.getParameter().getType());
+                        if (REJECTION_HANDLING.contains(caught) || spring && "TaskRejectedException".equals(caught)) {
+                            return !handler.getBody().getStatements().isEmpty()
+                                    && handler.getBody().findFirst(ThrowStmt.class, thrown ->
+                                    !thrown.getExpression().isObjectCreationExpr()).isEmpty();
+                        }
+                    }
+                }
+            }
+            return false;
         }
     }
 
@@ -136,8 +206,9 @@ public class ExecutorQueueSettingsRule extends AbstractContextRule {
         if (name.isEmpty() || callable.isEmpty()) {
             return;
         }
+        Node pool = creation.getParentNode().get();
         List<MethodCallExpr> setters = callable.get().findAll(MethodCallExpr.class).stream()
-                .filter(call -> call.getScope().filter(scope -> scope.toString().equals(name.get())).isPresent())
+                .filter(call -> call.getScope().flatMap(LocalTypes::findDeclaration).orElse(null) == pool)
                 .toList();
         Optional<MethodCallExpr> max = setter(setters, SET_MAX);
         Optional<MethodCallExpr> queue = setter(setters, SET_QUEUE);
@@ -149,7 +220,7 @@ public class ExecutorQueueSettingsRule extends AbstractContextRule {
                     "'" + Nodes.text(max.get()) + "' без setQueueCapacity(...)" + MAX_IGNORED
                             + name.get() + ".setQueueCapacity(...)"));
         }
-        if (!unboundedQueue && setter(setters, SET_HANDLER).isEmpty() && !handling.present()) {
+        if (!unboundedQueue && setter(setters, SET_HANDLER).isEmpty() && !handling.present(creation)) {
             violations.add(violation(sourceFile, queue.get(),
                     "'" + Nodes.text(queue.get()) + "' без setRejectedExecutionHandler(...): когда очередь и все"
                             + " потоки заняты, очередная задача отклоняется - отправитель получает"

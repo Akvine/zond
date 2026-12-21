@@ -104,6 +104,7 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
     public record Located(SourceFile file, Finding finding) {}
 
     private final CallGraph callGraph;
+    private final JdbcTemplateInjection jdbc;
     private final AllocationFlow allocations;
     private final IncrementalSummary persisted;
     private final ProjectClasses classes;
@@ -193,6 +194,7 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
         this.contextLimit = runInfo.map(AnalysisRun::contextLimit).orElse(MAX_CONTEXTS_PER_SCAN);
         this.persisted = new IncrementalSummary(runInfo.map(run -> run.store).orElse(null), this::targetOf);
         this.callGraph = CallGraph.of(sources);
+        this.jdbc = new JdbcTemplateInjection(sources);
         this.classes = ProjectClasses.of(sources);
         this.allocations = new AllocationFlow(callGraph, classes, this::constructorFields);
         for (SourceFile source : sources) {
@@ -339,6 +341,11 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
     }
 
     @Override
+    public boolean requiredDataSource(MethodCallExpr getter) {
+        return jdbc.requiredDataSource(getter);
+    }
+
+    @Override
     public boolean asyncBoundary(MethodCallExpr site, FlowState state) {
         if (site.getScope().isEmpty()) {
             return false;
@@ -392,6 +399,9 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
         for (AnnotationExpr annotation : method.getAnnotations()) {
             String name = annotation.getName().getIdentifier();
             if (NULLABLE_ANNOTATIONS.contains(name)) {
+                if (CollectionContracts.returnsCollection(method)) {
+                    return FlowValue.notNull("все пути возвращают коллекцию из стандартного Collectors", method);
+                }
                 return FlowValue.maybeNull("метод помечен @Nullable", method);
             }
             if (NON_NULL_ANNOTATIONS.contains(name)) {

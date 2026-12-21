@@ -11,7 +11,10 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.LibraryTypes;
+import ru.akvine.zond.rules.support.LinearSources;
+import ru.akvine.zond.rules.support.ShiftBounds;
+import ru.akvine.zond.rules.support.Types;
 import ru.akvine.zond.rules.support.Nodes;
 
 import java.util.List;
@@ -22,13 +25,10 @@ import java.util.Set;
 public class SizeComparedToZeroRule extends AbstractRule {
     private static final String SIZE = "size";
     private static final String LENGTH = "length";
-    private static final String STRING = "String";
+    private static final Set<String> CONTAINERS = Set.of("Collection", "Map");
     private static final String IS_EMPTY = "isEmpty";
     private static final String ZERO = "0";
     private static final String ONE = "1";
-
-    private static final Set<BinaryExpr.Operator> EQUALITY =
-            Set.of(BinaryExpr.Operator.EQUALS, BinaryExpr.Operator.NOT_EQUALS);
 
     @Override
     public String code() {
@@ -45,10 +45,9 @@ public class SizeComparedToZeroRule extends AbstractRule {
         return sourceFile.nodesOf(BinaryExpr.class).stream()
                 .filter(comparison -> !isInsideIsEmpty(comparison))
                 .flatMap(comparison -> findEmptinessCheck(comparison)
-                        .map(call -> violation(sourceFile, comparison,
-                                "'" + comparison + "': пустоту проверяет isEmpty() - он говорит о намерении прямо,"
-                                        + " а для некоторых коллекций еще и не пересчитывает элементы; замените"
-                                        + " на " + call.getScope().get() + ".isEmpty()"))
+                        .map(replacement -> violation(sourceFile, comparison,
+                                "'" + Nodes.text(comparison) + "' проверяет пустоту. Выразите условие через "
+                                        + replacement + ". Для некоторых коллекций это позволяет избежать подсчёта элементов."))
                         .stream())
                 .toList();
     }
@@ -63,40 +62,42 @@ public class SizeComparedToZeroRule extends AbstractRule {
         return ErrorType.CODE_SMELL;
     }
 
-    /**
-     * @return вызов size() / length(), который сравнение проверяет на пустоту
-     */
-    private Optional<MethodCallExpr> findEmptinessCheck(BinaryExpr comparison) {
+    private Optional<String> findEmptinessCheck(BinaryExpr comparison) {
         Expression left = Nodes.unwrap(comparison.getLeft());
         Expression right = Nodes.unwrap(comparison.getRight());
-        BinaryExpr.Operator operator = comparison.getOperator();
-
-        // size() == 0, size() != 0, size() > 0, size() < 1, size() >= 1 и то же в зеркальной записи
-        boolean leftForm = EQUALITY.contains(operator) && isLiteral(right, ZERO)
-                || operator == BinaryExpr.Operator.GREATER && isLiteral(right, ZERO)
-                || operator == BinaryExpr.Operator.LESS && isLiteral(right, ONE)
-                || operator == BinaryExpr.Operator.GREATER_EQUALS && isLiteral(right, ONE);
-        boolean rightForm = EQUALITY.contains(operator) && isLiteral(left, ZERO)
-                || operator == BinaryExpr.Operator.LESS && isLiteral(left, ZERO);
-        if (leftForm) {
-            return sizeCall(left);
+        if (left instanceof MethodCallExpr call) {
+            return replacement(call, comparison.getOperator(), right);
         }
-        return rightForm ? sizeCall(right) : Optional.empty();
+        if (right instanceof MethodCallExpr call) {
+            return replacement(call, ShiftBounds.reverse(comparison.getOperator()), left);
+        }
+        return Optional.empty();
     }
 
-    private Optional<MethodCallExpr> sizeCall(Expression expression) {
-        if (!expression.isMethodCallExpr()) {
-            return Optional.empty();
-        }
-        MethodCallExpr call = expression.asMethodCallExpr();
+    private Optional<String> replacement(MethodCallExpr call, BinaryExpr.Operator operator, Expression bound) {
         if (call.getScope().isEmpty() || !call.getArguments().isEmpty()) {
             return Optional.empty();
         }
-        // length() есть и у StringBuilder, и у File - isEmpty() заменяет его только у строки
-        boolean isSize = SIZE.equals(call.getNameAsString());
-        boolean isStringLength = LENGTH.equals(call.getNameAsString())
-                && LocalTypes.typeOf(call.getScope().get()).filter(STRING::equals).isPresent();
-        return isSize || isStringLength ? Optional.of(call) : Optional.empty();
+        boolean zero = isLiteral(bound, ZERO);
+        boolean one = isLiteral(bound, ONE);
+        boolean empty = zero && (operator == BinaryExpr.Operator.EQUALS || operator == BinaryExpr.Operator.LESS_EQUALS)
+                || one && operator == BinaryExpr.Operator.LESS;
+        boolean nonEmpty = zero && (operator == BinaryExpr.Operator.NOT_EQUALS || operator == BinaryExpr.Operator.GREATER)
+                || one && operator == BinaryExpr.Operator.GREATER_EQUALS;
+        if (!empty && !nonEmpty) {
+            return Optional.empty();
+        }
+        Expression scope = call.getScope().get();
+        boolean valid = switch (call.getNameAsString()) {
+            case SIZE -> Types.isKindOf(scope, CONTAINERS)
+                    .orElseGet(() -> LinearSources.isCollection(scope) || LinearSources.isMap(scope));
+            case LENGTH -> LibraryTypes.isType(scope, "java.lang.String");
+            default -> false;
+        };
+        if (!valid) {
+            return Optional.empty();
+        }
+        return Optional.of((nonEmpty ? "!" : "") + Nodes.text(scope) + ".isEmpty()");
     }
 
     private boolean isLiteral(Expression expression, String value) {

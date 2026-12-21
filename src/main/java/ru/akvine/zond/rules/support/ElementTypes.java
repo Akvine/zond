@@ -224,6 +224,7 @@ public class ElementTypes {
         if (source.isMethodCallExpr()) {
             MethodCallExpr call = source.asMethodCallExpr();
             return Types.declaration(call)
+                    .or(() -> localFactory(call))
                     .map(MethodDeclaration::getType)
                     .or(() -> flatMapResult(call))
                     .or(() -> Lombok.getterFieldType(call));
@@ -236,6 +237,16 @@ public class ElementTypes {
                     .map(Node.class::cast);
         }
         return declaration.flatMap(ElementTypes::typeOf);
+    }
+
+    // У factories().forEach((key, value) -> ...) типы элементов видны в сигнатуре даже без classpath.
+    private Optional<MethodDeclaration> localFactory(MethodCallExpr call) {
+        if (!call.getArguments().isEmpty() || call.getScope().filter(scope -> !scope.isThisExpr()).isPresent()
+                || !(Nodes.enclosingCallable(call).flatMap(Node::getParentNode).orElse(null)
+                instanceof ClassOrInterfaceDeclaration owner)) {
+            return Optional.empty();
+        }
+        return MethodCalls.findCallee(call, owner).filter(method -> method.getParameters().isEmpty());
     }
 
     // input.flatMap(x -> lookup(x)).map(value -> ...): при неполном classpath тип value

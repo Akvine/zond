@@ -1,8 +1,11 @@
 package ru.akvine.zond.rules.support;
 
+import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.expr.ArrayCreationExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import lombok.experimental.UtilityClass;
+import ru.akvine.zond.loaders.ProjectDeclarations;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.TestPaths;
 
@@ -53,6 +56,38 @@ public class JdbcBatches {
                 && call.getScope().filter(JdbcBatches::isJdbcTemplate).isPresent();
     }
 
+    /** Для именованных параметров Spring завершает вызов до создания PreparedStatement. */
+    public boolean emptyNamedBatch(MethodCallExpr call) {
+        if (!BATCH_UPDATE.equals(call.getNameAsString()) || call.getArguments().size() != 2 || call.getScope().isEmpty()) {
+            return false;
+        }
+        Expression rows = Nodes.unwrap(call.getArgument(1));
+        if (!emptyArray(rows)) {
+            return false;
+        }
+        Expression receiver = call.getScope().get();
+        String type = LocalTypes.typeOf(receiver).orElse("");
+        if (!NAMED_TEMPLATE_TYPES.contains(type) || ProjectDeclarations.of(call).find(type, call).isPresent()) {
+            return false;
+        }
+        return call.findCompilationUnit().stream().flatMap(unit -> unit.getImports().stream())
+                .noneMatch(item -> item.getNameAsString().endsWith("." + type)
+                        && !item.getNameAsString().equals("org.springframework.jdbc.core.namedparam." + type));
+    }
+
+    private boolean emptyArray(Expression rows) {
+        Expression value = LocalTypes.stableLocal(rows).flatMap(VariableDeclarator::getInitializer).orElse(rows);
+        if (value.isArrayInitializerExpr()) {
+            return value.asArrayInitializerExpr().getValues().isEmpty();
+        }
+        if (!(value instanceof ArrayCreationExpr array) || array.getLevels().size() != 1) {
+            return false;
+        }
+        return array.getInitializer().filter(init -> init.getValues().isEmpty()).isPresent()
+                || array.getLevels().get(0).getDimension().flatMap(ConstantValues::evaluate)
+                .filter(number -> number instanceof Number size && size.longValue() == 0).isPresent();
+    }
+
     /**
      * @return true для вызова statement.executeBatch()
      */
@@ -67,8 +102,12 @@ public class JdbcBatches {
     public boolean isUsedIn(List<SourceFile> sources) {
         return sources.stream()
                 .filter(source -> !TestPaths.isTest(source.path()))
-                .anyMatch(source -> source.nodesOf(MethodCallExpr.class).stream()
-                        .anyMatch(call -> BATCH_UPDATE.equals(call.getNameAsString())
-                                || ADD_BATCH.equals(call.getNameAsString())));
+                .anyMatch(JdbcBatches::writes);
+    }
+
+    public boolean writes(SourceFile source) {
+        return source.nodesOf(MethodCallExpr.class).stream()
+                .anyMatch(call -> ADD_BATCH.equals(call.getNameAsString())
+                        || isBatchUpdate(call) && !emptyNamedBatch(call));
     }
 }

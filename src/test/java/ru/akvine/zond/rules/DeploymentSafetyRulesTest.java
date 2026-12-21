@@ -323,4 +323,34 @@ class DeploymentSafetyRulesTest {
                     .check(rule)).as(start).isEmpty();
         }
     }
+
+    @Test
+    public void helmOptionsDependOnTheChartAndTheLaunchCommand(@TempDir Path project) {
+        ProjectFixture app = new ProjectFixture(project)
+                .write("chart/Chart.yaml", CHART)
+                .write("chart/values.yaml", """
+                        env:
+                          java_opts: |
+                            -Dcom.sun.management.jmxremote.port=9010
+                            -Dcom.sun.management.jmxremote.ssl=false
+                            -agentlib:jdwp=transport=dt_socket,server=y,address=*:5100
+                          JAVA_TOOL_OPTIONS: -agentlib:jdwp=transport=dt_socket,server=y,address=*:5200
+                        """)
+                .write("Dockerfile", "FROM eclipse-temurin:17\nENTRYPOINT java -jar app.jar\n");
+        List<Violation> debug = app.check(new DebugAgentInDeploymentRule());
+        assertThat(debug).extracting(Violation::line).containsExactly(5, 6);
+        assertThat(debug.getFirst().confidenceOrDefault()).isEqualTo(Confidence.SUSPICION);
+        assertThat(debug.getFirst().message()).contains("Если чарт передаёт JAVA_OPTS");
+        assertThat(debug.getLast().message()).doesNotContain("JAVA_OPTS");
+        assertThat(app.check(new JmxRemoteWithoutProtectionRule())).singleElement()
+                .satisfies(finding -> {
+                    assertThat(finding.message()).contains("Если чарт передаёт JAVA_OPTS", "без TLS");
+                    assertThat(finding.confidenceOrDefault()).isEqualTo(Confidence.SUSPICION);
+                });
+        assertThat(app.check(new JavaOptsNotAppliedRule())).singleElement()
+                .satisfies(finding -> {
+                    assertThat(finding.confidenceOrDefault()).isEqualTo(Confidence.SUSPICION);
+                    assertThat(finding.message()).contains("как чарт передаёт").doesNotContain("не дойдет");
+                });
+    }
 }

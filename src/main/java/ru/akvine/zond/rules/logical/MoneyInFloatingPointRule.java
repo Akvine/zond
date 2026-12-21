@@ -3,8 +3,13 @@ package ru.akvine.zond.rules.logical;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.FieldAccessExpr;
+import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.SimpleName;
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
@@ -13,7 +18,9 @@ import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Annotations;
+import ru.akvine.zond.rules.support.ExecutionSources;
 import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.QuantityMappings;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -72,10 +79,11 @@ public class MoneyInFloatingPointRule extends AbstractRule implements ProjectRul
     public List<Violation> checkProject(List<SourceFile> sourceFiles) {
         long moneyFiles = sourceFiles.stream().filter(sourceFile -> hasMoneyContext(sourceFile, false)).count();
         boolean moneyProject = moneyFiles >= Math.max(1, sourceFiles.size() * MONEY_PROJECT_SHARE);
-        return sourceFiles.stream().flatMap(sourceFile -> check(sourceFile, moneyProject).stream()).toList();
+        QuantityMappings quantities = new QuantityMappings(sourceFiles);
+        return sourceFiles.stream().flatMap(file -> check(file, moneyProject, quantities).stream()).toList();
     }
 
-    private List<Violation> check(SourceFile sourceFile, boolean moneyProject) {
+    private List<Violation> check(SourceFile sourceFile, boolean moneyProject, QuantityMappings quantities) {
         List<Violation> violations = new ArrayList<>();
         for (FieldDeclaration field : sourceFile.nodesOf(FieldDeclaration.class)) {
             if (isApiDocumentation(field)) {
@@ -86,12 +94,18 @@ public class MoneyInFloatingPointRule extends AbstractRule implements ProjectRul
                 String name = variable.getNameAsString();
                 if (FLOATING_TYPES.contains(type) && MONEY_NAME.matcher(name).matches()
                         && !COEFFICIENT.matcher(name).matches() && !isQuantity(variable, field)
+                        && !isTolerance(sourceFile, variable, field) && !quantities.isQuantity(variable)
                         && (!AMBIGUOUS_NAME.matcher(name).matches() || moneyProject
                         || hasMoneyContext(sourceFile, true))) {
-                    violations.add(violation(sourceFile, variable,
-                            "Денежное поле '" + variable.getNameAsString() + "' типа " + type + ": двоичная дробь"
-                                    + " не может точно представить 0.1, при сложении и округлении копейки"
-                                    + " расходятся; используйте BigDecimal либо целое число минимальных единиц"));
+                    if (ExecutionSources.test(sourceFile)) {
+                        violations.add(violation(sourceFile, variable, "Тестовое поле '" + name + "' имеет тип " + type
+                                + ". Для проверки округления задайте ожидаемую сумму с точностью тестируемого контракта.")
+                                .withConfidence(Confidence.SUSPICION));
+                    } else {
+                        violations.add(violation(sourceFile, variable, "Поле '" + name + "' типа " + type
+                                + " может представлять денежную сумму. Для точных расчётов рассмотрите BigDecimal"
+                                + " или целое число минимальных денежных единиц."));
+                    }
                 }
             }
         }
@@ -108,7 +122,6 @@ public class MoneyInFloatingPointRule extends AbstractRule implements ProjectRul
                         .anyMatch(word -> MONEY_WORDS.contains(word.toLowerCase(Locale.ROOT))));
     }
 
-    // amount рядом с ценой - это количество (2.5 кг, 0.5 порции), а деньги лежат в price
     // Класс с @Schema внутри LoanApiResourceSwagger: его экземпляров не создают, по нему строится описание API
     private boolean isApiDocumentation(FieldDeclaration field) {
         Optional<ClassOrInterfaceDeclaration> owner = field.findAncestor(ClassOrInterfaceDeclaration.class);
@@ -121,14 +134,42 @@ public class MoneyInFloatingPointRule extends AbstractRule implements ProjectRul
                 && outermost.filter(type -> DOCUMENTATION_CLASS.matcher(type.getNameAsString()).matches()).isPresent();
     }
 
-    private boolean isQuantity(VariableDeclarator variable, FieldDeclaration field) {
-        if (!AMOUNT.equalsIgnoreCase(variable.getNameAsString())) {
+    private boolean isTolerance(SourceFile file, VariableDeclarator variable, FieldDeclaration field) {
+        if (!field.isStatic() || !field.isFinal() || !field.isPrivate()) {
             return false;
         }
-        return field.getParentNode()
-                .map(owner -> owner.findAll(VariableDeclarator.class).stream()
-                        .anyMatch(other -> other != variable && other.getNameAsString().toLowerCase(Locale.ROOT).contains(PRICE)))
-                .orElse(false);
+        String name = variable.getNameAsString();
+        String[] parts = WORD_BOUNDARY.split(name);
+        if (parts.length == 0 || !Set.of("tolerance", "epsilon").contains(parts[parts.length - 1].toLowerCase(Locale.ROOT))) {
+            return false;
+        }
+        boolean found = false;
+        for (SimpleName use : file.nodesOf(SimpleName.class)) {
+            if (!use.getIdentifier().equals(name) || !(use.getParentNode().orElse(null) instanceof Expression reference)
+                    || !(reference instanceof NameExpr || reference instanceof FieldAccessExpr)) {
+                continue;
+            }
+            if (reference instanceof NameExpr && LocalTypes.findDeclaration(reference).orElse(null) != variable) {
+                continue;
+            }
+            if (!(reference.getParentNode().orElse(null) instanceof MethodCallExpr call)
+                    || !Set.of("fuzzyEquals", "fuzzyCompare").contains(call.getNameAsString())
+                    || call.getArguments().size() != 3 || call.getArgument(2) != reference) {
+                return false;
+            }
+            found = true;
+        }
+        return found;
+    }
+
+    private boolean isQuantity(VariableDeclarator variable, FieldDeclaration field) {
+        if (!AMOUNT.equalsIgnoreCase(variable.getNameAsString())
+                || !(field.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration owner)
+                || owner.getFieldByName("quantity").isPresent() || owner.getFieldByName("count").isPresent()) {
+            return false;
+        }
+        return owner.getFields().stream().flatMap(member -> member.getVariables().stream())
+                .anyMatch(other -> other != variable && other.getNameAsString().equalsIgnoreCase(PRICE));
     }
 
     @Override

@@ -90,10 +90,9 @@ public class HttpClientPerCallRule extends AbstractRule {
                 .filter(creation -> !isOtherLibraryClass(creation))
                 .filter(this::isCreatedPerCall)
                 .map(creation -> violation(sourceFile, creation,
-                        "'" + Nodes.text(creation) + "' создает новый HTTP-клиент при каждом вызове метода: пул"
-                                + " соединений не переиспользуется, каждый запрос заново открывает соединение и"
-                                + " проходит TLS, а брошенные клиенты держат сокеты; создайте клиент один раз -"
-                                + " полем или бином - и используйте его")
+                        "'" + Nodes.text(creation) + "' создаёт новый HTTP-клиент при каждом вызове метода."
+                                + " Можно ли переиспользовать настроенный экземпляр? Проверьте стоимость инициализации"
+                                + " и наличие общего транспорта. От этого зависит, используется ли общий пул соединений.")
                         .withConfidence(isClosedAfterUse(creation) ? Confidence.SUSPICION : null))
                 .toList();
     }

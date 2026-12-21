@@ -44,6 +44,9 @@ public class CheckedBusinessExceptionRule extends AbstractRule implements Projec
             ".*(IO|SQL|Sql|Timeout|Interrupted|Execution|URISyntax|Security|Json|Messaging|JMS|Jms|Http|Rest|Feign"
                     + "|WebClient|Remote|Connect|Socket|Mail|Parse|JAXB|SAX|XML|Transformer|ReflectiveOperation"
                     + "|ClassNotFound|Client)\\w*Exception$");
+    private static final Set<String> EXTERNAL_MATERIAL = Set.of("java.security.cert.CertificateException",
+            "java.security.KeyStoreException", "java.security.spec.InvalidKeySpecException",
+            "javax.net.ssl.SSLException", "java.security.UnrecoverableKeyException");
     // Классы, которые сами ходят во внешние системы
     private static final Pattern BOUNDARY_CLASS = Pattern.compile(
             "(?i).*(client|gateway|adapter|connector|integration|proxy|provider|sender|publisher|api|storage"
@@ -137,10 +140,18 @@ public class CheckedBusinessExceptionRule extends AbstractRule implements Projec
                 .filter(owner -> BOUNDARY_CLASS.matcher(owner.getNameAsString()).matches())
                 .isPresent();
         boolean callsOut = creation.findAncestor(MethodDeclaration.class)
-                .filter(method -> method.findAll(MethodCallExpr.class).stream()
+                .filter(method -> readsExternalMaterial(method) || method.findAll(MethodCallExpr.class).stream()
                         .anyMatch(call -> HttpCalls.describe(call).isPresent()))
                 .isPresent();
         return translatesFailure || boundaryClass || callsOut;
+    }
+
+    private boolean readsExternalMaterial(MethodDeclaration method) {
+        return method.getThrownExceptions().stream().map(Type::asString).anyMatch(name ->
+                EXTERNAL_MATERIAL.contains(name) || method.findCompilationUnit().filter(unit ->
+                        unit.getImports().stream().map(item -> item.getNameAsString())
+                                .anyMatch(imported -> EXTERNAL_MATERIAL.contains(imported)
+                                        && imported.endsWith("." + name))).isPresent());
     }
 
     private boolean catchesBoundaryFailure(CatchClause clause) {

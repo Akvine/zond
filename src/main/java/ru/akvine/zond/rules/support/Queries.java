@@ -7,9 +7,11 @@ import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MemberValuePair;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import lombok.experimental.UtilityClass;
+import ru.akvine.zond.loaders.ProjectDeclarations;
 
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * Запросы Spring Data: аннотация @Query на методе репозитория и ее настройки
@@ -72,10 +74,19 @@ public class Queries {
      * обычный интерфейс: запрос по имени его метода Spring не строит
      */
     public boolean isSpringDataRepository(ClassOrInterfaceDeclaration type, ProjectClasses classes) {
-        return isSpringDataRepository(type, classes, MAX_DEPTH);
+        return isSpringDataRepository(type, classes::resolve, MAX_DEPTH);
     }
 
-    private boolean isSpringDataRepository(ClassOrInterfaceDeclaration type, ProjectClasses classes, int depth) {
+    public boolean isSpringDataRepository(ClassOrInterfaceDeclaration type) {
+        ProjectDeclarations declarations = ProjectDeclarations.of(type);
+        return isSpringDataRepository(type, parent -> declarations.find(parent.getNameWithScope(), parent)
+                .filter(ClassOrInterfaceDeclaration.class::isInstance)
+                .map(ClassOrInterfaceDeclaration.class::cast), MAX_DEPTH);
+    }
+
+    private boolean isSpringDataRepository(ClassOrInterfaceDeclaration type,
+                                           Function<ClassOrInterfaceType, Optional<ClassOrInterfaceDeclaration>> resolve,
+                                           int depth) {
         if (!type.isInterface()) {
             return false;
         }
@@ -83,9 +94,9 @@ public class Queries {
             return true;
         }
         for (ClassOrInterfaceType parent : type.getExtendedTypes()) {
-            Optional<ClassOrInterfaceDeclaration> own = classes.resolve(parent);
+            Optional<ClassOrInterfaceDeclaration> own = resolve.apply(parent);
             if (own.isEmpty() ? parent.getNameAsString().endsWith(REPOSITORY_SUFFIX)
-                    : depth > 0 && isSpringDataRepository(own.get(), classes, depth - 1)) {
+                    : depth > 0 && isSpringDataRepository(own.get(), resolve, depth - 1)) {
                 return true;
             }
         }

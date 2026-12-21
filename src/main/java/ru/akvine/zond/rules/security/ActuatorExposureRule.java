@@ -20,7 +20,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -68,11 +67,12 @@ public class ActuatorExposureRule extends AbstractConfigRule implements ContextR
         }
         String basePath = context.configFiles().stream()
                 .filter(configFile -> !configFile.isNonProduction())
-                .flatMap(configFile -> configFile.find(BASE_PATH).stream())
+                .flatMap(configFile -> configFile.productionValues(BASE_PATH).stream())
                 .map(ConfigProperty::value)
                 .findFirst()
                 .orElse(DEFAULT_BASE_PATH);
-        boolean separated = context.configFiles().stream().anyMatch(this::isSeparated);
+        boolean separated = context.configFiles().stream()
+                .filter(file -> !file.isNonProduction()).anyMatch(this::isSeparated);
         for (SourceFile sourceFile : context.sources()) {
             for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
                 if (!SecurityMatchers.configures(method)) {
@@ -92,18 +92,14 @@ public class ActuatorExposureRule extends AbstractConfigRule implements ContextR
         if (configFile.isNonProduction()) {
             return List.of();
         }
-        Optional<ConfigProperty> exposure = configFile.find(EXPOSURE)
-                .filter(property -> property.value().contains(ALL) && !configFile.isNonProduction(property));
-        if (exposure.isEmpty()) {
-            return List.of();
-        }
-        Violation violation = violation(configFile, exposure.get().line(),
-                EXPOSURE + "=*: по HTTP доступны все служебные адреса Actuator, включая /env (переменные"
-                        + " окружения с паролями), /heapdump (дамп памяти) и /shutdown; перечислите только"
-                        + " нужные: health, info, prometheus");
-        // management.server.port / management.server.address: служебные адреса вынесены на отдельный порт или
-        // слушают только свой узел. Снаружи их обычно не видно, но это зависит от сети, поэтому подозрение
-        return List.of(isSeparated(configFile) ? violation.withConfidence(Confidence.SUSPICION) : violation);
+        boolean separated = isSeparated(configFile);
+        return configFile.productionValues(EXPOSURE).stream()
+                .filter(property -> property.value().contains(ALL))
+                .map(property -> violation(configFile, property.line(),
+                        EXPOSURE + "=* разрешает публикацию включённых служебных адресов."
+                                + " Уточните список адресов и проверьте ограничения доступа в рабочем профиле."))
+                .map(finding -> separated ? finding.withConfidence(Confidence.SUSPICION) : finding)
+                .toList();
     }
 
     @Override
@@ -117,7 +113,7 @@ public class ActuatorExposureRule extends AbstractConfigRule implements ContextR
     }
 
     private boolean isSeparated(ConfigFile configFile) {
-        return MANAGEMENT_ENDPOINT_KEYS.stream().anyMatch(key -> configFile.find(key).isPresent());
+        return MANAGEMENT_ENDPOINT_KEYS.stream().anyMatch(key -> !configFile.productionValues(key).isEmpty());
     }
 
     // Все, что рабочие настройки выставляют по HTTP: prometheus, env, * ...
@@ -125,12 +121,11 @@ public class ActuatorExposureRule extends AbstractConfigRule implements ContextR
         Set<String> exposed = new LinkedHashSet<>();
         configFiles.stream()
                 .filter(configFile -> !configFile.isNonProduction())
-                .forEach(configFile -> configFile.find(EXPOSURE)
-                        .filter(property -> !configFile.isNonProduction(property))
-                        .ifPresent(property -> Arrays.stream(property.value().split(","))
+                .flatMap(file -> file.productionValues(EXPOSURE).stream())
+                .forEach(property -> Arrays.stream(property.value().split(","))
                                 .map(String::trim)
                                 .filter(endpoint -> !endpoint.isEmpty())
-                                .forEach(exposed::add)));
+                                .forEach(exposed::add));
         return exposed;
     }
 
@@ -142,13 +137,10 @@ public class ActuatorExposureRule extends AbstractConfigRule implements ContextR
     private Violation open(SourceFile sourceFile, Matcher matcher, Set<String> exposed, boolean separated) {
         boolean metricsOnly = METRICS.containsAll(exposed);
         Violation violation = violation(sourceFile, matcher.call().getName(),
-                "Служебные адреса Actuator открыты без аутентификации (" + matcher.call().getNameAsString()
-                        + "(...).permitAll()), а " + EXPOSURE + " выставляет по HTTP " + String.join(", ", exposed)
-                        + ": " + (metricsOnly
-                        ? "метрики приложения увидит любой, кто дотянется до порта"
-                        : "их прочтет любой, кто дотянется до порта, - вместе с настройками и состоянием приложения")
-                        + "; без входа оставьте только health, остальное закройте ролью либо вынесите на"
-                        + " отдельный порт (management.server.port)")
+                "Правило " + matcher.call().getNameAsString() + "(...).permitAll() охватывает путь Actuator."
+                        + " Если эта цепочка и профиль активны, " + EXPOSURE + " выставляет по HTTP "
+                        + String.join(", ", exposed) + ": проверьте, кому доступны "
+                        + (metricsOnly ? "метрики" : "служебные данные") + " и какие ограничения действуют перед приложением.")
                 .withLevel(metricsOnly ? ErrorLevel.MINOR : ErrorLevel.MAJOR);
         // Отдельный порт для служебных адресов обслуживает своя цепочка: правило основной к ним может не относиться
         return separated ? violation.withConfidence(Confidence.SUSPICION) : violation;

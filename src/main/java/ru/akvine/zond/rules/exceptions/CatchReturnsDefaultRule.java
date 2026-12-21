@@ -5,6 +5,7 @@ import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.stmt.CatchClause;
 import com.github.javaparser.ast.stmt.ReturnStmt;
+import com.github.javaparser.ast.stmt.TryStmt;
 import com.github.javaparser.ast.type.Type;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
@@ -14,6 +15,7 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Annotations;
+import ru.akvine.zond.rules.support.Jmix;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Messaging;
 import ru.akvine.zond.rules.support.Nodes;
@@ -71,11 +73,10 @@ public class CatchReturnsDefaultRule extends AbstractRule {
             if (isExpected(clause) || Messaging.rethrows(clause)) {
                 continue;
             }
-            defaultOf(clause).ifPresent(value -> violations.add(violation(sourceFile, clause,
-                    "catch (" + clause.getParameter().getType().asString() + ") возвращает '" + value + "': сбой"
-                            + " выглядит для вызывающего кода как обычный ответ \"ничего нет\" - он продолжит работу"
-                            + " и упадет позже в другом месте либо молча потеряет данные; пробросьте исключение"
-                            + " (свое, с причиной) либо верните результат, в котором ошибка видна")));
+            defaultOf(clause).filter(value -> !handled(clause, value)).ifPresent(value -> violations.add(violation(sourceFile, clause,
+                    "catch (" + clause.getParameter().getType().asString() + ") возвращает '" + value + "'."
+                            + " Проверьте, сможет ли вызывающий код отличить сбой от отсутствия данных."
+                            + " Передайте причину ошибки или явно обработайте этот результат.")));
         }
         return violations;
     }
@@ -115,6 +116,40 @@ public class CatchReturnsDefaultRule extends AbstractRule {
                 .filter(value -> value.isNullLiteralExpr() ? !nullable : isEmptyValue(value))
                 .map(Expression::toString)
                 .findFirst();
+    }
+
+    private boolean handled(CatchClause clause, String value) {
+        if (value.equals("null")) {
+            return HandledNullResult.verified(clause);
+        }
+        // Jmix FluentLoader.one() при отсутствии записи бросает IllegalStateException.
+        if (!value.equals("Optional.empty()") || !LocalTypes.typeName(clause.getParameter().getType()).equals("IllegalStateException")
+                || !(clause.getParentNode().orElse(null) instanceof TryStmt attempt)
+                || !attempt.getResources().isEmpty() || attempt.getTryBlock().getStatements().size() != 1
+                || !(attempt.getTryBlock().getStatement(0) instanceof ReturnStmt result)
+                || !(result.getExpression().orElse(null) instanceof MethodCallExpr wrapper)
+                || !OF.equals(wrapper.getNameAsString()) || wrapper.getScope().filter(scope -> OPTIONAL.equals(scope.toString())).isEmpty()
+                || wrapper.getArguments().size() != 1 || !(wrapper.getArgument(0) instanceof MethodCallExpr fetch)
+                || !"one".equals(fetch.getNameAsString()) || !fetch.getArguments().isEmpty()) {
+            return false;
+        }
+        return Jmix.loadChain(fetch).filter(chain -> chain.size() == 3 && chain.getLast().getNameAsString().equals("load")
+                        && chain.getLast().getArguments().size() == 1 && chain.getLast().getArgument(0).isClassExpr()
+                        && idSelection(chain.get(1))).isPresent();
+    }
+
+    private boolean idSelection(MethodCallExpr select) {
+        if (select.getArguments().size() != 1) {
+            return false;
+        }
+        Expression key = select.getArgument(0);
+        if ("id".equals(select.getNameAsString())) {
+            return key.isNameExpr() || key.isLiteralExpr();
+        }
+        return "condition".equals(select.getNameAsString()) && key instanceof MethodCallExpr test
+                && "equal".equals(test.getNameAsString()) && test.getScope().filter(scope -> scope.toString().equals("PropertyCondition")).isPresent()
+                && test.getArguments().size() == 2 && test.getArgument(0).isStringLiteralExpr()
+                && test.getArgument(0).asStringLiteralExpr().asString().equals("id") && test.getArgument(1).isNameExpr();
     }
 
     // Optional.empty(), Collections.emptyList(), List.of(), new ArrayList<>()

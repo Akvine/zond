@@ -21,12 +21,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 @Component
 public class LogPlaceholderMismatchRule extends AbstractRule {
-    private static final Pattern PLACEHOLDER = Pattern.compile("(?<!\\\\)\\{}");
+    private static final Set<String> PRIMITIVE_ARRAYS = Set.of(
+            "long[]", "int[]", "short[]", "byte[]", "char[]", "boolean[]", "double[]", "float[]");
     private static final String ARRAY_SUFFIX = "[]";
 
     // Исключение в конце списка аргументов узнаем по типу, а если тип определить не удалось - по имени
@@ -64,18 +64,20 @@ public class LogPlaceholderMismatchRule extends AbstractRule {
                 continue;
             }
 
-            int placeholders = count(message.get());
+            int placeholders = Loggers.placeholders(message.get());
             int arguments = call.getArguments().size() - 1;
 
             // Исключение последним аргументом в подстановке не участвует: логгер выводит его стек
             Expression last = call.getArgument(call.getArguments().size() - 1);
-            if (arguments > placeholders && isException(last, call)) {
+            if (arguments > 0 && (arguments > placeholders && isException(last, call)
+                    || knownSlf4jThrowable(call, last))) {
                 arguments--;
             }
 
             // Единственный аргумент-массив раскрывается в несколько значений: log.info("{} {}", values)
             boolean isArray = call.getArguments().size() == 2
-                    && LocalTypes.typeOf(call.getArgument(1)).filter(type -> type.endsWith(ARRAY_SUFFIX)).isPresent();
+                    && LocalTypes.typeOf(call.getArgument(1)).filter(type ->
+                            type.endsWith(ARRAY_SUFFIX) && !PRIMITIVE_ARRAYS.contains(type)).isPresent();
             if (placeholders != arguments && !isArray) {
                 violations.add(violation(sourceFile, call,
                         "В сообщении " + placeholders + " подстановок {}, а аргументов " + arguments + ": "
@@ -98,13 +100,16 @@ public class LogPlaceholderMismatchRule extends AbstractRule {
         return ErrorType.LOGICAL;
     }
 
-    private int count(String message) {
-        Matcher matcher = PLACEHOLDER.matcher(message);
-        int count = 0;
-        while (matcher.find()) {
-            count++;
+    private boolean knownSlf4jThrowable(MethodCallExpr call, Expression argument) {
+        if (!argument.isNameExpr() || call.getScope().isEmpty()) {
+            return false;
         }
-        return count;
+        String name = argument.asNameExpr().getNameAsString();
+        if (call.findAncestor(CatchClause.class)
+                .filter(clause -> clause.getParameter().getNameAsString().equals(name)).isEmpty()) {
+            return false;
+        }
+        return Loggers.isSlf4j(call);
     }
 
     // Переменная блока catch, выражение с типом исключения либо имя, похожее на исключение

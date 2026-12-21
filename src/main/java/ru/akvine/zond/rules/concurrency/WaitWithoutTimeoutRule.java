@@ -4,7 +4,6 @@ import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.VariableDeclarator;
-import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.ConditionalExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.LambdaExpr;
@@ -23,6 +22,9 @@ import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Branches;
 import ru.akvine.zond.rules.support.ElementTypes;
+import ru.akvine.zond.rules.support.ConstantValues;
+import ru.akvine.zond.rules.support.FutureDeadlines;
+import ru.akvine.zond.rules.support.Guards;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
@@ -211,19 +213,16 @@ public class WaitWithoutTimeoutRule extends AbstractRule {
      * строкой выше
      */
     private boolean isAlreadyComplete(Expression scope, MethodCallExpr call) {
-        if (isCompletedSource(scope)) {
+        if (FutureDeadlines.bounded(scope, call, this::isCompletedSource)) {
             return true;
         }
         if (!scope.isNameExpr()) {
             return false;
         }
-        String future = scope.asNameExpr().getNameAsString();
         Optional<Node> callable = Nodes.enclosingCallable(call);
-        if (LocalTypes.findInitializer(scope).map(Nodes::unwrap).filter(this::isCompletedSource).isPresent()
-                || callable.isPresent() && callable.get().findAll(AssignExpr.class).stream()
-                .anyMatch(assignment -> assignment.getTarget().toString().equals(future)
-                        && isCompletedSource(Nodes.unwrap(assignment.getValue())))) {
-            return true;
+        Node declaration = LocalTypes.findDeclaration(scope).orElse(null);
+        if (declaration == null || ConstantValues.isReassigned(declaration)) {
+            return false;
         }
         // for (Future<T> done : executor.invokeAll(tasks)) done.get()
         boolean fromInvokeAll = LocalTypes.findDeclaration(scope)
@@ -242,7 +241,7 @@ public class WaitWithoutTimeoutRule extends AbstractRule {
         return callable.isPresent() && callable.get().findAll(MethodCallExpr.class).stream()
                 .filter(earlier -> earlier != call && earlier.getArguments().isEmpty()
                         && FUTURE_WAIT_METHODS.contains(earlier.getNameAsString()))
-                .filter(earlier -> earlier.getScope().filter(waited -> waited.toString().equals(future)).isPresent())
+                .filter(earlier -> earlier.getScope().flatMap(LocalTypes::findDeclaration).orElse(null) == declaration)
                 .filter(earlier -> earlier.getBegin().isPresent() && call.getBegin().isPresent()
                         && earlier.getBegin().get().isBefore(call.getBegin().get()))
                 .anyMatch(earlier -> Nodes.enclosingCallable(earlier).orElse(null) == callable.get()
@@ -272,12 +271,9 @@ public class WaitWithoutTimeoutRule extends AbstractRule {
 
     // if (future.isDone()) future.get() - результат уже готов, ожидания не будет
     private boolean isCheckedForCompletion(Expression scope, MethodCallExpr call) {
-        String future = scope.toString();
-        Optional<Node> callable = Nodes.enclosingCallable(call);
-        return callable.isPresent() && callable.get().findAll(MethodCallExpr.class).stream()
-                .filter(check -> IS_DONE.equals(check.getNameAsString()))
-                .anyMatch(check -> check.getScope()
-                        .filter(checked -> Nodes.unwrap(checked).toString().equals(future))
-                        .isPresent());
+        return Guards.isProven(call, (expression, truth) -> truth
+                && expression instanceof MethodCallExpr check && IS_DONE.equals(check.getNameAsString())
+                && check.getArguments().isEmpty() && check.getScope()
+                .filter(checked -> Nodes.unwrap(checked).equals(scope)).isPresent(), ignored -> false);
     }
 }

@@ -15,6 +15,7 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.DataValues;
+import ru.akvine.zond.rules.support.DecimalSizeChecks;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
@@ -150,7 +151,8 @@ public class UnboundedAllocationSizeRule extends AbstractRule {
                                       Set<DataValues.Origin> origins, String what) {
         Optional<DataValues.DataValue> value = DataValues.find(size);
         if (value.isEmpty() || !origins.contains(value.get().origin())
-                || DataValues.isBoundedAbove(sink, value.get(), null)) {
+                || DataValues.isBoundedAbove(sink, value.get(), null)
+                || DecimalSizeChecks.smallAllocation(sink, size)) {
             return Optional.empty();
         }
         return Optional.of(violation(sourceFile, sink, what + " задает число из данных (" + value.get().source()

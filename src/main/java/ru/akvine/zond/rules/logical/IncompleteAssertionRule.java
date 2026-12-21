@@ -1,5 +1,7 @@
 package ru.akvine.zond.rules.logical;
 
+import com.github.javaparser.ast.expr.LambdaExpr;
+import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.stmt.ExpressionStmt;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
@@ -8,6 +10,7 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.TestAssertions;
 
 import java.util.List;
 import java.util.Set;
@@ -15,8 +18,9 @@ import java.util.Set;
 @Component
 public class IncompleteAssertionRule extends AbstractRule {
     // AssertJ и Truth: сам вызов ничего не проверяет, проверка - в методе, который идет следом
-    private static final int HAMCREST_ARGUMENTS = 2;
-    private static final Set<String> ASSERTION_STARTS = Set.of("assertThat", "assertThatThrownBy", "assertThatCode");
+    private static final Set<String> ASSERTION_STARTS = Set.of("assertThat", "assertThatCode");
+    private static final Set<String> DESCRIPTIONS = Set.of(
+            "as", "describedAs", "withFailMessage", "overridingErrorMessage");
 
     @Override
     public String code() {
@@ -34,14 +38,31 @@ public class IncompleteAssertionRule extends AbstractRule {
         return sourceFile.nodesOf(ExpressionStmt.class).stream()
                 .filter(statement -> statement.getExpression().isMethodCallExpr())
                 .map(statement -> statement.getExpression().asMethodCallExpr())
-                .filter(call -> ASSERTION_STARTS.contains(call.getNameAsString()))
-                // assertThat(actual, lessThan(0)) из Hamcrest и JUnit 4 - проверка целиком: сравнение в матчере
-                .filter(call -> call.getArguments().size() < HAMCREST_ARGUMENTS)
-                .map(call -> violation(sourceFile, call,
-                        "'" + call + "' без проверки: вызов только готовит проверку, но ничего не сравнивает -"
-                                + " тест пройдет при любом значении; добавьте проверку: .isEqualTo(...),"
-                                + " .isTrue(), .isNotNull()"))
+                .filter(call -> !isExpressionLambda(call))
+                .filter(this::unfinished)
+                .map(call -> violation(sourceFile, call, "'" + call + "' не содержит завершающей проверки."
+                        + " Добавьте проверку ожидаемого результата, например isTrue(), isEqualTo() или doesNotThrowAnyException()."))
                 .toList();
+    }
+
+    private boolean isExpressionLambda(MethodCallExpr call) {
+        if (!(call.getParentNode().flatMap(statement -> statement.getParentNode()).orElse(null) instanceof LambdaExpr lambda)) {
+            return false;
+        }
+        return !(lambda.getParentNode().orElse(null) instanceof MethodCallExpr invocation)
+                || !Set.of("forEach", "forEachOrdered", "ifPresent", "ifPresentOrElse", "thenAccept", "accept", "run")
+                .contains(invocation.getNameAsString());
+    }
+
+    private boolean unfinished(MethodCallExpr last) {
+        MethodCallExpr call = last;
+        while (DESCRIPTIONS.contains(call.getNameAsString())
+                && call.getScope().orElse(null) instanceof MethodCallExpr previous) {
+            call = previous;
+        }
+        // assertThatThrownBy уже проверяет факт исключения. У Hamcrest второй аргумент содержит Matcher.
+        return ASSERTION_STARTS.contains(call.getNameAsString())
+                && call.getArguments().size() == 1 && TestAssertions.libraryCall(call);
     }
 
     @Override

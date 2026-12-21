@@ -8,6 +8,7 @@ import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MemberValuePair;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
@@ -16,6 +17,7 @@ import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.ExecutionSources;
 import ru.akvine.zond.rules.support.TestClasses;
 
 import java.util.ArrayList;
@@ -46,19 +48,19 @@ public class CatastrophicRegexRule extends AbstractRule {
 
     @Override
     public String description() {
-        return "Сканирует код и ищет регулярные выражения с вложенным повтором вида (a+)+, на которых проверка"
-                + " строки растягивается на минуты (ReDoS)";
+        return "Ищет регулярные выражения с потенциально дорогим перебором при несовпадении";
     }
 
     @Override
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
+        boolean testSource = ExecutionSources.test(sourceFile);
         for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
             Predicate<String> catastrophic = SEARCH_METHODS.contains(call.getNameAsString())
                     ? RegexShape::isCatastrophicOnSearch
                     : RegexShape::isCatastrophic;
             regexOf(call).filter(catastrophic).filter(regex -> !TestClasses.isInside(call))
-                    .ifPresent(regex -> violations.add(violation(sourceFile, call, message(regex))));
+                    .ifPresent(regex -> violations.add(finding(sourceFile, call, regex, testSource)));
         }
         for (AnnotationExpr annotation : sourceFile.nodesOf(AnnotationExpr.class)) {
             if (!VALIDATION_ANNOTATIONS.contains(annotation.getName().getIdentifier())) {
@@ -69,7 +71,7 @@ public class CatastrophicRegexRule extends AbstractRule {
                     .flatMap(pair -> literal(pair.getValue()).stream())
                     .filter(RegexShape::isCatastrophic)
                     .findFirst()
-                    .ifPresent(regex -> violations.add(violation(sourceFile, annotation, message(regex))));
+                    .ifPresent(regex -> violations.add(finding(sourceFile, annotation, regex, testSource)));
         }
         return violations;
     }
@@ -84,11 +86,13 @@ public class CatastrophicRegexRule extends AbstractRule {
         return ErrorType.SECURITY;
     }
 
-    private String message(String regex) {
-        return "Регулярное выражение \"" + regex + "\" содержит повтор внутри повтора: строку, которая почти"
-                + " подходит, движок перебирает экспоненциально долго, и один присланный запрос займет поток на"
-                + " минуты (ReDoS); уберите вложенный повтор, сделайте части однозначными либо используйте"
-                + " притяжательный квантификатор (++, *+) или атомарную группу (?>...)";
+    private Violation finding(SourceFile file, Node site, String regex, boolean testSource) {
+        String context = testSource ? "В тестовом коде проверьте время обработки длинных значений."
+                : "Если размер входных данных не ограничен, проверьте время обработки и ограничения длины.";
+        Violation risk = violation(file, site, "Регулярное выражение \"" + regex
+                + "\" может вызвать длительный перебор вариантов при несовпадении. " + context
+                + " Устраните неоднозначные повторы и проверьте, что набор допустимых значений сохранился.");
+        return testSource ? risk.withLevel(ErrorLevel.INFO).withConfidence(Confidence.SUSPICION) : risk;
     }
 
     // Pattern.compile(EMAIL), value.matches("..."), Pattern.matches("...", value)

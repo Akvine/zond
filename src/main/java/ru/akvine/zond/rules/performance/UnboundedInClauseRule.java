@@ -1,10 +1,10 @@
 package ru.akvine.zond.rules.performance;
 
 import com.github.javaparser.ast.Node;
-import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.NameExpr;
@@ -18,6 +18,7 @@ import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Annotations;
+import ru.akvine.zond.rules.support.IterationBounds;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.ProjectClasses;
@@ -44,15 +45,10 @@ public class UnboundedInClauseRule extends AbstractRule implements ProjectRule {
     private static final Pattern DERIVED_IN = Pattern.compile(
             "^(find|read|get|query|search|stream|count|exists|delete|remove)\\w*By\\w*[a-z0-9](Not)?In"
                     + "($|And\\p{Upper}.*|Or\\p{Upper}.*|OrderBy.*)");
-    // ... where o.id in (:ids), in :ids, in (?1)
-    private static final Pattern QUERY_IN = Pattern.compile("\\bin\\s*\\(?\\s*[:?]", Pattern.CASE_INSENSITIVE);
     // Чтение из репозитория без постраничного предела
     private static final Pattern READ = Pattern.compile("^(find|read|get|query|search|load|list)\\w*");
     private static final Set<String> PAGE_TYPES = Set.of("Pageable", "PageRequest", "Limit");
     private static final Set<String> COLLECTIONS = Set.of("List", "Set", "Collection", "Iterable", "ArrayList", "HashSet");
-    // Список делят на части: длина каждой известна
-    private static final Set<String> PARTITIONING = Set.of(
-            "partition", "chunk", "chunked", "batch", "batched", "windowed", "subList", "split");
     private static final Set<String> REQUEST_DATA = Set.of("RequestBody", "RequestParam");
     private static final Set<String> MAPPINGS = Set.of(
             "RequestMapping", "GetMapping", "PostMapping", "PutMapping", "PatchMapping", "DeleteMapping");
@@ -77,26 +73,25 @@ public class UnboundedInClauseRule extends AbstractRule implements ProjectRule {
 
     @Override
     public List<Violation> checkProject(List<SourceFile> sourceFiles) {
-        ProjectClasses classes = ProjectClasses.of(sourceFiles);
+        RepositoryCallContracts contracts = new RepositoryCallContracts(ProjectClasses.of(sourceFiles));
         List<Violation> violations = new ArrayList<>();
         for (SourceFile sourceFile : sourceFiles) {
             for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
-                if (call.getArguments().isEmpty() || !isInQuery(call, classes) || TestClasses.isInside(call)
-                        || isPartitioned(call)) {
+                if (call.getArguments().isEmpty() || !Repositories.isRepositoryCall(call) || TestClasses.isInside(call)) {
                     continue;
                 }
-                call.getArguments().stream()
-                        .map(argument -> describeUnbounded(argument).map(reason -> new String[] {Nodes.text(argument), reason}))
+                String name = call.getNameAsString();
+                boolean derived = BY_ID_METHODS.contains(name) || DERIVED_IN.matcher(name).matches();
+                contracts.inArguments(call, derived).stream()
+                        .filter(argument -> !bounded(argument))
+                        .map(this::describeUnbounded)
                         .flatMap(Optional::stream)
                         .findFirst()
-                        .ifPresent(found -> violations.add(violation(sourceFile, call,
+                        .ifPresent(reason -> violations.add(violation(sourceFile, call,
                                 "Список для IN в '" + call.getScope().map(scope -> Nodes.text(scope) + ".").orElse("")
-                                        + call.getNameAsString() + "(...)' ничем не ограничен: " + found[1]
-                                        + ". У Oracle в IN не больше 1000 значений (ORA-01795), у PostgreSQL и"
-                                        + " SQL Server ограничено число параметров запроса, а Hibernate хранит"
-                                        + " отдельный план на каждую длину списка; делите список на части по"
-                                        + " 500-1000 значений (Lists.partition) либо замените IN соединением с"
-                                        + " подзапросом")));
+                                        + name + "(...)' может превысить лимит параметров запроса. " + reason
+                                        + ". Проверьте ограничения вашей версии СУБД. При лимите в 1000 значений"
+                                        + " можно использовать Lists.partition или подзапрос.")));
             }
         }
         return violations;
@@ -110,22 +105,6 @@ public class UnboundedInClauseRule extends AbstractRule implements ProjectRule {
     @Override
     public ErrorType errorType() {
         return ErrorType.PERFORMANCE;
-    }
-
-    // findAllById(ids), findByStatusIn(statuses) либо метод с @Query, где есть in (:ids)
-    private boolean isInQuery(MethodCallExpr call, ProjectClasses classes) {
-        if (!Repositories.isRepositoryCall(call)) {
-            return false;
-        }
-        String name = call.getNameAsString();
-        if (BY_ID_METHODS.contains(name) || DERIVED_IN.matcher(name).matches()) {
-            return true;
-        }
-        Optional<ClassOrInterfaceDeclaration> repository = call.getScope().flatMap(LocalTypes::typeOf).flatMap(classes::find);
-        return repository.stream()
-                .flatMap(type -> type.getMethodsByName(name).stream())
-                .anyMatch(method -> Queries.find(method).flatMap(Queries::text)
-                        .filter(text -> QUERY_IN.matcher(text).find()).isPresent());
     }
 
     /**
@@ -188,14 +167,53 @@ public class UnboundedInClauseRule extends AbstractRule implements ProjectRule {
         boolean handler = parameter.getParentNode()
                 .filter(parent -> parent instanceof MethodDeclaration method && Annotations.hasAny(method, MAPPINGS))
                 .isPresent();
-        return COLLECTIONS.contains(LocalTypes.typeName(parameter.getType())) && !Annotations.has(parameter, SIZE)
+        return COLLECTIONS.contains(LocalTypes.typeName(parameter.getType())) && !hasFiniteSize(parameter)
                 && (Annotations.hasAny(parameter, REQUEST_DATA) || handler);
     }
 
-    // Lists.partition(ids, 500), ids.subList(from, to): запрос получает часть известной длины
-    private boolean isPartitioned(MethodCallExpr call) {
-        return Nodes.enclosingCallable(call).stream()
-                .flatMap(callable -> callable.findAll(MethodCallExpr.class).stream())
-                .anyMatch(step -> PARTITIONING.contains(step.getNameAsString()));
+    private boolean hasFiniteSize(Parameter parameter) {
+        return Annotations.find(parameter, SIZE).filter(size -> Queries.member(size, "groups").isEmpty())
+                .flatMap(size -> Queries.member(size, "max")).map(IterationBounds::nonNegative)
+                .filter(max -> max >= 0 && max < Integer.MAX_VALUE).isPresent();
+    }
+
+    private boolean finiteSlice(MethodCallExpr slice) {
+        Expression start = slice.getArgument(0);
+        Expression end = slice.getArgument(1);
+        if (end.isMethodCallExpr() && end.asMethodCallExpr().getNameAsString().equals("min")
+                && end.asMethodCallExpr().getScope().map(Object::toString).filter("Math"::equals).isPresent()) {
+            return end.asMethodCallExpr().getArguments().stream().anyMatch(bound -> finiteEnd(start, bound));
+        }
+        return finiteEnd(start, end);
+    }
+
+    private boolean finiteEnd(Expression start, Expression bound) {
+        return bound.isBinaryExpr() && bound.asBinaryExpr().getOperator() == BinaryExpr.Operator.PLUS
+                && bound.asBinaryExpr().getLeft().equals(start)
+                && IterationBounds.nonNegative(bound.asBinaryExpr().getRight()) >= 0;
+    }
+
+    private boolean bounded(Expression argument) {
+        Expression value = Nodes.unwrap(argument);
+        if (value.isNameExpr()) {
+            value = LocalTypes.stableLocal(value).flatMap(VariableDeclarator::getInitializer).orElse(value);
+        }
+        while (value instanceof MethodCallExpr call) {
+            String method = call.getNameAsString();
+            if (method.equals("limit") && call.getArguments().size() == 1
+                    && IterationBounds.nonNegative(call.getArgument(0)) >= 0) {
+                return true;
+            }
+            if (method.equals("subList") && call.getArguments().size() == 2) {
+                return IterationBounds.nonNegative(call.getArgument(1)) >= 0
+                        || finiteSlice(call);
+            }
+            if (!Set.of("stream", "map", "filter", "toList", "distinct", "sorted", "collect", "parallelStream")
+                    .contains(method)) {
+                break;
+            }
+            value = call.getScope().orElse(null);
+        }
+        return false;
     }
 }

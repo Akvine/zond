@@ -2,6 +2,7 @@ package ru.akvine.zond.rules.codesmell;
 
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.expr.ConditionalExpr;
+import ru.akvine.zond.rules.support.Nodes;
 import com.github.javaparser.ast.expr.EnclosedExpr;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
@@ -30,7 +31,8 @@ public class NestedTernaryRule extends SyntaxRule {
         // Сообщаем о внешнем операторе, и только один раз на всю цепочку
         return sourceFile.nodesOf(ConditionalExpr.class).stream()
                 .filter(ternary -> !isNested(ternary))
-                .filter(ternary -> ternary.findAll(ConditionalExpr.class).size() > 1)
+                .filter(ternary -> ternary.findFirst(ConditionalExpr.class,
+                        child -> child != ternary && !Nodes.isInNestedScope(child, ternary)).isPresent())
                 .map(ternary -> violation(sourceFile, ternary,
                         "Вложенный тернарный оператор: чтобы понять, какое значение получится, условия приходится"
                                 + " разбирать по скобкам; замените на if / else или вынесите в метод"))

@@ -1,6 +1,7 @@
 package ru.akvine.zond.rules.logical;
 
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.ScanContext;
@@ -35,9 +36,19 @@ public class ComposeUnpinnedImageRule extends AbstractContextRule {
         for (TextFile file : context.textFiles()) {
             ComposeFiles.services(file).forEach((name, service) -> {
                 YamlNode image = service.get(IMAGE);
-                if (Images.isUnpinned(image.text())) {
+                boolean build = service.get("build").exists();
+                YamlNode policy = service.get("pull_policy");
+                if (build && (policy.is("build") || policy.is("never"))) {
+                    return;
+                }
+                if (build && Images.isUnpinned(image.text()) && !policy.is("always")) {
                     violations.add(violation(file.path(), image.line(),
-                            "Сервис '" + name + "' использует образ '" + image.text() + "' без точной версии:"
+                            "Имя образа сервиса '" + name + "' используется и для локальной сборки."
+                                    + " Если образ загружается из реестра, проверьте тег и политику загрузки.")
+                            .withConfidence(Confidence.SUSPICION).withLevel(ErrorLevel.INFO));
+                } else if (Images.isUnpinned(image.text())) {
+                    violations.add(violation(file.path(), image.line(),
+                            "Сервис '" + name + "' использует образ '" + image.text() + "' без точной версии."
                                     + " после очередного docker compose pull под тем же именем придет другой образ;"
                                     + " укажите конкретный тег"));
                 }

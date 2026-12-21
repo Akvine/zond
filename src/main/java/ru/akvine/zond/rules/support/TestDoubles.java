@@ -75,13 +75,18 @@ public final class TestDoubles {
     private TestDoubles() {
     }
 
+    public static boolean verification(MethodCallExpr call) {
+        return call.getScope().map(Nodes::unwrap).filter(scope -> scope instanceof MethodCallExpr invocation
+                && invocation.getNameAsString().equals("verify") && mockito(invocation)).isPresent();
+    }
+
     public static boolean simulated(MethodCallExpr call) {
         if (call.getScope().isEmpty()) {
             return false;
         }
         Expression scope = Nodes.unwrap(call.getScope().get());
         if (scope instanceof MethodCallExpr invocation) {
-            if (invocation.getNameAsString().equals("verify") && mockito(invocation)) {
+            if (verification(call)) {
                 return true;
             }
             if (invocation.getNameAsString().equals("when") && invocation.getScope().orElse(null)

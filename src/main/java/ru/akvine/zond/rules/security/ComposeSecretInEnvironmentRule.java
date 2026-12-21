@@ -36,9 +36,8 @@ public class ComposeSecretInEnvironmentRule extends AbstractContextRule {
                         // ${DB_PASSWORD} - значение придет из окружения или файла .env, в репозитории его нет
                         if (Secrets.isSecretName(name) && !value.contains("$") && Secrets.isSecretValue(value)) {
                             violations.add(violation(file.path(), variable.line(),
-                                    "Секрет '" + name + "' сервиса '" + service + "' записан в файле открытым"
-                                            + " текстом и попадет в репозиторий; подставляйте его из окружения"
-                                            + " (${" + name + "}) либо используйте secrets"));
+                                    "Для параметра '" + name + "' сервиса '" + service + "' явно задано значение."
+                                            + " Если это секрет, вынесите его из файла в хранилище секретов."));
                         }
                     }));
         }

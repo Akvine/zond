@@ -3,7 +3,9 @@ package accuracy;
 import org.springframework.jdbc.core.BeanPropertyRowMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.namedparam.BeanPropertySqlParameterSource;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.jdbc.core.namedparam.SqlParameterSource;
 
 import java.math.BigDecimal;
 import java.sql.Date;
@@ -104,6 +106,20 @@ public final class InvoiceQueries {
 
     public Invoice complete() {
         return jdbc.queryForObject("select id, caption from invoice", new BeanPropertyRowMapper<>(Invoice.class, true));
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public int[] emptyMapBatch() {
+        return named.batchUpdate("update invoice set caption = 'May' where id = 7", new Map[0]);
+    }
+
+    public int[] emptySourceBatch() {
+        return named.batchUpdate("update invoice set caption = 'May' where id = 7", new SqlParameterSource[0]);
+    }
+
+    public int[] oneEmptyParameterSet() {
+        return named.batchUpdate("update invoice set caption = 'May' where id = 7",
+                new SqlParameterSource[] {new MapSqlParameterSource()});
     }
 
     public Date invalidType() {

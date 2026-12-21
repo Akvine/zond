@@ -47,7 +47,7 @@ public class ListenerWithoutDeadLetterRule extends AbstractContextRule {
     // Spring Cloud Stream настраивает очередь ошибок свойствами привязки
     private static final Set<String> STREAM_PROPERTY_PARTS = Set.of("auto-bind-dlq", "republish-to-dlq", "enable-dlq", "dlq-name");
 
-    private record Listener(SourceFile source, MethodDeclaration method) {
+    public record Listener(SourceFile source, MethodDeclaration method) {
     }
 
     @Override
@@ -83,12 +83,15 @@ public class ListenerWithoutDeadLetterRule extends AbstractContextRule {
         }
         if (!kafka.isEmpty() && KAFKA_PROTECTION.stream().noneMatch(words::contains)) {
             Listener first = kafka.get(0);
+            String manual = Messaging.acknowledgment(first.method()).isPresent()
+                    ? " При ручном подтверждении проверьте, что обработка завершилась до acknowledge()."
+                    : "";
             violations.add(violation(first.source(), first.method(),
-                    "Слушатель '" + first.method().getNameAsString() + "': при ошибке обработки Spring Kafka"
-                            + " повторит попытку несколько раз подряд и пропустит сообщение, оставив только запись"
-                            + " в логе, - данные теряются (слушателей без защиты: " + kafka.size() + "); настройте"
-                            + " DeadLetterPublishingRecoverer или @RetryableTopic, чтобы такое сообщение уходило"
-                            + " в отдельный топик для разбора"));
+                    "Слушатель '" + first.method().getNameAsString()
+                            + "'. В проекте не найдена явная настройка обработки неисправимых ошибок Kafka"
+                            + " (слушателей без защиты: " + kafka.size() + ")." + manual
+                            + " Проверьте политику повторов и перенаправление в отдельный топик через"
+                            + " DeadLetterPublishingRecoverer или @RetryableTopic"));
         }
         return violations;
     }

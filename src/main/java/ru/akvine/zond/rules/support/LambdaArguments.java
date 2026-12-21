@@ -51,6 +51,11 @@ public final class LambdaArguments {
         return parent instanceof VariableDeclarator || parent instanceof ReturnStmt || parent instanceof Expression;
     }
 
+    public static boolean returnsValue(Type target) {
+        Contract contract = contract(target);
+        return contract != null && contract.returnsValue();
+    }
+
     private static Contract contract(Type parameter) {
         if (!(parameter instanceof ClassOrInterfaceType type)) {
             return null;

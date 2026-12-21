@@ -3,6 +3,7 @@ package ru.akvine.zond.rules.security;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
@@ -10,7 +11,9 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractTaintRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.ResponseMedia;
 import ru.akvine.zond.rules.support.Taint;
+import ru.akvine.zond.rules.support.TestClasses;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -41,15 +44,25 @@ public class ResponseWriteWithoutEscapingRule extends AbstractTaintRule {
                     || call.getScope().filter(this::isResponseOutput).isEmpty()) {
                 continue;
             }
-            // escapeHtml(value), encode(value): после них значение данными клиента уже не считается
-            call.getArguments().stream()
-                    .map(taint::findSource)
-                    .flatMap(Optional::stream)
-                    .findFirst()
-                    .ifPresent(source -> violations.add(violation(sourceFile, call,
-                            "В ответ выводятся данные клиента '" + source + "' без экранирования: вместе"
-                                    + " с ними в страницу попадет чужой скрипт (XSS); экранируйте значение"
-                                    + " (HtmlUtils.htmlEscape) или отдавайте данные как JSON")));
+            Optional<Taint.Source> input = call.getArguments().stream()
+                    .map(taint::findSource).flatMap(Optional::stream).findFirst();
+            if (input.isEmpty()) {
+                continue;
+            }
+            if (ResponseMedia.writesJson(call)) {
+                if (TestClasses.isFixture(sourceFile, call)) {
+                    taint.takeConfidence();
+                    continue;
+                }
+                violations.add(violation(sourceFile, call,
+                        "В JSON-ответ вручную записываются данные '" + input.get()
+                                + "'. Проверьте экранирование строк при сериализации JSON.")
+                        .withConfidence(Confidence.SUSPICION));
+                continue;
+            }
+            violations.add(violation(sourceFile, call,
+                    "В ответ выводятся данные '" + input.get() + "'. Если ответ обрабатывается как HTML,"
+                            + " проверьте экранирование для соответствующего контекста страницы."));
         }
         return violations;
     }

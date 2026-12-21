@@ -257,10 +257,25 @@ class ErrorHandlingRulesTest {
                 }
                 """);
 
-        // Значение по умолчанию и тип-обертка null переживают; обязательный параметр пустым не бывает
-        assertThat(violations).extracting(Violation::line).containsExactly(3, 7, 12);
+        // Spring MVC подставляет false для пропущенного boolean.
+        assertThat(violations).extracting(Violation::line).containsExactly(3, 12);
         assertThat(violations.get(0).message()).contains("'page'").contains("int").contains("Integer");
         assertThat(rule.confidence()).isEqualTo(Confidence.CONFIRMED);
+    }
+
+    @Test
+    public void missingBooleanIsFalseButOtherPrimitivesStillRequireDefaults() {
+        assertThat(RuleTests.lines(new OptionalPrimitiveParameterRule(), """
+                class Controller {
+                    public void handle(@RequestParam(required = false) boolean enabled,
+                                       @CookieValue(required = false) boolean trace,
+                                       @RequestParam(required = false) char mode,
+                                       @RequestParam(required = false) short count,
+                                       @RequestHeader(required = false) double ratio,
+                                       @CookieValue(required = false) byte version,
+                                       @RequestParam(required = false) float price) {}
+                }
+                """)).containsExactly(4, 5, 6, 7, 8);
     }
 
     @Test

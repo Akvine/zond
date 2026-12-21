@@ -4,8 +4,11 @@ import lombok.experimental.UtilityClass;
 import ru.akvine.zond.models.TextFile;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
 import java.util.regex.Pattern;
 
 /**
@@ -25,6 +28,53 @@ public class Dockerfiles {
      * @param line      строка, с которой инструкция начинается
      */
     public record Instruction(String keyword, String arguments, int line) {
+    }
+
+    public record Stage(String image, String alias, int line, boolean inherited, Optional<Instruction> user) {
+        public Stage withUser(Instruction replacement) {
+            return new Stage(image, alias, line, inherited, Optional.of(replacement));
+        }
+    }
+
+    /** FROM предыдущего этапа наследует последнюю инструкцию USER. COPY --from переносит только файлы. */
+    public List<Stage> stages(TextFile file) {
+        List<Stage> stages = new ArrayList<>();
+        Map<String, Stage> named = new HashMap<>();
+        Stage current = null;
+        for (Instruction instruction : instructions(file)) {
+            if (FROM.equals(instruction.keyword())) {
+                if (current != null) {
+                    stages.add(current);
+                    if (!current.alias().isEmpty()) {
+                        named.put(current.alias(), current);
+                    }
+                }
+                current = stage(instruction, named);
+            } else if (current != null && instruction.keyword().equals("USER")) {
+                current = current.withUser(instruction);
+            }
+        }
+        if (current != null) {
+            stages.add(current);
+        }
+        return List.copyOf(stages);
+    }
+
+    private Stage stage(Instruction from, Map<String, Stage> named) {
+        String[] parts = SPACES.split(from.arguments());
+        int index = 0;
+        while (index < parts.length && parts[index].startsWith("--")) {
+            index++;
+        }
+        if (index >= parts.length || parts[index].isEmpty()) {
+            return null;
+        }
+        String image = parts[index];
+        String alias = parts.length > index + 2 && parts[index + 1].equalsIgnoreCase("AS")
+                ? parts[index + 2].toLowerCase(Locale.ROOT) : "";
+        Stage parent = named.get(image.toLowerCase(Locale.ROOT));
+        return new Stage(image, alias, from.line(), parent != null,
+                parent == null ? Optional.empty() : parent.user());
     }
 
     public List<Instruction> instructions(TextFile file) {

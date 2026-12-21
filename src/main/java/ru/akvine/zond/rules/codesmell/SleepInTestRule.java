@@ -1,5 +1,6 @@
 package ru.akvine.zond.rules.codesmell;
 
+import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import org.springframework.stereotype.Component;
@@ -20,6 +21,8 @@ import java.util.regex.Pattern;
 public class SleepInTestRule extends AbstractRule {
     private static final Pattern VIRTUAL_CLOCK = Pattern.compile("(?i).*(time|clock|timer|ticker|scheduler)");
     private static final String SLEEP = "sleep";
+    private static final Pattern TIME_DEPENDENT = Pattern.compile(
+            "(?i)expir|delay|throttl|refill|timeout|overTime|idlePeriod|blockWhen|counterReset|rateLimit");
 
     @Override
     public String code() {
@@ -38,11 +41,16 @@ public class SleepInTestRule extends AbstractRule {
                 .filter(call -> SLEEP.equals(call.getNameAsString()) && call.getScope().isPresent())
                 .filter(call -> !isVirtualClock(call.getScope().get()))
                 .filter(TestClasses::isInside)
-                .map(call -> violation(sourceFile, call,
-                        "'" + call + "' в тесте: на медленной машине паузы не хватит и тест упадет, на быстрой -"
-                                + " время тратится впустую; ждите нужного состояния явно, например через"
-                                + " Awaitility"))
+                .map(call -> violation(sourceFile, call, advice(call)))
                 .toList();
+    }
+
+    private String advice(MethodCallExpr call) {
+        String test = call.findAncestor(MethodDeclaration.class).map(MethodDeclaration::getNameAsString).orElse("");
+        boolean elapsed = TIME_DEPENDENT.matcher(test).find() || TIME_DEPENDENT.matcher(call.getArguments().toString()).find();
+        String alternative = elapsed ? "Для проверки истечения времени используйте управляемые часы или планировщик."
+                : "При ожидании фоновой операции дождитесь её завершения с ограничением времени.";
+        return "'" + call + "' останавливает поток теста. " + alternative;
     }
 
     @Override

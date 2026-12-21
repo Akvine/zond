@@ -17,6 +17,8 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.Rule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.ExecutionSources;
+import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
 
@@ -27,7 +29,8 @@ import java.util.regex.Pattern;
 
 @Component
 public class LocalDateTimeNowRule implements Rule {
-    private static final String LOCAL_DATE_TIME = "LocalDateTime";
+    private static final String JAVA_TIME = "java.time.LocalDateTime";
+    private static final String JODA_TIME = "org.joda.time.LocalDateTime";
     private static final String NOW = "now";
     // Текст, местная дата и время, явное указание пояса: так значение не сравнивают с метками других серверов
     private static final Set<String> LOCAL_READS = Set.of(
@@ -63,8 +66,9 @@ public class LocalDateTimeNowRule implements Rule {
     public List<Violation> check(SourceFile sourceFile) {
         // now(zone) и now(clock) не трогаем: там пояс выбран явно
         List<MethodCallExpr> calls = sourceFile.nodesOf(MethodCallExpr.class).stream()
-                .filter(call -> MethodCalls.isCallOn(call, LOCAL_DATE_TIME, NOW))
-                .filter(call -> call.getArguments().isEmpty())
+                .filter(call -> NOW.equals(call.getNameAsString()) && call.getArguments().isEmpty())
+                .filter(call -> MethodCalls.isStaticCallOn(call, JAVA_TIME)
+                        || MethodCalls.isStaticCallOn(call, JODA_TIME))
                 .toList();
         if (calls.isEmpty()) {
             return List.of();
@@ -75,6 +79,7 @@ public class LocalDateTimeNowRule implements Rule {
         Optional<MethodCallExpr> kept = calls.stream().filter(call -> !isLocalUse(call, MAX_VARIABLE_HOPS)).findFirst();
         MethodCallExpr shown = kept.orElse(calls.get(0));
         String others = calls.size() > 1 ? " (в этом файле еще " + (calls.size() - 1) + " таких мест)" : "";
+        boolean test = ExecutionSources.test(sourceFile);
         Violation violation = new Violation(
                 errorLevel(),
                 errorType(),
@@ -82,12 +87,27 @@ public class LocalDateTimeNowRule implements Rule {
                 name(),
                 sourceFile.path(),
                 shown.getBegin().map(position -> position.line).orElse(0),
-                "LocalDateTime.now() для временной метки: значение берется в часовом поясе сервера"
-                        + " и не хранит его, один и тот же момент на разных серверах даст разное время;"
-                        + " используйте Instant.now(), ZonedDateTime.now() или OffsetDateTime.now()" + others
-                        + (kept.isPresent() ? "" : ". В этом файле значение идет только в текст и в местные поля"
-                        + " даты (format, toLocalDate, getHour), поэтому это подозрение"));
-        return List.of(kept.isPresent() ? violation : violation.withConfidence(Confidence.SUSPICION));
+                message(shown, test, kept.isPresent()) + others);
+        return List.of(kept.isPresent() && !test ? violation : violation.withConfidence(Confidence.SUSPICION));
+    }
+
+    private String message(MethodCallExpr shown, boolean test, boolean stored) {
+        if (test) {
+            return "LocalDateTime.now() в тесте зависит от системных часов и пояса."
+                    + " Для повторяемых проверок сроков задайте фиксированное время";
+        }
+        if (!stored) {
+            if (parentOf(shown) instanceof MethodCallExpr call
+                    && Set.of("atZone", "atOffset", "toEpochSecond", "toInstant").contains(call.getNameAsString())) {
+                return "LocalDateTime.now() сначала теряет смещение системного пояса."
+                        + " При последующем преобразовании в момент проверьте неоднозначность времени"
+                        + " при переводе часов. Для текущего момента можно использовать Instant.now()";
+            }
+            return "LocalDateTime.now() для местной даты или текста зависит от пояса сервера."
+                    + " Если нужен конкретный пояс, укажите его при получении времени";
+        }
+        return "LocalDateTime.now() для временной метки: значение берётся в часовом поясе сервера и не хранит его."
+                + " Если важен момент времени, используйте Instant, ZonedDateTime или OffsetDateTime";
     }
 
     /**
@@ -116,6 +136,7 @@ public class LocalDateTimeNowRule implements Rule {
             return Nodes.enclosingCallable(variable)
                     .map(callable -> callable.findAll(NameExpr.class).stream()
                             .filter(usage -> usage.getNameAsString().equals(name))
+                            .filter(usage -> LocalTypes.findDeclaration(usage).filter(found -> found == variable).isPresent())
                             .allMatch(usage -> isLocalUse(usage, hops - 1)))
                     .orElse(false);
         }

@@ -1,6 +1,7 @@
 package ru.akvine.zond.rules.resources;
 
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
@@ -33,6 +34,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Stream;
 import java.util.regex.Pattern;
 
 /**
@@ -150,7 +152,28 @@ public class ExecutorGracefulShutdownRule extends AbstractRule {
     }
 
     // Ожидание заканчивается тремя способами: задачи завершились, время вышло, поток прервали
+    // Обёртка ExecutorService обязана передать результат и InterruptedException владельцу пула.
+    private boolean forwardsAwait(Node callable, MethodCallExpr call) {
+        if (!(callable instanceof MethodDeclaration method) || !AWAIT_TERMINATION.equals(method.getNameAsString())
+                || !method.getType().asString().equals("boolean") || method.getParameters().size() != 2
+                || call.getArguments().size() != 2 || method.getBody().isEmpty()
+                || method.getBody().get().getStatements().size() != 1
+                || !(method.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration owner)) {
+            return false;
+        }
+        return Stream.concat(owner.getExtendedTypes().stream(), owner.getImplementedTypes().stream())
+                .map(type -> type.getNameAsString()).anyMatch(Set.of("ExecutorService", "ScheduledExecutorService",
+                        "AbstractExecutorService", "ThreadPoolExecutor", "ScheduledThreadPoolExecutor")::contains)
+                && method.getBody().get().getStatement(0).isReturnStmt()
+                && method.getBody().get().getStatement(0).asReturnStmt().getExpression().orElse(null) == call
+                && LocalTypes.findDeclaration(call.getArgument(0)).orElse(null) == method.getParameter(0)
+                && LocalTypes.findDeclaration(call.getArgument(1)).orElse(null) == method.getParameter(1);
+    }
+
     private Optional<Violation> checkAwait(SourceFile sourceFile, MethodCallExpr call, String executor, Node callable) {
+        if (forwardsAwait(callable, call)) {
+            return Optional.empty();
+        }
         boolean shared = isShared(call.getScope().get());
         Node region = regionOf(shared, callable);
         boolean forces = hasCall(region, executor, SHUTDOWN_NOW) || isPassedOn(callable, executor);

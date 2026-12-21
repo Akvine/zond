@@ -16,6 +16,7 @@ import ru.akvine.zond.rules.files.GitIgnore;
 import ru.akvine.zond.rules.support.SpringPropertyCoverage;
 import ru.akvine.zond.rules.support.ExecutionSources;
 import ru.akvine.zond.rules.support.TestClasses;
+import ru.akvine.zond.rules.support.TestProfileCoverage;
 import ru.akvine.zond.rules.support.ValuePlaceholders;
 
 import java.util.ArrayList;
@@ -51,6 +52,7 @@ public class ValueWithoutDefaultRule extends AbstractContextRule {
     public List<Violation> checkContext(ScanContext context) {
         List<Violation> violations = new ArrayList<>();
         GitIgnore ignore = GitIgnore.of(context.root());
+        TestProfileCoverage tests = new TestProfileCoverage(context.sources());
         for (SourceFile sourceFile : context.sources()) {
             for (AnnotationExpr annotation : sourceFile.nodesOf(AnnotationExpr.class)) {
                 if (!ValuePlaceholders.isValue(annotation)) {
@@ -59,7 +61,7 @@ public class ValueWithoutDefaultRule extends AbstractContextRule {
                 boolean inTest = ExecutionSources.test(sourceFile) || TestClasses.isInside(annotation);
                 ValuePlaceholders.of(annotation).stream()
                         .filter(placeholder -> !placeholder.hasDefault())
-                        .map(placeholder -> describe(annotation, placeholder.key(), context.configFiles(), inTest, ignore))
+                        .map(placeholder -> describe(annotation, placeholder.key(), context.configFiles(), inTest, ignore, tests))
                         .flatMap(Optional::stream)
                         .findFirst()
                         .ifPresent(problem -> {
@@ -90,6 +92,11 @@ public class ValueWithoutDefaultRule extends AbstractContextRule {
      */
     public Optional<Problem> describe(AnnotationExpr annotation, String key, List<ConfigFile> configFiles,
                                       boolean inTest, GitIgnore ignore) {
+        return describe(annotation, key, configFiles, inTest, ignore, new TestProfileCoverage(List.of()));
+    }
+
+    private Optional<Problem> describe(AnnotationExpr annotation, String key, List<ConfigFile> configFiles,
+                                       boolean inTest, GitIgnore ignore, TestProfileCoverage tests) {
         // Настройки в проверку не попали: задано свойство или нет, неизвестно
         if (configFiles.isEmpty()) {
             if (SpringPropertyCoverage.guaranteed(annotation, key, Set.of())) {
@@ -120,7 +127,8 @@ public class ValueWithoutDefaultRule extends AbstractContextRule {
                 .map(file -> ConfigKeys.profile(file.path()))
                 .filter(profile -> !profile.isEmpty())
                 .collect(Collectors.toSet());
-        if (SpringPropertyCoverage.guaranteed(annotation, key, activeProfiles)) {
+        if (SpringPropertyCoverage.guaranteed(annotation, key, activeProfiles)
+                || inTest && tests.covers(annotation, activeProfiles)) {
             return Optional.empty();
         }
         if (defining.isEmpty()) {

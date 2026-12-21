@@ -1,12 +1,7 @@
 package ru.akvine.zond.rules.codesmell;
 
-import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
-import com.github.javaparser.ast.stmt.BlockStmt;
-import com.github.javaparser.printer.DefaultPrettyPrinter;
-import com.github.javaparser.printer.configuration.DefaultConfigurationOption;
-import com.github.javaparser.printer.configuration.DefaultPrinterConfiguration;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
@@ -16,6 +11,7 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.TestClasses;
 
 import java.util.ArrayList;
@@ -25,9 +21,6 @@ import java.util.Map;
 
 @Component
 public class DuplicateCodeRule extends AbstractRule implements ProjectRule {
-    private static final DefaultPrettyPrinter PRINTER = new DefaultPrettyPrinter(new DefaultPrinterConfiguration()
-            .removeOption(new DefaultConfigurationOption(DefaultPrinterConfiguration.ConfigOption.PRINT_COMMENTS)));
-
     private static final RuleParameter MIN_LINES =
             new RuleParameter("min-lines", 10, "Тела короче этого числа строк копиями не считаются");
 
@@ -48,24 +41,27 @@ public class DuplicateCodeRule extends AbstractRule implements ProjectRule {
 
     @Override
     public List<Violation> checkProject(List<SourceFile> sourceFiles) {
-        // Текст тела без комментариев -> первый метод с таким телом
-        Map<String, String> known = new HashMap<>();
+        // Сохраняем ссылки на уже разобранные методы. При совпадении хешей сверяем полный текст.
+        Map<Integer, List<MethodDeclaration>> known = new HashMap<>();
+        int threshold = value(MIN_LINES);
         List<Violation> violations = new ArrayList<>();
         for (SourceFile sourceFile : sourceFiles) {
             for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
                 if (method.getBody().isEmpty() || TestClasses.isInside(method)) {
                     continue;
                 }
-                String body = normalize(method.getBody().get());
-                if (body.lines().count() < value(MIN_LINES)) {
+                String body = Nodes.text(method.getBody().get());
+                if (body.lines().limit(threshold).count() < threshold) {
                     continue;
                 }
-                String name = ownerOf(method) + method.getNameAsString();
-                String first = known.putIfAbsent(body, name);
-                if (first != null) {
+                List<MethodDeclaration> candidates = known.computeIfAbsent(body.hashCode(), key -> new ArrayList<>(1));
+                MethodDeclaration first = firstMatching(candidates, body);
+                if (first == null) {
+                    candidates.add(method);
+                } else {
                     violations.add(violation(sourceFile, method,
-                            "Тело метода '" + name + "' дословно повторяет '" + first + "': исправление придется"
-                                    + " вносить в обе копии. Вынесите общий код в один метод")
+                            "Тело метода '" + location(method) + "' дословно повторяет '" + location(first)
+                                    + "' после удаления комментариев и форматирования. Проверьте, можно ли выделить общий метод.")
                             .confirmedBySyntax("Тела методов совпадают после нормализации кода."));
                 }
             }
@@ -83,15 +79,19 @@ public class DuplicateCodeRule extends AbstractRule implements ProjectRule {
         return ErrorType.CODE_SMELL;
     }
 
-    // Копии с разными комментариями и отступами - все равно копии: печатаем тело заново и без комментариев
-    private String normalize(BlockStmt body) {
-        return PRINTER.print(body);
+    private MethodDeclaration firstMatching(List<MethodDeclaration> candidates, String body) {
+        for (MethodDeclaration candidate : candidates) {
+            if (Nodes.text(candidate.getBody().orElseThrow()).equals(body)) {
+                return candidate;
+            }
+        }
+        return null;
     }
 
-    private String ownerOf(MethodDeclaration method) {
-        return method.getParentNode()
-                .filter(parent -> parent instanceof TypeDeclaration<?>)
-                .map(parent -> ((TypeDeclaration<?>) parent).getNameAsString() + ".")
-                .orElse("");
+    private String location(MethodDeclaration method) {
+        String owner = method.getParentNode().orElse(null) instanceof TypeDeclaration<?> type
+                ? type.getFullyQualifiedName().orElse(type.getNameAsString()) + "." : "";
+        String line = method.getBegin().map(position -> ":" + position.line).orElse("");
+        return owner + method.getNameAsString() + line;
     }
 }

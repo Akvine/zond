@@ -23,6 +23,7 @@ import com.github.javaparser.ast.stmt.ForEachStmt;
 import com.github.javaparser.ast.stmt.ForStmt;
 import com.github.javaparser.ast.stmt.IfStmt;
 import com.github.javaparser.ast.stmt.ReturnStmt;
+import com.github.javaparser.ast.stmt.Statement;
 import com.github.javaparser.ast.stmt.SwitchStmt;
 import com.github.javaparser.ast.stmt.ThrowStmt;
 import com.github.javaparser.ast.stmt.TryStmt;
@@ -119,9 +120,36 @@ public final class ExceptionCauses {
     private final CatchClause clause;
     private int factoryCalls;
     private MethodCallExpr rethrown;
+    private Set<MethodCallExpr> handledLocally = Set.of();
+
+    public record LoggedFailure(MethodCallExpr site, boolean alsoHandledHere) {}
 
     public ExceptionCauses(CatchClause clause) {
         this.clause = clause;
+    }
+
+    // Для широкого catch учитываем только безусловную передачу результата или запись стека.
+    // При встрече развилки не переносим факты о псевдонимах за неё.
+    public boolean returnsOrLogsFailure() {
+        Map<String, Value> bindings = new HashMap<>();
+        bindings.put(clause.getParameter().getNameAsString(), caught());
+        for (Statement statement : clause.getBody().getStatements()) {
+            if (statement instanceof ReturnStmt result) {
+                return result.getExpression().map(expression -> value(expression, bindings).saved()).orElse(false);
+            }
+            if (!(statement instanceof ExpressionStmt step)) {
+                break;
+            }
+            Expression expression = step.getExpression();
+            if (record(expression, bindings, MAX_DEPTH) || logsStackTrace(expression, bindings)) {
+                return true;
+            }
+            if (expression instanceof MethodCallExpr call && call.getNameAsString().equals("printStackTrace")
+                    && call.getScope().map(scope -> value(scope, bindings).saved()).orElse(false)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public Map<ThrowStmt, String> analyze() {
@@ -130,13 +158,18 @@ public final class ExceptionCauses {
 
     /** На одном пути стек записан в журнал и сохранился при выходе из catch. */
     public Optional<MethodCallExpr> logBeforeRethrow() {
+        return loggedFailure().map(LoggedFailure::site);
+    }
+
+    public Optional<LoggedFailure> loggedFailure() {
         traverse(true);
-        return Optional.ofNullable(rethrown);
+        return Optional.ofNullable(rethrown).map(site -> new LoggedFailure(site, handledLocally.contains(site)));
     }
 
     private Map<ThrowStmt, String> traverse(boolean trackLogs) {
         lost.clear();
         rethrown = null;
+        handledLocally = trackLogs ? Collections.newSetFromMap(new IdentityHashMap<>()) : Set.of();
         factoryCalls = 0;
         ControlFlow flow = new ControlFlow(clause.getBody());
         if (!flow.complete()) {
@@ -155,9 +188,16 @@ public final class ExceptionCauses {
             ControlFlow.Block log = path.log();
             if (path.block() == flow.exit()) {
                 // Только при выходе из catch известно, не заменил ли finally исключение и сохранилась ли причина.
-                if (escape != null && log != null && escape.thrown().saved()) {
-                    rethrown = Nodes.unwrap((Expression) log.node()).asMethodCallExpr();
-                    return lost;
+                if (trackLogs && log != null) {
+                    MethodCallExpr site = Nodes.unwrap((Expression) log.node()).asMethodCallExpr();
+                    if (escape == null) {
+                        handledLocally.add(site);
+                    } else if (rethrown == null && escape.thrown().saved()) {
+                        rethrown = site;
+                    }
+                    if (rethrown != null && handledLocally.contains(rethrown)) {
+                        return lost;
+                    }
                 }
                 if (escape != null && log == null && escape.losesCause()) {
                     lost.putIfAbsent((ThrowStmt) escape.origin().node(), escape.thrown().type());

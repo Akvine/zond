@@ -1,5 +1,6 @@
 package ru.akvine.zond.rules.codesmell;
 
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
@@ -11,6 +12,7 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Annotations;
+import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
@@ -83,7 +85,7 @@ public class ManualBeanLookupRule extends AbstractRule {
                 .filter(call -> LOOKUPS.containsKey(call.getNameAsString()))
                 .filter(call -> call.getScope().filter(this::isContainer).isPresent())
                 .filter(call -> !TestClasses.isInside(call) && !SpringContainer.isInsideInfrastructure(call)
-                        && !isInsideBeanFactoryMethod(call))
+                        && !isInsideBeanFactoryMethod(call) && !collectsPluginsOnRefresh(call))
                 .map(call -> violation(sourceFile, call.getName(), message(call)))
                 .toList();
     }
@@ -125,17 +127,35 @@ public class ManualBeanLookupRule extends AbstractRule {
                 .isPresent();
     }
 
+    private boolean collectsPluginsOnRefresh(MethodCallExpr call) {
+        if (!call.getNameAsString().equals("getBeansWithAnnotation") || call.getArguments().size() != 1
+                || !call.getArgument(0).isClassExpr()) {
+            return false;
+        }
+        return call.findAncestor(MethodDeclaration.class)
+                .filter(method -> Annotations.has(method, "EventListener") && method.getParameters().size() == 1)
+                .filter(method -> LibraryTypes.isType(method.getParameter(0).getType(),
+                        "org.springframework.context.event.ContextRefreshedEvent"))
+                .isPresent();
+    }
+
     private String message(MethodCallExpr call) {
         String name = call.getNameAsString();
         String advice = LOOKUPS.get(name);
-        // getBean(beanName) с именем, вычисленным во время работы, - выбор реализации
-        if (GET_BEAN.equals(name) && !call.getArguments().isEmpty() && isComputed(call.getArgument(0))) {
-            advice = "выбор реализации по имени делается через внедренную Map<String, T>: Spring сам сложит в нее"
-                    + " все реализации, ключ - имя бина";
+        if (GET_BEAN.equals(name) && !call.getArguments().isEmpty()) {
+            if (call.getArguments().size() > 1 && (call.getArgument(0).isClassExpr() || !call.getArgument(1).isClassExpr())) {
+                advice = "для передачи аргументов при создании экземпляра рассмотрите фабрику"
+                        + " либо ObjectProvider<T>.getObject(args)";
+            } else if (isComputed(call.getArgument(0))) {
+                advice = "для выбора реализации по имени внедрите Map<String, T> с именами бинов в качестве ключей";
+            } else if (call.findAncestor(ClassOrInterfaceDeclaration.class)
+                    .filter(type -> Annotations.has(type, "Entity") || Annotations.has(type, "JmixEntity")
+                            || Annotations.has(type, "MappedSuperclass")).isPresent()) {
+                advice = "рассмотрите перенос операции из сущности в сервис с внедрёнными зависимостями";
+            }
         }
-        return "'" + Nodes.text(call) + "': бин берется из контейнера вручную, а не внедряется - это Service"
-                + " Locator вместо инверсии управления: зависимость не видна в конструкторе, класс не создать в"
-                + " тесте без контекста, а ошибка в имени или типе бина обнаружится только при вызове; " + advice;
+        return "'" + Nodes.text(call) + "' запрашивает бин у контейнера во время выполнения."
+                + " Для инверсии управления " + advice;
     }
 
     private boolean isComputed(Expression argument) {

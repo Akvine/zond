@@ -1,6 +1,7 @@
 package ru.akvine.zond.rules.codesmell;
 
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.BodyDeclaration;
 import com.github.javaparser.ast.body.ConstructorDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.BinaryExpr;
@@ -20,13 +21,12 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.SyntaxRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.TestClasses;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
-import java.util.stream.Stream;
 
 @Component
 public class CyclomaticComplexityRule extends SyntaxRule {
@@ -84,34 +84,37 @@ public class CyclomaticComplexityRule extends SyntaxRule {
         if (complexity > value(MAX_COMPLEXITY)) {
             violations.add(violation(sourceFile, callable,
                     "Цикломатическая сложность " + kind + " '" + name + "' - " + complexity
-                            + " при допустимой " + value(MAX_COMPLEXITY) + ": столько независимых путей выполнения"
-                            + " нужно удержать в голове и покрыть тестами; разбейте код на части"));
+                            + " при настроенном пороге " + value(MAX_COMPLEXITY)
+                            + ". Проверьте покрытие ветвей и возможность разделить независимые части метода."));
         }
     }
 
-    // Один путь есть всегда; каждое ветвление добавляет еще один: условие, цикл, catch, ветка switch,
-    // тернарный оператор и каждое && и || в условиях
+    // Считаем за один обход, сохраняя вклад лямбд. Тела локальных и анонимных классов анализируются отдельно.
     private int complexity(Node callable) {
-        long branches = own(callable, IfStmt.class).count()
-                + own(callable, ForStmt.class).count()
-                + own(callable, ForEachStmt.class).count()
-                + own(callable, WhileStmt.class).count()
-                + own(callable, DoStmt.class).count()
-                + own(callable, CatchClause.class).count()
-                + own(callable, ConditionalExpr.class).count()
-                // default - не отдельное условие, а путь "все остальное": он уже посчитан
-                + own(callable, SwitchEntry.class).filter(entry -> !entry.getLabels().isEmpty()).count()
-                + own(callable, BinaryExpr.class)
-                .filter(binary -> binary.getOperator() == BinaryExpr.Operator.AND
-                        || binary.getOperator() == BinaryExpr.Operator.OR)
-                .count();
-        return (int) branches + 1;
+        ArrayDeque<Node> pending = new ArrayDeque<>(callable.getChildNodes());
+        int count = 1;
+        while (!pending.isEmpty()) {
+            Node current = pending.removeLast();
+            if (current instanceof BodyDeclaration<?>) {
+                continue;
+            }
+            if (isDecision(current)) {
+                count++;
+            }
+            pending.addAll(current.getChildNodes());
+        }
+        return count;
     }
 
-    // Ветвления самого метода вместе с его лямбдами. Методы анонимного и локального класса, объявленных
-    // внутри, - отдельные методы со своей сложностью: дважды их ветвления не считаются
-    private <T extends Node> Stream<T> own(Node callable, Class<T> kind) {
-        return callable.findAll(kind).stream()
-                .filter(node -> Nodes.enclosingCallable(node).filter(owner -> owner == callable).isPresent());
+    private boolean isDecision(Node node) {
+        if (node instanceof BinaryExpr binary) {
+            return binary.getOperator() == BinaryExpr.Operator.AND || binary.getOperator() == BinaryExpr.Operator.OR;
+        }
+        if (node instanceof SwitchEntry entry) {
+            return !entry.getLabels().isEmpty();
+        }
+        return node instanceof IfStmt || node instanceof ForStmt || node instanceof ForEachStmt
+                || node instanceof WhileStmt || node instanceof DoStmt || node instanceof CatchClause
+                || node instanceof ConditionalExpr;
     }
 }

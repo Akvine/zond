@@ -3,7 +3,9 @@ package ru.akvine.zond.rules.support;
 import com.github.javaparser.ast.DataKey;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.BodyDeclaration;
+import com.github.javaparser.ast.body.ConstructorDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
+import com.github.javaparser.ast.body.InitializerDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.TypeDeclaration;
@@ -149,30 +151,15 @@ public class LocalTypes {
      * @return объявление переменной с таким именем: локальная переменная или параметр текущего метода, иначе поле
      */
     public Optional<Node> findDeclaration(Node usage, String name) {
-        Optional<Node> callable = Nodes.enclosingCallable(usage);
-        if (callable.isPresent()) {
-            List<Node> candidates = declarationsOf(callable.get()).getOrDefault(name, List.of());
+        return lookup(usage, name, true);
+    }
 
-            // Одно имя может быть объявлено в методе несколько раз (в разных циклах, лямбдах):
-            // берем объявление из ближайшей области видимости, в которой находится использование
-            Optional<Node> nearest = candidates.stream()
-                    .filter(candidate -> scopeOf(candidate).filter(scope -> Nodes.isInside(usage, scope)).isPresent())
-                    .filter(candidate -> candidate instanceof Parameter || candidate.getBegin().isEmpty()
-                            || usage.getBegin().isEmpty() || !candidate.getBegin().get().isAfter(usage.getBegin().get()))
-                    .max(Comparator.comparingInt(candidate -> depth(scopeOf(candidate).get())));
-            if (nearest.isPresent()) {
-                return nearest;
-            }
-
-            if (!candidates.isEmpty() && findField(usage, name).isEmpty()) {
-                // Область видимости определить не удалось: при разных типах не гадаем, какое объявление нужное
-                Set<Optional<String>> types = candidates.stream()
-                        .map(LocalTypes::declaredType)
-                        .collect(Collectors.toSet());
-                return types.size() == 1 ? Optional.of(candidates.get(0)) : Optional.empty();
-            }
-        }
-        return findField(usage, name).map(variable -> variable);
+    private Optional<Node> nearest(Node usage, List<Node> candidates) {
+        return candidates.stream()
+                .filter(candidate -> scopeOf(candidate).filter(scope -> Nodes.isInside(usage, scope)).isPresent())
+                .filter(candidate -> candidate instanceof Parameter || candidate.getBegin().isEmpty()
+                        || usage.getBegin().isEmpty() || !candidate.getBegin().get().isAfter(usage.getBegin().get()))
+                .max(Comparator.comparingInt(candidate -> depth(scopeOf(candidate).orElseThrow())));
     }
 
     /**
@@ -188,10 +175,12 @@ public class LocalTypes {
             }
             Map<String, List<Node>> byName = new HashMap<>();
             // Порядок прежний: сначала параметры, затем переменные - от него зависит выбор при равных областях
-            callable.findAll(Parameter.class)
+            callable.findAll(Parameter.class, parameter -> Nodes.enclosingCallable(parameter).orElse(null) == callable)
                     .forEach(parameter -> byName.computeIfAbsent(parameter.getNameAsString(), key -> new ArrayList<>())
                             .add(parameter));
-            callable.findAll(VariableDeclarator.class)
+            callable.findAll(VariableDeclarator.class, variable ->
+                            !(variable.getParentNode().orElse(null) instanceof FieldDeclaration)
+                                    && Nodes.enclosingCallable(variable).orElse(null) == callable)
                     .forEach(variable -> byName.computeIfAbsent(variable.getNameAsString(), key -> new ArrayList<>())
                             .add(variable));
             callable.setData(DECLARATIONS, byName);
@@ -253,14 +242,34 @@ public class LocalTypes {
      * @return поле с таким именем в классе, где находится узел, либо во внешних классах
      */
     public Optional<VariableDeclarator> findField(Node from, String name) {
+        return lookup(from, name, false).filter(VariableDeclarator.class::isInstance)
+                .map(VariableDeclarator.class::cast);
+    }
+
+    // Внутренний метод может захватывать параметры фабрики. Сначала проверяем его
+    // собственные имена, потом поля внутреннего класса, затем внешние области.
+    private Optional<Node> lookup(Node from, String name, boolean includeLocals) {
         String qualifier = null;
+        List<Node> fallback = List.of();
         if (from instanceof FieldAccessExpr access && access.getScope().isThisExpr()) {
             qualifier = access.getScope().asThisExpr().getTypeName().map(type -> type.getIdentifier()).orElse(null);
         }
         Node child = from;
         for (Node owner = from.getParentNode().orElse(null); owner != null;
                 child = owner, owner = owner.getParentNode().orElse(null)) {
-            if (owner instanceof TypeDeclaration<?> type) {
+            if (includeLocals && (owner instanceof MethodDeclaration || owner instanceof ConstructorDeclaration
+                    || owner instanceof InitializerDeclaration)) {
+                List<Node> candidates = declarationsOf(owner).get(name);
+                if (candidates != null) {
+                    Optional<Node> local = nearest(from, candidates);
+                    if (local.isPresent()) {
+                        return local;
+                    }
+                    if (fallback.isEmpty()) {
+                        fallback = candidates;
+                    }
+                }
+            } else if (owner instanceof TypeDeclaration<?> type) {
                 if (qualifier != null && !qualifier.equals(type.getNameAsString())) {
                     continue;
                 }
@@ -270,15 +279,23 @@ public class LocalTypes {
                     field = inheritedField(type, name);
                 }
                 if (field.isPresent() || qualifier != null) {
-                    return field;
+                    return field.map(variable -> variable);
                 }
             } else if (qualifier == null && child instanceof BodyDeclaration<?>
                     && owner instanceof ObjectCreationExpr creation && creation.getAnonymousClassBody().isPresent()) {
                 // Аргументы конструктора вычисляются снаружи, члены анонимного класса видны только в его теле.
                 Optional<VariableDeclarator> field = memberField(creation.getAnonymousClassBody().get(), name);
                 if (field.isPresent()) {
-                    return field;
+                    return field.map(variable -> variable);
                 }
+            }
+        }
+        // Для неполных фрагментов сохраняем подсказку о типе только при отсутствии
+        // видимого объявления. Чужой параметр из соседнего callback сюда не попадёт.
+        if (!fallback.isEmpty()) {
+            Set<Optional<String>> types = fallback.stream().map(LocalTypes::declaredType).collect(Collectors.toSet());
+            if (types.size() == 1) {
+                return Optional.of(fallback.getFirst());
             }
         }
         return Optional.empty();

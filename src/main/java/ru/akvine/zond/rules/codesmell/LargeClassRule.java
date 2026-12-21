@@ -2,6 +2,7 @@ package ru.akvine.zond.rules.codesmell;
 
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.RuleParameter;
@@ -9,6 +10,7 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.SyntaxRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.DirectProperties;
 import ru.akvine.zond.rules.support.TestClasses;
 
 import java.util.ArrayList;
@@ -49,12 +51,24 @@ public class LargeClassRule extends SyntaxRule {
             int methods = type.getMethods().size();
             // Класс из одних констант (RuleCodes, ErrorCodes) длинный, но обязанность у него одна - список
             boolean constantsOnly = methods == 0 && type.getConstructors().isEmpty();
-            if (!constantsOnly && (lines > value(MAX_LINES) || methods > value(MAX_METHODS))) {
+            if (constantsOnly || lines <= value(MAX_LINES) && methods <= value(MAX_METHODS)) {
+                continue;
+            }
+            long accessors = type.getMethods().stream().filter(DirectProperties::trivialAccessor).count();
+            if (lines <= value(MAX_LINES) && methods == accessors) {
+                continue;
+            }
+            if (lines <= value(MAX_LINES) && accessors * 2 > methods) {
+                violations.add(violation(sourceFile, type, "В классе '" + type.getNameAsString() + "' " + methods
+                        + " методов, из них " + accessors + " только читают или записывают поля."
+                        + " Порог " + value(MAX_METHODS) + " превышен при подсчёте всех методов."
+                        + " Проверьте сложность остальных операций.").withConfidence(Confidence.SUSPICION));
+            } else {
                 violations.add(violation(sourceFile, type,
                         "Класс '" + type.getNameAsString() + "' слишком большой (" + lines + " строк, " + methods
                                 + " методов при допустимых " + value(MAX_LINES) + " и "
-                                + value(MAX_METHODS) + "): у него"
-                                + " несколько обязанностей; разделите его на классы по обязанностям"));
+                                + value(MAX_METHODS) + "). Простых методов доступа к полям — " + accessors
+                                + ". Проверьте, есть ли независимые группы методов для выделения в отдельный класс."));
             }
         }
         return violations;

@@ -100,7 +100,7 @@ class AccessOutliersRulesTest {
         assertThat(violations.get(0).message()).contains(
                 "'CashierController'", "пакете 'shop.rest.admin'", "3 контроллерами",
                 "'antMatchers(\"/shop/admin/**\").hasRole(\"ADMIN\")'", "'/shop/cashier/list'",
-                "'antMatchers(\"/shop/**\").permitAll()'", "без входа");
+                "'antMatchers(\"/shop/**\").permitAll()'", "без входа", "Проверьте ограничения");
     }
 
     @Test
@@ -178,7 +178,8 @@ class AccessOutliersRulesTest {
         assertThat(violations).extracting(violation -> violation.file().getFileName() + ":" + violation.line())
                 .containsExactly("SecurityConfig.java:8");
         assertThat(violations.get(0).message())
-                .contains("'requestMatchers(\"/admin/**\").permitAll()'", "AdminController", "hasRole");
+                .contains("'requestMatchers(\"/admin/**\").permitAll()'", "AdminController", "hasRole")
+                .doesNotContain("секрет один на всех");
     }
 
     @Test

@@ -329,6 +329,11 @@ public class IncompatibleTypesRule extends AbstractRule {
         if (expected.get().equals(boxed) || !knownLookupType(boxed)) {
             return Optional.empty();
         }
+        // Для класса из исходников делаем вывод лишь по окончательному типу ключа из JDK.
+        // Контейнер может быть родителем или интерфейсом пользовательского объекта.
+        if (!knownLookupType(expected.get()) && !finalLookupValue(boxed)) {
+            return Optional.empty();
+        }
         // Реализации разных коллекций могут быть равны по содержимому.
         if (containerType(expected.get()) && containerType(boxed)) {
             return Optional.empty();
@@ -377,11 +382,25 @@ public class IncompatibleTypesRule extends AbstractRule {
         return DISTINCT_TYPES.contains(type) || containerType(type);
     }
 
+    private boolean finalLookupValue(String name) {
+        return DISTINCT_TYPES.contains(name) && !name.equals("BigInteger") && !name.equals("BigDecimal");
+    }
+
     public Optional<String> typeArgument(Type type, int index) {
         return LibraryTypes.argument(type, index)
                 .filter(Type::isClassOrInterfaceType)
-                .filter(argument -> knownLookupType(LocalTypes.typeName(argument)))
-                .filter(this::libraryType).map(LocalTypes::typeName);
+                .filter(argument -> knownLookupType(LocalTypes.typeName(argument))
+                        ? libraryType(argument) : projectValueClass(argument))
+                .map(LocalTypes::typeName);
+    }
+
+    private boolean projectValueClass(Type argument) {
+        String name = argument.asClassOrInterfaceType().getNameWithScope();
+        return LibraryTypes.parameter(argument, name).isEmpty()
+                && ProjectDeclarations.of(argument).find(name, argument)
+                .filter(type -> type.isEnumDeclaration() || type.isRecordDeclaration()
+                        || type instanceof ClassOrInterfaceDeclaration declaration && !declaration.isInterface())
+                .isPresent();
     }
 
     // Не приписываем контракт JDK одноимённому типу проекта, даже если classpath неполный.

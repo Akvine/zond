@@ -58,6 +58,17 @@ public class BuildFiles {
             "testRuntimeOnly", "testAnnotationProcessor", "testCompile", "testRuntime", "testFixturesImplementation",
             "testFixturesApi", "integrationTestImplementation");
 
+    /** Профиль Maven меняет контекст объявления. Тип и classifier различают варианты артефакта. */
+    public record Variant(String type, String classifier, String profile) {
+        public static final Variant DEFAULT = new Variant("jar", "", "");
+
+        public Variant {
+            if (type.isBlank()) {
+                type = "jar";
+            }
+        }
+    }
+
     /**
      * @param scope   область в Maven (compile, test, provided) либо конфигурация в Gradle (implementation)
      * @param version версия либо пустая строка, если она задается не здесь; ${...} уже заменено значением,
@@ -65,7 +76,12 @@ public class BuildFiles {
      * @param managed объявлена в dependencyManagement либо как platform(...) в Gradle: это не сама зависимость,
      *                а только ее версия
      */
-    public record Dependency(String group, String artifact, String version, String scope, int line, boolean managed) {
+    public record Dependency(String group, String artifact, String version, String scope, int line, boolean managed,
+                             Variant variant) {
+
+        public Dependency(String group, String artifact, String version, String scope, int line, boolean managed) {
+            this(group, artifact, version, scope, line, managed, Variant.DEFAULT);
+        }
 
         public String coordinates() {
             return group + ":" + artifact;
@@ -112,12 +128,13 @@ public class BuildFiles {
         }
         Map<String, String> properties = propertiesOf(file, project.get(), allFiles);
         List<Dependency> dependencies = new ArrayList<>();
-        collect(project.get(), false, properties, dependencies);
+        collect(project.get(), false, "", properties, dependencies);
         return dependencies;
     }
 
     // Зависимости плагинов сборки в приложение не попадают; исключения (exclusions) зависимостями не являются
-    private void collect(XmlElement element, boolean managed, Map<String, String> properties, List<Dependency> found) {
+    private void collect(XmlElement element, boolean managed, String profile, Map<String, String> properties,
+                         List<Dependency> found) {
         for (XmlElement child : element.children()) {
             if (child.name().equals(PLUGIN)) {
                 continue;
@@ -131,10 +148,13 @@ public class BuildFiles {
                             resolve(dependency.childText(VERSION), properties),
                             scope.isEmpty() ? DEFAULT_SCOPE : scope,
                             dependency.line(),
-                            managed));
+                            managed,
+                            new Variant(resolve(dependency.childText("type"), properties),
+                                    resolve(dependency.childText("classifier"), properties), profile)));
                 }
             } else {
-                collect(child, managed || child.name().equals(MANAGEMENT), properties, found);
+                String context = child.name().equals("profile") ? child.childText("id") : profile;
+                collect(child, managed || child.name().equals(MANAGEMENT), context, properties, found);
             }
         }
     }
@@ -219,11 +239,24 @@ public class BuildFiles {
         for (int index = 0; index < file.lines().size(); index++) {
             Matcher matcher = GRADLE_DEPENDENCY.matcher(file.lines().get(index));
             if (matcher.find() && GRADLE_CONFIGURATIONS.contains(matcher.group(1))) {
-                String version = Optional.ofNullable(matcher.group(4)).orElse("");
+                String coordinate = Optional.ofNullable(matcher.group(4)).orElse("");
+                int split = coordinate.indexOf(':');
+                String version = split < 0 ? coordinate : coordinate.substring(0, split);
+                String classifier = split < 0 ? "" : coordinate.substring(split + 1);
+                String line = file.lines().get(index);
+                String type = "jar";
+                if (line.startsWith("@", matcher.end())) {
+                    int end = matcher.end() + 1;
+                    while (end < line.length() && Character.isLetterOrDigit(line.charAt(end))) {
+                        end++;
+                    }
+                    type = line.substring(matcher.end() + 1, end);
+                }
                 // platform("org.junit:junit-bom:6.0.0") задает только версии: сама библиотека так не подключается
                 boolean platform = GRADLE_PLATFORM.matcher(file.lines().get(index)).find();
                 dependencies.add(new Dependency(
-                        matcher.group(2), matcher.group(3), version, matcher.group(1), index + 1, platform));
+                        matcher.group(2), matcher.group(3), version, matcher.group(1), index + 1, platform,
+                        new Variant(type, classifier, "")));
             }
         }
         return dependencies;

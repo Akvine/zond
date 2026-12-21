@@ -282,7 +282,10 @@ public class JavaDatabaseReviewPrecisionTest {
                     List<Stat> list(@Param("id") Long id, @Param("owner") String owner);
                 }
                 """;
-        assertThat(RuleTests.lines(new QueryParameterMismatchRule(), model)).containsExactly(2, 2, 4);
+        List<Violation> findings = RuleTests.check(new QueryParameterMismatchRule(), model);
+        assertThat(findings).extracting(Violation::line).containsExactly(2, 4);
+        assertThat(findings.getFirst().message()).contains(":actionType", "@Param(\"action\")");
+        assertThat(findings.getLast().message()).contains("@Param(\"owner\")", "не используется");
         String fixed = model.replace(":actionType", ":action")
                 .replace("s.plan.id = :id", "s.plan.id = :id and s.owner = :owner");
         assertThat(RuleTests.lines(new QueryParameterMismatchRule(), fixed)).isEmpty();

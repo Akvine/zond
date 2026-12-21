@@ -12,6 +12,7 @@ import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.stmt.ReturnStmt;
 import ru.akvine.zond.rules.support.DaoApi;
 import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.ResultSetReaders;
 
@@ -81,7 +82,7 @@ public final class JdbcCallbackContracts {
         return false;
     }
 
-    private static boolean nonNullExtractor(Expression expression) {
+    public static boolean nonNullExtractor(Expression expression) {
         Expression callback = ResultSetReaders.source(expression).orElse(null);
         if (!(callback instanceof LambdaExpr lambda) || lambda.getParameters().size() != 1) {
             return false;
@@ -90,7 +91,11 @@ public final class JdbcCallbackContracts {
         if (body.isPresent()) {
             return nonNullValue(body.get(), 0);
         }
-        List<ReturnStmt> returns = lambda.getBody().findAll(ReturnStmt.class, statement -> !insideLambda(statement, lambda));
+        return allReturnsNonNull(lambda, lambda.getBody());
+    }
+
+    public static boolean allReturnsNonNull(Node callable, Node body) {
+        List<ReturnStmt> returns = body.findAll(ReturnStmt.class, statement -> !insideLambda(statement, callable));
         return !returns.isEmpty() && returns.stream().allMatch(statement ->
                 statement.getExpression().filter(value -> nonNullValue(value, 0)).isPresent());
     }
@@ -108,8 +113,11 @@ public final class JdbcCallbackContracts {
         }
         if (value instanceof MethodCallExpr call && call.getScope().isPresent() && call.getScope().get().isNameExpr()) {
             String type = call.getScope().get().asNameExpr().getNameAsString();
-            return FACTORIES.contains(type) && call.getNameAsString().equals("of")
-                    || type.equals("Collections") && COLLECTIONS.contains(call.getNameAsString());
+            String method = call.getNameAsString();
+            return (FACTORIES.contains(type) && method.equals("of")
+                    || type.equals("Optional") && (method.equals("empty") || method.equals("ofNullable"))
+                    || type.equals("Collections") && COLLECTIONS.contains(method))
+                    && MethodCalls.isStaticCallOn(call, "java.util." + type);
         }
         return LocalTypes.stableLocal(value).flatMap(VariableDeclarator::getInitializer)
                 .filter(initial -> nonNullValue(initial, depth + 1)).isPresent();

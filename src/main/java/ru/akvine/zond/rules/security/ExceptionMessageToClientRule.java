@@ -6,7 +6,7 @@ import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.expr.ClassExpr;
 import com.github.javaparser.ast.expr.InstanceOfExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
-import com.github.javaparser.ast.stmt.IfStmt;
+import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.type.Type;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
@@ -17,11 +17,15 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Annotations;
+import ru.akvine.zond.rules.support.Guards;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Loggers;
 
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -56,15 +60,18 @@ public class ExceptionMessageToClientRule extends AbstractRule {
                 continue;
             }
 
-            String name = exception.get().getNameAsString();
+            Parameter caught = exception.get();
+            Map<Node, Set<String>> reported = new IdentityHashMap<>();
             for (MethodCallExpr call : handler.findAll(MethodCallExpr.class)) {
-                boolean readsDetails = DETAIL_METHODS.contains(call.getNameAsString())
-                        && call.getScope().filter(scope -> scope.toString().equals(name)).isPresent();
-                if (readsDetails && !isInsideLogCall(call) && !isNarrowedByType(call, name)) {
-                    violations.add(violation(sourceFile, call,
-                            "'" + call + "' в обработчике общего исключения уходит в ответ клиенту: текст"
-                                    + " непредвиденной ошибки раскрывает SQL, пути и имена классов; запишите"
-                                    + " исключение в лог, а клиенту верните общий текст и идентификатор ошибки"));
+                if (!DETAIL_METHODS.contains(call.getNameAsString()) || !call.getArguments().isEmpty()
+                        || call.getScope().flatMap(LocalTypes::findDeclaration).orElse(null) != caught
+                        || isInsideLogCall(call) || isNarrowedByType(call, caught)) {
+                    continue;
+                }
+                Node target = call.getParentNode().filter(node -> node instanceof ObjectCreationExpr
+                        || node instanceof MethodCallExpr).orElse(call);
+                if (reported.computeIfAbsent(target, key -> new HashSet<>()).add(call.getNameAsString())) {
+                    violations.add(violation(sourceFile, call, message(call)));
                 }
             }
         }
@@ -96,22 +103,20 @@ public class ExceptionMessageToClientRule extends AbstractRule {
                 && ProjectDeclarations.of(usage).find(LocalTypes.typeName(type), usage).isPresent();
     }
 
-    // if (e instanceof OrderException) { result.setMessage(e.getMessage()); }: в этой ветке исключение свое
-    private boolean isNarrowedByType(MethodCallExpr call, String exception) {
-        Node child = call;
-        for (Node current = call.getParentNode().orElse(null);
-             current != null && !(current instanceof MethodDeclaration);
-             current = current.getParentNode().orElse(null)) {
-            boolean narrowed = current instanceof IfStmt branch && branch.getThenStmt() == child
-                    && branch.getCondition().findAll(InstanceOfExpr.class).stream()
-                    .anyMatch(check -> check.getExpression().toString().equals(exception)
-                            && isOwnException(check.getType(), call));
-            if (narrowed) {
-                return true;
-            }
-            child = current;
+    private boolean isNarrowedByType(MethodCallExpr call, Parameter exception) {
+        return Guards.isProven(call, (test, truth) -> truth && test instanceof InstanceOfExpr check
+                && LocalTypes.findDeclaration(check.getExpression()).orElse(null) == exception
+                && isOwnException(check.getType(), call), assertion -> false);
+    }
+
+    private String message(MethodCallExpr call) {
+        if (call.findAncestor(ObjectCreationExpr.class)
+                .filter(creation -> creation.getType().getNameAsString().equals("ResponseStatusException")).isPresent()) {
+            return "'" + call + "' задаёт причину ResponseStatusException. Её отображение зависит от обработчика"
+                    + " и конфигурации ответа. Используйте публичный текст ошибки.";
         }
-        return false;
+        return "'" + call + "' в общем обработчике может передать в ответ детали исключения."
+                + " Проверьте окончательное содержимое ответа и используйте публичное сообщение с идентификатором ошибки.";
     }
 
     private boolean isInsideLogCall(Node node) {

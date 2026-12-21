@@ -189,4 +189,36 @@ class BusinessExceptionRulesTest {
         assertThat(project.lines(new LostStackTraceInLogRule()))
                 .containsExactly("OrderService.java:11", "OrderService.java:16");
     }
+
+    @Test
+    public void certificateParsingIsAnExternalFailureButAnUnrelatedDomainExceptionIsNot() {
+        String builder = """
+                import java.security.cert.CertificateException;
+                class Configuration {
+                    public void build(String value) throws MissingValueException, CertificateException {
+                        if (value == null) { throw new MissingValueException(); }
+                    }
+                }
+                """;
+        CheckedBusinessExceptionRule rule = new CheckedBusinessExceptionRule();
+        String error = "class MissingValueException extends Exception {}";
+        assertThat(RuleTests.checkProject(rule, java.util.Map.of("Configuration.java", builder, "MissingValueException.java", error)))
+                .isEmpty();
+        assertThat(RuleTests.checkProject(rule, java.util.Map.of("Configuration.java",
+                builder.replace("java.security.cert", "business"), "MissingValueException.java", error))).hasSize(1);
+    }
+
+    @Test
+    public void statusAdviceIsConditionalOnTheApiContract() {
+        String handler = """
+                class Advice {
+                    @ExceptionHandler(ReportGenerationException.class)
+                    public ResponseEntity<?> report() { return ResponseEntity.badRequest().build(); }
+                }
+                """;
+        assertThat(RuleTests.checkProject(new BusinessErrorAsBadRequestRule(), java.util.Map.of("Advice.java", handler,
+                "ReportGenerationException.java", "class ReportGenerationException extends RuntimeException {}")))
+                .singleElement().satisfies(issue -> assertThat(issue.message())
+                        .contains("контракт API", "5xx", "409", "422").doesNotContain("запрос корректен"));
+    }
 }

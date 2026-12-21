@@ -13,12 +13,14 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.ExecutionSources;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.Secrets;
 import ru.akvine.zond.rules.support.TestClasses;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.regex.Pattern;
 
@@ -78,10 +80,18 @@ public class HardcodedCredentialsRule extends AbstractRule {
         return ErrorType.SECURITY;
     }
 
-    // В тестах учетные данные заведомо ненастоящие
+    // Для тестовых помощников не предполагаем, что они попадают в поставку приложения.
     private Optional<Violation> report(SourceFile sourceFile, Node node, String name) {
         if (TestClasses.isInside(node)) {
             return Optional.empty();
+        }
+        if (ExecutionSources.test(sourceFile)) {
+            Violation finding = violation(sourceFile, node, "В тестовых исходниках значение '" + name
+                    + "' задано строкой. Проверьте, что это фиктивные данные и они не дают доступ к реальному сервису");
+            String normalized = normalize(name);
+            boolean fixturePassword = normalized.endsWith("password") || normalized.endsWith("passwd")
+                    || normalized.endsWith("pwd");
+            return Optional.of(fixturePassword ? finding.withConfidence(Confidence.SUSPICION) : finding);
         }
         Violation violation = violation(sourceFile, node,
                 "Секрет '" + name + "' записан в коде строкой: он попадет в репозиторий и сборку;"
@@ -128,7 +138,7 @@ public class HardcodedCredentialsRule extends AbstractRule {
     }
 
     private String normalize(String text) {
-        return text.toLowerCase().replaceAll("[^a-z0-9]", "");
+        return text.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
     }
 
     private Optional<String> targetName(Expression target) {

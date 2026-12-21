@@ -1,6 +1,7 @@
 package ru.akvine.zond.rules.codesmell;
 
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.ScanContext;
@@ -73,11 +74,13 @@ public class TestDependencyInMainScopeRule extends AbstractContextRule {
                     if (isUsedBy(mainImports.getOrDefault(module, Set.of()), dependency)) {
                         continue;
                     }
+                    boolean known = TESTCONTAINERS_GROUP.equals(dependency.group())
+                            || LIBRARY_PACKAGES.keySet().stream().anyMatch(dependency.artifact()::startsWith);
+                    String reason = known ? "Тестовая библиотека " : "Судя по названию, для тестов предназначена библиотека ";
                     violations.add(violation(file.path(), dependency.line(),
-                            "Тестовая библиотека " + dependency.coordinates() + " подключена к основному коду"
-                                    + " (" + dependency.scope() + "): она попадет в рабочую сборку и увеличит ее,"
-                                    + " а с ней и число уязвимостей; ограничьте ее тестами - scope test"
-                                    + " либо testImplementation"));
+                            reason + dependency.coordinates() + ". Область зависимости — " + dependency.scope()
+                                    + ". Если библиотека нужна только тестам, используйте test или testImplementation.")
+                            .withConfidence(known ? Confidence.PROBABLE : Confidence.SUSPICION));
                 }
             }
         }

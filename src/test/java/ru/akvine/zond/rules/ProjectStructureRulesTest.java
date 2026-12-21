@@ -107,8 +107,8 @@ class ProjectStructureRulesTest {
     @Test
     public void packageCycle() {
         List<Violation> found = RuleTests.checkProject(new PackageCycleRule(), Map.of(
-                "a/Foo.java", "package app.a;\nimport app.b.Bar;\nclass Foo {}",
-                "b/Bar.java", "package app.b;\nimport app.a.Foo;\nclass Bar {}",
+                "a/Foo.java", "package app.a;\nimport app.b.Bar;\nclass Foo { Bar bar; }",
+                "b/Bar.java", "package app.b;\nimport app.a.Foo;\nclass Bar { Foo foo; }",
                 "c/Baz.java", "package app.c;\nimport app.a.Foo;\nclass Baz {}",
                 // Пакет и его подпакет зависят друг от друга - это не считается
                 "a/sub/Deep.java", "package app.a.sub;\nimport app.a.Foo;\nclass Deep {}",

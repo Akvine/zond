@@ -1,5 +1,6 @@
 package ru.akvine.zond.rules.support;
 
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import lombok.experimental.UtilityClass;
@@ -26,6 +27,31 @@ public class Loggers {
      */
     public boolean isLogCall(MethodCallExpr call) {
         return LEVELS.contains(call.getNameAsString()) && call.getScope().filter(Loggers::isLogger).isPresent();
+    }
+
+    public boolean isSlf4j(MethodCallExpr call) {
+        Expression scope = call.getScope().orElse(null);
+        if (scope == null) {
+            return false;
+        }
+        if (LocalTypes.findDeclaration(scope).isPresent()) {
+            return LibraryTypes.isType(scope, "org.slf4j.Logger");
+        }
+        // Lombok позволяет изменить имя поля через lombok.log.fieldName.
+        return scope.isNameExpr() && LOGGER_NAME.matcher(scope.asNameExpr().getNameAsString()).matches()
+                && call.findAncestor(ClassOrInterfaceDeclaration.class)
+                .filter(type -> Annotations.has(type, "Slf4j")).isPresent();
+    }
+
+    public int placeholders(String message) {
+        int count = 0;
+        for (int index = message.indexOf("{}"); index >= 0; index = message.indexOf("{}", index + 2)) {
+            if (index == 0 || message.charAt(index - 1) != '\\'
+                    || index > 1 && message.charAt(index - 2) == '\\') {
+                count++;
+            }
+        }
+        return count;
     }
 
     public boolean isEnabledLevel(MethodCallExpr call) {

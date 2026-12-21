@@ -15,6 +15,7 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.Loggers;
 import ru.akvine.zond.rules.support.Nodes;
 
 import java.util.ArrayList;
@@ -156,7 +157,36 @@ public class EarlySemaphoreReleaseRule extends AbstractRule {
         List<Statement> statements = block.getStatements();
         return statements.subList(statements.indexOf(statement) + 1, statements.size()).stream()
                 .anyMatch(next -> !next.isReturnStmt() && !next.isBreakStmt()
-                        && !next.isContinueStmt() && !next.isThrowStmt());
+                        && !next.isContinueStmt() && !next.isThrowStmt() && !onlyLogsCompletion(next));
+    }
+
+    // В обработчике завершения свободный слот можно вернуть до записи статистики.
+    // Вычисляемые аргументы логгера могут продолжать работу с ресурсом.
+    private boolean onlyLogsCompletion(Statement statement) {
+        if (statement.isBlockStmt()) {
+            return statement.asBlockStmt().getStatements().stream().allMatch(this::onlyLogsCompletion);
+        }
+        if (statement.isIfStmt()) {
+            return simpleValue(statement.asIfStmt().getCondition())
+                    && onlyLogsCompletion(statement.asIfStmt().getThenStmt())
+                    && statement.asIfStmt().getElseStmt().map(this::onlyLogsCompletion).orElse(true);
+        }
+        if (!statement.isExpressionStmt()
+                || !(statement.asExpressionStmt().getExpression() instanceof MethodCallExpr call)
+                || !Loggers.isLogCall(call)) {
+            return false;
+        }
+        return call.getScope().filter(this::simpleValue).isPresent()
+                && call.getArguments().stream().allMatch(this::simpleValue);
+    }
+
+    private boolean simpleValue(Expression expression) {
+        Expression value = Nodes.unwrap(expression);
+        if (value.isBinaryExpr()) {
+            return simpleValue(value.asBinaryExpr().getLeft()) && simpleValue(value.asBinaryExpr().getRight());
+        }
+        return value.isNameExpr() || value.isLiteralExpr()
+                || value.isFieldAccessExpr() && value.asFieldAccessExpr().getScope().isThisExpr();
     }
 
     private boolean isBefore(Node first, Node second) {

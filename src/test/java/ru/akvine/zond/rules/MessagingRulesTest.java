@@ -399,4 +399,29 @@ class MessagingRulesTest {
         // Защита может стоять в базе: по коду это только подозрение
         assertThat(rule.confidence()).isEqualTo(Confidence.SUSPICION);
     }
+
+    @Test
+    public void aFailedPreliminaryCheckStillAllowsFurtherProcessing() {
+        String listener = """
+                class Batches {
+                    @RabbitListener(queues = "batch")
+                    public void consume(String data) {
+                        try { if (skip(data)) { return; } }
+                        catch (Exception e) { log.error("check", e); }
+                        process(data);
+                    }
+                }
+                """;
+        assertThat(RuleTests.check(new ListenerSwallowsExceptionRule(), listener))
+                .singleElement().satisfies(issue -> assertThat(issue.message()).contains("может продолжиться"));
+    }
+
+    @Test
+    public void manualAcknowledgmentHasItsOwnFailurePolicy() throws java.io.IOException {
+        ProjectFixture fixture = new ProjectFixture(dir.resolve("manual")).source("PaymentListener.java",
+                KAFKA_LISTENER.replace("String message", "String message, Acknowledgment ack")
+                        .replace("handle(message);", "handle(message); ack.acknowledge();"));
+        assertThat(fixture.check(new ListenerWithoutDeadLetterRule())).singleElement()
+                .satisfies(issue -> assertThat(issue.message()).contains("ручном подтверждении").doesNotContain("теряются"));
+    }
 }

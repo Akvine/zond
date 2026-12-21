@@ -286,7 +286,8 @@ class CollectionPerformanceRulesTest {
         // Менять SecureRandom на быстрый генератор можно, только убедившись, что это не секрет
         assertThat(violations).extracting(Violation::confidence)
                 .containsExactly(Confidence.SUSPICION, Confidence.PROBABLE);
-        assertThat(violations.get(0).message()).contains("'SECURE'").contains("под общей блокировкой");
+        assertThat(violations.get(0).message()).contains("'SECURE'").contains("под общей блокировкой")
+                .contains("провайдера").doesNotContain("ThreadLocalRandom");
         assertThat(violations.get(1).message()).contains("L64X128MixRandom").contains("ThreadLocalRandom");
     }
 

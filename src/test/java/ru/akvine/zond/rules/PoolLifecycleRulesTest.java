@@ -64,7 +64,8 @@ class PoolLifecycleRulesTest {
                 .source("Pools.java", POOLS).check(rule);
         assertThat(violations).extracting(Violation::line).containsExactly(6, 13);
         assertThat(violations.get(0).message()).contains(
-                "'executor' (ThreadPoolTaskExecutor)", "shutdownNow()", "setWaitForTasksToCompleteOnShutdown(true)");
+                "'executor' (ThreadPoolTaskExecutor)", "shutdownNow()", "setWaitForTasksToCompleteOnShutdown(true)")
+                .doesNotContain("При каждой выкладке");
         assertThat(new ProjectFixture(projects.resolve("boot2"))
                 .source("Pools.java", POOLS.replace("javax.annotation", "jakarta.annotation"))
                 .write("pom.xml", POM.formatted("3.1.4")).check(rule))
@@ -109,7 +110,7 @@ class PoolLifecycleRulesTest {
         assertThat(violations).extracting(violation -> violation.file().getFileName() + ":" + violation.line())
                 .containsExactly("TenantHolder.java:2");
         assertThat(violations.get(0).message())
-                .contains("CompletableFuture.runAsync", "один раз", "TaskDecorator");
+                .contains("CompletableFuture.runAsync", "один раз", "TaskDecorator", "может");
     }
 
     @Test

@@ -1,6 +1,7 @@
 package ru.akvine.zond.rules.logical;
 
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.ConfigFile;
@@ -43,8 +44,17 @@ public class ProfilePropertyMissingRule extends AbstractContextRule {
         }
 
         List<Violation> violations = new ArrayList<>();
+        ProfileReaders readers = null;
         for (List<ConfigFile> group : groups.values()) {
-            check(group, violations);
+            long profiles = group.stream().map(file -> ConfigKeys.profile(file.path()))
+                    .filter(name -> !name.isEmpty()).distinct().limit(MIN_PROFILES).count();
+            if (profiles < MIN_PROFILES) {
+                continue;
+            }
+            if (readers == null) {
+                readers = new ProfileReaders(context);
+            }
+            check(group, violations, readers);
         }
         return violations;
     }
@@ -59,12 +69,15 @@ public class ProfilePropertyMissingRule extends AbstractContextRule {
         return ErrorType.LOGICAL;
     }
 
-    private void check(List<ConfigFile> group, List<Violation> violations) {
+    private void check(List<ConfigFile> group, List<Violation> violations, ProfileReaders readers) {
         // Свойство из основного файла действует во всех профилях - о нем беспокоиться не нужно
         Set<String> common = new HashSet<>();
         Map<String, Map<String, String>> byProfile = new LinkedHashMap<>();
         Map<String, ConfigFile> files = new LinkedHashMap<>();
         for (ConfigFile file : group) {
+            if (readers.separateResource(file, group)) {
+                continue;
+            }
             String profile = ConfigKeys.profile(file.path());
             Map<String, String> keys = profile.isEmpty() ? null : byProfile.computeIfAbsent(profile, key -> new LinkedHashMap<>());
             file.properties().stream()
@@ -87,7 +100,8 @@ public class ProfilePropertyMissingRule extends AbstractContextRule {
         byProfile.forEach((profile, keys) -> {
             Set<String> missing = new TreeSet<>();
             byProfile.forEach((other, otherKeys) -> otherKeys.forEach((normalized, key) -> {
-                if (!other.equals(profile) && !keys.containsKey(normalized) && !common.contains(normalized)) {
+                if (!other.equals(profile) && !keys.containsKey(normalized) && !common.contains(normalized)
+                        && !readers.testOnly(other, normalized)) {
                     missing.add(key);
                 }
             }));
@@ -97,7 +111,8 @@ public class ProfilePropertyMissingRule extends AbstractContextRule {
                         "В профиле '" + profile + "' нет свойств, которые заданы в других профилях"
                                 + " и отсутствуют в основном файле (" + missing.size() + "): " + String.join(", ", shown)
                                 + (missing.size() > SHOWN_KEYS ? " и другие" : "")
-                                + "; с этим профилем значение взять будет неоткуда"));
+                                + ". Если свойство обязательно, проверьте подключённые профили и внешние источники.")
+                        .withConfidence(Confidence.SUSPICION));
             }
         });
     }

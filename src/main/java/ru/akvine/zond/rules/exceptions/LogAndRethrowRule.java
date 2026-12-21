@@ -4,6 +4,7 @@ import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.stmt.CatchClause;
 import com.github.javaparser.ast.stmt.ThrowStmt;
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
@@ -25,7 +26,7 @@ public class LogAndRethrowRule extends AbstractRule {
 
     @Override
     public String description() {
-        return "Сканирует код и ищет catch, который записывает исключение в лог и тут же пробрасывает его дальше";
+        return "Сканирует код и ищет catch, где на одном пути исключение попадает в лог и пробрасывается дальше";
     }
 
     @Override
@@ -38,12 +39,21 @@ public class LogAndRethrowRule extends AbstractRule {
                 continue;
             }
             String caught = clause.getParameter().getNameAsString();
-            new ExceptionCauses(clause).logBeforeRethrow().ifPresent(logCall -> violations.add(
-                    violation(sourceFile, logCall, "Исключение '" + caught
-                            + "' уже записано в лог и передаётся дальше. Если вызывающий код тоже его запишет,"
-                            + " стек появится в журнале дважды. Оставьте запись в одном обработчике.")));
+            new ExceptionCauses(clause).loggedFailure()
+                    .ifPresent(log -> violations.add(report(sourceFile, log, caught)));
         }
         return violations;
+    }
+
+    private Violation report(SourceFile file, ExceptionCauses.LoggedFailure log, String caught) {
+        if (log.alsoHandledHere()) {
+            return violation(file, log.site(), "Исключение '" + caught + "' пробрасывается только на части путей."
+                    + " Сохраните запись для локальной обработки. На ветви проброса проверьте дублирование у вызывающего кода.")
+                    .withConfidence(Confidence.SUSPICION);
+        }
+        return violation(file, log.site(), "Сведения об исключении '" + caught
+                + "' записаны в лог и передаются дальше. Если вызывающий код тоже пишет стек,"
+                + " проверьте, можно ли оставить одну запись и сохранить контекст ошибки.");
     }
 
     @Override

@@ -62,7 +62,8 @@ public class ConstraintOnWrongTypeRule extends AbstractRule {
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
         for (FieldDeclaration field : sourceFile.nodesOf(FieldDeclaration.class)) {
-            report(sourceFile, field, field.getVariable(0).getType(), field.getVariable(0).getNameAsString(), violations);
+            field.getVariables().forEach(variable ->
+                    report(sourceFile, field, variable.getType(), variable.getNameAsString(), violations));
         }
         for (Parameter parameter : sourceFile.nodesOf(Parameter.class)) {
             // @NotNull boolean... flags - это массив boolean[], и он может прийти как null
@@ -105,8 +106,8 @@ public class ConstraintOnWrongTypeRule extends AbstractRule {
         boolean isOther = OTHER_TYPES.contains(type);
 
         if (NOT_NULL.equals(constraint) && PRIMITIVE_TYPES.contains(type)) {
-            return Optional.of("примитив не бывает null - если значение не передано, в поле окажется 0 или false,"
-                    + " и проверка пройдет; объявите тип оберткой");
+            return Optional.of("примитив не бывает null. Эта аннотация не отличает переданное значение"
+                    + " от значения по умолчанию. Если нужно различать эти случаи, используйте тип-обёртку.");
         }
         String unsupported = "для этого типа проверки нет, при валидации будет UnexpectedTypeException; ";
         if (TEXT_CONSTRAINTS.contains(constraint) && (isNumber || isContainer || isOther)) {

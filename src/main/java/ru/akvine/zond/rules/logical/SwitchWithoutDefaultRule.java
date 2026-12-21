@@ -3,9 +3,14 @@ package ru.akvine.zond.rules.logical;
 import com.github.javaparser.ast.body.EnumConstantDeclaration;
 import com.github.javaparser.ast.body.EnumDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
+import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.stmt.BlockStmt;
+import com.github.javaparser.ast.stmt.IfStmt;
+import com.github.javaparser.ast.stmt.ReturnStmt;
 import com.github.javaparser.ast.stmt.Statement;
+import com.github.javaparser.ast.stmt.SwitchEntry;
 import com.github.javaparser.ast.stmt.SwitchStmt;
 import com.github.javaparser.resolution.declarations.ResolvedEnumConstantDeclaration;
 import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration;
@@ -17,6 +22,7 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Types;
 
 import java.util.List;
@@ -43,9 +49,10 @@ public class SwitchWithoutDefaultRule extends AbstractRule {
         return sourceFile.nodesOf(SwitchStmt.class).stream()
                 .filter(switchStmt -> switchStmt.getEntries().stream().noneMatch(entry -> entry.getLabels().isEmpty() || entry.isDefault()))
                 .filter(switchStmt -> !coversWholeEnum(switchStmt) && !hasFallbackAfter(switchStmt))
+                .filter(switchStmt -> !refinesInitialValue(switchStmt))
                 .map(switchStmt -> violation(sourceFile, switchStmt,
-                        "switch по '" + switchStmt.getSelector() + "' без default: значение, для которого нет"
-                                + " ветки, будет молча пропущено; добавьте default, хотя бы с исключением"))
+                        "switch по '" + switchStmt.getSelector() + "' без default. Проверьте, допустимо ли"
+                                + " пропускать остальные значения без обработки."))
                 .toList();
     }
 
@@ -96,12 +103,50 @@ public class SwitchWithoutDefaultRule extends AbstractRule {
         boolean everyBranchExits = switchStmt.getEntries().stream()
                 .filter(entry -> !entry.getStatements().isEmpty())
                 .allMatch(entry -> exits(entry.getStatements().get(entry.getStatements().size() - 1)));
-        if (!everyBranchExits || !(switchStmt.getParentNode().orElse(null) instanceof BlockStmt block)) {
+        return everyBranchExits && following(switchStmt).filter(this::exits).isPresent();
+    }
+
+    private Optional<Statement> following(Statement current) {
+        while (current.getParentNode().isPresent()) {
+            if (current.getParentNode().get() instanceof BlockStmt block) {
+                for (int i = 0; i + 1 < block.getStatements().size(); i++) {
+                    if (block.getStatement(i) == current) {
+                        return Optional.of(block.getStatement(i + 1));
+                    }
+                }
+                current = block;
+            } else if (current.getParentNode().get() instanceof IfStmt branch) {
+                current = branch;
+            } else {
+                break;
+            }
+        }
+        return Optional.empty();
+    }
+
+    // T result = read(...); switch (kind) { case X: result = convert(...); break; } return result;
+    private boolean refinesInitialValue(SwitchStmt selection) {
+        if (!(following(selection).orElse(null) instanceof ReturnStmt exit)
+                || exit.getParentNode().orElse(null) != selection.getParentNode().orElse(null)
+                || !(exit.getExpression().flatMap(LocalTypes::findDeclaration).orElse(null) instanceof VariableDeclarator result)
+                || result.getInitializer().filter(value -> value.isMethodCallExpr() || value.isObjectCreationExpr()).isEmpty()) {
             return false;
         }
-        int position = block.getStatements().indexOf(switchStmt);
-        return position >= 0 && position + 1 < block.getStatements().size()
-                && exits(block.getStatements().get(position + 1));
+        boolean assigned = false;
+        for (SwitchEntry entry : selection.getEntries()) {
+            if (entry.getStatements().isEmpty()) {
+                continue;
+            }
+            if (entry.getStatements().size() != 2 || !entry.getStatement(1).isBreakStmt()
+                    || !entry.getStatement(0).isExpressionStmt()
+                    || !(entry.getStatement(0).asExpressionStmt().getExpression() instanceof AssignExpr write)
+                    || write.getOperator() != AssignExpr.Operator.ASSIGN
+                    || LocalTypes.findDeclaration(write.getTarget()).orElse(null) != result) {
+                return false;
+            }
+            assigned = true;
+        }
+        return assigned;
     }
 
     private boolean exits(Statement statement) {

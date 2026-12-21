@@ -389,7 +389,11 @@ public class SpringBeans {
 
     private Dependency toDependency(Type type, NodeWithAnnotations<?> annotated) {
         String name = LocalTypes.typeName(type);
-        boolean deferred = Annotations.has(annotated, LAZY) || DEFERRED_TYPES.contains(name);
+        boolean lazy = Annotations.findEffective(annotated, Set.of(LAZY))
+                .filter(annotation -> AnnotationValues.expressions(annotation, Set.of("value")).stream()
+                        .noneMatch(value -> ConstantValues.condition(value).filter(Boolean.FALSE::equals).isPresent()))
+                .isPresent();
+        boolean deferred = lazy || DEFERRED_TYPES.contains(name);
 
         // ObjectProvider<OrderService>, List<Handler>: зависимость - это тип внутри обертки
         if (type.isClassOrInterfaceType()) {

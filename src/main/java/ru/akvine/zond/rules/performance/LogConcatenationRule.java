@@ -1,10 +1,8 @@
 package ru.akvine.zond.rules.performance;
 
-import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
-import com.github.javaparser.ast.stmt.IfStmt;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
@@ -13,19 +11,22 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.CodeContexts;
+import ru.akvine.zond.rules.support.ConstantValues;
+import ru.akvine.zond.rules.support.Guards;
+import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Loggers;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.StringLiterals;
 
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.List;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 @Component
 public class LogConcatenationRule extends AbstractRule {
     private static final Set<String> ALWAYS_ENABLED = Set.of("warn", "error", "fatal", "severe", "warning");
-    private static final Pattern LEVEL_CHECK = Pattern.compile("is(Trace|Debug|Info|Warn|Error|Fatal)Enabled|isLoggable");
 
     private static final String STRING = "String";
     private static final String FORMAT = "format";
@@ -48,9 +49,9 @@ public class LogConcatenationRule extends AbstractRule {
                 .filter(call -> !isUnderLevelCheck(call))
                 .filter(this::isWorthLazyMessage)
                 .map(call -> violation(sourceFile, call,
-                        "Сообщение для " + call.getScope().get() + "." + call.getNameAsString() + "(...) собирается"
-                                + " до вызова: строка формируется, даже когда этот уровень логирования выключен;"
-                                + " используйте подстановку: log.info(\"id={}\", id)"))
+                        "Для " + call.getScope().orElseThrow() + "." + call.getNameAsString() + "(...) строка"
+                                + " формируется до проверки уровня логирования. Перенесите постоянный текст"
+                                + " в шаблон и передайте значения отдельно или проверьте уровень до вызова."))
                 .toList();
     }
 
@@ -79,24 +80,35 @@ public class LogConcatenationRule extends AbstractRule {
     // "id=" + id либо String.format("id=%s", id); конкатенация одних литералов склеивается компилятором
     private boolean isBuiltEagerly(Expression argument) {
         Expression value = Nodes.unwrap(argument);
-        if (value.isBinaryExpr() && value.asBinaryExpr().getOperator() == BinaryExpr.Operator.PLUS) {
-            return StringLiterals.textOf(value).isEmpty();
+        if (value instanceof BinaryExpr sum && sum.getOperator() == BinaryExpr.Operator.PLUS) {
+            return StringLiterals.textOf(value).isEmpty() && ConstantValues.evaluate(value).isEmpty()
+                    && (stringOperand(sum.getLeft()) || stringOperand(sum.getRight()));
         }
-        return value.isMethodCallExpr() && MethodCalls.isCallOn(value.asMethodCallExpr(), STRING, FORMAT);
+        return value instanceof MethodCallExpr call && call.getNameAsString().equals(FORMAT)
+                && MethodCalls.isStaticCallOn(call, "java.lang.String");
     }
 
-    // if (logger.isDebugEnabled()) { logger.debug("Rejected [" + expression + "]"); } - строка собирается только
-    // при включенном уровне, а у commons-logging подстановок нет вовсе
-    private boolean isUnderLevelCheck(MethodCallExpr call) {
-        Node current = call.getParentNode().orElse(null);
-        while (current != null) {
-            if (current instanceof IfStmt check && Nodes.isInside(call, check.getThenStmt())
-                    && check.getCondition().findFirst(MethodCallExpr.class,
-                    asked -> LEVEL_CHECK.matcher(asked.getNameAsString()).matches()).isPresent()) {
+    private boolean stringOperand(Expression operand) {
+        Deque<Expression> pending = new ArrayDeque<>();
+        pending.push(operand);
+        while (!pending.isEmpty()) {
+            Expression value = Nodes.unwrap(pending.pop());
+            if (value instanceof BinaryExpr sum && sum.getOperator() == BinaryExpr.Operator.PLUS) {
+                pending.push(sum.getRight());
+                pending.push(sum.getLeft());
+            } else if (value.isStringLiteralExpr() || value.isTextBlockLiteralExpr()
+                    || LocalTypes.typeOf(value).filter(STRING::equals).isPresent()) {
                 return true;
             }
-            current = current.getParentNode().orElse(null);
         }
         return false;
+    }
+
+    // Учитываем направление ветки, уровень и сам логгер.
+    private boolean isUnderLevelCheck(MethodCallExpr call) {
+        String level = call.getNameAsString();
+        String expected = "is" + Character.toUpperCase(level.charAt(0)) + level.substring(1) + "Enabled";
+        return Guards.isProven(call, (condition, truth) -> truth && condition instanceof MethodCallExpr check
+                && check.getNameAsString().equals(expected) && check.getScope().equals(call.getScope()), ignored -> false);
     }
 }

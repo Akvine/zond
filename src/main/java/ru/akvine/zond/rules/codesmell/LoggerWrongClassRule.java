@@ -1,14 +1,17 @@
 package ru.akvine.zond.rules.codesmell;
 
 import com.github.javaparser.ast.Node;
-import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
-import com.github.javaparser.ast.nodeTypes.NodeWithExtends;
-import com.github.javaparser.ast.nodeTypes.NodeWithImplements;
+import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
+import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.expr.CastExpr;
 import com.github.javaparser.ast.expr.ClassExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.NameExpr;
+import com.github.javaparser.ast.nodeTypes.NodeWithExtends;
+import com.github.javaparser.ast.nodeTypes.NodeWithImplements;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
@@ -19,6 +22,7 @@ import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.MethodCalls;
+import ru.akvine.zond.rules.support.Nodes;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -27,6 +31,9 @@ import java.util.Set;
 
 @Component
 public class LoggerWrongClassRule extends AbstractRule {
+    private static final Set<String> CONFIGURATION = Set.of("setLevel", "getLevel", "getEffectiveLevel", "setAdditive",
+            "isAdditive", "addAppender", "detachAppender", "getAppender", "removeAppender", "detachAndStopAllAppenders",
+            "setUseParentHandlers", "addHandler", "removeHandler", "getHandlers");
     private static final String GET_LOGGER = "getLogger";
     private static final Set<String> LOGGER_FACTORIES = Set.of("LoggerFactory", "LogManager", "Logger");
 
@@ -55,7 +62,7 @@ public class LoggerWrongClassRule extends AbstractRule {
             if (category instanceof ClassExpr classExpr) {
                 Set<String> enclosing = enclosingTypeNames(call);
                 String loggerClass = LocalTypes.typeName(classExpr.getType());
-                if (!enclosing.isEmpty() && !enclosing.contains(loggerClass)) {
+                if (!enclosing.isEmpty() && !enclosing.contains(loggerClass) && !onlyConfiguresCategory(call)) {
                     violations.add(violation(sourceFile, call,
                             "Логгер использует категорию '" + loggerClass + "' другого класса. "
                                     + "Проверьте, нужна ли общая категория. Для отдельной настройки уровня "
@@ -64,6 +71,38 @@ public class LoggerWrongClassRule extends AbstractRule {
             }
         }
         return violations;
+    }
+
+    private boolean onlyConfiguresCategory(MethodCallExpr creation) {
+        Node value = creation;
+        while (value.getParentNode().orElse(null) instanceof CastExpr
+                || value.getParentNode().orElse(null) instanceof Expression parent && parent.isEnclosedExpr()) {
+            value = value.getParentNode().orElseThrow();
+        }
+        Node owner = value.getParentNode().orElse(null);
+        if (owner instanceof MethodCallExpr call) {
+            return call.getScope().orElse(null) == value && CONFIGURATION.contains(call.getNameAsString());
+        }
+        if (!(owner instanceof VariableDeclarator variable)) {
+            return false;
+        }
+        Node method = Nodes.enclosingCallable(variable).orElse(null);
+        if (method == null) {
+            return false;
+        }
+        boolean configured = false;
+        for (NameExpr use : method.findAll(NameExpr.class)) {
+            if (!use.getNameAsString().equals(variable.getNameAsString())
+                    || LocalTypes.findDeclaration(use).orElse(null) != variable) {
+                continue;
+            }
+            if (!(use.getParentNode().orElse(null) instanceof MethodCallExpr action)
+                    || action.getScope().orElse(null) != use || !CONFIGURATION.contains(action.getNameAsString())) {
+                return false;
+            }
+            configured = true;
+        }
+        return configured;
     }
 
     public boolean createsLogger(MethodCallExpr call) {

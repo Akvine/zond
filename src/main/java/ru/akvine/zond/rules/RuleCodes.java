@@ -737,4 +737,5 @@ public class RuleCodes {
     public static final String JDBC_BEAN_PROPERTY_MAPPING_RULE_CODE = "jr:728";
     public static final String JDBC_COLUMN_TYPE_MISMATCH_RULE_CODE = "jr:729";
     public static final String JDBC_LOSSY_CONVERSION_RULE_CODE = "jr:730";
+    public static final String EMPTY_JDBC_BATCH_RULE_CODE = "jr:731";
 }

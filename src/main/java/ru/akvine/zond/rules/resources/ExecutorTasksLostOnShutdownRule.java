@@ -80,12 +80,9 @@ public class ExecutorTasksLostOnShutdownRule extends AbstractContextRule {
                         : creation.get().getType().getNameAsString();
                 violations.add(violation(sourceFile, variable,
                         "Пул '" + variable.getNameAsString() + "' (" + type + ") создан без"
-                                + " setWaitForTasksToCompleteOnShutdown(true): при остановке приложения Spring"
-                                + " вызывает у него shutdownNow() - выполняющиеся задачи прерываются, а те, что"
-                                + " ждали в очереди, отбрасываются. При каждой выкладке принятая, но не"
-                                + " выполненная работа пропадает; задайте"
-                                + " setWaitForTasksToCompleteOnShutdown(true) и setAwaitTerminationSeconds(...) с"
-                                + " запасом на самую долгую задачу"));
+                                + " setWaitForTasksToCompleteOnShutdown(true). При shutdownNow() возможны"
+                                + " прерывание текущих задач и отмена ожидающих. Если задачи должны завершиться,"
+                                + " согласуйте время остановки приложения с setAwaitTerminationSeconds(...)."));
             }
         }
         return violations;

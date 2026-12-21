@@ -89,17 +89,15 @@ public class UntypedBatchParametersRule extends AbstractContextRule {
                 continue;
             }
             for (MethodCallExpr call : source.nodesOf(MethodCallExpr.class)) {
-                if (!JdbcBatches.isBatchUpdate(call) || call.getArguments().size() < 2) {
+                if (!JdbcBatches.isBatchUpdate(call) || call.getArguments().size() < 2 || JdbcBatches.emptyNamedBatch(call)) {
                     continue;
                 }
                 findAdvice(call).ifPresent(advice -> {
                     Violation violation = violation(source.path(), line(call),
                             "'" + call.getScope().get() + ".batchUpdate(...)' получает значения без типов SQL:"
-                                    + " для каждого NULL Spring спрашивает тип параметра у драйвера"
-                                    + " (ParameterMetaData.getParameterType), а у PostgreSQL, Oracle и SQL Server это"
-                                    + " обращение к базе на каждое пустое значение; задайте"
-                                    + " spring.jdbc.getParameterType.ignore=true (файл spring.properties или -D) либо "
-                                    + advice + ". Spring Boot 3.2.1+ для PostgreSQL и SQL Server делает это сам");
+                                    + " при передаче NULL Spring может запрашивать тип у драйвера через"
+                                    + " ParameterMetaData.getParameterType. Стоимость зависит от версии Spring"
+                                    + " и драйвера. Если эти обращения замедляют запись, " + advice);
                     // Версия Spring в файлах сборки не названа - действует ли обход, по проекту не видно
                     violations.add(versions.isEmpty() ? violation.withConfidence(Confidence.SUSPICION) : violation);
                 });

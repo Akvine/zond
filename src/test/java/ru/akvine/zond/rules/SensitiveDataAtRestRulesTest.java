@@ -40,7 +40,8 @@ class SensitiveDataAtRestRulesTest {
                 }
                 """);
         assertThat(violations).extracting(Violation::line).containsExactly(10, 13);
-        assertThat(violations.get(0).message()).contains("'fullPan'", "PCI DSS", "@Convert", "toString()");
+        assertThat(violations.get(0).message()).contains("'fullPan'", "PCI DSS", "@Convert", "toString()",
+                "формат данных").doesNotContain("без шифрования на стороне приложения");
         assertThat(violations.get(0).confidenceOrDefault()).isEqualTo(Confidence.PROBABLE);
         assertThat(violations.get(1).message()).contains("'cvv'", "запрещает хранить");
     }
@@ -135,7 +136,7 @@ class SensitiveDataAtRestRulesTest {
                 .containsExactly("client.p12", "server.jks", "service.key");
         assertThat(violations.get(1).message())
                 .contains("'app/src/main/resources/server.jks'", "не закрыт .gitignore", "в каждую сборку")
-                .contains("перевыпустите");
+                .contains("перевыпустите", "отслеживается ли файл").doesNotContain("ключ попадет");
         assertThat(violations.get(2).message()).contains("Файл с закрытым ключом").doesNotContain("в каждую сборку");
         assertThat(violations).allMatch(violation -> violation.confidenceOrDefault() == Confidence.PROBABLE);
     }

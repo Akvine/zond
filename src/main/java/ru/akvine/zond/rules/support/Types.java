@@ -467,6 +467,11 @@ public class Types {
                         .filter(ResolvedType::isReferenceType)
                         .or(() -> Optional.of(inferred));
             }
+            if (expression instanceof MethodCallExpr call
+                    && call.getParentNode().orElse(null) instanceof MethodCallExpr next
+                    && next.getScope().orElse(null) == call) {
+                return GenericSignatures.fluentResult(call, inferred).or(() -> Optional.of(inferred));
+            }
             return Optional.of(inferred);
         } catch (RuntimeException | StackOverflowError exception) {
             return Lombok.resolve(expression).or(() -> elementType(expression));

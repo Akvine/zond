@@ -4,8 +4,11 @@ import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.AnnotationExpr;
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
+import ru.akvine.zond.loaders.ProjectDeclarations;
+import ru.akvine.zond.loaders.TypeImports;
 import ru.akvine.zond.models.ScanContext;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.TextFile;
@@ -16,6 +19,9 @@ import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.files.BuildFiles;
 import ru.akvine.zond.rules.files.SpringVersions;
+import ru.akvine.zond.rules.support.Annotations;
+import ru.akvine.zond.rules.support.ExecutionSources;
+import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.SourceMarkers;
 
 import java.util.ArrayList;
@@ -38,6 +44,10 @@ public class MissingEnableAnnotationRule extends AbstractRule implements Project
             "CacheEvict", "EnableCaching",
             "CachePut", "EnableCaching",
             "Retryable", "EnableRetry");
+
+    private static final Map<String, String> PROCESSORS = Map.of(
+            "org.springframework.scheduling.annotation.AsyncAnnotationBeanPostProcessor", "EnableAsync",
+            "org.springframework.scheduling.annotation.ScheduledAnnotationBeanPostProcessor", "EnableScheduling");
 
     // Аннотации resilience4j замечает аспект, который создает автонастройка стартера
     private static final Set<String> RESILIENCE_ANNOTATIONS = Set.of(
@@ -83,8 +93,23 @@ public class MissingEnableAnnotationRule extends AbstractRule implements Project
     public List<Violation> checkProject(List<SourceFile> sourceFiles) {
         Set<String> typeAnnotations = new HashSet<>();
         for (SourceFile sourceFile : sourceFiles) {
+            if (ExecutionSources.test(sourceFile)) {
+                continue;
+            }
             for (TypeDeclaration<?> type : sourceFile.nodesOf(TypeDeclaration.class)) {
-                type.getAnnotations().forEach(annotation -> typeAnnotations.add(nameOf(annotation)));
+                if (type.isAnnotationDeclaration() || Annotations.has(type, "TestConfiguration")) {
+                    continue;
+                }
+                typeAnnotations.addAll(Annotations.names(type));
+                for (MethodDeclaration method : type.getMethods()) {
+                    if (Annotations.has(method, "Bean")) {
+                        PROCESSORS.forEach((processor, enable) -> {
+                            if (LibraryTypes.isType(method.getType(), processor)) {
+                                typeAnnotations.add(enable);
+                            }
+                        });
+                    }
+                }
             }
         }
 
@@ -96,15 +121,22 @@ public class MissingEnableAnnotationRule extends AbstractRule implements Project
         // Об одной недостающей @Enable... сообщаем один раз, на первом методе
         Set<String> reported = new HashSet<>();
         for (SourceFile sourceFile : sourceFiles) {
+            if (ExecutionSources.test(sourceFile)) {
+                continue;
+            }
             for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
-                for (AnnotationExpr annotation : method.getAnnotations()) {
-                    String enable = REQUIRED.get(nameOf(annotation));
-                    if (enable != null && !typeAnnotations.contains(enable) && reported.add(enable)) {
-                        violations.add(violation(sourceFile, method,
-                                "@" + nameOf(annotation) + " на методе '" + method.getNameAsString() + "' не работает:"
-                                        + " в проекте нет @" + enable + ", и Spring эту аннотацию не замечает -"
-                                        + " метод выполняется как обычный; добавьте @" + enable + " на класс настроек"));
+                for (String name : Annotations.names(method).stream().sorted().toList()) {
+                    String enable = REQUIRED.get(name);
+                    if (enable == null || typeAnnotations.contains(enable) || reported.contains(enable)
+                            || !springAnnotation(method, name)) {
+                        continue;
                     }
+                    reported.add(enable);
+                    violations.add(violation(sourceFile, method,
+                            "Для @" + name + " на методе '" + method.getNameAsString() + "' в исходниках не найдено @"
+                                    + enable + ". Проверьте регистрацию обработчика в конфигурации Spring,"
+                                    + " включая XML и импортированные модули.")
+                            .withConfidence(Confidence.PROBABLE));
                 }
             }
         }
@@ -146,7 +178,7 @@ public class MissingEnableAnnotationRule extends AbstractRule implements Project
         MethodDeclaration first = null;
         SourceFile firstSource = null;
         for (SourceFile sourceFile : context.sources()) {
-            if (sourceFile.unit().getImports().stream()
+            if (ExecutionSources.test(sourceFile) || sourceFile.unit().getImports().stream()
                     .noneMatch(declaration -> declaration.getNameAsString().startsWith(RESILIENCE_PACKAGE))) {
                 continue;
             }
@@ -160,7 +192,8 @@ public class MissingEnableAnnotationRule extends AbstractRule implements Project
                 }
             }
         }
-        if (first == null || context.sources().stream().anyMatch(OWN_ASPECTS::matches)) {
+        if (first == null || context.sources().stream().filter(source -> !ExecutionSources.test(source))
+                .anyMatch(OWN_ASPECTS::matches)) {
             return List.of();
         }
         String annotation = first.getAnnotations().stream()
@@ -170,12 +203,26 @@ public class MissingEnableAnnotationRule extends AbstractRule implements Project
                 .orElseThrow();
         // Об одной причине сообщаем один раз, на первом методе
         return List.of(violation(firstSource, first,
-                "@" + annotation + " на методе '" + first.getNameAsString() + "' не работает: в сборке"
-                        + " стартер " + BOOT2_STARTER + ", а приложение на Spring Boot 3 - автонастройку"
-                        + " этого стартера третья версия не подхватывает, аспект аннотаций не создается,"
-                        + " и метод выполняется без защиты (таких методов в проекте: " + annotated + ");"
-                        + " подключите resilience4j-spring-boot3 и spring-boot-starter-aop")
-                .withLevel(ErrorLevel.MAJOR));
+                "Для @" + annotation + " на методе '" + first.getNameAsString() + "' найден стартер "
+                        + BOOT2_STARTER + " в проекте на Spring Boot " + versions.getFirst().major()
+                        + ". Автонастройка аспекта может отсутствовать (таких методов в проекте: " + annotated
+                        + "). Проверьте совместимость resilience4j-spring-boot3, AOP и регистрацию аспекта.")
+                .withLevel(ErrorLevel.MAJOR).withConfidence(Confidence.PROBABLE));
+    }
+
+    private boolean springAnnotation(MethodDeclaration method, String name) {
+        AnnotationExpr annotation = Annotations.find(method, name)
+                .or(() -> Annotations.findCarried(method, Set.of(name))).orElse(null);
+        if (annotation == null || ProjectDeclarations.of(annotation).annotation(annotation).isPresent()) {
+            return false;
+        }
+        String written = annotation.getNameAsString();
+        if (written.contains(".")) {
+            return written.startsWith("org.springframework.");
+        }
+        return annotation.findCompilationUnit().map(TypeImports::of).stream()
+                .flatMap(imports -> imports.explicit().stream())
+                .noneMatch(imported -> imported.endsWith("." + name) && !imported.startsWith("org.springframework."));
     }
 
     private String nameOf(AnnotationExpr annotation) {

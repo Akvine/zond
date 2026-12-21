@@ -43,8 +43,8 @@ public class EntityToStringWithRelationsRule extends AbstractEntityMethodWithRel
 
     @Override
     protected String message(String entity, String source, String relations) {
-        return source + " сущности '" + entity + "' выводит связи (" + relations + "): обычная запись в лог"
-                + " выполнит SQL-запрос за LAZY-связью либо упадет с LazyInitializationException, а на"
-                + " двусторонней связи уйдет в рекурсию; исключите связи из toString";
+        return source + " сущности '" + entity + "' выводит связи (" + relations + "). Запись в лог"
+                + " может вызвать дополнительную загрузку, LazyInitializationException или рекурсию."
+                + " Исключите связи из toString";
     }
 }

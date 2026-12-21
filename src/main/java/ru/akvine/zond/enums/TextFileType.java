@@ -27,6 +27,7 @@ public enum TextFileType {
     DOCKERFILE(FileKind.DOCKER),
     COMPOSE(FileKind.DOCKER),
     MESSAGES(FileKind.MESSAGES),
+    JMIX_SCREEN(FileKind.CONFIG),
     LOGBACK(FileKind.LOGGING),
     LOG4J2(FileKind.LOGGING),
     KUBERNETES(FileKind.KUBERNETES),
@@ -116,6 +117,9 @@ public enum TextFileType {
         }
         if (lines.stream().anyMatch(line -> line.contains(LIQUIBASE_XML_ROOT))) {
             return Optional.of(LIQUIBASE_XML);
+        }
+        if (lines.stream().anyMatch(line -> line.contains("jmix.io/schema/ui/window"))) {
+            return Optional.of(JMIX_SCREEN);
         }
         return lines.stream().anyMatch(line -> MYBATIS_MAPPER_ROOT.matcher(line).matches())
                 ? Optional.of(MYBATIS_MAPPER)

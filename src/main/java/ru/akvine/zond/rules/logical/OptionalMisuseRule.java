@@ -11,14 +11,17 @@ import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.stmt.ReturnStmt;
 import com.github.javaparser.ast.stmt.TryStmt;
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.AssertedValues;
 import ru.akvine.zond.rules.support.ConstantValues;
 import ru.akvine.zond.rules.support.ElementTypes;
+import ru.akvine.zond.rules.support.ExecutionSources;
 import ru.akvine.zond.rules.support.Guards;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
@@ -108,9 +111,16 @@ public class OptionalMisuseRule extends AbstractRule {
             // get() внутри try, который ловит NoSuchElementException, - отсутствие значения уже обработано
             if ((isUncheckedSource(scope) || isUncheckedVariable(scope, call)) && !isCaught(call)
                     && !isOverNonEmptyCollection(scope, call) && !isMatchedBefore(scope, call)) {
-                violations.add(violation(sourceFile, call,
-                        "Optional.get() без проверки в '" + call + "': на пустом Optional будет"
-                                + " NoSuchElementException; используйте orElseThrow(), orElse() или ifPresent()"));
+                if (ExecutionSources.test(sourceFile)) {
+                    violations.add(violation(sourceFile, call, "Optional.get() в тесте без проверки наличия значения."
+                            + " При пустом результате NoSuchElementException затруднит диагностику."
+                            + " Проверьте содержимое Optional или добавьте пояснение через orElseThrow(...)")
+                            .withConfidence(Confidence.SUSPICION));
+                } else {
+                    violations.add(violation(sourceFile, call,
+                            "Optional.get() без проверки в '" + call + "': на пустом Optional будет"
+                                    + " NoSuchElementException; используйте orElseThrow(), orElse() или ifPresent()"));
+                }
             }
         }
         return violations;
@@ -252,7 +262,7 @@ public class OptionalMisuseRule extends AbstractRule {
         }
         return !Guards.isProven(call, (check, truth) -> provesPresence(check, truth, names)
                         || list.isPresent() && allPresent(check, truth, list.get(), call),
-                assertion -> false);
+                assertion -> AssertedValues.provesPresent(assertion, scope));
     }
 
     // if (items.stream().anyMatch(Optional::isEmpty)) return; ... items.get(i).get()

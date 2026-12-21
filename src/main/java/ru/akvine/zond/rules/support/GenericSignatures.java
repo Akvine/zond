@@ -102,6 +102,38 @@ public final class GenericSignatures {
         }
     }
 
+    /**
+     * В цепочке Base&lt;SELF, E&gt; решатель иногда подставляет E вместо SELF.
+     * Меняем результат только когда проекция сигнатуры на получателя возвращает
+     * сам тип получателя. Вызов, который действительно извлекает элемент, не меняется.
+     */
+    public static Optional<ResolvedType> fluentResult(MethodCallExpr call, ResolvedType inferred) {
+        if (!inferred.isReferenceType() || call.getScope().isEmpty()) {
+            return Optional.empty();
+        }
+        try {
+            ResolvedReferenceType receiver = Types.resolve(call.getScope().get())
+                    .filter(ResolvedType::isReferenceType)
+                    .map(ResolvedType::asReferenceType)
+                    .orElse(null);
+            if (receiver == null || receiver.getQualifiedName().equals(inferred.asReferenceType().getQualifiedName())) {
+                return Optional.empty();
+            }
+            boolean matchesArgument = receiver.typeParametersValues().stream()
+                    .filter(ResolvedType::isReferenceType)
+                    .anyMatch(argument -> argument.asReferenceType().getQualifiedName()
+                            .equals(inferred.asReferenceType().getQualifiedName()));
+            if (!matchesArgument) {
+                return Optional.empty();
+            }
+            return of(call).map(Signature::result)
+                    .filter(ResolvedType::isReferenceType)
+                    .filter(result -> receiver.getQualifiedName().equals(result.asReferenceType().getQualifiedName()));
+        } catch (RuntimeException | StackOverflowError unresolved) {
+            return Optional.empty();
+        }
+    }
+
     public static Optional<String> typeArgument(Expression receiver, String target, int index) {
         synchronized (Types.class) {
             try {

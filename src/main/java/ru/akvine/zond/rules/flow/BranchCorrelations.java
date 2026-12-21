@@ -4,6 +4,7 @@ import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
+import com.github.javaparser.ast.expr.UnaryExpr;
 import com.github.javaparser.ast.stmt.BlockStmt;
 import com.github.javaparser.ast.stmt.ExpressionStmt;
 import com.github.javaparser.ast.stmt.IfStmt;
@@ -23,6 +24,40 @@ public final class BranchCorrelations {
     public BranchCorrelations(FlowAccesses accesses, Map<String, String> primitiveTypes) {
         this.accesses = accesses;
         this.primitiveTypes = primitiveTypes;
+    }
+
+    /**
+     * Если A && flag ложно, то при flag == true верны факты ветви !A. Симметрично для A || flag.
+     * Это работает и при распаковке Boolean. Запись в значение или флаг удаляет связь в FlowState.assign.
+     */
+    public static FlowState shortCircuit(
+            Expression right, boolean conjunction, FlowState skipped, FlowState evaluated) {
+        FlowState joined = FlowState.join(skipped, evaluated);
+        if (skipped == null || evaluated == null || joined == skipped || joined == evaluated) {
+            return joined;
+        }
+        Expression expression = Nodes.unwrap(right);
+        boolean flagValue = conjunction;
+        if (expression instanceof UnaryExpr unary && unary.getOperator() == UnaryExpr.Operator.LOGICAL_COMPLEMENT) {
+            flagValue = !flagValue;
+            expression = Nodes.unwrap(unary.getExpression());
+        }
+        if (!(expression instanceof NameExpr name)) {
+            return joined;
+        }
+        String flag = name.getNameAsString();
+        if (!skipped.has(flag) || !evaluated.has(flag)) {
+            return joined;
+        }
+        for (String variable : skipped.names()) {
+            FlowValue value = skipped.get(variable);
+            FlowValue other = evaluated.get(variable);
+            if (!variable.equals(flag) && !variable.startsWith(FlowAccessPaths.THIS) && value.isNotNull()
+                    && !value.numeric() && other != null && other.isNullish()) {
+                joined.correlate(new FlowState.Correlation(variable, flag, flagValue, value, Set.of(flag)));
+            }
+        }
+        return joined;
     }
 
     /**

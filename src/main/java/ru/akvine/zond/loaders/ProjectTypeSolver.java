@@ -42,6 +42,7 @@ class ProjectTypeSolver {
             GuavaCache.create(CacheBuilder.newBuilder().maximumSize(32_768).build()));
     private final List<Path> jars;
     private final LibraryTypes libraries;
+    private final List<SpringPropertyMetadata.Archive> propertyArchives;
     private final List<Path> failures = new ArrayList<>();
     private final Set<Path> sourceRoots = new LinkedHashSet<>();
 
@@ -76,6 +77,7 @@ class ProjectTypeSolver {
                 System.err.println("Не удалось прочитать библиотеку " + jar + ": " + exception.getMessage());
             }
         }
+        propertyArchives = indexes.stream().flatMap(index -> index.springMetadata().stream()).toList();
         libraries = new LibraryTypes(indexes);
         if (!indexes.isEmpty()) {
             solver.add(libraries);
@@ -83,6 +85,12 @@ class ProjectTypeSolver {
     }
 
     public List<Path> jars() { return List.copyOf(jars); }
+
+    public SpringPropertyMetadata properties(Set<Path> estimated, Set<Path> explicit) {
+        return new SpringPropertyMetadata(propertyArchives.stream()
+                .filter(archive -> !estimated.contains(archive.file()) || explicit.contains(archive.file()))
+                .toList());
+    }
 
     public List<Path> failedLibraries() {
         return List.copyOf(failures);

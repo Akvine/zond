@@ -20,8 +20,8 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * Необязательный параметр запроса с типом-примитивом. Когда клиент его не передает, Spring должен положить
- * в параметр null, а в int или boolean null не помещается - запрос заканчивается ошибкой.
+ * Spring MVC при отсутствии необязательного значения подставляет false для boolean.
+ * Для остальных примитивов AbstractNamedValueMethodArgumentResolver.handleNullValue выбрасывает исключение.
  */
 @Component
 public class OptionalPrimitiveParameterRule extends AbstractRule {
@@ -32,7 +32,7 @@ public class OptionalPrimitiveParameterRule extends AbstractRule {
     private static final String DEFAULT_VALUE = "defaultValue";
     private static final String FALSE = "false";
     private static final Map<String, String> WRAPPERS = Map.of(
-            "int", "Integer", "long", "Long", "boolean", "Boolean", "double", "Double", "float", "Float",
+            "int", "Integer", "long", "Long", "double", "Double", "float", "Float",
             "short", "Short", "byte", "Byte", "char", "Character");
 
     @Override
@@ -42,7 +42,7 @@ public class OptionalPrimitiveParameterRule extends AbstractRule {
 
     @Override
     public String description() {
-        return "Сканирует код и ищет необязательные параметры запроса (required = false) с типом-примитивом";
+        return "Ищет необязательные параметры Spring MVC, для которых примитив не допускает отсутствующего значения";
     }
 
     // И необязательность, и тип записаны прямо в объявлении параметра

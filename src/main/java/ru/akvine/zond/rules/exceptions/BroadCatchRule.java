@@ -2,7 +2,6 @@ package ru.akvine.zond.rules.exceptions;
 
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.MethodCallExpr;
-import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.stmt.CatchClause;
 import com.github.javaparser.ast.stmt.ThrowStmt;
 import com.github.javaparser.ast.stmt.TryStmt;
@@ -33,9 +32,6 @@ public class BroadCatchRule extends AbstractRule {
             "shutdown", "shutdownNow", "close", "stop", "disconnect", "destroy", "release", "unlock", "awaitTermination",
             "interrupt", "cancel");
     private static final String PRE_DESTROY = "PreDestroy";
-    // Обработчик ошибки асинхронной цепочки: исключение уходит к тому, кто ждет результат
-    private static final Set<String> FAILURE_HANDLERS = Set.of(
-            "onFailure", "onError", "tellFailure", "completeExceptionally", "setException", "fail", "failure");
     private static final Set<String> BROAD_TYPES = Set.of("Throwable", "Exception");
 
     @Override
@@ -62,7 +58,7 @@ public class BroadCatchRule extends AbstractRule {
             // ошибка программирования не пропадет бесследно, а широкий catch остается вопросом стиля
             Optional<String> broadType = findBroadType(clause.getParameter().getType());
             if (broadType.isPresent() && !rethrows(clause) && !CodeContexts.passesExceptionOn(clause)
-                    && !isRelease(clause) && !passesToFailureHandler(clause)) {
+                    && !isRelease(clause) && !new ExceptionCauses(clause).returnsOrLogsFailure()) {
                 violations.add(violation(sourceFile, clause, "catch (" + broadType.get() + "), в котором исключение"
                         + " теряется: оно не выброшено дальше и никому не передано, поэтому вместе с ожидаемыми"
                         + " ошибками бесследно пропадут и ошибки программирования (NullPointerException и т.п.);"
@@ -89,20 +85,6 @@ public class BroadCatchRule extends AbstractRule {
                 .map(LocalTypes::typeName)
                 .filter(BROAD_TYPES::contains)
                 .findFirst();
-    }
-
-    /**
-     * Освобождение ресурса при остановке: destroy() { try { scheduler.shutdownNow(); } catch (Exception e) { ... } }.
-     * Сбой здесь уже ничего не испортит, а остановку остальных ресурсов прерывать нельзя
-     */
-    // msg.getCallback().onFailure(new RuleEngineException(e.getMessage(), e)): сбой передан тому, кто ждет ответ
-    private boolean passesToFailureHandler(CatchClause clause) {
-        String exception = clause.getParameter().getNameAsString();
-        return clause.getBody().findAll(MethodCallExpr.class).stream()
-                .filter(call -> FAILURE_HANDLERS.contains(call.getNameAsString()))
-                .flatMap(call -> call.getArguments().stream())
-                .anyMatch(argument -> argument.findAll(NameExpr.class).stream()
-                        .anyMatch(name -> name.getNameAsString().equals(exception)));
     }
 
     // Освобождение ресурса: при остановке бина либо в любом месте, если сбой закрытия записан в лог со стеком -

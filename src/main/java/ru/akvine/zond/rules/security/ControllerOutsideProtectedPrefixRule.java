@@ -133,7 +133,8 @@ public class ControllerOutsideProtectedPrefixRule extends AbstractContextRule {
                     "Контроллер '" + controller.name() + "' лежит в пакете '" + controller.packageName() + "' вместе с "
                             + behind.size() + " контроллерами, которые закрыты правилом " + AccessMap.describe(closed)
                             + ", но его адрес '" + controller.paths().get(0) + "' под это правило не попадает и открыт"
-                            + " правилом " + AccessMap.describe(open) + ": его обработчики доступны без входа. Если"
+                            + " правилом " + AccessMap.describe(open) + ". Этот фильтр пропускает запрос без входа."
+                            + " Проверьте ограничения на уровне методов и других фильтров. Если"
                             + " контроллер административный, перенесите его адрес под '" + prefix + "' либо добавьте"
                             + " для него свое правило доступа"));
         }

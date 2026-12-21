@@ -37,13 +37,13 @@ public class DumpFileInProjectRule extends AbstractContextRule {
 
     private enum Kind {
         HEAP_DUMP(Pattern.compile(".*\\.hprof(\\.gz)?"), ErrorLevel.MAJOR,
-                "Дамп памяти JVM: в нем все, что было в памяти процесса, - пароли, токены, данные клиентов"),
+                "Дамп памяти JVM может содержать пароли, токены и данные клиентов"),
         DATABASE(Pattern.compile(".*\\.(mv\\.db|trace\\.db|h2\\.db|sqlite3?|db)"), ErrorLevel.MAJOR,
-                "Файл базы данных: в нем данные, с которыми работало приложение"),
+                "Файл базы данных может содержать данные приложения"),
         CRASH_LOG(Pattern.compile("hs_err_pid\\d+\\.log"), ErrorLevel.MINOR,
                 "Отчет об аварии JVM: в нем параметры запуска и переменные окружения"),
         LOG(Pattern.compile(".*\\.log(\\.[\\w-]+)*"), ErrorLevel.MINOR,
-                "Файл лога: в логи попадают адреса, идентификаторы и тексты запросов");
+                "Файл лога может накапливать адреса, идентификаторы и тексты запросов");
 
         private final Pattern name;
         private final ErrorLevel level;
@@ -94,9 +94,9 @@ public class DumpFileInProjectRule extends AbstractContextRule {
                 continue;
             }
             // Без .git и .gitignore неизвестно, хранится ли папка в репозитории вообще
-            violations.add(violation(file, kind.get().risk + ". Файл '" + relative + "' лежит в папке проекта и не"
-                    + " закрыт .gitignore: он попадет в репозиторий с первым же git add; удалите его и добавьте"
-                    + " шаблон в .gitignore")
+            violations.add(violation(file, kind.get().risk + ". В папке проекта найден файл '" + relative
+                    + "'. Проверьте, исключён ли он из поставки" + (repository ? " и из Git" : "")
+                    + ". Храните такие файлы вне исходников")
                     .withLevel(kind.get().level)
                     .withConfidence(repository ? Confidence.PROBABLE : Confidence.SUSPICION));
         }

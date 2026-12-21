@@ -75,12 +75,9 @@ public class AdminPathOpenToAllRule extends AbstractContextRule {
             List<String> names = exposed.stream().limit(SHOWN_CONTROLLERS).map(AccessMap.Controller::name).toList();
             String shown = String.join(", ", names) + (exposed.size() > SHOWN_CONTROLLERS ? " и другие" : "");
             violations.add(violation(configuration, open.call().getName(),
-                    "Правило " + AccessMap.describe(open) + " открывает административные адреса всем: Spring"
-                            + " Security пропускает к ним запрос без входа (" + shown + "). Если вызывающего проверяют"
-                            + " сами обработчики - общим секретом в запросе, - это слабее входа: секрет один на"
-                            + " всех, не истекает, попадает в журналы и подбирается, а обработчик, где проверку"
-                            + " забыли, открыт без предупреждения; закройте адреса ролью (hasRole) либо вынесите"
-                            + " их на отдельный порт управления, недоступный снаружи"));
+                    "Правило " + AccessMap.describe(open) + " пропускает запросы к административным маршрутам"
+                            + " без проверки роли на этом этапе (" + shown + "). Проверьте защиту методов,"
+                            + " дополнительные фильтры и необходимость общего ограничения через hasRole."));
         }
         return violations;
     }

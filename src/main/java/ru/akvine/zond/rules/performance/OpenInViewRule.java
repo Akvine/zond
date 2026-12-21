@@ -14,16 +14,11 @@ import ru.akvine.zond.rules.RuleCodes;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
-import java.util.regex.Pattern;
 
 @Component
 public class OpenInViewRule extends AbstractContextRule {
     private static final String OPEN_IN_VIEW = "spring.jpa.open-in-view";
     private static final String ENABLED = "true";
-
-    // Основной файл настроек, без профиля: application.properties, application.yml
-    private static final Pattern MAIN_CONFIG = Pattern.compile("^application\\.(properties|yml|yaml)$");
 
     // Признак того, что приложение вообще работает с БД через JPA, когда кода в проверке нет
     private static final List<String> JPA_PREFIXES = List.of("spring.jpa.", "spring.datasource.");
@@ -47,7 +42,8 @@ public class OpenInViewRule extends AbstractContextRule {
         boolean jpaInCode = context.sources().isEmpty() || context.sources().stream().anyMatch(this::usesJpa);
         List<Violation> violations = new ArrayList<>();
         if (jpaInCode) {
-            context.configFiles().forEach(configFile -> violations.addAll(checkConfig(configFile)));
+            boolean hasBase = packagedConfiguration(context);
+            context.configFiles().forEach(file -> violations.addAll(checkConfig(file, context, hasBase)));
         }
         return violations;
     }
@@ -62,25 +58,34 @@ public class OpenInViewRule extends AbstractContextRule {
         return ErrorType.PERFORMANCE;
     }
 
-    private List<Violation> checkConfig(ConfigFile configFile) {
-        String message = "сессия Hibernate остается открытой до конца HTTP-запроса - LAZY-связи молча"
-                + " подгружаются из контроллера и при сериализации ответа, отдельным запросом каждая, а соединение"
-                + " с БД занято все время запроса; задайте " + OPEN_IN_VIEW + "=false";
-
-        Optional<ConfigProperty> property = configFile.find(OPEN_IN_VIEW);
-        if (property.isPresent()) {
-            return ENABLED.equalsIgnoreCase(property.get().value())
-                    ? List.of(violation(configFile.path(), property.get().line(), OPEN_IN_VIEW + "=true: " + message))
-                    : List.of();
+    private List<Violation> checkConfig(ConfigFile file, ScanContext context, boolean hasBase) {
+        if (file.isNonProduction()) {
+            return List.of();
         }
-
-        // Свойство не задано, а по умолчанию оно включено. Сообщаем один раз - для основного файла
-        boolean isMainConfig = MAIN_CONFIG.matcher(configFile.path().getFileName().toString()).matches();
-        boolean usesJpa = configFile.properties().stream()
+        String advice = "При стандартной настройке веб-приложения с JPA ленивые связи могут загружаться"
+                + " при формировании ответа. Проверьте число запросов и возможность отключить Open-in-View.";
+        List<ConfigProperty> settings = file.productionValues(OPEN_IN_VIEW);
+        if (!settings.isEmpty()) {
+            return settings.stream().filter(property -> ENABLED.equalsIgnoreCase(property.value()))
+                    .map(property -> violation(file.path(), property.line(), OPEN_IN_VIEW + "=true. " + advice))
+                    .toList();
+        }
+        if (!SpringConfigOrigins.isMain(file)
+                || hasBase && SpringConfigOrigins.isAdditionalFile(file.path(), context)) {
+            return List.of();
+        }
+        boolean usesJpa = file.productionProperties().stream()
                 .anyMatch(candidate -> JPA_PREFIXES.stream().anyMatch(candidate.key()::startsWith));
-        return isMainConfig && usesJpa && !configFile.isNonProduction()
-                ? List.of(violation(configFile.path(), OPEN_IN_VIEW + " не задано, а по умолчанию оно включено: " + message))
-                : List.of();
+        return usesJpa ? List.of(violation(file.path(), OPEN_IN_VIEW
+                + " не задано в основном файле. " + advice)) : List.of();
+    }
+
+    private boolean packagedConfiguration(ScanContext context) {
+        return SpringConfigOrigins.packagedFile(context)
+                .filter(file -> !file.productionValues(OPEN_IN_VIEW).isEmpty()
+                        || file.productionProperties().stream()
+                        .anyMatch(property -> JPA_PREFIXES.stream().anyMatch(property.key()::startsWith)))
+                .isPresent();
     }
 
     private boolean usesJpa(SourceFile sourceFile) {

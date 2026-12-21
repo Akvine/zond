@@ -90,12 +90,13 @@ public class DebugAgentInDeploymentRule extends AbstractContextRule {
                 ? "принимает подключения со всех сетевых интерфейсов (address=" + where + ")"
                 : "задан одним портом (address=" + where + "): до Java 9 это все сетевые интерфейсы, с Java 9 -"
                 + " только сама машина";
-        Violation violation = violation(file.path(), line,
-                "В настройках запуска включен отладочный агент JDWP, и он " + scope + ". Протокол отладки не знает"
-                        + " ни аутентификации, ни шифрования: тот, кто дотянется до порта, выполнит в JVM"
-                        + " произвольный код. Уберите агент из настроек, с которыми приложение разворачивают;"
-                        + " для разовой отладки привязывайте его к localhost и пробрасывайте порт"
-                        + " (kubectl port-forward, ssh -L)");
+        String condition = Deployments.optionsCondition(file, line);
+        Violation violation = violation(file.path(), line, condition
+                + "JDWP " + scope + ". Доступ к отладчику позволяет выполнить произвольный код."
+                + " Уберите агент из рабочих настроек. При локальной отладке привяжите его к localhost.");
+        if (!condition.isEmpty()) {
+            violation = violation.withConfidence(Confidence.SUSPICION);
+        }
         if (everywhere && !Deployments.isDevelopment(file.path())) {
             violations.add(violation.withLevel(ErrorLevel.CRITICAL));
         } else {

@@ -15,8 +15,10 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.rules.files.ConfigKeys;
 
 import java.beans.Introspector;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Period;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
@@ -33,9 +35,13 @@ public final class SpringBinding {
     private static final Set<String> COLLECTIONS = Set.of("List", "Collection", "Set", "ArrayList", "LinkedList");
     private static final Set<String> MAPS = Set.of("Map", "HashMap", "LinkedHashMap", "SortedMap", "TreeMap",
             "ConcurrentMap", "ConcurrentHashMap", "NavigableMap");
-    private final Map<String, Optional<TypeDeclaration<?>>> roots = new HashMap<>();
+    private final Map<String, List<Binding>> roots = new HashMap<>();
+    private final Modules modules;
     private final Map<TypeDeclaration<?>, Map<String, Property>> schemas = new IdentityHashMap<>();
     private final ProjectClasses classes;
+
+    public record Binding(Optional<TypeDeclaration<?>> target, Optional<Path> module) {
+    }
 
     public record Property(String name, Type type) {
     }
@@ -44,6 +50,7 @@ public final class SpringBinding {
     }
 
     public SpringBinding(List<SourceFile> sources) {
+        modules = Modules.of(sources);
         classes = ProjectClasses.of(sources);
         for (SourceFile source : sources) {
             for (AnnotationExpr annotation : source.nodesOf(AnnotationExpr.class)) {
@@ -67,22 +74,53 @@ public final class SpringBinding {
                 target = declaration(factory.getType());
             }
             // Несколько потребителей одного префикса могут объявлять разные подмножества ключей.
-            roots.merge(ConfigKeys.normalize(prefix), target, (a, b) -> Optional.empty());
+            Optional<Path> module = Modules.fileOf(annotation).flatMap(modules::moduleOf);
+            roots.computeIfAbsent(ConfigKeys.normalize(prefix), key -> new ArrayList<>()).add(new Binding(target, module));
         }
     }
 
-    public Optional<Problem> check(ConfigProperty property, String key) {
-        if (roots.isEmpty()) {
-            return Optional.empty();
-        }
+    public boolean hasPrefix(String key) {
         for (int dot = key.lastIndexOf('.'); dot > 0; dot = key.lastIndexOf('.', dot - 1)) {
-            Optional<TypeDeclaration<?>> root = roots.get(key.substring(0, dot));
-            if (root != null) {
-                String path = key.substring(dot + 1);
-                return root.flatMap(type -> checkPath(property, type, path.split("\\.")));
+            if (roots.containsKey(key.substring(0, dot))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public Optional<Problem> check(ConfigProperty property, String key) {
+        return check(property, key, Optional.empty());
+    }
+
+    public Optional<Problem> check(ConfigProperty property, String key, Optional<Path> module) {
+        for (int dot = key.lastIndexOf('.'); dot > 0; dot = key.lastIndexOf('.', dot - 1)) {
+            List<Binding> bindings = roots.get(key.substring(0, dot));
+            if (bindings != null) {
+                return checkBindings(property, key.substring(dot + 1).split("\\."), bindings, module);
             }
         }
         return Optional.empty();
+    }
+
+    private Optional<Problem> checkBindings(ConfigProperty property, String[] path, List<Binding> bindings,
+                                             Optional<Path> module) {
+        boolean local = module.isPresent() && bindings.stream().anyMatch(binding -> binding.module().equals(module));
+        boolean accepted = false;
+        Problem unknown = null;
+        for (Binding binding : bindings) {
+            if (local && binding.module().isPresent() && !binding.module().equals(module)) {
+                continue;
+            }
+            Optional<Problem> problem = binding.target().flatMap(type -> checkPath(property, type, path));
+            if (problem.isEmpty()) {
+                accepted = true;
+            } else if (!problem.get().unknownKey()) {
+                return problem;
+            } else {
+                unknown = problem.get();
+            }
+        }
+        return accepted ? Optional.empty() : Optional.ofNullable(unknown);
     }
 
     public Optional<Problem> checkPath(ConfigProperty property, TypeDeclaration<?> owner, String[] path) {

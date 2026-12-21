@@ -1,20 +1,28 @@
 package ru.akvine.zond.rules.logical;
 
+import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
+import com.github.javaparser.ast.expr.AssignExpr;
+import com.github.javaparser.ast.expr.BinaryExpr;
+import com.github.javaparser.ast.expr.ConditionalExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.stmt.BlockStmt;
 import com.github.javaparser.ast.stmt.ExpressionStmt;
 import com.github.javaparser.ast.stmt.IfStmt;
 import com.github.javaparser.ast.stmt.ReturnStmt;
 import com.github.javaparser.ast.stmt.Statement;
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
+import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Guards;
 import ru.akvine.zond.rules.support.LibraryTypes;
@@ -28,7 +36,7 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 @Component
-public class EqualsOnPossibleNullRule extends AbstractRule {
+public class EqualsOnPossibleNullRule extends AbstractRule implements ProjectRule {
     private static final String ENTRY_KEY = "getKey";
     private static final Set<String> EQUALS_METHODS = Set.of("equals", "equalsIgnoreCase");
     private static final Pattern GETTER = Pattern.compile("^get[A-Z].*");
@@ -47,17 +55,36 @@ public class EqualsOnPossibleNullRule extends AbstractRule {
     }
 
     @Override
-    public List<Violation> check(SourceFile sourceFile) {
-        return sourceFile.nodesOf(MethodCallExpr.class).stream()
+    public List<Violation> checkProject(List<SourceFile> files) {
+        StringPropertyWrites writes = new StringPropertyWrites(files);
+        return files.stream().flatMap(source -> source.nodesOf(MethodCallExpr.class).stream()
                 .filter(call -> EQUALS_METHODS.contains(call.getNameAsString()) && call.getArguments().size() == 1)
                 .filter(call -> call.getArgument(0).isStringLiteralExpr() && call.getScope().isPresent())
                 .filter(call -> mayBeNull(call.getScope().get()) && !TestClasses.isInside(call))
                 .filter(call -> !isNullChecked(call) && !isDereferencedEarlier(call))
-                .map(call -> violation(sourceFile, call,
-                        "'" + call + "': если '" + call.getScope().get() + "' окажется null, будет"
-                                + " NullPointerException; поменяйте местами - " + call.getArgument(0) + "."
-                                + call.getNameAsString() + "(" + call.getScope().get() + ")"))
-                .toList();
+                .filter(call -> !knownValue(Nodes.unwrap(call.getScope().get()), writes))
+                .map(call -> finding(source, call, writes))).toList();
+    }
+
+    private boolean knownValue(Expression receiver, StringPropertyWrites writes) {
+        if (receiver instanceof NameExpr name
+                && LocalTypes.findDeclaration(name).orElse(null) instanceof Parameter parameter
+                && parameter.getParentNode().orElse(null) instanceof MethodDeclaration method && method.isPrivate()) {
+            return writes.supplied(name);
+        }
+        return receiver instanceof MethodCallExpr getter && FrameworkStringValues.required(getter);
+    }
+
+    private Violation finding(SourceFile source, MethodCallExpr call, StringPropertyWrites writes) {
+        Expression receiver = Nodes.unwrap(call.getScope().orElseThrow());
+        String preferred = call.getArgument(0) + "." + call.getNameAsString() + "(" + receiver + ")";
+        if (receiver instanceof MethodCallExpr getter && writes.initialized(getter)) {
+            return violation(source, call, "В найденных конструкторах и сеттерах для '" + receiver
+                    + "' передаются строки. Проверьте возможность null при внешнем создании объекта."
+                    + " Устойчивое к null сравнение — " + preferred).withConfidence(Confidence.SUSPICION);
+        }
+        return violation(source, call, "Если '" + receiver + "' окажется null, сравнение вызовет"
+                + " NullPointerException. Для обработки null как несовпадения используйте " + preferred);
     }
 
     @Override
@@ -139,24 +166,63 @@ public class EqualsOnPossibleNullRule extends AbstractRule {
      * исключение возникло бы там, и до сравнения дело бы не дошло. Обращение в соседней ветке не считается
      */
     private boolean isDereferencedEarlier(MethodCallExpr call) {
-        String value = call.getScope().get().toString();
-        int position = call.getBegin().map(begin -> begin.line).orElse(0);
-        int column = call.getBegin().map(begin -> begin.column).orElse(0);
+        Expression receiver = call.getScope().orElseThrow();
         return Nodes.enclosingCallable(call).stream()
                 .flatMap(callable -> callable.findAll(MethodCallExpr.class).stream())
-                .filter(earlier -> earlier != call
-                        && earlier.getScope().filter(scope -> scope.toString().equals(value)).isPresent())
-                .filter(earlier -> earlier.getBegin()
-                        .filter(begin -> begin.line < position || begin.line == position && begin.column < column)
-                        .isPresent())
-                .anyMatch(earlier -> earlier.findAncestor(BlockStmt.class)
-                        .filter(block -> Nodes.isInside(call, block))
-                        .isPresent()
-                        && earlier.findAncestor(LambdaExpr.class).equals(call.findAncestor(LambdaExpr.class)));
+                .filter(earlier -> earlier != call && earlier.getScope().filter(receiver::equals).isPresent())
+                .filter(earlier -> before(earlier, call) && unchanged(receiver, earlier, call))
+                .anyMatch(earlier -> alwaysEvaluated(earlier, call));
+    }
+
+    private boolean alwaysEvaluated(MethodCallExpr earlier, MethodCallExpr use) {
+        Node child = earlier;
+        for (Node node = earlier.getParentNode().orElse(null); node != null; node = node.getParentNode().orElse(null)) {
+            if (node instanceof LambdaExpr || node instanceof MethodDeclaration) {
+                return false;
+            }
+            if (node instanceof BlockStmt block) {
+                return Nodes.isInside(use, block) && !Nodes.isInNestedScope(use, block);
+            }
+            if (node instanceof IfStmt branch && child != branch.getCondition()
+                    || node instanceof ConditionalExpr condition && child != condition.getCondition()
+                    || node instanceof BinaryExpr binary && child == binary.getRight()
+                    && (binary.getOperator() == BinaryExpr.Operator.OR || binary.getOperator() == BinaryExpr.Operator.AND)) {
+                return false;
+            }
+            child = node;
+        }
+        return false;
+    }
+
+    private boolean before(Node earlier, Node later) {
+        return earlier.getBegin().flatMap(position -> later.getBegin().map(position::isBefore)).orElse(false);
+    }
+
+    private boolean unchanged(Expression receiver, Node earlier, MethodCallExpr call) {
+        Node owner = Nodes.enclosingCallable(call).orElse(null);
+        if (owner == null) {
+            return false;
+        }
+        Expression base = receiver instanceof MethodCallExpr getter ? getter.getScope().orElse(null) : receiver;
+        if (owner.findFirst(AssignExpr.class, assignment -> assignment.getTarget().equals(base)
+                && before(earlier, assignment) && before(assignment, call)).isPresent()) {
+            return false;
+        }
+        if (!(receiver instanceof MethodCallExpr) || base == null) {
+            return true;
+        }
+        return owner.findFirst(MethodCallExpr.class, operation ->
+                before(earlier, operation) && before(operation, call)
+                        && (operation.getScope().filter(base::equals).isPresent()
+                        && !(operation.getArguments().isEmpty() && GETTER.matcher(operation.getNameAsString()).matches())
+                        || operation.getArguments().stream().anyMatch(base::equals))).isEmpty();
     }
 
     private boolean isNullChecked(MethodCallExpr call) {
-        String value = call.getScope().get().toString();
-        return Guards.isGuarded(call, check -> Guards.isNullCheck(check, value));
+        Expression receiver = Nodes.unwrap(call.getScope().orElseThrow());
+        String value = receiver.toString();
+        return Guards.isProven(call,
+                (check, truth) -> NonNullChecks.provesNonNull(check, truth, value) && unchanged(receiver, check, call),
+                assertion -> NonNullChecks.assertsNonNull(assertion, value) && unchanged(receiver, assertion, call));
     }
 }

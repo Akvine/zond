@@ -4,12 +4,14 @@ import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.type.Type;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
+import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.nodeTypes.NodeWithSimpleName;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import lombok.experimental.UtilityClass;
 import ru.akvine.zond.models.SourceFile;
 
+import java.beans.Introspector;
 import java.util.Optional;
 import java.util.List;
 import java.util.Set;
@@ -59,10 +61,22 @@ public class JpaEntities {
     }
 
     public Set<String> relationNames(ClassOrInterfaceDeclaration entity) {
-        return relationFields(entity).stream()
+        Set<String> names = entity.getFields().stream().filter(field -> Annotations.hasAny(field, RELATION_ANNOTATIONS)
+                        || Annotations.has(field, "Any") || Annotations.has(field, "ManyToAny"))
                 .flatMap(field -> field.getVariables().stream())
                 .map(NodeWithSimpleName::getNameAsString)
                 .collect(Collectors.toSet());
+        entity.getMethods().stream().filter(method -> Annotations.hasAny(method, RELATION_ANNOTATIONS))
+                .map(JpaEntities::getterName).flatMap(Optional::stream).forEach(names::add);
+        return names;
+    }
+
+    public Optional<String> getterName(MethodDeclaration method) {
+        String name = method.getNameAsString();
+        if (method.isStatic() || !method.getParameters().isEmpty() || !name.startsWith("get") || name.length() <= 3) {
+            return Optional.empty();
+        }
+        return Optional.of(Introspector.decapitalize(name.substring(3)));
     }
 
     /**

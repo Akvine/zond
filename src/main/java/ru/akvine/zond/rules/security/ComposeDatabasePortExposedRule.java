@@ -49,9 +49,8 @@ public class ComposeDatabasePortExposedRule extends AbstractContextRule {
                     if (INTERNAL_PORTS.containsKey(containerPort)) {
                         violations.add(violation(file.path(), port.line(),
                                 "Порт " + containerPort + " (" + INTERNAL_PORTS.get(containerPort) + ") сервиса '"
-                                        + name + "' открыт на всех сетевых интерфейсах: к нему можно подключиться"
-                                        + " снаружи, а Docker обходит правила файрвола; привяжите порт к 127.0.0.1"
-                                        + " либо уберите публикацию - сервисы в одной сети видят друг друга и так"));
+                                        + name + "' опубликован без ограничения адреса интерфейса в Compose."
+                                        + " Проверьте настройки сети хоста и необходимость публикации порта."));
                     }
                 }
             });

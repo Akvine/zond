@@ -2,6 +2,7 @@ package ru.akvine.zond.rules.codesmell;
 
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.EnumConstantDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
@@ -18,7 +19,9 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.DerivedQueries;
 import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.Queries;
 import ru.akvine.zond.rules.support.TestClasses;
 
 import java.util.ArrayList;
@@ -35,7 +38,8 @@ public class NamingConventionRule extends AbstractRule {
     private static final Pattern UPPER_CAMEL_CASE = Pattern.compile("^[A-Z][a-zA-Z0-9]*$");
     private static final Pattern LOWER_CAMEL_CASE = Pattern.compile("^[a-z][a-zA-Z0-9]*$");
     private static final Pattern CONSTANT_CASE = Pattern.compile("^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$");
-    private static final Pattern PACKAGE = Pattern.compile("^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$");
+    private static final Pattern NESTED_PATH = Pattern.compile("[a-z][A-Za-z0-9]*By[A-Z][A-Za-z0-9]*(_[A-Z][A-Za-z0-9]*)+");
+    private static final Pattern PACKAGE = Pattern.compile("^_*[a-z][a-z0-9_]*(\\._*[a-z][a-z0-9_]*)*$");
 
     // static final, но по общепринятой практике пишутся не как константы
     private static final Set<String> CONSTANT_EXCEPTIONS = Set.of("serialVersionUID", "log", "logger");
@@ -82,7 +86,7 @@ public class NamingConventionRule extends AbstractRule {
                         "Имя константы enum", "UPPER_SNAKE_CASE", violations);
             } else if (node instanceof MethodDeclaration method) {
                 // В тестах имена методов с подчеркиваниями - распространенный стиль
-                if (!TestClasses.isInside(method)) {
+                if (!TestClasses.isFixture(sourceFile, method) && !isNestedPropertyQuery(method)) {
                     check(sourceFile, method, method.getNameAsString(), LOWER_CAMEL_CASE,
                             "Имя метода", "lowerCamelCase", violations);
                 }
@@ -111,8 +115,16 @@ public class NamingConventionRule extends AbstractRule {
         return ErrorType.CODE_SMELL;
     }
 
-    private boolean isInstanceConstant(FieldDeclaration field, VariableDeclarator variable) {
-        return field.isFinal() && !field.isStatic() && CONSTANT_CASE.matcher(variable.getNameAsString()).matches()
+    private boolean isNestedPropertyQuery(MethodDeclaration method) {
+        String name = method.getNameAsString();
+        return name.contains("_") && method.getBody().isEmpty() && NESTED_PATH.matcher(name).matches()
+                && DerivedQueries.parse(name).isPresent()
+                && method.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration type
+                && Queries.isSpringDataRepository(type);
+    }
+
+    private boolean isLiteralConstant(VariableDeclarator variable) {
+        return CONSTANT_CASE.matcher(variable.getNameAsString()).matches()
                 && variable.getInitializer()
                 .filter(value -> value.isLiteralExpr() && !value.isNullLiteralExpr())
                 .isPresent();
@@ -137,11 +149,12 @@ public class NamingConventionRule extends AbstractRule {
             }
             // private final int MAX_SIZE = 200 - константа без static: имя у нее верное, о пропущенном static
             // сообщает jr:500
-            if (isInstanceConstant(field, variable)) {
+            if (field.isFinal() && !field.isStatic() && isLiteralConstant(variable)) {
                 return;
             }
             check(sourceFile, variable, name, LOWER_CAMEL_CASE, "Имя поля", "lowerCamelCase", violations);
-        } else if (parent instanceof VariableDeclarationExpr) {
+        } else if (parent instanceof VariableDeclarationExpr declaration
+                && !(declaration.isFinal() && isLiteralConstant(variable))) {
             check(sourceFile, variable, name, LOWER_CAMEL_CASE, "Имя переменной", "lowerCamelCase", violations);
         }
     }

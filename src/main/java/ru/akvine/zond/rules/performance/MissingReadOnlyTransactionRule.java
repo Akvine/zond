@@ -8,9 +8,11 @@ import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.expr.StringLiteralExpr;
+import com.github.javaparser.ast.expr.TextBlockLiteralExpr;
 import com.github.javaparser.ast.expr.UnaryExpr;
 import com.github.javaparser.ast.stmt.BlockStmt;
 import org.springframework.stereotype.Component;
@@ -62,6 +64,9 @@ public class MissingReadOnlyTransactionRule extends AbstractRule implements Proj
     private static final Pattern WRITE_METHOD = Pattern.compile(
             "^(save|delete|update|insert|remove|persist|merge|flush|refresh|lock|publish|send|execute|create"
                     + "|add|put|set|mark|apply|process|handle|register|increment|decrement|clear|reset)([A-Z].*)?$");
+    private static final Set<String> WRITING_REFERENCES = Set.of("executeUpdate", "executeLargeUpdate", "executeBatch",
+            "executeLargeBatch", "persist", "merge", "save", "saveAll", "saveAndFlush", "delete", "deleteAll",
+            "deleteById", "update", "insert", "flush", "lock", "remove", "setLockMode");
     private static final Pattern SETTER = Pattern.compile("^set[A-Z].*");
     // Чтение и вычисление, а не изменение: order.getItems(), order.isPaid(), order.toDto(), order.equals(other)
     private static final Pattern QUERY_METHOD = Pattern.compile(
@@ -132,11 +137,11 @@ public class MissingReadOnlyTransactionRule extends AbstractRule implements Proj
                 analyze(method, graph, 0, new HashSet<>(), reads);
                 if (!reads.unsafe && reads.first != null) {
                     violations.add(violation(sourceFile, method.getName(),
-                            "Метод '" + method.getNameAsString() + "' только читает данные ('" + reads.first
-                                    + "'), но транзакция у него не readOnly: Hibernate хранит снимок каждой"
-                                    + " загруженной сущности, чтобы перед коммитом искать изменения; поставьте"
-                                    + " @Transactional(readOnly = true) - снимков не будет, а запросы сможет"
-                                    + " обслужить реплика").withConfidence(reads.guessed ? Confidence.SUSPICION : Confidence.PROBABLE));
+                            "В методе '" + method.getNameAsString() + "' найдено чтение '" + reads.first
+                                    + "'. Если транзакция не меняет данные и не требует блокировок,"
+                                    + " рассмотрите @Transactional(readOnly = true). Выигрыш от сокращения"
+                                    + " проверок изменений зависит от ORM и менеджера транзакций.")
+                            .withConfidence(reads.guessed ? Confidence.SUSPICION : Confidence.PROBABLE));
                 }
             }
         }
@@ -191,8 +196,9 @@ public class MissingReadOnlyTransactionRule extends AbstractRule implements Proj
         BlockStmt body = method.getBody().get();
         // SELECT ... FOR UPDATE в readOnly-транзакции база отклонит; this.stock -= quantity в методе сущности
         // сохранится при коммите без save
-        if (body.findAll(StringLiteralExpr.class).stream().anyMatch(literal -> SQL_LOCK.matcher(literal.getValue()).find()
-                || SQL_WRITE.matcher(literal.getValue()).find())
+        if (body.findFirst(StringLiteralExpr.class, text -> hasWriteOrLock(text.getValue())).isPresent()
+                || body.findFirst(TextBlockLiteralExpr.class, text -> hasWriteOrLock(text.getValue())).isPresent()
+                || body.findFirst(MethodReferenceExpr.class, this::mayWrite).isPresent()
                 || writesField(body)) {
             reads.unsafe = true;
             return;
@@ -203,6 +209,16 @@ public class MissingReadOnlyTransactionRule extends AbstractRule implements Proj
             }
             inspect(call, graph, depth, visited, reads);
         }
+    }
+
+    private boolean hasWriteOrLock(String sql) {
+        return SQL_LOCK.matcher(sql).find() || SQL_WRITE.matcher(sql).find();
+    }
+
+    private boolean mayWrite(MethodReferenceExpr reference) {
+        String method = reference.getIdentifier();
+        return WRITING_REFERENCES.contains(method) || SETTER.matcher(method).matches()
+                || WRITE_METHOD.matcher(method).matches() && !isJdkReceiver(reference.getScope());
     }
 
     private void inspect(MethodCallExpr call, CallGraph graph, int depth, Set<MethodDeclaration> visited, Reads reads) {

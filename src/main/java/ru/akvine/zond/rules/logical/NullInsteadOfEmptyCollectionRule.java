@@ -2,6 +2,7 @@ package ru.akvine.zond.rules.logical;
 
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.ConstructorDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
@@ -23,9 +24,11 @@ import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
+import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.flow.FlowLibrary;
 import ru.akvine.zond.rules.support.Annotations;
+import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.TestClasses;
@@ -38,7 +41,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 @Component
-public class NullInsteadOfEmptyCollectionRule extends AbstractRule {
+public class NullInsteadOfEmptyCollectionRule extends AbstractRule implements ProjectRule {
     private static final Set<String> COLLECTION_TYPES = Set.of(
             "List", "Set", "Map", "Collection", "Iterable", "Queue", "Deque", "SortedSet", "SortedMap", "Stream");
     private static final String ARRAY_SUFFIX = "[]";
@@ -62,26 +65,80 @@ public class NullInsteadOfEmptyCollectionRule extends AbstractRule {
     }
 
     @Override
-    public List<Violation> check(SourceFile sourceFile) {
+    public List<Violation> checkProject(List<SourceFile> files) {
         List<Violation> violations = new ArrayList<>();
-        for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
-            String type = LocalTypes.typeName(method.getType());
-            boolean returnsCollection = COLLECTION_TYPES.contains(type) || type.endsWith(ARRAY_SUFFIX);
-            if (!returnsCollection || documentsNull(method) || TestClasses.isInside(method)
-                    || isCheckedByEveryCaller(method)) {
-                continue;
-            }
-            for (ReturnStmt returned : method.findAll(ReturnStmt.class)) {
-                boolean returnsNull = returned.getExpression().filter(value -> value.isNullLiteralExpr()).isPresent();
-                if (returnsNull && !Nodes.isInNestedScope(returned, method) && !isNullPassThrough(returned, method)) {
-                    violations.add(violation(sourceFile, returned,
-                            "Метод '" + method.getNameAsString() + "' возвращает null вместо пустого значения:"
-                                    + " каждый, кто его вызывает, обязан проверять результат, и первый забывший"
-                                    + " получит NullPointerException; возвращайте пустую коллекцию"));
-                }
+        for (SourceFile source : files) {
+            for (MethodDeclaration method : source.nodesOf(MethodDeclaration.class)) {
+                inspect(files, source, method, violations);
             }
         }
         return violations;
+    }
+
+    private void inspect(List<SourceFile> files, SourceFile source, MethodDeclaration method,
+                         List<Violation> violations) {
+        String type = LocalTypes.typeName(method.getType());
+        if (!COLLECTION_TYPES.contains(type) && !type.endsWith(ARRAY_SUFFIX)) {
+            return;
+        }
+        List<ReturnStmt> results = method.findAll(ReturnStmt.class, statement ->
+                statement.getExpression().filter(Expression::isNullLiteralExpr).isPresent()
+                        && !Nodes.isInNestedScope(statement, method) && !isNullPassThrough(statement, method));
+        if (results.isEmpty() || documentsNull(method) || TestClasses.isFixture(source, method)
+                || TestClasses.isAnonymousBeanStub(source, method)
+                || isCheckedByEveryCaller(method) || scheduledOnly(method, files)) {
+            return;
+        }
+        for (ReturnStmt returned : results) {
+            if (!converterRoundTrip(method, returned)) {
+                String empty = type.endsWith(ARRAY_SUFFIX) ? "пустой массив" : "пустой результат";
+                violations.add(violation(source, returned, "Метод '" + method.getNameAsString()
+                        + "' возвращает null. Если это отдельное состояние, укажите его в контракте."
+                        + " Иначе верните " + empty + ", чтобы вызывающий код мог безопасно его обойти."));
+            }
+        }
+    }
+
+    private boolean scheduledOnly(MethodDeclaration method, List<SourceFile> files) {
+        if (!Annotations.has(method, "Scheduled") || !method.getParameters().isEmpty()) {
+            return false;
+        }
+        String name = method.getNameAsString();
+        return files.stream().noneMatch(source -> source.nodesOf(MethodCallExpr.class).stream()
+                .anyMatch(call -> call.getArguments().isEmpty() && call.getNameAsString().equals(name))
+                || source.nodesOf(MethodReferenceExpr.class).stream()
+                .anyMatch(reference -> reference.getIdentifier().equals(name)));
+    }
+
+    private boolean converterRoundTrip(MethodDeclaration method, ReturnStmt result) {
+        if (!method.getNameAsString().equals("convertToEntityAttribute") || !onEmptyInput(method, result)
+                || !(method.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration converter)
+                || converter.getImplementedTypes().stream().noneMatch(type ->
+                type.getNameAsString().equals("AttributeConverter")
+                        && (LibraryTypes.isType(type, "jakarta.persistence.AttributeConverter")
+                        || LibraryTypes.isType(type, "javax.persistence.AttributeConverter")))) {
+            return false;
+        }
+        return converter.getMethodsByName("convertToDatabaseColumn").stream()
+                .anyMatch(writer -> writer.findFirst(ReturnStmt.class, statement ->
+                        statement.getExpression().filter(Expression::isNullLiteralExpr).isPresent()
+                                && !Nodes.isInNestedScope(statement, writer) && onEmptyInput(writer, statement)).isPresent());
+    }
+
+    private boolean onEmptyInput(MethodDeclaration method, ReturnStmt result) {
+        Node branch = result.getParentNode().orElse(null);
+        if (branch instanceof BlockStmt block && block.getStatements().size() == 1) {
+            branch = block.getParentNode().orElse(null);
+        }
+        if (method.getParameters().size() != 1 || !(branch instanceof IfStmt check)
+                || (result != check.getThenStmt() && !Nodes.isInside(result, check.getThenStmt()))
+                || !(Nodes.unwrap(check.getCondition()) instanceof MethodCallExpr call)
+                || !Set.of("isEmpty", "isBlank").contains(call.getNameAsString())) {
+            return false;
+        }
+        Expression input = call.getArguments().isEmpty() ? call.getScope().orElse(null)
+                : call.getArguments().size() == 1 ? call.getArgument(0) : null;
+        return input != null && LocalTypes.findDeclaration(input).orElse(null) == method.getParameter(0);
     }
 
     // @Nullable либо "@return границы диапазона; null, если сравнение истинным быть не может": null - часть
@@ -124,7 +181,7 @@ public class NullInsteadOfEmptyCollectionRule extends AbstractRule {
                     && FILTER.equals(next.getNameAsString())
                     && NOT_NULL_FILTER.matcher(next.getArguments().toString()).find();
         }
-        if (isNullCheck(parent, use)) {
+        if (isNullCheck(parent, use) || acceptsDefaultManagers(parent, use)) {
             return true;
         }
         Optional<String> variable = Optional.empty();
@@ -141,9 +198,22 @@ public class NullInsteadOfEmptyCollectionRule extends AbstractRule {
             return false;
         }
         String checked = variable.get();
-        return owner.findAll(NameExpr.class).stream()
-                .filter(mention -> mention.getNameAsString().equals(checked))
-                .anyMatch(mention -> isNullCheck(outerOf(mention), mention));
+        List<NameExpr> mentions = owner.findAll(NameExpr.class, reference ->
+                reference.getNameAsString().equals(checked)
+                        && (!(parent instanceof VariableDeclarator)
+                        || LocalTypes.findDeclaration(reference).orElse(null) == parent));
+        if (mentions.size() == 1 && acceptsDefaultManagers(outerOf(mentions.getFirst()), mentions.getFirst())) {
+            return true;
+        }
+        return mentions.stream().anyMatch(mention -> isNullCheck(outerOf(mention), mention));
+    }
+
+    // В первых двух аргументах SSLContext.init значение null выбирает системные настройки.
+    private boolean acceptsDefaultManagers(Node parent, Expression use) {
+        return parent instanceof MethodCallExpr init && init.getNameAsString().equals("init")
+                && init.getArguments().size() == 3 && init.getScope()
+                .filter(scope -> LibraryTypes.isType(scope, "javax.net.ssl.SSLContext")).isPresent()
+                && (Nodes.unwrap(init.getArgument(0)) == use || Nodes.unwrap(init.getArgument(1)) == use);
     }
 
     // value == null, Objects.nonNull(value), Optional.ofNullable(value), CollectionUtils.isEmpty(value)

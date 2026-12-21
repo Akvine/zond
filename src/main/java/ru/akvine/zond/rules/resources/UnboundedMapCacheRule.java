@@ -21,7 +21,6 @@ import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.BeanScopes;
-import ru.akvine.zond.rules.support.CodeContexts;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
 
@@ -76,11 +75,12 @@ public class UnboundedMapCacheRule extends AbstractRule implements ProjectRule {
         for (SourceFile sourceFile : sourceFiles) {
             sourceFile.nodesOf(EnumDeclaration.class).forEach(found -> enums.add(found.getNameAsString()));
         }
+        StartupRegistrations registrations = new StartupRegistrations(sourceFiles);
         List<Violation> violations = new ArrayList<>();
         for (SourceFile sourceFile : sourceFiles) {
             for (ClassOrInterfaceDeclaration type : sourceFile.nodesOf(ClassOrInterfaceDeclaration.class)) {
                 if (!type.isInterface()) {
-                    check(sourceFile, type, enums, violations);
+                    check(sourceFile, type, enums, registrations, violations);
                 }
             }
         }
@@ -97,7 +97,8 @@ public class UnboundedMapCacheRule extends AbstractRule implements ProjectRule {
         return ErrorType.RESOURCE;
     }
 
-    private void check(SourceFile sourceFile, ClassOrInterfaceDeclaration type, Set<String> enums, List<Violation> violations) {
+    private void check(SourceFile sourceFile, ClassOrInterfaceDeclaration type, Set<String> enums,
+                       StartupRegistrations registrations, List<Violation> violations) {
         boolean singleton = BeanScopes.isSingletonBean(type);
         for (FieldDeclaration field : type.getFields()) {
             // Карта в обычном объекте исчезает вместе с ним; чужой код до закрытого поля не дотянется,
@@ -113,12 +114,11 @@ public class UnboundedMapCacheRule extends AbstractRule implements ProjectRule {
                 if (!isPlainMap(variable, type) || isCleanedOrExposed(type, name)) {
                     continue;
                 }
-                growthOf(type, name).ifPresent(growth -> violations.add(violation(sourceFile, variable,
+                growthOf(type, name, registrations).ifPresent(growth -> violations.add(violation(sourceFile, variable,
                         "В карту '" + name + "' " + (field.isStatic() ? "(статическое поле)" : "бина-одиночки")
                                 + " записи только добавляют ('" + growth.getNameAsString() + "' в методе '"
-                                + methodName(growth) + "'), а удаления и ограничения размера нет: с каждым новым"
-                                + " ключом она растет, пока не закончится память; замените ее кешем с ограничением"
-                                + " (Caffeine, @Cacheable со сроком жизни) либо удаляйте устаревшие записи")));
+                                + methodName(growth) + "'). Если число разных ключей не ограничено, память может закончиться."
+                                + " Ограничьте размер кеша или удаляйте устаревшие записи.")));
             }
         }
     }
@@ -169,12 +169,14 @@ public class UnboundedMapCacheRule extends AbstractRule implements ProjectRule {
     /**
      * @return вызов, который добавляет запись по ключу из данных во время работы приложения
      */
-    private Optional<MethodCallExpr> growthOf(ClassOrInterfaceDeclaration type, String name) {
+    private Optional<MethodCallExpr> growthOf(ClassOrInterfaceDeclaration type, String name,
+                                               StartupRegistrations registrations) {
         return type.findAll(MethodCallExpr.class).stream()
                 .filter(call -> GROW_METHODS.contains(call.getNameAsString()) && !call.getArguments().isEmpty())
                 .filter(call -> call.getScope().filter(scope -> isField(scope, name)).isPresent())
-                .filter(call -> !hasConstantKey(call) && !CodeContexts.isStartup(call))
+                .filter(call -> !hasConstantKey(call))
                 .filter(call -> !REGISTRATION.matcher(methodName(call)).matches())
+                .filter(call -> !registrations.onlyAtStartup(call))
                 .findFirst();
     }
 

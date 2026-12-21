@@ -61,9 +61,8 @@ public class RawTypeRule extends AbstractRule {
                 }
             } else if (!isAnotherClass(sourceFile, name) && reportedLines.add(line)) {
                 violations.add(violation(sourceFile, type,
-                        "'" + type.getNameAsString() + "' без параметра типа: компилятор перестает проверять,"
-                                + " что в него кладут и что достают, и ошибка типа вылезет при выполнении как"
-                                + " ClassCastException; укажите параметр: " + type.getNameAsString() + "<...>"));
+                        "'" + type.getNameAsString() + "' используется без параметра типа. Часть проверок типов"
+                                + " теряется. Укажите подходящий параметр или допустимую маску с учётом контракта метода."));
             }
         }
         return violations;

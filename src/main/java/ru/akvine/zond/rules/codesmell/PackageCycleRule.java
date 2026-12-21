@@ -11,6 +11,7 @@ import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.ExecutionSources;
+import ru.akvine.zond.rules.support.ReferencedImports;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -56,18 +57,26 @@ public class PackageCycleRule extends AbstractRule implements ProjectRule {
         if (sourceFiles.size() < 2) {
             return;
         }
-        Set<String> packages = new HashSet<>();
+        Map<String, Set<String>> packages = new HashMap<>();
         for (SourceFile sourceFile : sourceFiles) {
-            packages.add(packageOf(sourceFile));
+            Set<String> names = packages.computeIfAbsent(packageOf(sourceFile), ignored -> new HashSet<>());
+            sourceFile.unit().getTypes().forEach(type -> names.add(type.getNameAsString()));
         }
 
         // Пакет -> пакет, от которого он зависит -> первый импорт, который эту зависимость создает
         Map<String, Map<String, Dependency>> dependencies = new HashMap<>();
         for (SourceFile sourceFile : sourceFiles) {
             String from = packageOf(sourceFile);
+            ReferencedImports references = null;
             for (ImportDeclaration importDeclaration : sourceFile.unit().getImports()) {
                 String to = importedPackage(importDeclaration);
-                if (packages.contains(to) && !isNested(from, to)) {
+                if (!packages.containsKey(to) || isNested(from, to)) {
+                    continue;
+                }
+                if (references == null) {
+                    references = new ReferencedImports(sourceFile);
+                }
+                if (references.used(importDeclaration, packages.get(to))) {
                     dependencies.computeIfAbsent(from, key -> new HashMap<>())
                             .putIfAbsent(to, new Dependency(sourceFile, importDeclaration));
                 }
@@ -76,12 +85,14 @@ public class PackageCycleRule extends AbstractRule implements ProjectRule {
 
         dependencies.forEach((from, targets) -> targets.forEach((to, dependency) -> {
             // О паре сообщаем один раз - со стороны пакета, который идет первым по алфавиту
-            boolean mutual = dependencies.getOrDefault(to, Map.of()).containsKey(from);
-            if (mutual && from.compareTo(to) < 0) {
+            Dependency reverse = dependencies.getOrDefault(to, Map.of()).get(from);
+            if (reverse != null && from.compareTo(to) < 0) {
                 violations.add(violation(dependency.sourceFile(), dependency.importDeclaration(),
-                        "Пакеты '" + from + "' и '" + to + "' зависят друг от друга: их нельзя ни понять, ни изменить,"
-                                + " ни вынести по отдельности. Уберите зависимость в одну из сторон")
-                        .confirmedBySyntax("Найдены импорты в обоих направлениях."));
+                        "Пакеты '" + from + "' и '" + to + "' зависят друг от друга. Обратная ссылка в "
+                                + reverse.sourceFile().path().getFileName() + ", строка "
+                                + reverse.importDeclaration().getBegin().map(position -> position.line).orElse(1)
+                                + ". Проверьте, можно ли вынести общий контракт или убрать одну из зависимостей.")
+                        .confirmedBySyntax("Найдены импорты и ссылки на имена в обоих направлениях."));
             }
         }));
     }

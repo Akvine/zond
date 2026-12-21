@@ -13,7 +13,7 @@ public enum FileKind {
     SQL("sql", "Миграции БД (*.sql, журналы Liquibase в XML и YAML)"),
     BUILD_FILES("build-files", "Файлы сборки (pom.xml, build.gradle)"),
     DOCKER("docker", "Dockerfile и docker-compose"),
-    CONFIG("config", "Настройки Spring (application*.properties, *.yml)"),
+    CONFIG("config", "Настройки Spring (application*.properties, *.yml) и XML экранов Jmix"),
     MESSAGES("messages", "Файлы сообщений (messages*.properties)"),
     LOGGING("logging", "Настройки логирования (logback*.xml, log4j2*.xml)"),
     KUBERNETES("kubernetes", "Манифесты Kubernetes"),

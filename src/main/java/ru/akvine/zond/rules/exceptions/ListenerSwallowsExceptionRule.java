@@ -41,20 +41,22 @@ public class ListenerSwallowsExceptionRule extends AbstractRule {
             if (listener.getBody().isEmpty() || Messaging.acknowledgment(listener).isPresent()) {
                 continue;
             }
-            // Только try, который охватывает работу слушателя целиком: try вокруг одного элемента пачки
-            // пропускает один элемент, а не сообщение
+            // Пропуск одного элемента пачки внутри цикла не означает пропуск всего сообщения.
             for (Statement statement : listener.getBody().get().getStatements()) {
                 if (!statement.isTryStmt()) {
                     continue;
                 }
                 for (CatchClause clause : statement.asTryStmt().getCatchClauses()) {
                     if (Messaging.catchesEverything(clause) && onlyLogs(clause)) {
+                        boolean continues = statement != listener.getBody().get().getStatements().getLast().orElse(null)
+                                && clause.getBody().getStatements().stream().noneMatch(Statement::isReturnStmt);
+                        String effect = continues
+                                ? " После catch выполнение может продолжиться. Проверьте, допустима ли дальнейшая обработка."
+                                : " При автоматическом подтверждении сообщение может остаться без повторной доставки.";
                         violations.add(violation(sourceFile, clause,
-                                "Слушатель '" + listener.getNameAsString() + "' ловит "
-                                        + clause.getParameter().getType().asString() + " и только пишет в лог: брокер"
-                                        + " считает сообщение обработанным, и оно пропадает без следа; пробросьте"
-                                        + " исключение, чтобы сработали повторы и очередь ошибок, либо сохраните"
-                                        + " сообщение для разбора"));
+                                "Слушатель '" + listener.getNameAsString() + "' перехватывает "
+                                        + clause.getParameter().getType().asString()
+                                        + " без передачи сбоя обработчику очереди." + effect));
                     }
                 }
             }

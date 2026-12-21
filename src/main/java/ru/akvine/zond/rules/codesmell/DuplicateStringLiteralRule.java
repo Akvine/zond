@@ -2,12 +2,15 @@ package ru.akvine.zond.rules.codesmell;
 
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.FieldDeclaration;
+import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.EnclosedExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.expr.StringLiteralExpr;
+import com.github.javaparser.ast.expr.VariableDeclarationExpr;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
@@ -16,8 +19,11 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.ConstantValues;
+import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Loggers;
 import ru.akvine.zond.rules.support.MethodCalls;
+import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.TestClasses;
 
 import java.util.ArrayList;
@@ -60,18 +66,26 @@ public class DuplicateStringLiteralRule extends AbstractRule {
     public List<Violation> check(SourceFile sourceFile) {
         Map<String, List<StringLiteralExpr>> occurrences = new LinkedHashMap<>();
         for (StringLiteralExpr literal : sourceFile.nodesOf(StringLiteralExpr.class)) {
-            if (literal.asString().length() >= value(MIN_LENGTH) && !isExcluded(literal)) {
-                occurrences.computeIfAbsent(literal.asString(), key -> new ArrayList<>()).add(literal);
+            String text = literal.asString();
+            if (text.length() >= value(MIN_LENGTH) && !isExcluded(literal)) {
+                occurrences.computeIfAbsent(text, key -> new ArrayList<>()).add(literal);
             }
         }
 
-        return occurrences.entrySet().stream()
-                .filter(entry -> entry.getValue().size() >= value(MIN_OCCURRENCES))
-                .map(entry -> violation(sourceFile, entry.getValue().get(0),
-                        "Строка \"" + entry.getKey() + "\" повторяется " + entry.getValue().size() + " раз(а):"
-                                + " при изменении легко поправить не все места, а опечатку в одном из них"
-                                + " компилятор не заметит; вынесите строку в константу"))
-                .toList();
+        List<Violation> findings = new ArrayList<>();
+        int threshold = value(MIN_OCCURRENCES);
+        for (Map.Entry<String, List<StringLiteralExpr>> entry : occurrences.entrySet()) {
+            List<StringLiteralExpr> uses = entry.getValue();
+            if (uses.size() < threshold) {
+                continue;
+            }
+            uses.removeIf(literal -> isMessage(literal, true));
+            if (!uses.isEmpty() && uses.size() >= threshold) {
+                findings.add(violation(sourceFile, uses.getFirst(), "Строка \"" + entry.getKey() + "\" повторяется "
+                        + uses.size() + " раз(а). Если все вхождения имеют общий смысл, дайте значению имя."));
+            }
+        }
+        return findings;
     }
 
     @Override
@@ -94,23 +108,62 @@ public class DuplicateStringLiteralRule extends AbstractRule {
             }
             current = current.getParentNode().orElse(null);
         }
-        return TestClasses.isInside(literal) || isMessage(literal);
+        return TestClasses.isInside(literal);
     }
 
     // Текст сообщения для человека: в лог, в исключение, в проверку аргумента. Одинаковые сообщения в соседних
     // методах естественны, а вынос их в константы код не улучшает
-    private boolean isMessage(StringLiteralExpr literal) {
-        Node current = literal.getParentNode().orElse(null);
-        while (current instanceof BinaryExpr || current instanceof EnclosedExpr) {
-            current = current.getParentNode().orElse(null);
+    private boolean isMessage(Node value, boolean allowLocal) {
+        Node part = value;
+        Node parent = part.getParentNode().orElse(null);
+        while (parent instanceof BinaryExpr || parent instanceof EnclosedExpr
+                || parent instanceof MethodCallExpr call && isFormatTemplate(call, part)) {
+            part = parent;
+            parent = part.getParentNode().orElse(null);
         }
-        if (current instanceof ObjectCreationExpr creation) {
+        if (parent instanceof ObjectCreationExpr creation) {
             return creation.getType().getNameAsString().endsWith(EXCEPTION_SUFFIX);
         }
-        if (!(current instanceof MethodCallExpr call)) {
+        if (parent instanceof VariableDeclarator local && allowLocal
+                && local.getParentNode().orElse(null) instanceof VariableDeclarationExpr
+                && !ConstantValues.isReassigned(local)) {
+            return usedOnlyForMessages(local);
+        }
+        if (!(parent instanceof MethodCallExpr call)) {
             return false;
         }
         return Loggers.isLogCall(call) || MESSAGE_METHODS.contains(call.getNameAsString())
                 || call.getScope().map(MethodCalls::receiverName).filter(MESSAGE_HOLDERS::contains).isPresent();
+    }
+
+    private boolean isFormatTemplate(MethodCallExpr call, Node part) {
+        if (call.getNameAsString().equals("formatted")) {
+            return call.getScope().orElse(null) == part;
+        }
+        if (!call.getNameAsString().equals("format") || !MethodCalls.isStaticCallOn(call, "java.lang.String")
+                || call.getArguments().isEmpty()) {
+            return false;
+        }
+        return call.getArgument(0) == part || call.getArguments().size() > 1 && call.getArgument(1) == part
+                && LocalTypes.typeOf(call.getArgument(0)).filter("Locale"::equals).isPresent();
+    }
+
+    private boolean usedOnlyForMessages(VariableDeclarator local) {
+        Node method = Nodes.enclosingCallable(local).orElse(null);
+        if (method == null) {
+            return false;
+        }
+        boolean found = false;
+        for (NameExpr use : method.findAll(NameExpr.class)) {
+            if (!use.getNameAsString().equals(local.getNameAsString())
+                    || LocalTypes.findDeclaration(use).orElse(null) != local) {
+                continue;
+            }
+            if (!isMessage(use, false)) {
+                return false;
+            }
+            found = true;
+        }
+        return found;
     }
 }

@@ -17,14 +17,13 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractTaintRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.LocalTypes;
-import ru.akvine.zond.rules.support.MethodCalls;
+import ru.akvine.zond.rules.support.RegexArguments;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.Taint;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
-import java.util.Set;
 
 /**
  * {@code value.replaceAll(arguments[0], arguments[1])}: шаблон не записан в коде, а приходит в метод вместе с
@@ -35,15 +34,7 @@ import java.util.Set;
  */
 @Component
 public class RegexFromArgumentRule extends AbstractTaintRule {
-    private static final String PATTERN = "Pattern";
-    private static final String COMPILE = "compile";
-    private static final String MATCHES = "matches";
-    private static final String SPLIT = "split";
     private static final String GET = "get";
-    private static final Set<String> STRING_REGEX_METHODS = Set.of("replaceAll", "replaceFirst", SPLIT);
-    // pattern.split(text), matcher.matches(): в аргументе не шаблон
-    private static final Set<String> COMPILED_TYPES = Set.of("Matcher", "Pattern", "Splitter");
-    private static final List<String> COMPILED_NAMES = List.of("pattern", "splitter", "matcher", "regex");
     // rule.getPattern(), column.getMask(): объект хранит выражение. Произвольное поле шаблоном не считается
     private static final List<String> REGEX_FIELDS = List.of("regex", "regexp", "pattern", "mask", "expression");
 
@@ -66,7 +57,7 @@ public class RegexFromArgumentRule extends AbstractTaintRule {
         }
 
         for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
-            if (!takesRegex(call)) {
+            if (!RegexArguments.firstIsPattern(call)) {
                 continue;
             }
             Expression regex = Nodes.unwrap(call.getArgument(0));
@@ -148,24 +139,5 @@ public class RegexFromArgumentRule extends AbstractTaintRule {
                 .flatMap(Node::getParentNode)
                 .filter(ForEachStmt.class::isInstance)
                 .isPresent();
-    }
-
-    private boolean takesRegex(MethodCallExpr call) {
-        String method = call.getNameAsString();
-        if (call.getArguments().isEmpty() || call.getScope().isEmpty()) {
-            return false;
-        }
-        if (MethodCalls.isCallOn(call, PATTERN, COMPILE) || MethodCalls.isCallOn(call, PATTERN, MATCHES)) {
-            return true;
-        }
-        boolean onString = STRING_REGEX_METHODS.contains(method)
-                || MATCHES.equals(method) && call.getArguments().size() == 1;
-        return onString && !isOnCompiled(call.getScope().get());
-    }
-
-    private boolean isOnCompiled(Expression scope) {
-        String name = MethodCalls.receiverName(scope).toLowerCase();
-        return LocalTypes.typeOf(scope).filter(COMPILED_TYPES::contains).isPresent()
-                || COMPILED_NAMES.stream().anyMatch(name::contains);
     }
 }

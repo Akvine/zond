@@ -14,6 +14,7 @@ import ru.akvine.zond.rules.support.SqlLexer;
 import ru.akvine.zond.rules.support.SqlSources;
 import ru.akvine.zond.rules.support.SqlTokens;
 import ru.akvine.zond.rules.support.StringLiterals;
+import ru.akvine.zond.rules.support.TestDataSources;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -33,7 +34,7 @@ public abstract class AbstractSqlWithoutWhereRule extends AbstractRule {
     private static final Set<String> QUERY_ANNOTATIONS = Set.of("Query", "NativeQuery", "NamedQuery", "NamedNativeQuery",
             "Update", "Delete", "SQLUpdate", "SQLDelete", "SQLDeleteAll");
     private static final Set<String> QUERY_METHODS = Set.of(
-            "update", "batchUpdate", "execute", "executeUpdate", "executeQuery", "addBatch", "prepareStatement",
+            "update", "batchUpdate", "execute", "executeUpdate", "executeLargeUpdate", "executeQuery", "addBatch", "prepareStatement",
             "createQuery", "createNativeQuery", "createMutationQuery", "createNativeMutationQuery", "query", "sql");
     private static final Set<String> MIGRATION_TYPES = Set.of(
             "CustomTaskChange", "CustomSqlChange", "BaseJavaMigration", "JavaMigration", "AbstractTaskChange");
@@ -55,7 +56,7 @@ public abstract class AbstractSqlWithoutWhereRule extends AbstractRule {
         Set<String> declarations = new HashSet<>();
         for (StringLiterals.LiteralText literal : StringLiterals.findComplete(sourceFile.unit())) {
             if (isSqlContext(literal.node()) && !isJavaMigration(literal.node()) && unrestricted(literal.text())
-                    && !SqlSources.usedFragment(literal.node())) {
+                    && !SqlSources.usedFragment(literal.node()) && !TestDataSources.inMemory(sourceFile, literal.node())) {
                 findings.add(violation(sourceFile, literal.node(), message(normalize(literal.text()))));
                 if (literal.node().findAncestor(VariableDeclarator.class).isPresent()) {
                     declarations.add(literal.text());
@@ -67,7 +68,7 @@ public abstract class AbstractSqlWithoutWhereRule extends AbstractRule {
             Node use = query.node().orElseThrow();
             if (use instanceof Expression value
                     && StringLiterals.textOf(value).isEmpty() && !declarations.contains(query.text())
-                    && !isJavaMigration(use) && unrestricted(query.text())) {
+                    && !isJavaMigration(use) && unrestricted(query.text()) && !TestDataSources.inMemory(sourceFile, use)) {
                 findings.add(violation(sourceFile, use, message(normalize(query.text()))));
             }
         }

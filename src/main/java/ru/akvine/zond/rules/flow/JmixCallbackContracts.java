@@ -54,6 +54,12 @@ public final class JmixCallbackContracts {
     private JmixCallbackContracts() {}
 
     public static boolean nonNullResult(MethodCallExpr getter) {
+        if (getter.getNameAsString().equals("getOldValue")) {
+            return JmixEntityChanges.hasRequiredOriginal(getter);
+        }
+        if (JmixComponentContracts.nonNull(getter)) {
+            return true;
+        }
         String name = getter.getNameAsString();
         if (!(name.equals("getQuery") || name.equals("getInputDialog")) || !getter.getArguments().isEmpty()
                 || !(getter.getScope().orElse(null) instanceof NameExpr receiver)) {
@@ -241,7 +247,7 @@ public final class JmixCallbackContracts {
             unit.walk(this::record);
         }
 
-        private static ControllerUses of(Node node) {
+        public static ControllerUses of(Node node) {
             CompilationUnit unit = node.findCompilationUnit().orElseThrow();
             SimpleName key = unit.getType(0).getName();
             synchronized (key) {
@@ -271,17 +277,29 @@ public final class JmixCallbackContracts {
             }
         }
 
+        public boolean assigned(String name) {
+            return assignments.contains(name);
+        }
+
+        public List<MethodCallExpr> calls(String name) {
+            return calls.getOrDefault(name, List.of());
+        }
+
+        public boolean referenced(String name) {
+            return references.contains(name);
+        }
+
         private boolean unchangedLoader(String name) {
             return !preLoadEvent && !assignments.contains(name) && !calls.containsKey("addPreLoadListener")
                     && !calls.containsKey("getLoadDelegate");
         }
 
-        private boolean noDirectCalls(MethodDeclaration method) {
+        public boolean noDirectCalls(MethodDeclaration method) {
             String name = method.getNameAsString();
             return !references.contains(name) && !calls.containsKey(name);
         }
 
-        private boolean allCallers(MethodDeclaration method, Predicate<MethodCallExpr> accepted) {
+        public boolean allCallers(MethodDeclaration method, Predicate<MethodCallExpr> accepted) {
             String name = method.getNameAsString();
             if (references.contains(name) || method.getParameters().stream().anyMatch(Parameter::isVarArgs)) {
                 return false;

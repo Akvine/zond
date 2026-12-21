@@ -13,6 +13,7 @@ import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import ru.akvine.zond.models.ScanContext;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.logical.DaoQueryParameterMismatchRule;
+import ru.akvine.zond.rules.logical.EmptyJdbcBatchRule;
 import ru.akvine.zond.rules.logical.JdbcBeanPropertyMappingRule;
 import ru.akvine.zond.rules.logical.JdbcColumnTypeMismatchRule;
 import ru.akvine.zond.rules.logical.JdbcLossyConversionRule;
@@ -70,6 +71,19 @@ public class JdbcRuntimePrecisionTest {
         verify(new ResultSetColumnLabelRule(), "wrongLabel");
         verify(new ResultSetColumnIndexRule(), "wrongIndex");
         verify(new NullableAggregateUnboxingRule(), "emptyMaximum");
+    }
+
+    @Test
+    public void verifiesThatOnlyTheNonEmptyBatchChangesTheInvoice() {
+        assertThat(queries.emptyMapBatch()).isEmpty();
+        assertThat(queries.complete().getCaption()).isEqualTo("April");
+        assertThat(queries.emptySourceBatch()).isEmpty();
+        assertThat(queries.complete().getCaption()).isEqualTo("April");
+        assertThat(queries.oneEmptyParameterSet()).containsExactly(1);
+        assertThat(queries.complete().getCaption()).isEqualTo("May");
+
+        assertThat(new EmptyJdbcBatchRule().check(context.sources().getFirst()))
+                .extracting(this::method).containsExactly("emptyMapBatch", "emptySourceBatch");
     }
 
     @Test

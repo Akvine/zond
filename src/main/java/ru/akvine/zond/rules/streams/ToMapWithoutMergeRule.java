@@ -6,9 +6,10 @@ import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
+import ru.akvine.zond.models.ScanContext;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
-import ru.akvine.zond.rules.AbstractRule;
+import ru.akvine.zond.rules.AbstractContextRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.CodeContexts;
 import ru.akvine.zond.rules.support.MethodCalls;
@@ -21,13 +22,12 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 @Component
-public class ToMapWithoutMergeRule extends AbstractRule {
+public class ToMapWithoutMergeRule extends AbstractContextRule {
     private static final String COLLECTORS = "Collectors";
     private static final Set<String> TO_MAP_METHODS = Set.of("toMap", "toConcurrentMap", "toUnmodifiableMap");
 
     // toMap(keyMapper, valueMapper): третьим аргументом идет функция слияния
     private static final int ARGUMENTS_WITHOUT_MERGE = 2;
-    private static final String ENTRY_KEY = "getKey";
     private static final Set<String> IDENTIFIER_GETTERS = Set.of("getId", "getUuid", "id", "uuid");
     private static final Pattern OWN_IDENTIFIER = Pattern.compile("get(\\w+?)(Id|Uuid)");
     private static final Set<String> ENUM_KEYS = Set.of("name", "ordinal");
@@ -44,7 +44,18 @@ public class ToMapWithoutMergeRule extends AbstractRule {
     }
 
     @Override
+    public List<Violation> checkContext(ScanContext context) {
+        DatabaseStreamKeys keys = new DatabaseStreamKeys(context);
+        return context.sources().stream().flatMap(file -> check(file, keys).stream()).toList();
+    }
+
+    @Override
     public List<Violation> check(SourceFile sourceFile) {
+        return check(sourceFile, new DatabaseStreamKeys(
+                new ScanContext(sourceFile.path(), List.of(sourceFile), List.of(), List.of())));
+    }
+
+    private List<Violation> check(SourceFile sourceFile, DatabaseStreamKeys keys) {
         // Collectors.toMap(...) либо toMap(...) через статический импорт; mapper.toMap(a, b) сюда не попадает
         return sourceFile.nodesOf(MethodCallExpr.class).stream()
                 .filter(call -> TO_MAP_METHODS.contains(call.getNameAsString()))
@@ -53,12 +64,19 @@ public class ToMapWithoutMergeRule extends AbstractRule {
                 // При запуске повтор ключа - ошибка настройки (два обработчика одного типа, два значения
                 // перечисления с одним кодом): падение сразу и есть нужное поведение
                 .filter(call -> !CodeContexts.isStartup(call))
-                // Ключи записей другой Map повторяться не могут
-                .filter(call -> keyGetter(call).filter(ENTRY_KEY::equals).isEmpty())
+                .filter(call -> !uniqueKey(call, keys))
                 // Имена констант перечисления различны по определению: Arrays.stream(Type.values()), Enum::name
                 .filter(call -> !(keyGetter(call).filter(ENUM_KEYS::contains).isPresent() && isOverEnumConstants(call)))
                 .map(call -> report(sourceFile, call))
                 .toList();
+    }
+
+    private boolean uniqueKey(MethodCallExpr collector, DatabaseStreamKeys keys) {
+        Expression key = collector.getArgument(0);
+        return StreamKeySource.of(collector)
+                .filter(input -> input.uniqueByConstruction(key)
+                        || StreamKeySource.getter(key).filter(getter -> keys.proves(input.source(), getter)).isPresent())
+                .isPresent();
     }
 
     // Идентификатор у разных объектов разный: повтор возможен, только если в поток дважды попал один объект
@@ -90,22 +108,14 @@ public class ToMapWithoutMergeRule extends AbstractRule {
 
     // Order::getId либо order -> order.getId()
     private Optional<String> keyGetter(MethodCallExpr call) {
-        Expression key = call.getArgument(0);
-        if (key.isMethodReferenceExpr()) {
-            return Optional.of(key.asMethodReferenceExpr().getIdentifier());
-        }
-        return Optional.of(key)
-                .filter(Expression::isLambdaExpr)
-                .flatMap(lambda -> lambda.asLambdaExpr().getExpressionBody())
-                .filter(body -> body.isMethodCallExpr() && body.asMethodCallExpr().getArguments().isEmpty())
-                .map(body -> body.asMethodCallExpr().getNameAsString());
+        return StreamKeySource.getter(call.getArgument(0));
     }
 
     private Violation describe(SourceFile sourceFile, MethodCallExpr call) {
         return violation(sourceFile, call,
-                        call.getNameAsString() + "(...) без функции слияния: на первом же повторяющемся ключе будет"
-                                + " IllegalStateException (Duplicate key); добавьте третий аргумент, например"
-                                + " (left, right) -> left, либо используйте groupingBy");
+                call.getNameAsString() + "(...) без функции слияния: при повторении ключа возникнет"
+                        + " IllegalStateException (Duplicate key). Проверьте уникальность ключей."
+                        + " Если повторы допустимы, задайте правило слияния или используйте groupingBy");
     }
 
     @Override

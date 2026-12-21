@@ -34,8 +34,8 @@ public class DeleteOneByOneRule extends AbstractRule implements ProjectRule {
     private static final Pattern DERIVED_DELETE = Pattern.compile("^(delete|remove)(All)?By\\p{Upper}.*");
     // Удаление по ключу: одна запись либо готовый пакетный метод Spring Data
     private static final Set<String> BY_ID = Set.of("deleteById", "deleteAllById", "deleteAllByIdInBatch", "removeById");
-    private static final String CASCADES = " По одной записи удалять нужно, только если важны каскады, orphanRemoval"
-            + " или обработчики @PreRemove";
+    private static final String CASCADES = " До замены проверьте каскады, orphanRemoval, "
+            + "обработчики @PreRemove и состояние контекста персистентности.";
 
     @Override
     public String code() {
@@ -51,10 +51,12 @@ public class DeleteOneByOneRule extends AbstractRule implements ProjectRule {
     @Override
     public List<Violation> checkProject(List<SourceFile> sourceFiles) {
         ProjectClasses classes = ProjectClasses.of(sourceFiles);
+        RepositoryCallContracts contracts = new RepositoryCallContracts(classes);
         List<Violation> violations = new ArrayList<>();
         for (SourceFile sourceFile : sourceFiles) {
             for (ClassOrInterfaceDeclaration type : sourceFile.nodesOf(ClassOrInterfaceDeclaration.class)) {
-                if (!Queries.isSpringDataRepository(type, classes)) {
+                if (!Queries.isSpringDataRepository(type, classes)
+                        || Repositories.storeOf(List.of(type)) != Repositories.Store.TRANSACTIONAL) {
                     continue;
                 }
                 for (MethodDeclaration method : type.getMethods()) {
@@ -72,15 +74,15 @@ public class DeleteOneByOneRule extends AbstractRule implements ProjectRule {
             }
             for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
                 if (!DELETE_ALL.equals(call.getNameAsString()) || call.getArguments().size() > 1
-                        || !Repositories.isRepositoryCall(call) || TestClasses.isInside(call)) {
+                        || !Repositories.isRepositoryCall(call) || TestClasses.isInside(call) || !contracts.defaultDelete(call)) {
                     continue;
                 }
                 violations.add(violation(sourceFile, call, call.getArguments().isEmpty()
-                        ? "'" + Nodes.text(call) + "' читает всю таблицу в память и удаляет записи по одной -"
-                        + " отдельным DELETE на каждую строку; одним запросом таблицу очищает deleteAllInBatch()."
+                        ? "'" + Nodes.text(call) + "' в типовой реализации Spring Data JPA читает всю таблицу в память и удаляет записи по одной."
+                        + " Если доступен JpaRepository, рассмотрите deleteAllInBatch()."
                         + CASCADES
-                        : "'" + Nodes.text(call) + "' удаляет сущности по одной - отдельным DELETE на каждую; одним"
-                        + " запросом их удаляют deleteAllInBatch(entities) и deleteAllByIdInBatch(ids)." + CASCADES));
+                        : "'" + Nodes.text(call) + "' в типовой реализации Spring Data JPA удаляет сущности по одной."
+                        + " Если доступны пакетные методы, рассмотрите deleteAllInBatch(entities) или deleteAllByIdInBatch(ids)." + CASCADES));
             }
         }
         return violations;

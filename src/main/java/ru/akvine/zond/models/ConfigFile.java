@@ -127,7 +127,26 @@ public record ConfigFile(Path path, List<ConfigProperty> properties, Set<Integer
         return any;
     }
 
+    /** Последнее определение ключа в каждом документе для возможной рабочей среды. */
+    public List<ConfigProperty> productionValues(String key) {
+        if (isNonProduction()) {
+            return List.of();
+        }
+        String expected = normalize(key);
+        List<ConfigProperty> result = new java.util.ArrayList<>();
+        for (List<ConfigProperty> document : documents()) {
+            for (int index = document.size() - 1; index >= 0; index--) {
+                ConfigProperty property = document.get(index);
+                if (!profileLines.contains(property.line()) && normalize(property.key()).equals(expected)) {
+                    result.add(property);
+                    break;
+                }
+            }
+        }
+        return result;
+    }
+
     private String normalize(String key) {
-        return key.toLowerCase().replace("-", "").replace("_", "");
+        return key.toLowerCase(Locale.ROOT).replace("-", "").replace("_", "");
     }
 }

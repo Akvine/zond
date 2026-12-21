@@ -39,10 +39,10 @@ public class SerializableWithoutSerialVersionUidRule extends AbstractRule {
                 continue;
             }
             violations.add(violation(sourceFile, type,
-                    "Класс '" + type.getNameAsString() + "' объявлен Serializable без serialVersionUID: номер версии"
-                            + " вычисляется по составу класса, и после любой правки ранее сохраненные объекты"
-                            + " (сессии, кэш, очереди) перестанут читаться с InvalidClassException; объявите"
-                            + " private static final long serialVersionUID"));
+                    "Класс '" + type.getNameAsString() + "' объявлен Serializable без serialVersionUID."
+                            + " Если объекты читаются другой версией приложения, изменение структуры класса"
+                            + " может привести к InvalidClassException. Проверьте совместимость и задайте"
+                            + " private static final long serialVersionUID явно"));
         }
         return violations;
     }

@@ -82,9 +82,7 @@ public class MessageBundleMismatchRule extends AbstractContextRule {
             allKeys.addAll(byKey.keySet());
         }
 
-        // Ключ есть в одном языке и отсутствует в другом: пользователь увидит код сообщения вместо текста.
-        // Если есть основной файл без языка (messages.properties), недостающий перевод Spring берет из него
-        // Без такого файла основным считается английский: Keycloak и многие темы берут недостающее из messages_en
+        // Нейтральный файл используется для подстановки. Без него английский служит ориентиром для сравнения.
         Optional<TextFile> base = entries.keySet().stream()
                 .filter(file -> !hasLocale(file.name()))
                 .findFirst()
@@ -96,21 +94,16 @@ public class MessageBundleMismatchRule extends AbstractContextRule {
                 return;
             }
             List<String> missing = allKeys.stream().filter(key -> !byKey.containsKey(key)).toList();
-            if (!missing.isEmpty() && base.isPresent()) {
-                violations.add(violation(file.path(),
-                        "В основном '" + file.name() + "' нет сообщений, которые есть в переводах (" + missing.size()
-                                + "): " + String.join(", ", missing.subList(0, Math.min(SHOWN_KEYS, missing.size())))
-                                + (missing.size() > SHOWN_KEYS ? " и другие" : "")
-                                + "; либо они устарели и их пора убрать из переводов, либо их забыли добавить сюда -"
-                                + " тогда в языках без перевода вместо текста будет показан ключ")
-                        .withLevel(ErrorLevel.MINOR));
-            } else if (!missing.isEmpty()) {
-                violations.add(violation(file.path(),
-                        "В '" + file.name() + "' нет сообщений, которые есть в других языках (" + missing.size() + "): "
-                                + String.join(", ", missing.subList(0, Math.min(SHOWN_KEYS, missing.size())))
-                                + (missing.size() > SHOWN_KEYS ? " и другие" : "")
-                                + "; для этого языка вместо текста будет показан ключ либо ошибка"));
+            if (missing.isEmpty()) {
+                return;
             }
+            String keys = String.join(", ", missing.subList(0, Math.min(SHOWN_KEYS, missing.size())));
+            String details = "В '" + file.name() + "' отсутствуют ключи из других локализаций (" + missing.size()
+                    + ") — " + keys + (missing.size() > SHOWN_KEYS ? " и другие" : "")
+                    + ". Проверьте перевод и порядок выбора языка при отсутствии сообщения."
+                    + BundleKeyDifferences.hint(file, entries);
+            Violation finding = violation(file.path(), details);
+            violations.add(base.isPresent() ? finding.withLevel(ErrorLevel.MINOR) : finding);
         });
 
         // Одно и то же сообщение ждет разные аргументы: часть значений в одном из языков потеряется

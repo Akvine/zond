@@ -18,25 +18,29 @@ import com.github.javaparser.ast.stmt.BlockStmt;
 import com.github.javaparser.ast.stmt.IfStmt;
 import com.github.javaparser.ast.stmt.WhileStmt;
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
+import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.support.Guards;
+import ru.akvine.zond.rules.support.ConstantValues;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.TestClasses;
 import ru.akvine.zond.rules.support.Types;
 
-import java.util.HashSet;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
 @Component
-public class NullUnboxingRule extends AbstractRule {
+public class NullUnboxingRule extends AbstractRule implements ProjectRule {
     private static final String BOOLEAN = "Boolean";
     // Вызовы с запасным значением последним аргументом: orElse(false), getOrDefault(key, true)
     private static final Set<String> FALLBACK_METHODS =
@@ -64,20 +68,38 @@ public class NullUnboxingRule extends AbstractRule {
     }
 
     @Override
-    public List<Violation> check(SourceFile sourceFile) {
-        // Об одной переменной в одном методе сообщаем один раз
-        Set<Node> reported = new HashSet<>();
-        return sourceFile.nodesOf(NameExpr.class).stream()
-                .filter(this::isUsedAsCondition)
-                .filter(name -> isNullableBoolean(name) && !TestClasses.isInside(name) && !isAssignedNonNull(name))
-                .filter(name -> !isDefaultedWhenNull(name))
-                .filter(name -> !Guards.isGuarded(name, check -> Guards.isNullCheck(check, name.getNameAsString())))
-                .filter(name -> LocalTypes.findDeclaration(name).filter(reported::add).isPresent())
-                .map(name -> violation(sourceFile, name,
+    public List<Violation> checkProject(List<SourceFile> files) {
+        CallValueContracts contracts = new CallValueContracts(files, "Boolean", this::isPrimitiveBoolean);
+        List<Violation> violations = new ArrayList<>();
+        for (SourceFile file : files) {
+            Set<Node> reported = Collections.newSetFromMap(new IdentityHashMap<>());
+            for (NameExpr name : file.nodesOf(NameExpr.class)) {
+                if (!isUsedAsCondition(name) || !isNullableBoolean(name) || TestClasses.isInside(name)
+                        || BooleanFlow.nonNull(name, contracts::nonNull)) {
+                    continue;
+                }
+                Node declaration = LocalTypes.findDeclaration(name).orElseThrow();
+                if ((declaration.getParentNode().orElse(null) instanceof FieldDeclaration && isAssignedNonNull(name))
+                        || !reported.add(declaration)) {
+                    continue;
+                }
+                if (contracts.suppliedByCallers(name)) {
+                    if (declaration.getParentNode().orElse(null) instanceof MethodDeclaration method && method.isProtected()) {
+                        violations.add(violation(file, name,
+                                "Boolean '" + name.getNameAsString() + "' распаковывается в защищённом методе."
+                                        + " Все найденные вызовы передают ненулевое значение. Проверьте контракт"
+                                        + " внешних наследников, если метод открыт для расширения.")
+                                .withLevel(ErrorLevel.INFO).withConfidence(Confidence.SUSPICION));
+                    }
+                    continue;
+                }
+                violations.add(violation(file, name,
                         "Boolean '" + name.getNameAsString() + "' в условии распаковывается в boolean: если в нем"
-                                + " null, будет NullPointerException; используйте Boolean.TRUE.equals("
-                                + name.getNameAsString() + ") либо примитивный boolean"))
-                .toList();
+                                + " null, будет NullPointerException. Используйте Boolean.TRUE.equals("
+                                + name.getNameAsString() + ") либо примитивный boolean"));
+            }
+        }
+        return violations;
     }
 
     @Override
@@ -144,24 +166,15 @@ public class NullUnboxingRule extends AbstractRule {
         return value.map(Nodes::unwrap).filter(this::isPrimitiveBoolean).isPresent();
     }
 
-    // if (unique == null) { unique = UNIQUE; } ... if (unique): перед условием пустое значение заменили запасным
-    private boolean isDefaultedWhenNull(NameExpr name) {
-        String variable = name.getNameAsString();
-        int position = name.getBegin().map(begin -> begin.line).orElse(0);
-        return Nodes.enclosingCallable(name).stream()
-                .flatMap(callable -> callable.findAll(IfStmt.class).stream())
-                .filter(check -> check.getBegin().map(begin -> begin.line).orElse(Integer.MAX_VALUE) < position)
-                .filter(check -> check.getElseStmt().isEmpty()
-                        && Guards.isNullCheck(Nodes.unwrap(check.getCondition()), variable))
-                // Замена должна стоять на пути к условию, а не в соседней ветке
-                .filter(check -> check.getParentNode().filter(block -> Nodes.isInside(name, block)).isPresent())
-                .anyMatch(check -> check.getThenStmt().findAll(AssignExpr.class).stream()
-                        .anyMatch(assign -> assign.getTarget().toString().equals(variable)
-                                && !Nodes.unwrap(assign.getValue()).isNullLiteralExpr()));
-    }
-
     // flag = a > b, flag = !other, flag = isActive(ts) с результатом boolean
     private boolean isPrimitiveBoolean(Expression value) {
+        if (value instanceof NameExpr name && ConstantValues.evaluate(name).filter(Boolean.class::isInstance).isPresent()) {
+            return true;
+        }
+        if (value.isFieldAccessExpr() && (value.toString().equals("Boolean.TRUE") || value.toString().equals("Boolean.FALSE"))
+                && LocalTypes.findDeclaration(value.asFieldAccessExpr().getScope()).isEmpty()) {
+            return true;
+        }
         if (value.isCastExpr()) {
             return isPrimitiveBoolean(Nodes.unwrap(value.asCastExpr().getExpression()));
         }
@@ -214,7 +227,6 @@ public class NullUnboxingRule extends AbstractRule {
             // Параметр лямбды без записанного типа - значение из Optional, Mono или потока: null туда не кладут
             return !parameter.getType().isUnknownType();
         }
-        return declaration.get() instanceof VariableDeclarator variable
-                && variable.getInitializer().map(Nodes::unwrap).filter(Expression::isBooleanLiteralExpr).isEmpty();
+        return declaration.get() instanceof VariableDeclarator;
     }
 }

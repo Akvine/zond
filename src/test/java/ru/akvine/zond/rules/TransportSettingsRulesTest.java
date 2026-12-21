@@ -43,7 +43,8 @@ class TransportSettingsRulesTest {
                         report.verify-totals=false
                         """));
         assertThat(violations).extracting(Violation::line).containsExactly(1, 3, 5, 6, 7);
-        assertThat(violations.get(0).message()).contains("'billing.client.trust-all=true'", "любой сертификат");
+        assertThat(violations.get(0).message()).contains("'billing.client.trust-all=true'", "любой сертификат",
+                "привязку свойства");
         assertThat(violations.get(1).message()).contains("имени хоста", "любое другое имя");
         assertThat(violations).allMatch(violation -> violation.errorLevel() == ErrorLevel.MAJOR);
     }

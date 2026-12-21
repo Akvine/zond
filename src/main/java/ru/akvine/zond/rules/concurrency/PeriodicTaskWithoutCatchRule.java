@@ -14,6 +14,7 @@ import com.github.javaparser.ast.stmt.ForEachStmt;
 import com.github.javaparser.ast.stmt.ForStmt;
 import com.github.javaparser.ast.stmt.IfStmt;
 import com.github.javaparser.ast.stmt.Statement;
+import com.github.javaparser.ast.stmt.ThrowStmt;
 import com.github.javaparser.ast.stmt.TryStmt;
 import com.github.javaparser.ast.type.Type;
 import org.springframework.stereotype.Component;
@@ -22,9 +23,11 @@ import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
+import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Loggers;
+import ru.akvine.zond.rules.support.ProjectClasses;
 import ru.akvine.zond.rules.support.TestClasses;
 
 import java.util.List;
@@ -39,7 +42,7 @@ import java.util.stream.Stream;
  * сам ловит и пишет в лог, поэтому он не проверяется
  */
 @Component
-public class PeriodicTaskWithoutCatchRule extends AbstractRule {
+public class PeriodicTaskWithoutCatchRule extends AbstractRule implements ProjectRule {
     private static final Set<String> EXECUTOR_METHODS = Set.of("scheduleAtFixedRate", "scheduleWithFixedDelay");
     // command, initialDelay, period, unit - так их принимает ScheduledExecutorService, а не TaskScheduler
     private static final int EXECUTOR_ARGUMENTS = 4;
@@ -66,14 +69,23 @@ public class PeriodicTaskWithoutCatchRule extends AbstractRule {
 
     @Override
     public List<Violation> check(SourceFile sourceFile) {
+        return checkProject(List.of(sourceFile));
+    }
+
+    @Override
+    public List<Violation> checkProject(List<SourceFile> sourceFiles) {
+        ScheduledTaskWrappers wrappers = new ScheduledTaskWrappers(ProjectClasses.of(sourceFiles));
+        return sourceFiles.stream().flatMap(file -> check(file, wrappers)).toList();
+    }
+
+    private Stream<Violation> check(SourceFile sourceFile, ScheduledTaskWrappers wrappers) {
         return sourceFile.nodesOf(MethodCallExpr.class).stream()
                 .filter(call -> !TestClasses.isInside(call))
                 .filter(call -> taskOf(call).filter(task -> !catchesEverything(task, call)).isPresent())
+                .filter(call -> !wrappers.protects(call))
                 .map(call -> violation(sourceFile, call,
-                        "Периодическая задача '" + call.getNameAsString() + "' не перехватывает исключения: первое"
-                                + " же исключение молча отменит все следующие запуски - без записи в логе и без"
-                                + " ошибки; оберните тело задачи в try / catch (Exception) с записью в лог"))
-                .toList();
+                        "Периодическая задача '" + call.getNameAsString() + "' может пропустить следующие запуски,"
+                                + " если исключение выйдет наружу. Обработайте ошибку внутри задачи и запишите её в лог."));
     }
 
     @Override
@@ -115,6 +127,10 @@ public class PeriodicTaskWithoutCatchRule extends AbstractRule {
     // объявление переменной без вызовов; lock() и запись в лог; вызов своего метода, тело которого защищено
     private boolean isGuarded(Statement statement, int depth) {
         if (statement instanceof TryStmt attempt) {
+            if (attempt.getCatchClauses().stream().anyMatch(handler -> handler.getBody().findFirst(ThrowStmt.class).isPresent())
+                    || attempt.getFinallyBlock().filter(block -> !safeFinally(attempt, block, depth)).isPresent()) {
+                return false;
+            }
             return attempt.getCatchClauses().stream()
                     .map(CatchClause::getParameter)
                     .flatMap(parameter -> caught(parameter.getType()))
@@ -140,6 +156,29 @@ public class PeriodicTaskWithoutCatchRule extends AbstractRule {
             return isHarmless(call) || isGuardedOwnCall(call, depth);
         }
         return expression.isVariableDeclarationExpr() && statement.findAll(MethodCallExpr.class).isEmpty();
+    }
+
+    private boolean safeFinally(TryStmt attempt, BlockStmt cleanup, int depth) {
+        if (cleanup.getStatements().isEmpty() || isGuarded(cleanup, depth)) {
+            return true;
+        }
+        if (cleanup.getStatements().size() != 1 || !cleanup.getStatement(0).isExpressionStmt()
+                || !(cleanup.getStatement(0).asExpressionStmt().getExpression() instanceof MethodCallExpr release)
+                || !release.getNameAsString().equals("unlock") || release.getScope().isEmpty()
+                || !release.getArguments().isEmpty() || !(attempt.getParentNode().orElse(null) instanceof BlockStmt block)) {
+            return false;
+        }
+        Statement previous = null;
+        for (Statement step : block.getStatements()) {
+            if (step == attempt) {
+                return previous != null && previous.isExpressionStmt()
+                        && previous.asExpressionStmt().getExpression() instanceof MethodCallExpr acquire
+                        && acquire.getNameAsString().equals("lock") && acquire.getArguments().isEmpty()
+                        && acquire.getScope().equals(release.getScope());
+            }
+            previous = step;
+        }
+        return false;
     }
 
     // updateLock.lock() перед try, log.info("tick") - не бросают

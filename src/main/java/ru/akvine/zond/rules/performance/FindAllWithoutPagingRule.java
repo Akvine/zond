@@ -54,14 +54,14 @@ public class FindAllWithoutPagingRule extends AbstractRule {
         return sourceFile.nodesOf(MethodCallExpr.class).stream()
                 .filter(call -> FIND_ALL.equals(call.getNameAsString()) && call.getArguments().isEmpty())
                 .filter(Repositories::isRepositoryCall)
-                .filter(call -> !TestClasses.isInside(call) && !isStreamed(call))
+                .filter(call -> !TestClasses.isFixture(sourceFile, call) && !isStreamed(call))
                 .map(call -> report(sourceFile, call))
                 .toList();
     }
 
     private Violation report(SourceFile sourceFile, MethodCallExpr call) {
-        String text = "'" + call + "' загружает таблицу целиком: с ростом данных это долгий запрос и"
-                + " OutOfMemoryError; используйте findAll(Pageable), запрос с условием или потоковую выборку";
+        String text = "'" + call + "' вызывается без ограничения размера выборки."
+                + " Для больших объёмов рассмотрите findAll(Pageable), фильтр или потоковую обработку";
         // roleRepository.findAll(), cardTypeRepository.findAll(): справочник из нескольких строк читают целиком
         // нарочно, обычно чтобы положить в кеш
         boolean isDictionary = call.getScope()

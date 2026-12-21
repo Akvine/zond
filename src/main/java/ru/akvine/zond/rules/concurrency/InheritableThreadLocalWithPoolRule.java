@@ -94,11 +94,9 @@ public class InheritableThreadLocalWithPoolRule extends AbstractRule implements 
         for (Holder holder : holders) {
             poolFor(holder, pools, modules).ifPresent(pool -> violations.add(violation(holder.file(), holder.creation(),
                     "InheritableThreadLocal в приложении с пулами потоков (" + pool.sign() + "): значение"
-                            + " наследуется один раз, когда поток создают, а поток пула живет долго - он"
-                            + " уносит значение того запроса, при котором появился, и выполняет с ним чужие"
-                            + " задачи, а новые значения до него не доходят. Передавайте значение в задачу"
-                            + " явно - аргументом либо оберткой (TaskDecorator), которая ставит его перед"
-                            + " выполнением и убирает после")));
+                            + " может наследоваться один раз при создании потока. При повторном использовании"
+                            + " потока задача может получить устаревший контекст. Проверьте передачу значения"
+                            + " через аргумент или TaskDecorator и восстановление прежнего контекста в finally.")));
         }
         return violations;
     }

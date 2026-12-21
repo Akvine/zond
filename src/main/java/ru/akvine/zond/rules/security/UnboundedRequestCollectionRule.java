@@ -1,10 +1,11 @@
 package ru.akvine.zond.rules.security;
 
+import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
-import com.github.javaparser.ast.nodeTypes.NodeWithSimpleName;
+import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.type.Type;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.Confidence;
@@ -17,6 +18,7 @@ import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.OutboundRequests;
 import ru.akvine.zond.rules.support.ProjectClasses;
 import ru.akvine.zond.rules.support.TestClasses;
 
@@ -28,11 +30,9 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 
 @Component
 public class UnboundedRequestCollectionRule extends AbstractRule implements ProjectRule {
-    private static final String SIZE = "Size";
     private static final Set<String> COLLECTION_TYPES = Set.of("List", "Set", "Collection", "Map", "ArrayList");
 
     // byte[] и char[] приходят одной строкой, а не набором элементов: их размер ограничен размером запроса
@@ -68,7 +68,7 @@ public class UnboundedRequestCollectionRule extends AbstractRule implements Proj
 
     @Override
     public String description() {
-        return "Сканирует код и ищет коллекции во входных DTO без ограничения размера (@Size)";
+        return "Сканирует код и ищет коллекции во входных DTO без верхней границы числа элементов";
     }
 
     @Override
@@ -81,20 +81,27 @@ public class UnboundedRequestCollectionRule extends AbstractRule implements Proj
         // Запрос присылает кто угодно, а сообщение в очередь обычно кладет свой же сервис: уверенности меньше
         Set<ClassOrInterfaceDeclaration> fromRequests = handlersKnown ? inboundTypes(classes, true, false) : Set.of();
 
+        Set<ClassOrInterfaceDeclaration> outbound =
+                handlersKnown ? Set.of() : OutboundRequests.find(sourceFiles, classes);
+        Set<VariableDeclarator> checked = inbound.isEmpty() ? Set.of()
+                : RequestCollectionLimits.checks(sourceFiles, classes, this::acceptsInput);
         List<Violation> violations = new ArrayList<>();
         for (SourceFile sourceFile : sourceFiles) {
             for (ClassOrInterfaceDeclaration type : sourceFile.nodesOf(ClassOrInterfaceDeclaration.class)) {
-                boolean accepts = handlersKnown ? inbound.contains(type) : looksLikeRequest(type);
+                boolean accepts = handlersKnown ? inbound.contains(type)
+                        : looksLikeRequest(type) && !outbound.contains(type);
                 if (type.isInterface() || !accepts) {
                     continue;
                 }
                 for (FieldDeclaration field : type.getFields()) {
-                    if (isCollection(field) && !field.isStatic() && !Annotations.has(field, SIZE)) {
-                        violations.add(violation(sourceFile, field,
-                                "Коллекция '" + fieldNames(field) + "' во входном DTO '" + type.getNameAsString()
-                                        + "' без @Size: клиент может прислать сколько угодно элементов и исчерпать"
-                                        + " память или процессор; ограничьте размер: @Size(max = ...)")
-                                .withConfidence(fromRequests.contains(type) ? Confidence.PROBABLE : Confidence.SUSPICION));
+                    if (field.isStatic()) {
+                        continue;
+                    }
+                    for (VariableDeclarator member : field.getVariables()) {
+                        if (isCollection(member) && !RequestCollectionLimits.annotated(type, field, member)) {
+                            violations.add(report(sourceFile, field, member, type,
+                                    fromRequests.contains(type), checked.contains(member)));
+                        }
                     }
                 }
             }
@@ -115,6 +122,16 @@ public class UnboundedRequestCollectionRule extends AbstractRule implements Proj
     private boolean isHandler(ClassOrInterfaceDeclaration type) {
         return !TestClasses.isInside(type) && (Annotations.hasAny(type, CONTROLLERS)
                 || type.getMethods().stream().anyMatch(method -> Annotations.hasAny(method, LISTENER_ANNOTATIONS)));
+    }
+
+    private boolean acceptsInput(MethodDeclaration method) {
+        if (Annotations.hasAny(method, LISTENER_ANNOTATIONS)) {
+            return !TestClasses.isInside(method);
+        }
+        return method.findAncestor(ClassOrInterfaceDeclaration.class)
+                .filter(type -> Annotations.hasAny(type, CONTROLLERS)).isPresent()
+                && (method.getParameters().stream().anyMatch(parameter -> Annotations.hasAny(parameter, BINDING_ANNOTATIONS))
+                || method.isPublic() && Annotations.has(method, "Override"));
     }
 
     // Классы, в которые разбирается запрос или сообщение, вместе с классами их полей и предками
@@ -209,15 +226,23 @@ public class UnboundedRequestCollectionRule extends AbstractRule implements Proj
         return false;
     }
 
-    private boolean isCollection(FieldDeclaration field) {
-        return field.getVariables().stream()
-                .anyMatch(variable -> COLLECTION_TYPES.contains(LocalTypes.typeName(variable.getType()))
-                        || variable.getType().isArrayType() && !SCALAR_ARRAYS.contains(variable.getType().asString()));
+    private boolean isCollection(VariableDeclarator member) {
+        Type type = member.getType();
+        return COLLECTION_TYPES.contains(LocalTypes.typeName(type))
+                || type.isArrayType() && !SCALAR_ARRAYS.contains(type.asString());
     }
 
-    private String fieldNames(FieldDeclaration field) {
-        return field.getVariables().stream()
-                .map(NodeWithSimpleName::getNameAsString)
-                .collect(Collectors.joining(", "));
+    private Violation report(SourceFile file, FieldDeclaration field, VariableDeclarator member,
+                             ClassOrInterfaceDeclaration type, boolean request, boolean checked) {
+        Node location = field.getVariables().size() == 1 ? field : member;
+        String subject = "Коллекция '" + member.getNameAsString() + "' в DTO '" + type.getNameAsString() + "'. ";
+        if (checked) {
+            return violation(file, location, subject + "В коде есть проверка размера после чтения запроса."
+                    + " Убедитесь, что она действует на всех путях и лимит задан также при чтении.")
+                    .withConfidence(Confidence.SUSPICION);
+        }
+        return violation(file, location, subject + "Не найдена верхняя граница числа элементов."
+                + " Проверьте лимит входных данных и задайте @Size(max = ...).")
+                .withConfidence(request ? Confidence.PROBABLE : Confidence.SUSPICION);
     }
 }

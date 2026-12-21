@@ -2,6 +2,7 @@ package ru.akvine.zond.rules;
 
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
+import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.FieldAccessExpr;
@@ -11,6 +12,8 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.JpaEntities;
+import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.LombokEntityMethods;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -24,7 +27,6 @@ import java.util.TreeSet;
  */
 public abstract class AbstractEntityMethodWithRelationsRule extends AbstractRule {
     private static final String DATA = "Data";
-    private static final String ONLY_EXPLICITLY_INCLUDED = "onlyExplicitlyIncluded";
     private static final String GETTER_PREFIX = "get";
 
     /**
@@ -52,7 +54,8 @@ public abstract class AbstractEntityMethodWithRelationsRule extends AbstractRule
             }
 
             for (MethodDeclaration method : entity.getMethods()) {
-                if (!methodNames().contains(method.getNameAsString())) {
+                if (!methodNames().contains(method.getNameAsString())
+                        || !LombokEntityMethods.implementsMethod(method, lombokAnnotation())) {
                     continue;
                 }
                 Set<String> used = findUsedRelations(method, relations);
@@ -64,8 +67,8 @@ public abstract class AbstractEntityMethodWithRelationsRule extends AbstractRule
 
             // @Data ловит отдельное правило
             Optional<AnnotationExpr> lombok = Annotations.find(entity, lombokAnnotation());
-            if (lombok.isPresent() && !Annotations.has(entity, DATA) && !isExplicitOnly(lombok.get())) {
-                Set<String> included = findNotExcludedRelations(entity);
+            if (lombok.isPresent() && !Annotations.has(entity, DATA)) {
+                Set<String> included = LombokEntityMethods.includedRelations(entity, lombokAnnotation());
                 if (!included.isEmpty()) {
                     violations.add(violation(sourceFile, lombok.get(), message(
                             entity.getNameAsString(), "@" + lombokAnnotation(), String.join(", ", included))));
@@ -78,7 +81,12 @@ public abstract class AbstractEntityMethodWithRelationsRule extends AbstractRule
     // Обращение к связи по имени поля либо через геттер
     private Set<String> findUsedRelations(MethodDeclaration method, Set<String> relations) {
         Set<String> used = new TreeSet<>();
-        method.findAll(NameExpr.class).forEach(name -> used.add(name.getNameAsString()));
+        method.findAll(NameExpr.class).stream().filter(name -> relations.contains(name.getNameAsString()))
+                .filter(name -> LocalTypes.findDeclaration(name).map(declaration ->
+                        declaration instanceof VariableDeclarator variable && variable.getParentNode()
+                                .filter(FieldDeclaration.class::isInstance).isPresent())
+                        .orElse(true))
+                .forEach(name -> used.add(name.getNameAsString()));
         method.findAll(FieldAccessExpr.class).forEach(access -> used.add(access.getNameAsString()));
         method.findAll(MethodCallExpr.class).stream()
                 .map(MethodCallExpr::getNameAsString)
@@ -88,27 +96,5 @@ public abstract class AbstractEntityMethodWithRelationsRule extends AbstractRule
                 .forEach(used::add);
         used.retainAll(relations);
         return used;
-    }
-
-    // @EqualsAndHashCode(onlyExplicitlyIncluded = true): в метод попадают только явно отмеченные поля
-    private boolean isExplicitOnly(AnnotationExpr annotation) {
-        return annotation.isNormalAnnotationExpr()
-                && annotation.asNormalAnnotationExpr().getPairs().stream()
-                .anyMatch(pair -> ONLY_EXPLICITLY_INCLUDED.equals(pair.getNameAsString())
-                        && pair.getValue().toString().equals("true"));
-    }
-
-    // Связи без @EqualsAndHashCode.Exclude / @ToString.Exclude
-    private Set<String> findNotExcludedRelations(ClassOrInterfaceDeclaration entity) {
-        String exclude = lombokAnnotation() + ".Exclude";
-        Set<String> included = new TreeSet<>();
-        for (FieldDeclaration field : JpaEntities.relationFields(entity)) {
-            boolean excluded = field.getAnnotations().stream()
-                    .anyMatch(annotation -> annotation.getNameAsString().equals(exclude));
-            if (!excluded) {
-                field.getVariables().forEach(variable -> included.add(variable.getNameAsString()));
-            }
-        }
-        return included;
     }
 }

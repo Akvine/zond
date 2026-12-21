@@ -119,7 +119,9 @@ public class LazyRelationInMappingRule extends AbstractContextRule {
         for (SourceFile sourceFile : sources) {
             for (Node site : sourceFile.nodesOf(Node.class)) {
                 Optional<Relation> relation = perElementRead(site, readers, project);
-                if (relation.isEmpty() || TestClasses.isInside(site) || isFetchedWithList(site, relation.get(), classes)) {
+                if (relation.isEmpty() || TestClasses.isInside(site) || isFetchedWithList(site, relation.get(), classes)
+                        || InsertedRelations.initialized(site, relation.get(), project)
+                        || InsertedRelations.alreadyRead(site, relation.get())) {
                     continue;
                 }
                 // Где-то в проекте эту связь уже загружают через JOIN FETCH или @EntityGraph - возможно, и здесь

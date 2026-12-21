@@ -2,11 +2,13 @@ package ru.akvine.zond.rules.logical;
 
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.EnclosedExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.SwitchExpr;
+import com.github.javaparser.ast.stmt.Statement;
 import com.github.javaparser.ast.stmt.SwitchStmt;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
@@ -16,19 +18,18 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.LocaleIndependentText;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.TestClasses;
 
+import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 @Component
 public class CaseWithoutLocaleRule extends AbstractRule {
-    private static final String TO_STRING = "toString";
-    private static final String UUID = "UUID";
-    private static final String RANDOM_UUID = "UUID.randomUUID()";
-    private static final Set<String> HEX_METHODS = Set.of("toHexString", "encodeHexString", "formatHex", "toHex");
     private static final Set<String> CASE_METHODS = Set.of("toLowerCase", "toUpperCase");
     // Между сменой регистра и сравнением строку еще обрезают и чистят
     private static final Set<String> PASSING = Set.of("trim", "strip", "intern", "replace", "substring", "toString");
@@ -44,8 +45,6 @@ public class CaseWithoutLocaleRule extends AbstractRule {
 
     // Сравнения, исход которых целиком определяет строка-образец
     private static final Set<String> TEXT_CHECKS = Set.of("equals", "contains", "startsWith", "endsWith", "contentEquals");
-    // Буквы, которые в турецкой и азербайджанской локалях меняют регистр иначе: i -> İ, I -> ı
-    private static final Pattern LOCALE_LETTERS = Pattern.compile("[iIıİ]");
 
     @Override
     public String code() {
@@ -59,26 +58,44 @@ public class CaseWithoutLocaleRule extends AbstractRule {
 
     @Override
     public List<Violation> check(SourceFile sourceFile) {
+        Map<Statement, Set<String>> reported = new IdentityHashMap<>();
         return sourceFile.nodesOf(MethodCallExpr.class).stream()
                 .filter(call -> CASE_METHODS.contains(call.getNameAsString()))
                 .filter(call -> call.getArguments().isEmpty() && call.getScope().isPresent())
-                .filter(call -> !TestClasses.isInside(call) && !isLocaleNeutral(call.getScope().get()))
+                .filter(call -> !TestClasses.isInside(call) && !LocaleIndependentText.source(call.getScope().get()))
                 .filter(call -> !isComparedWithNeutralText(call))
+                .filter(call -> !repeatsLocalConversion(call, reported))
                 .map(call -> report(sourceFile, call))
                 .toList();
     }
 
-    // Ошибка проявляется там, где результат с чем-то сверяют: в сравнении, в switch, в ключе Map и в имени
-    // константы enum. Строка, которую только показывают или сохраняют, от локали выглядит иначе, но ничего не ломает
-    private Violation report(SourceFile sourceFile, MethodCallExpr call) {
-        String text = "'" + call + "' без локали: результат зависит от языка системы - в турецкой локали"
-                + " \"TITLE\".toLowerCase() дает \"tıtle\", и сравнение ключей, имен и кодов"
-                + " перестает работать; укажите локаль: " + call.getNameAsString() + "(Locale.ROOT)";
-        if (isCompared(call) || isComparedLater(call)) {
-            return violation(sourceFile, call, text);
+    private boolean repeatsLocalConversion(MethodCallExpr call, Map<Statement, Set<String>> reported) {
+        if (!(call.getScope().orElse(null) instanceof NameExpr name)
+                || LocalTypes.findDeclaration(name).flatMap(Nodes::enclosingCallable).isEmpty()) {
+            return false;
         }
-        return violation(sourceFile, call, text + ". Здесь результат ни с чем не сверяется, поэтому это замечание")
-                .withLevel(ErrorLevel.INFO);
+        Statement statement = call.findAncestor(Statement.class).orElse(null);
+        if (statement == null || statement.findFirst(AssignExpr.class).isPresent()) {
+            return false;
+        }
+        String key = call.getBegin().map(position -> position.line).orElse(0)
+                + ":" + name.getNameAsString() + ":" + call.getNameAsString();
+        return !reported.computeIfAbsent(statement, ignored -> new HashSet<>()).add(key);
+    }
+
+    private Violation report(SourceFile sourceFile, MethodCallExpr call) {
+        if (call.getParentNode().orElse(null) instanceof MethodCallExpr comparison
+                && comparison.getNameAsString().equals("equalsIgnoreCase")) {
+            return violation(sourceFile, call, "'" + call + "' перед equalsIgnoreCase меняет регистр дважды."
+                    + " Проверьте, достаточно ли сравнения без предварительного преобразования.").withLevel(ErrorLevel.INFO);
+        }
+        String text = "'" + call + "' зависит от локали по умолчанию.";
+        if (isCompared(call) || isComparedLater(call)) {
+            return violation(sourceFile, call, text + " Для стабильного сравнения ключей и кодов используйте "
+                    + call.getNameAsString() + "(Locale.ROOT).");
+        }
+        return violation(sourceFile, call, text + " Для технических значений рассмотрите Locale.ROOT,"
+                + " для отображения выберите локаль пользователя.").withLevel(ErrorLevel.INFO);
     }
 
     // name.toLowerCase().trim().equals("admin"), ROLES.get(name.toUpperCase()), switch (type.toLowerCase())
@@ -113,6 +130,10 @@ public class CaseWithoutLocaleRule extends AbstractRule {
             current = parent;
             parent = parent.getParentNode().orElse(null);
         }
+        if (parent instanceof MethodCallExpr lookup && !isScope(lookup, current) && current == value
+                && (LocaleIndependentText.acceptedNames(lookup) || LocaleIndependentText.hexMatch(lookup))) {
+            return true;
+        }
         List<Expression> compared;
         if (parent instanceof SwitchStmt switchStmt) {
             compared = switchStmt.getEntries().stream().flatMap(entry -> entry.getLabels().stream()).toList();
@@ -130,7 +151,7 @@ public class CaseWithoutLocaleRule extends AbstractRule {
         return !compared.isEmpty() && compared.stream()
                 .map(Nodes::unwrap)
                 .allMatch(text -> text.isStringLiteralExpr()
-                        && !LOCALE_LETTERS.matcher(text.asStringLiteralExpr().getValue()).find());
+                        && LocaleIndependentText.neutral(text.asStringLiteralExpr().asString()));
     }
 
     private boolean isScope(MethodCallExpr call, Node node) {
@@ -145,25 +166,6 @@ public class CaseWithoutLocaleRule extends AbstractRule {
         return Nodes.enclosingCallable(variable).stream()
                 .flatMap(callable -> callable.findAll(NameExpr.class).stream())
                 .anyMatch(usage -> usage.getNameAsString().equals(variable.getNameAsString()) && isCompared(usage));
-    }
-
-    /**
-     * В строке нет букв, которые меняются по-разному в разных языках: UUID и шестнадцатеричная запись состоят
-     * из цифр, букв a-f и дефиса.
-     */
-    private boolean isLocaleNeutral(Expression text) {
-        Expression value = Nodes.unwrap(text);
-        if (!value.isMethodCallExpr()) {
-            return false;
-        }
-        MethodCallExpr call = value.asMethodCallExpr();
-        if (HEX_METHODS.contains(call.getNameAsString())) {
-            return true;
-        }
-        return TO_STRING.equals(call.getNameAsString()) && call.getScope()
-                .filter(scope -> scope.toString().startsWith(RANDOM_UUID)
-                        || LocalTypes.typeOf(scope).filter(UUID::equals).isPresent())
-                .isPresent();
     }
 
     @Override

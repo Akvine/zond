@@ -9,16 +9,20 @@ import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.StringLiteralExpr;
 import com.github.javaparser.ast.expr.TextBlockLiteralExpr;
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
+import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Annotations;
+import ru.akvine.zond.rules.support.CallGraph;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Repositories;
+import ru.akvine.zond.rules.support.ScheduledEffects;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -29,7 +33,7 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 @Component
-public class ScheduledWithoutLockRule extends AbstractRule {
+public class ScheduledWithoutLockRule extends AbstractRule implements ProjectRule {
     private static final Set<String> SCHEDULED_ANNOTATIONS = Set.of("Scheduled", "Schedules");
 
     // ShedLock: блокировка, общая для всех экземпляров приложения
@@ -84,18 +88,34 @@ public class ScheduledWithoutLockRule extends AbstractRule {
     }
 
     @Override
-    public List<Violation> check(SourceFile sourceFile) {
-        return sourceFile.nodesOf(MethodDeclaration.class).stream()
-                .filter(method -> Annotations.hasAny(method, SCHEDULED_ANNOTATIONS))
-                .filter(method -> !Annotations.has(method, SCHEDULER_LOCK) && !hasLockAnnotation(method))
-                .filter(method -> !method.isSynchronized() && !hasManualGuard(method))
-                .filter(method -> !isSafeOnEveryInstance(method))
-                .map(method -> violation(sourceFile, method,
-                        "@Scheduled-метод '" + method.getNameAsString() + "' без контроля одновременного запуска:"
-                                + " при нескольких экземплярах приложения задача выполнится на каждом из них,"
-                                + " а вместе с @Async - еще и параллельно сама с собой; добавьте распределенную"
-                                + " блокировку (например, @SchedulerLock из ShedLock)"))
-                .toList();
+    public List<Violation> checkProject(List<SourceFile> files) {
+        List<Violation> result = new ArrayList<>();
+        CallGraph graph = null;
+        for (SourceFile file : files) {
+            for (MethodDeclaration method : file.nodesOf(MethodDeclaration.class)) {
+                if (!Annotations.hasAny(method, SCHEDULED_ANNOTATIONS) || Annotations.has(method, SCHEDULER_LOCK)
+                        || hasLockAnnotation(method) || method.isSynchronized() || hasManualGuard(method)
+                        || isSafeOnEveryInstance(method)) {
+                    continue;
+                }
+                if (graph == null) {
+                    graph = CallGraph.of(files);
+                }
+                ScheduledEffects.Scope scope = ScheduledEffects.scope(graph, method);
+                if (scope == ScheduledEffects.Scope.CHECK_EXTERNAL_EFFECT) {
+                    result.add(violation(file, method, "@Scheduled-метод '" + method.getNameAsString()
+                            + "' обновляет состояние экземпляра. Проверьте, изменяют ли его вызовы общие данные."
+                            + " При необходимости защитите только общую операцию, сохранив обновление каждой реплики")
+                            .withConfidence(Confidence.SUSPICION));
+                } else if (scope == ScheduledEffects.Scope.SHARED_OR_UNKNOWN) {
+                    result.add(violation(file, method, "@Scheduled-метод '" + method.getNameAsString()
+                            + "' может выполняться на нескольких экземплярах приложения одновременно."
+                            + " Если общее действие должно выполняться один раз, обеспечьте идемпотентность"
+                            + " или используйте распределённую блокировку"));
+                }
+            }
+        }
+        return result;
     }
 
     private boolean hasLockAnnotation(MethodDeclaration method) {

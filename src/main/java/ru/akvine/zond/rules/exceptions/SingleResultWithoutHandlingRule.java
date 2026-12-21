@@ -1,49 +1,35 @@
 package ru.akvine.zond.rules.exceptions;
 
 import com.github.javaparser.ast.Node;
-import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.body.BodyDeclaration;
+import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.stmt.TryStmt;
+import com.github.javaparser.ast.type.Type;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
+import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.LocalTypes;
-import ru.akvine.zond.rules.support.MethodCalls;
-import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.TestClasses;
 
-import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
-import java.util.Optional;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 @Component
-public class SingleResultWithoutHandlingRule extends AbstractRule {
+public class SingleResultWithoutHandlingRule extends AbstractRule implements ProjectRule {
     private static final String GET_SINGLE_RESULT = "getSingleResult";
     private static final String QUERY_FOR_OBJECT = "queryForObject";
 
-    // Исключения, которыми JPA и JdbcTemplate сообщают о пустом результате, и их предки
-    private static final Set<String> HANDLING_EXCEPTIONS = Set.of(
-            "NoResultException", "NonUniqueResultException", "PersistenceException", "EmptyResultDataAccessException",
-            "IncorrectResultSizeDataAccessException", "DataAccessException", "RuntimeException", "Exception",
-            "Throwable");
-
-    // Запрос с агрегатом без GROUP BY всегда возвращает ровно одну строку, как и запрос значения последовательности
-    // или текущего времени (select nextval('seq'), select current_timestamp) и вставка одной строки с returning
-    private static final Pattern AGGREGATE = Pattern.compile(
-            ".*(\\b(count|sum|max|min|avg|exists|nextval|now)\\s*\\(|current_timestamp|current_date|localtimestamp"
-                    + "|\\bsysdate\\b|next\\s+value\\s+for|buildexists|\\binsert(?!.*do\\s*nothing).*\\breturning\\b).*",
-            Pattern.DOTALL);
-    private static final String GROUP_BY = "group by";
-    // Запрос лежит в переменной или константе, названной по смыслу: COUNT_PENDING, nextValueSql, existsQuery
-    private static final Pattern SINGLE_ROW_NAME =
-            Pattern.compile("(?i).*(count|exists|next_?val|next_?value|sequence|sum|total).*");
+    private static final Set<String> GENERAL = Set.of("RuntimeException", "Exception", "Throwable");
+    private static final Set<String> JPA = Set.of("NoResultException", "PersistenceException");
+    private static final Set<String> JDBC = Set.of(
+            "EmptyResultDataAccessException", "IncorrectResultSizeDataAccessException", "DataAccessException");
 
     @Override
     public String code() {
@@ -56,15 +42,15 @@ public class SingleResultWithoutHandlingRule extends AbstractRule {
     }
 
     @Override
-    public List<Violation> check(SourceFile sourceFile) {
-        return sourceFile.nodesOf(MethodCallExpr.class).stream()
+    public List<Violation> checkProject(List<SourceFile> files) {
+        return files.stream().flatMap(sourceFile -> sourceFile.nodesOf(MethodCallExpr.class).stream()
                 .filter(this::expectsSingleRow)
-                .filter(call -> !isAggregate(call) && !isHandled(call) && !TestClasses.isInside(call))
-                .map(call -> violation(sourceFile, call,
-                        "'" + call.getNameAsString() + "(...)' без обработки пустого результата: если строки"
-                                + " не найдется, метод бросит исключение (NoResultException,"
-                                + " EmptyResultDataAccessException); перехватите его либо получайте список"
-                                + " и берите первый элемент"))
+                .filter(call -> !TestClasses.isInside(call) && !isHandled(call))
+                .filter(call -> !SingleResultQueries.returnsRow(call, files))
+                .map(call -> violation(sourceFile, call, "'" + call.getNameAsString()
+                        + "(...)' при отсутствии строки выбросит " + exception(call)
+                        + ". Если отсутствие данных допустимо, обработайте его явно."
+                        + " Обёртка Optional.ofNullable не перехватывает исключение.")))
                 .toList();
     }
 
@@ -84,51 +70,38 @@ public class SingleResultWithoutHandlingRule extends AbstractRule {
                 || QUERY_FOR_OBJECT.equals(method) && !call.getArguments().isEmpty();
     }
 
-    /**
-     * Текст запроса стоит в той же цепочке ({@code createQuery("select count(u) ...").getSingleResult()}) либо
-     * лежит в переменной или константе, которую передают первым аргументом.
-     */
-    private boolean isAggregate(MethodCallExpr call) {
-        List<String> texts = new ArrayList<>();
-        texts.add(call.toString());
-        queryArgument(call).ifPresent(query -> {
-            texts.add(query.toString());
-            LocalTypes.findInitializer(query).ifPresent(initializer -> texts.add(initializer.toString()));
-        });
-        boolean byText = texts.stream()
-                .map(text -> text.toLowerCase(Locale.ROOT))
-                .anyMatch(text -> AGGREGATE.matcher(text).matches() && !text.contains(GROUP_BY));
-        return byText || queryArgument(call)
-                .filter(query -> query.isNameExpr() || query.isFieldAccessExpr())
-                .filter(query -> SINGLE_ROW_NAME.matcher(MethodCalls.receiverName(query)).matches())
-                .isPresent();
-    }
-
-    // queryForObject(sql, ...) - сам запрос; у getSingleResult() - аргумент createQuery(...) в цепочке
-    private Optional<Expression> queryArgument(MethodCallExpr call) {
-        if (QUERY_FOR_OBJECT.equals(call.getNameAsString())) {
-            return Optional.of(Nodes.unwrap(call.getArgument(0)));
-        }
-        return call.getScope()
-                .filter(Expression::isMethodCallExpr)
-                .map(Expression::asMethodCallExpr)
-                .filter(scope -> !scope.getArguments().isEmpty())
-                .map(scope -> Nodes.unwrap(scope.getArgument(0)));
+    private String exception(MethodCallExpr call) {
+        return GET_SINGLE_RESULT.equals(call.getNameAsString()) ? "NoResultException" : "EmptyResultDataAccessException";
     }
 
     private boolean isHandled(MethodCallExpr call) {
         Node child = call;
         Node current = call.getParentNode().orElse(null);
         while (current != null) {
-            Node inner = child;
-            if (current instanceof TryStmt tryStmt && tryStmt.getTryBlock() == inner
-                    && tryStmt.getCatchClauses().stream()
-                    .anyMatch(clause -> HANDLING_EXCEPTIONS.stream().anyMatch(clause.getParameter().getType().toString()::contains))) {
+            if (current instanceof LambdaExpr) {
+                return false;
+            }
+            if (current instanceof BodyDeclaration<?>) {
+                return current instanceof MethodDeclaration method && method.getThrownExceptions().stream()
+                        .map(LocalTypes::typeName).anyMatch(exception(call)::equals);
+            }
+            if (current instanceof TryStmt statement && statement.getTryBlock() == child
+                    && statement.getCatchClauses().stream()
+                    .anyMatch(clause -> handles(clause.getParameter().getType(), call))) {
                 return true;
             }
             child = current;
             current = current.getParentNode().orElse(null);
         }
         return false;
+    }
+
+    private boolean handles(Type type, MethodCallExpr call) {
+        if (type.isUnionType()) {
+            return type.asUnionType().getElements().stream().anyMatch(part -> handles(part, call));
+        }
+        String name = LocalTypes.typeName(type);
+        Set<String> hierarchy = GET_SINGLE_RESULT.equals(call.getNameAsString()) ? JPA : JDBC;
+        return GENERAL.contains(name) || hierarchy.contains(name);
     }
 }

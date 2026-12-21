@@ -5,16 +5,20 @@ import com.github.javaparser.ast.expr.ArrayAccessExpr;
 import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.stmt.Statement;
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
+import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.exceptions.NumericValidationPaths;
 import ru.akvine.zond.rules.support.CodeContexts;
-import ru.akvine.zond.rules.support.Guards;
+import ru.akvine.zond.rules.support.ConstantOperations;
 import ru.akvine.zond.rules.support.InclusiveArrayBound;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
@@ -29,10 +33,9 @@ import java.util.Map;
 import java.util.Set;
 
 @Component
-public class IndexWithoutLengthCheckRule extends AbstractRule {
+public class IndexWithoutLengthCheckRule extends AbstractRule implements ProjectRule {
     private static final String STRING = "String";
     private static final String SPLIT = "split";
-    private static final String LENGTH = "length";
     private static final String FIRST_INDEX = "0";
     private static final String SUBSTRING = "substring";
     private static final Set<String> POSITION_METHODS = Set.of("charAt", SUBSTRING);
@@ -42,13 +45,6 @@ public class IndexWithoutLengthCheckRule extends AbstractRule {
             "StringIndexOutOfBoundsException", "ArrayIndexOutOfBoundsException");
     // Matcher.start(), Matcher.end(), MatchResult.start(group)
     private static final Set<String> MATCH_POSITIONS = Set.of("start", "end");
-    private static final String RANDOM_UUID = "UUID.randomUUID()";
-
-    // Проверки, после которых о длине строки что-то известно
-    private static final Set<String> LENGTH_CHECKS = Set.of(
-            "length", "isEmpty", "isBlank", "startsWith", "endsWith", "contains", "indexOf", "lastIndexOf", "matches",
-            "hasText", "hasLength", "isNotBlank", "isNotEmpty");
-
     @Override
     public String code() {
         return RuleCodes.INDEX_WITHOUT_LENGTH_CHECK_RULE_CODE;
@@ -60,10 +56,29 @@ public class IndexWithoutLengthCheckRule extends AbstractRule {
     }
 
     @Override
-    public List<Violation> check(SourceFile sourceFile) {
+    public List<Violation> checkProject(List<SourceFile> files) {
+        NumericValidationPaths paths = new NumericValidationPaths(files);
+        for (SourceFile source : files) {
+            for (ArrayAccessExpr access : source.nodesOf(ArrayAccessExpr.class)) {
+                if (access.getParentNode().orElse(null) instanceof MethodCallExpr call
+                        && !TestClasses.isInside(call) && call.getNameAsString().startsWith("parse")
+                        && call.getArguments().size() == 1 && call.getArgument(0) == access
+                        && CodeContexts.isCaught(call, Set.of("NumberFormatException"))) {
+                    paths.remember(call);
+                }
+            }
+        }
+        List<Violation> findings = new ArrayList<>();
+        for (SourceFile source : files) {
+            findings.addAll(check(source, paths));
+        }
+        return findings;
+    }
+
+    private List<Violation> check(SourceFile sourceFile, NumericValidationPaths paths) {
         List<Violation> violations = new ArrayList<>();
         checkPositions(sourceFile, violations);
-        checkSplitParts(sourceFile, violations);
+        checkSplitParts(sourceFile, violations, paths);
         for (ArrayAccessExpr access : sourceFile.nodesOf(ArrayAccessExpr.class)) {
             if (InclusiveArrayBound.permitsEnd(access) && !CodeContexts.isCaught(access, INDEX_FAILURES)) {
                 violations.add(violation(sourceFile, access, "Проверка допускает выход за верхнюю границу массива '"
@@ -94,34 +109,53 @@ public class IndexWithoutLengthCheckRule extends AbstractRule {
                 continue;
             }
             Expression scope = Nodes.unwrap(call.getScope().get());
-            if (isUncheckedString(call, scope)
-                    && reported.computeIfAbsent(statementOf(call), key -> new HashSet<>()).add(scope.toString())) {
+            if (scope instanceof NameExpr name && LocalTypes.typeOf(scope).filter(STRING::equals).isPresent()
+                    && !TestClasses.isInside(call) && !CodeContexts.isDeclaredToFail(call)) {
+                long required = MinimumLength.required(call);
+                if (required == 0 || KnownTextLength.sufficient(name, required)
+                        || new MinimumLength(name, required, false).proven(call)
+                        || !reported.computeIfAbsent(statementOf(call), key -> new HashSet<>()).add(name.getNameAsString())) {
+                    continue;
+                }
                 violations.add(violation(sourceFile, call,
-                        "'" + call + "' без проверки длины строки: на короткой или пустой строке будет"
-                                + " StringIndexOutOfBoundsException; проверьте length() или isEmpty()"));
+                        "Для '" + call + "' требуется длина строки не менее " + required
+                                + ". При меньшей длине возможно StringIndexOutOfBoundsException."));
             }
         }
     }
 
     // String[] parts = line.split(","); parts[1]
-    private void checkSplitParts(SourceFile sourceFile, List<Violation> violations) {
+    private void checkSplitParts(SourceFile sourceFile, List<Violation> violations, NumericValidationPaths paths) {
         for (ArrayAccessExpr access : sourceFile.nodesOf(ArrayAccessExpr.class)) {
-            // Нулевой элемент есть всегда: split возвращает хотя бы одну часть
-            if (!access.getIndex().isIntegerLiteralExpr() || !access.getName().isNameExpr()
-                    || FIRST_INDEX.equals(access.getIndex().asIntegerLiteralExpr().getValue())) {
+            if (!access.getIndex().isIntegerLiteralExpr() || TestClasses.isInside(access)) {
                 continue;
             }
-            boolean fromSplit = LocalTypes.findInitializer(access.getName())
-                    .map(Nodes::unwrap)
-                    .filter(value -> value.isMethodCallExpr() && SPLIT.equals(value.asMethodCallExpr().getNameAsString()))
-                    .isPresent();
-            // Разбор в методе с throws Exception: короткая строка - неверный ввод, и он уходит вызывающему
-            if (fromSplit && !TestClasses.isInside(access) && !isArrayLengthChecked(access)
-                    && !CodeContexts.isDeclaredToFail(access) && !CodeContexts.isCaught(access, INDEX_FAILURES)) {
-                violations.add(violation(sourceFile, access,
-                        "'" + access + "' без проверки числа частей после split: если разделителя в строке"
-                                + " не окажется, будет ArrayIndexOutOfBoundsException; проверьте length"));
+            Long index = ConstantOperations.number(access.getIndex());
+            Expression name = Nodes.unwrap(access.getName());
+            Expression initializer = name.isNameExpr() ? LocalTypes.findInitializer(name).map(Nodes::unwrap).orElse(null) : name;
+            if (!(initializer instanceof MethodCallExpr split) || !SPLIT.equals(split.getNameAsString())
+                    || index == null || index <= 0 || name.isNameExpr() && isArrayLengthChecked(access)
+                    || CodeContexts.isDeclaredToFail(access) || CodeContexts.isCaught(access, INDEX_FAILURES)
+                    || SplitChecks.proven(split, index)) {
+                continue;
             }
+            String evidence = "";
+            if (access.getParentNode().orElse(null) instanceof MethodCallExpr parse
+                    && parse.getNameAsString().startsWith("parse") && paths.validated(parse)) {
+                evidence = "В вызывающем коде ранее разбирают ту же часть строки."
+                        + " Проверьте остальные пути и неизменность ввода после валидации.";
+            } else if (SplitValidationBranches.validated(split, index)) {
+                evidence = "Для выбранного формата в вызывающем коде есть проверка шаблона."
+                        + " Проверьте, сохраняется ли формат при повторном чтении и преобразовании поля.";
+            }
+            if (!evidence.isEmpty()) {
+                violations.add(violation(sourceFile, access, "Для '" + access + "' нужно не менее " + (index + 1)
+                        + " частей. " + evidence).withLevel(ErrorLevel.INFO).withConfidence(Confidence.SUSPICION));
+                continue;
+            }
+            violations.add(violation(sourceFile, access, "Для '" + access + "' нужно не менее " + (index + 1)
+                    + " частей после split. При меньшем числе частей возникает ArrayIndexOutOfBoundsException."
+                    + " Учтите, что split без ограничения отбрасывает пустые части в конце строки."));
         }
     }
 
@@ -156,13 +190,7 @@ public class IndexWithoutLengthCheckRule extends AbstractRule {
         }
         Expression left = Nodes.unwrap(position.asBinaryExpr().getLeft());
         return position.asBinaryExpr().getRight().isIntegerLiteralExpr() && left.isMethodCallExpr()
-                && LENGTH.equals(left.asMethodCallExpr().getNameAsString());
-    }
-
-    private boolean isUncheckedString(MethodCallExpr call, Expression scope) {
-        return scope.isNameExpr() && LocalTypes.typeOf(scope).filter(STRING::equals).isPresent()
-                && !TestClasses.isInside(call) && !isLengthChecked(call, scope.toString()) && !isFixedLength(scope)
-                && !CodeContexts.isDeclaredToFail(call);
+                && "length".equals(left.asMethodCallExpr().getNameAsString());
     }
 
     // text.substring(0, matcher.start()): граница - место совпадения в этой же строке, оно всегда внутри нее
@@ -177,24 +205,9 @@ public class IndexWithoutLengthCheckRule extends AbstractRule {
         return call.findAncestor(Statement.class).map(statement -> (Node) statement).orElse(call);
     }
 
-    // String id = UUID.randomUUID().toString().replace("-", ""): длина известна заранее - 32 или 36 символов
-    private boolean isFixedLength(Expression text) {
-        return LocalTypes.findInitializer(text)
-                .filter(initializer -> initializer.toString().startsWith(RANDOM_UUID))
-                .isPresent();
-    }
-
-    private boolean isLengthChecked(MethodCallExpr call, String text) {
-        return Guards.isGuarded(call, check -> check.isMethodCallExpr()
-                && LENGTH_CHECKS.contains(check.asMethodCallExpr().getNameAsString())
-                && (check.asMethodCallExpr().getScope().filter(scope -> scope.toString().equals(text)).isPresent()
-                || check.asMethodCallExpr().getArguments().stream().anyMatch(argument -> argument.toString().equals(text))));
-    }
-
     private boolean isArrayLengthChecked(ArrayAccessExpr access) {
-        String array = access.getName().toString();
-        return Guards.isGuarded(access, check -> check.isFieldAccessExpr()
-                && LENGTH.equals(check.asFieldAccessExpr().getNameAsString())
-                && check.asFieldAccessExpr().getScope().toString().equals(array));
+        Long index = ConstantOperations.number(access.getIndex());
+        return index != null && index >= 0
+                && new MinimumLength(Nodes.unwrap(access.getName()).asNameExpr(), index + 1, true).proven(access);
     }
 }

@@ -1,21 +1,28 @@
 package ru.akvine.zond.rules.exceptions;
 
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
+import com.github.javaparser.ast.body.ConstructorDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.stmt.CatchClause;
 import com.github.javaparser.ast.stmt.ThrowStmt;
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
+import ru.akvine.zond.loaders.ProjectDeclarations;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.CodeContexts;
+import ru.akvine.zond.rules.support.ExecutionSources;
 import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.MethodCalls;
+import ru.akvine.zond.rules.support.MethodSignatures;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.TestClasses;
 import ru.akvine.zond.rules.support.Types;
@@ -23,6 +30,7 @@ import ru.akvine.zond.rules.support.Types;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -50,19 +58,18 @@ public class GenericExceptionRule extends AbstractRule {
         List<Violation> violations = new ArrayList<>();
 
         for (ThrowStmt throwStmt : sourceFile.nodesOf(ThrowStmt.class)) {
-            if (throwStmt.getExpression().isObjectCreationExpr() && !TestClasses.isInside(throwStmt)) {
+            if (throwStmt.getExpression().isObjectCreationExpr() && !TestClasses.isFixture(sourceFile, throwStmt)) {
                 String type = throwStmt.getExpression().asObjectCreationExpr().getType().getNameAsString();
-                if (GENERIC_THROWN.contains(type)) {
-                    violations.add(violation(sourceFile, throwStmt,
-                            "throw new " + type + "(...): вызывающий код не сможет отличить эту ошибку от любой"
-                                    + " другой и обработать ее отдельно; заведите исключение с говорящим именем"));
+                if (GENERIC_THROWN.contains(type) && !preventsInstantiation(throwStmt)) {
+                    violations.add(reportThrow(sourceFile, throwStmt, type));
                 }
             }
         }
 
         // У переопределенного метода и у main сигнатуру диктует не автор; в тестах throws Exception - норма
         for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
-            if (Annotations.has(method, OVERRIDE) || MAIN.equals(method.getNameAsString()) || TestClasses.isInside(method)) {
+            if (method.getThrownExceptions().isEmpty() || Annotations.has(method, OVERRIDE) || MAIN.equals(method.getNameAsString())
+                    || TestClasses.isFixture(sourceFile, method) || MethodSignatures.inherited(method)) {
                 continue;
             }
             // Метод, который вызывает контейнер (@Bean, @PostConstruct, @PreDestroy): ловить его исключения
@@ -82,13 +89,34 @@ public class GenericExceptionRule extends AbstractRule {
                     .findFirst()
                     .filter(type -> !isForced(method))
                     .ifPresent(type -> violations.add(violation(sourceFile, method,
-                            "Метод '" + method.getNameAsString() + "' объявляет throws " + type + ": вызывающий код"
-                                    + " вынужден ловить все подряд, включая ошибки программирования; перечислите"
-                                    + " конкретные исключения")));
+                            "Метод '" + method.getNameAsString() + "' объявляет throws " + type
+                                    + ". Если вызывающему коду важно различать виды отказов,"
+                                    + " уточните типы исключений в контракте.")));
         }
 
         violations.sort(Comparator.comparingInt(Violation::line));
         return violations;
+    }
+
+    private boolean preventsInstantiation(ThrowStmt thrown) {
+        if (!(Nodes.enclosingCallable(thrown).orElse(null) instanceof ConstructorDeclaration constructor)
+                || !constructor.isPrivate() || !constructor.getParameters().isEmpty()
+                || constructor.getBody().getStatements().size() != 1
+                || !(constructor.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration owner)) {
+            return false;
+        }
+        return owner.getConstructors().size() == 1 && !owner.getMethods().isEmpty()
+                && owner.getMethods().stream().allMatch(MethodDeclaration::isStatic)
+                && owner.getFields().stream().allMatch(field -> field.isStatic());
+    }
+
+    private Violation reportThrow(SourceFile file, ThrowStmt statement, String type) {
+        if (ExecutionSources.test(file)) {
+            return violation(file, statement, "Тестовая утилита выбрасывает " + type
+                    + ". Если проверяется конкретный вид отказа, сохраните его тип.").withConfidence(Confidence.SUSPICION);
+        }
+        return violation(file, statement, "throw new " + type + "(...) задаёт общий тип ошибки."
+                + " Для отдельных сценариев обработки рассмотрите более конкретный тип.");
     }
 
     /**
@@ -102,11 +130,11 @@ public class GenericExceptionRule extends AbstractRule {
             return false;
         }
         for (MethodCallExpr call : method.getBody().get().findAll(MethodCallExpr.class)) {
-            if (isOutside(call, method) || CodeContexts.isCaught(call, GENERIC_DECLARED)) {
+            if (isOutside(call, method) || Nodes.isInNestedScope(call, method)) {
                 continue;
             }
             Set<String> thrown = Types.thrownBy(call).orElseGet(() -> thrownByOwnMethod(call, method));
-            if (thrown.stream().anyMatch(GENERIC_DECLARED::contains)) {
+            if (thrown.stream().anyMatch(GENERIC_DECLARED::contains) && escapes(call, method)) {
                 return true;
             }
         }
@@ -118,22 +146,45 @@ public class GenericExceptionRule extends AbstractRule {
         return false;
     }
 
+    private boolean escapes(MethodCallExpr call, MethodDeclaration method) {
+        Optional<CatchClause> handler = CodeContexts.catchingClause(call, GENERIC_DECLARED);
+        if (handler.isEmpty()) {
+            return true;
+        }
+        CatchClause clause = handler.get();
+        if (clause.getParameter().getType().isUnionType()) {
+            return false;
+        }
+        return clause.getBody().findAll(ThrowStmt.class).stream()
+                .filter(thrown -> !Nodes.isInNestedScope(thrown, method)
+                        && !CodeContexts.isCaught(thrown, GENERIC_DECLARED))
+                .map(ThrowStmt::getExpression).map(Nodes::unwrap)
+                .anyMatch(value -> value.isNameExpr() && value.asNameExpr().getNameAsString()
+                        .equals(clause.getParameter().getNameAsString()));
+    }
+
     // Лямбда и анонимный класс внутри метода - отдельный код со своими правилами об исключениях
     private boolean isOutside(Node node, MethodDeclaration method) {
         return Nodes.enclosingCallable(node).orElse(null) != method;
     }
 
-    // Без решателя типов виден только метод своего класса, вызванный без объекта
     private Set<String> thrownByOwnMethod(MethodCallExpr call, MethodDeclaration method) {
+        TypeDeclaration<?> owner;
         if (call.getScope().filter(scope -> !scope.isThisExpr()).isPresent()) {
+            owner = call.getScope().flatMap(LocalTypes::typeOf)
+                    .flatMap(name -> ProjectDeclarations.of(call).find(name, call)).orElse(null);
+        } else {
+            owner = method.findAncestor(TypeDeclaration.class).orElse(null);
+        }
+        if (owner == null) {
             return Set.of();
         }
-        return method.findAncestor(TypeDeclaration.class).stream()
-                .flatMap(type -> ((TypeDeclaration<?>) type).getMethodsByName(call.getNameAsString()).stream())
-                .filter(own -> own != method && own.getParameters().size() == call.getArguments().size())
-                .flatMap(own -> own.getThrownExceptions().stream())
-                .map(LocalTypes::typeName)
-                .collect(Collectors.toSet());
+        List<MethodDeclaration> matching = owner.getMethodsByName(call.getNameAsString()).stream()
+                .filter(own -> own != method && MethodCalls.matches(own, call)).toList();
+        if (matching.size() != 1) {
+            return Set.of();
+        }
+        return matching.getFirst().getThrownExceptions().stream().map(LocalTypes::typeName).collect(Collectors.toSet());
     }
 
     // throw failure, где failure - параметр, поле или переменная типа Exception. Исключение из своего же catch

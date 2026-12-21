@@ -59,9 +59,9 @@ public class RepositoryCollectionParameterRule extends AbstractRule {
                     if (CONCRETE_COLLECTIONS.contains(parameterType) && !isOrderedInput(method, parameter)) {
                         violations.add(violation(sourceFile, parameter,
                                 "Параметр '" + parameter.getNameAsString() + "' метода '" + method.getNameAsString()
-                                        + "' объявлен как " + parameterType + ": запросу порядок и уникальность"
-                                        + " значений не важны, а вызывающему придется перекладывать свою"
-                                        + " коллекцию в " + parameterType + "; объявите параметр как Collection"));
+                                        + "' объявлен как " + parameterType + ". Если он задаёт значения для IN"
+                                        + " и договорённость с вызывающим кодом допускает любой порядок и повторы,"
+                                        + " рассмотрите Collection, чтобы избежать лишних копирований."));
                     }
                 }
             }

@@ -697,4 +697,21 @@ class HiddenFailureRulesTest {
         // RestClient у Hazelcast - обертка над HttpURLConnection без пула, RestTemplate - из Spring
         assertThat(RuleTests.lines(new HttpClientPerCallRule(), code)).containsExactly(8);
     }
+
+    @Test
+    public void regexInTestDocumentationDoesNotImplyServerExposure() {
+        String source = """
+                class Documentation {
+                    private final Pattern spec = Pattern.compile("(a+)+");
+                }
+                """;
+        CatastrophicRegexRule rule = new CatastrophicRegexRule();
+        assertThat(rule.check(RuleTests.parse(java.nio.file.Path.of("src/test/java/Documentation.java"), source)))
+                .singleElement().satisfies(issue -> {
+                    assertThat(issue.errorLevel()).isEqualTo(ru.akvine.zond.enums.ErrorLevel.INFO);
+                    assertThat(issue.message()).contains("тестовом коде").doesNotContain("присланный запрос");
+                });
+        assertThat(rule.check(RuleTests.parse(java.nio.file.Path.of("src/main/java/Documentation.java"), source)))
+                .singleElement().satisfies(issue -> assertThat(issue.errorLevel()).isEqualTo(ru.akvine.zond.enums.ErrorLevel.MAJOR));
+    }
 }

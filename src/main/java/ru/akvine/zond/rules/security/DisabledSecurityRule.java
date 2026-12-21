@@ -1,5 +1,6 @@
 package ru.akvine.zond.rules.security;
 
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import org.springframework.stereotype.Component;
@@ -9,6 +10,8 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.Annotations;
+import ru.akvine.zond.rules.support.ExecutionSources;
 import ru.akvine.zond.rules.support.Nodes;
 
 import java.util.ArrayList;
@@ -43,6 +46,10 @@ public class DisabledSecurityRule extends AbstractRule {
         Boolean stateless = null;
         for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
             String name = call.getNameAsString();
+            if (ExecutionSources.test(sourceFile) && call.findAncestor(ClassOrInterfaceDeclaration.class)
+                    .filter(type -> Annotations.has(type, "TestConfiguration")).isPresent()) {
+                continue;
+            }
 
             // Для API без сессий (токен в заголовке, STATELESS) защита от CSRF не нужна: подделывать нечего
             if (isCsrfDisabled(call)) {

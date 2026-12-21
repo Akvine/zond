@@ -9,6 +9,8 @@ import org.junit.jupiter.api.io.TempDir;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.rules.flow.BytecodeContracts;
 import ru.akvine.zond.rules.flow.FlowAnalysis;
+import ru.akvine.zond.rules.flow.JdbcResultContracts;
+import ru.akvine.zond.rules.logical.EqualsOnPossibleNullRule;
 import ru.akvine.zond.rules.support.Nodes;
 
 import javax.tools.ToolProvider;
@@ -45,6 +47,39 @@ public class LibraryContractsPrecisionTest {
                     public @interface %s {}
                     """.formatted(annotation)).toString());
         }
+        options.add(source(directory, "Column.java", """
+                package jakarta.persistence;
+                public @interface Column { boolean nullable() default true; }
+                """).toString());
+        options.add(source(directory, "NotNull.java", """
+                package jakarta.validation.constraints;
+                public @interface NotNull {}
+                """).toString());
+        options.add(source(directory, "StoredRow.java", """
+                package ext;
+                import jakarta.persistence.Column;
+                import jakarta.validation.constraints.NotNull;
+                public class StoredRow {
+                    @Column(nullable = false) @NotNull private String code;
+                    @Column @NotNull private String optional;
+                    public String getCode() { return code; }
+                    public String getLoadedCode() { return _persistence_get_code(); }
+                    public String getWrong() { return _persistence_get_optional(); }
+                    protected String _persistence_get_code() {
+                        _persistence_checkFetched("code");
+                        return code;
+                    }
+                    protected String _persistence_get_optional() {
+                        _persistence_checkFetched("optional");
+                        return optional;
+                    }
+                    private void _persistence_checkFetched(String field) {}
+
+                    public String getOptional() { return optional; }
+                    public String getLabel() { return code.isEmpty() ? null : code; }
+                    public void setCode(String code) { this.code = code; }
+                }
+                """).toString());
         options.add(source(directory, "Contract.java", """
                 package org.jetbrains.annotations;
                 public @interface Contract { String value() default ""; boolean pure() default false; }
@@ -100,6 +135,37 @@ public class LibraryContractsPrecisionTest {
                     void reset();
                 }
                 """).toString());
+        options.add(source(directory, "ResultSetExtractor.java", """
+                package org.springframework.jdbc.core;
+                public interface ResultSetExtractor<T> {
+                    public T extractData(java.sql.ResultSet result);
+                }
+                """).toString());
+        options.add(source(directory, "JdbcAccessor.java", """
+                package org.springframework.jdbc.support;
+                import org.jspecify.annotations.Nullable;
+                public abstract class JdbcAccessor {
+                    public @Nullable javax.sql.DataSource getDataSource() { return null; }
+                    public void setDataSource(javax.sql.DataSource source) {}
+                }
+                """).toString());
+        options.add(source(directory, "JdbcTemplate.java", """
+                package org.springframework.jdbc.core;
+                public class JdbcTemplate extends org.springframework.jdbc.support.JdbcAccessor {
+                    public JdbcTemplate() {}
+                    public JdbcTemplate(javax.sql.DataSource source) { setDataSource(source); }
+                }
+                """).toString());
+        options.add(source(directory, "NamedParameterJdbcTemplate.java", """
+                package org.springframework.jdbc.core.namedparam;
+                import org.jspecify.annotations.Nullable;
+                import org.springframework.jdbc.core.ResultSetExtractor;
+                public abstract class NamedParameterJdbcTemplate {
+                    public abstract <T> @Nullable T query(String sql, java.util.Map<String, ?> args, ResultSetExtractor<T> reader);
+                    public abstract <T> @Nullable T queryForObject(String sql, Class<T> target);
+                    public abstract <T> @Nullable T queryForObject(String sql, ResultSetExtractor<T> mapper);
+                }
+                """).toString());
         assertThat(ToolProvider.getSystemJavaCompiler().run(null, null, null, options.toArray(String[]::new))).isZero();
         library = directory.resolve("contracts.jar");
         try (JarOutputStream out = new JarOutputStream(Files.newOutputStream(library));
@@ -110,6 +176,143 @@ public class LibraryContractsPrecisionTest {
                 out.closeEntry();
             }
         }
+    }
+
+    @Test
+    public void distinguishesSqlNullFromNoRowsAndUsesOnlyGuaranteedExtractorResults(@TempDir Path directory)
+            throws IOException {
+        source(directory, "src/main/java/example/Rows.java", """
+                package example;
+                import java.util.Optional;
+                import org.springframework.jdbc.core.ResultSetExtractor;
+                public class Rows implements ResultSetExtractor<Optional<String>> {
+                    public static final Rows INSTANCE = new Rows();
+                    public static final Rows CUSTOM = new Rows() {
+                        public Optional<String> extractData(java.sql.ResultSet row) { return null; }
+                    };
+                    public static Rows replacement = new Rows();
+                    public Optional<String> extractData(java.sql.ResultSet row) {
+                        if (row == null) { return Optional.empty(); }
+                        return Optional.ofNullable(row.toString());
+                    }
+                }
+                """);
+        source(directory, "src/main/java/example/Partial.java", """
+                package example;
+                import java.util.Optional;
+                import org.springframework.jdbc.core.ResultSetExtractor;
+                public class Partial implements ResultSetExtractor<Optional<String>> {
+                    public Optional<String> extractData(java.sql.ResultSet row) {
+                        if (row == null) { return null; }
+                        return Optional.empty();
+                    }
+                }
+                """);
+        source(directory, "src/main/java/example/Caller.java", """
+                package example;
+                import java.util.Date;
+                import java.util.Optional;
+                import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+                class Parent { protected NamedParameterJdbcTemplate jdbc; }
+                class Caller extends Parent {
+                    public Date clock() { return jdbc.queryForObject("SELECT current_timestamp FROM app.clock", Date.class); }
+                    public long now() { return clock().getTime(); }
+                    public long direct() { return jdbc.queryForObject("SELECT current_timestamp", Date.class).getTime(); }
+                    public long column() { return jdbc.queryForObject("SELECT end_at FROM job", Date.class).getTime(); }
+                    public long union() { return jdbc.queryForObject("SELECT current_timestamp UNION SELECT NULL", Date.class).getTime(); }
+                    public long external(String sql) { return jdbc.queryForObject(sql, Date.class).getTime(); }
+                    public int mapper() { return jdbc.queryForObject("SELECT current_timestamp", rs -> (String) null).length(); }
+                    public Optional<String> fetch() { return jdbc.query("SELECT name", java.util.Map.of("id", 1), Rows.INSTANCE); }
+                    public boolean valid() { return fetch().isEmpty(); }
+                    public boolean sometimes() { return jdbc.query("SELECT name", java.util.Map.of("id", 1), new Partial()).isEmpty(); }
+                    public boolean anonymous() { return jdbc.query("SELECT name", java.util.Map.of("id", 1), Rows.CUSTOM).isEmpty(); }
+                    public boolean mutable() { return jdbc.query("SELECT name", java.util.Map.of("id", 1), Rows.replacement).isEmpty(); }
+                }
+                """);
+        List<SourceFile> sources = new FileSystemSourceLoader().load(directory, path -> true, List.of(library)).sources();
+        List<MethodCallExpr> queries = sources.stream()
+                .flatMap(file -> file.nodesOf(MethodCallExpr.class).stream())
+                .filter(call -> call.getNameAsString().equals("query")).toList();
+        assertThat(queries).hasSize(4).allSatisfy(query -> assertThat(query.findCompilationUnit().orElseThrow()
+                .getData(BytecodeContracts.KEY).annotations(query).nullable()).as(query.toString()).isTrue());
+        assertThat(queries).filteredOn(JdbcResultContracts::nonNull).extracting(Object::toString)
+                .containsExactly("jdbc.query(\"SELECT name\", java.util.Map.of(\"id\", 1), Rows.INSTANCE)");
+        List<FlowAnalysis.Located> findings = FlowAnalysis.of(sources)
+                .findings(Set.of(FlowAnalysis.Kind.POSSIBLE_NULL_DEREFERENCE));
+        assertThat(findings).extracting(issue -> Nodes.enclosingCallable(issue.finding().node())
+                        .map(MethodDeclaration.class::cast).orElseThrow().getNameAsString())
+                .containsExactlyInAnyOrder("column", "union", "external", "mapper", "sometimes", "anonymous", "mutable");
+    }
+
+    @Test
+    public void distinguishesManagedAndManuallyConstructedTemplates(@TempDir Path directory) throws IOException {
+        String body = """
+                package example;
+                import org.springframework.jdbc.core.JdbcTemplate;
+                import javax.sql.DataSource;
+                @Configuration class Config {
+                    @Bean public JdbcTemplate template(DataSource source) { return new JdbcTemplate(source); }
+                }
+                @Service class Managed {
+                    private final JdbcTemplate template;
+                    public Managed(JdbcTemplate template) { this.template = template; }
+                    public void managed() { template.getDataSource().toString(); }
+                }
+                @Service class Reset {
+                    private final JdbcTemplate template;
+                    public Reset(JdbcTemplate template) { this.template = template; }
+                    public void reset(DataSource source) { template.setDataSource(source); }
+                    public void changed() { template.getDataSource().toString(); }
+                }
+                class Other {
+                    private final JdbcTemplate template;
+                    public Other(JdbcTemplate template) { this.template = template; }
+                    public void plain() { template.getDataSource().toString(); }
+                    public void direct() { new JdbcTemplate().getDataSource().toString(); }
+                }
+                """;
+        assertThat(jdbcWarnings(directory, body)).containsExactlyInAnyOrder("plain", "direct", "changed");
+        assertThat(jdbcWarnings(directory, body + "class Manual { Managed m = new Managed(new JdbcTemplate()); }"))
+                .containsExactlyInAnyOrder("plain", "direct", "changed", "managed");
+        assertThat(jdbcWarnings(directory, body.replace("new JdbcTemplate(source)", "new JdbcTemplate()")))
+                .containsExactlyInAnyOrder("plain", "direct", "changed", "managed");
+    }
+
+    private List<String> jdbcWarnings(Path directory, String program) throws IOException {
+        Path caller = directory.resolve("src/main/java/example/Managed.java");
+        Files.createDirectories(caller.getParent());
+        Files.writeString(caller, program);
+        List<SourceFile> sources = new FileSystemSourceLoader().load(directory, path -> true, List.of(library)).sources();
+        return FlowAnalysis.of(sources).findings(Set.of(FlowAnalysis.Kind.POSSIBLE_NULL_DEREFERENCE)).stream()
+                .map(issue -> Nodes.enclosingCallable(issue.finding().node())
+                        .map(MethodDeclaration.class::cast).orElseThrow().getNameAsString()).toList();
+    }
+
+    @Test
+    public void requiredColumnIsTrustedOnlyOnFreshlyLoadedInstances(@TempDir Path directory) throws IOException {
+        source(directory, "Caller.java", """
+                import ext.StoredRow;
+                class Caller {
+                    void run(DataManager dataManager, StoredRow input) {
+                        StoredRow row = dataManager.load(StoredRow.class).one();
+                        check(row.getCode().equals("A"));
+                        check(row.getOptional().equals("B"));
+                        check(row.getLabel().equals("C"));
+                        check(input.getCode().equals("D"));
+                        row.setCode(null);
+                        check(row.getCode().equals("A"));
+                    }
+                }
+                """);
+        SourceFile caller = new FileSystemSourceLoader().load(directory, path -> true, List.of(library)).sources().getFirst();
+        BytecodeContracts metadata = caller.unit().getData(BytecodeContracts.KEY);
+        assertThat(metadata.readsRequiredColumn("ext.StoredRow", "getCode")).isTrue();
+        assertThat(metadata.readsRequiredColumn("ext.StoredRow", "getLoadedCode")).isTrue();
+        assertThat(metadata.readsRequiredColumn("ext.StoredRow", "getWrong")).isFalse();
+        assertThat(metadata.readsRequiredColumn("ext.StoredRow", "getLabel")).isFalse();
+        assertThat(metadata.readsRequiredColumn("ext.StoredRow", "getOptional")).isFalse();
+        assertThat(new EqualsOnPossibleNullRule().check(caller))
+                .extracting(finding -> finding.line()).containsExactly(6, 7, 8, 10);
     }
 
     public SourceFile use(Path directory, String expression) throws IOException {

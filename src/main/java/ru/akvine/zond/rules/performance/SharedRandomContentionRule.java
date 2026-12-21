@@ -31,17 +31,8 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * Один генератор случайных чисел на все потоки.
- * <p>
- * {@code SecureRandom} выдает числа под общей блокировкой, {@code Random} заставляет потоки соревноваться
- * за общее состояние. Пока поток один, это незаметно; когда значения генерируют несколько потоков
- * сразу, они ждут друг друга, и с ростом числа потоков работа не ускоряется, а замедляется.
- * <p>
- * Если генератор создан без seed, воспроизводимость последовательности не нужна - значит, его можно
- * заменить: дать каждому потоку или задаче свой быстрый генератор
- * ({@code RandomGeneratorFactory.of("L64X128MixRandom").create()}) либо брать
- * {@code ThreadLocalRandom.current()}. Секретов (токены, пароли, ключи) это не касается: для них
- * нужен именно {@code SecureRandom}, и правило о таких генераторах молчит.
+ * Общий генератор в интенсивном цикле. Задержки зависят от провайдера и уровня конкуренции.
+ * У SecureRandom важно сохранить требования к непредсказуемости при любой оптимизации.
  */
 @Component
 public class SharedRandomContentionRule extends AbstractRule implements ProjectRule {
@@ -193,15 +184,14 @@ public class SharedRandomContentionRule extends AbstractRule implements ProjectR
     }
 
     private String message(VariableDeclarator variable) {
-        boolean secure = isSecure(variable);
-        return "Генератор '" + variable.getNameAsString() + "' - один на все потоки и создан без seed: "
-                + (secure
-                ? "SecureRandom выдает числа под общей блокировкой"
-                : "потоки соревнуются за общее состояние Random")
-                + ", и при одновременной генерации они ждут друг друга - с ростом числа потоков работа"
-                + " замедляется; воспроизводимость без seed не нужна, поэтому дайте каждому потоку или задаче"
-                + " свой быстрый генератор: RandomGeneratorFactory.of(\"L64X128MixRandom\").create() либо"
-                + " ThreadLocalRandom.current()"
-                + (secure ? "; SecureRandom оставьте только для секретов и для начального состояния" : "");
+        String subject = "Общий генератор '" + variable.getNameAsString() + "'. ";
+        if (isSecure(variable)) {
+            return subject + "В зависимости от провайдера SecureRandom генерация может выполняться под общей блокировкой."
+                    + " Проверьте конкуренцию потоков профилировщиком. Если важна непредсказуемость данных,"
+                    + " сохраняйте SecureRandom при оптимизации.";
+        }
+        return subject + "При плотной параллельной генерации потоки могут конкурировать за состояние Random."
+                + " Если воспроизводимость и непредсказуемость не требуются, рассмотрите ThreadLocalRandom.current()"
+                + " или отдельный генератор L64X128MixRandom на задачу.";
     }
 }

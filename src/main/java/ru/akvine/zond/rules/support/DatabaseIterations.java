@@ -35,9 +35,11 @@ public final class DatabaseIterations {
         if (operation instanceof MethodReferenceExpr reference) {
             return MethodReferences.perElementOperation(reference)
                     .filter(call -> !CodeContexts.isRepeatedOverData(call))
-                    .flatMap(MethodCallExpr::getScope).filter(IterationBounds::isSmallSource).isPresent();
+                    .flatMap(MethodCallExpr::getScope)
+                    .filter(source -> IterationBounds.isSmallSource(source) || FixedTestInputs.smallFactory(source))
+                    .isPresent();
         }
-        return Loops.enclosingIteration(operation).filter(IterationBounds::isSmallIteration)
+        return Loops.enclosingIteration(operation).filter(FixedTestInputs::smallIteration)
                 .filter(iteration -> !CodeContexts.isRepeatedOverData(iteration)).isPresent();
     }
 

@@ -27,10 +27,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 
-/**
- * Файл отдается в HTTP-ответе массивом байт. Сколько запросов на скачивание идет одновременно,
- * столько копий файла лежит в памяти; потоковая отдача занимает на запрос только буфер.
- */
+/** Для двоичного ответа в виде массива байт требуется буфер на всё содержимое. */
 @Component
 public class FileBytesInResponseRule extends AbstractRule implements ProjectRule {
     private static final String BODY = "body";
@@ -220,10 +217,9 @@ public class FileBytesInResponseRule extends AbstractRule implements ProjectRule
     }
 
     private static String message(String subject) {
-        return subject + ": файл отдается в ответе массивом байт - на каждый запрос он целиком лежит в памяти,"
-                + " и несколько одновременных скачиваний умножают ее расход; отдавайте потоком:"
-                + " StreamingResponseBody, который пишет прямо в ответ, либо Resource поверх файла"
-                + " (FileSystemResource, InputStreamResource)";
+        return subject + ". Бинарный ответ целиком находится в памяти в виде массива байт."
+                + " При больших ответах и параллельных запросах оцените расход памяти."
+                + " Для потоковой передачи подходят StreamingResponseBody или Resource поверх файла.";
     }
 
     private static String shown(Node site) {

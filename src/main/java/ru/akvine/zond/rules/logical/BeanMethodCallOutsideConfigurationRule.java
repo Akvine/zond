@@ -10,20 +10,20 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.AnnotationValues;
 import ru.akvine.zond.rules.support.Annotations;
+import ru.akvine.zond.rules.support.ConstantValues;
+import ru.akvine.zond.rules.support.MethodCalls;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 @Component
 public class BeanMethodCallOutsideConfigurationRule extends AbstractRule {
     private static final String BEAN = "Bean";
-    private static final String CONFIGURATION = "Configuration";
-
-    // @Configuration(proxyBeanMethods = false) отключает перехват вызовов так же, как @Component
-    private static final String PROXY_DISABLED = "proxyBeanMethods = false";
+    private static final Set<String> CONFIGURATIONS = Set.of("Configuration", "TestConfiguration",
+            "SpringBootConfiguration", "SpringBootApplication");
 
     @Override
     public String code() {
@@ -39,26 +39,25 @@ public class BeanMethodCallOutsideConfigurationRule extends AbstractRule {
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
         for (ClassOrInterfaceDeclaration type : sourceFile.nodesOf(ClassOrInterfaceDeclaration.class)) {
-            Set<String> beanMethods = type.getMethods().stream()
+            List<MethodDeclaration> beanMethods = type.getMethods().stream()
                     .filter(method -> Annotations.has(method, BEAN))
-                    .map(MethodDeclaration::getNameAsString)
-                    .collect(Collectors.toSet());
-            if (beanMethods.isEmpty() || isProxiedConfiguration(type)) {
+                    .toList();
+            if (beanMethods.isEmpty()) {
                 continue;
             }
-            for (MethodDeclaration method : type.getMethods()) {
-                if (!Annotations.has(method, BEAN)) {
-                    continue;
-                }
+            boolean intercepted = isProxiedConfiguration(type);
+            for (MethodDeclaration method : beanMethods) {
                 for (MethodCallExpr call : method.findAll(MethodCallExpr.class)) {
-                    boolean callsBeanMethod = beanMethods.contains(call.getNameAsString())
-                            && call.getScope().filter(scope -> !scope.isThisExpr()).isEmpty();
-                    if (callsBeanMethod) {
-                        violations.add(violation(sourceFile, call,
-                                "@Bean-метод '" + call.getNameAsString() + "' вызван напрямую в классе без"
-                                        + " @Configuration: Spring вызов не перехватывает, и создается второй"
-                                        + " экземпляр вместо бина из контекста; пометьте класс @Configuration"
-                                        + " либо получайте бин параметром метода"));
+                    if (call.getScope().filter(scope -> !scope.isThisExpr()).isPresent()
+                            || call.findAncestor(ClassOrInterfaceDeclaration.class).orElse(null) != type) {
+                        continue;
+                    }
+                    MethodDeclaration target = MethodCalls.findCallee(call, type).orElse(null);
+                    if (target != null && Annotations.has(target, BEAN)
+                            && (!intercepted || target.isStatic() || target.isPrivate() || target.isFinal())) {
+                        violations.add(violation(sourceFile, call, "Прямой вызов @Bean-метода '"
+                                + call.getNameAsString() + "' не перехватывается Spring и может создать второй экземпляр."
+                                + " Получайте бин через параметр фабричного метода."));
                     }
                 }
             }
@@ -77,8 +76,9 @@ public class BeanMethodCallOutsideConfigurationRule extends AbstractRule {
     }
 
     private boolean isProxiedConfiguration(ClassOrInterfaceDeclaration type) {
-        return Annotations.find(type, CONFIGURATION)
-                .filter(annotation -> !annotation.toString().contains(PROXY_DISABLED))
+        return Annotations.findEffective(type, CONFIGURATIONS)
+                .filter(annotation -> AnnotationValues.expressions(annotation, Set.of("proxyBeanMethods"))
+                        .stream().noneMatch(value -> ConstantValues.condition(value).filter(Boolean.FALSE::equals).isPresent()))
                 .isPresent();
     }
 }

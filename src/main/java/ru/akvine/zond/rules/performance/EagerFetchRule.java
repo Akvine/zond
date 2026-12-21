@@ -3,12 +3,14 @@ package ru.akvine.zond.rules.performance;
 import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.Expression;
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.ExecutionSources;
 import ru.akvine.zond.rules.support.JpaEntities;
 
 import java.util.ArrayList;
@@ -44,18 +46,23 @@ public class EagerFetchRule extends AbstractRule {
             }
 
             Optional<Expression> fetch = findFetch(annotation);
-            if (fetch.filter(value -> value.toString().endsWith(EAGER)).isPresent()) {
-                violations.add(violation(sourceFile, annotation,
-                        "@" + name + " с FetchType.EAGER: связь загружается при каждом чтении сущности, даже когда"
-                                + " она не нужна, а в списках дает лишние запросы; используйте FetchType.LAZY"
-                                + " и подгружайте связь там, где она требуется"));
+            if (fetch.filter(value -> value.toString().equals(EAGER) || value.toString().endsWith("." + EAGER)).isPresent()) {
+                violations.add(report(sourceFile, annotation, "@" + name + " с FetchType.EAGER."));
             } else if (fetch.isEmpty() && EAGER_BY_DEFAULT.contains(name)) {
-                violations.add(violation(sourceFile, annotation,
-                        "@" + name + " без fetch: по умолчанию это FetchType.EAGER, связь загружается при каждом"
-                                + " чтении сущности; укажите fetch = FetchType.LAZY"));
+                violations.add(report(sourceFile, annotation, "@" + name + " без fetch. В JPA по умолчанию действует FetchType.EAGER."));
             }
         }
         return violations;
+    }
+
+    private Violation report(SourceFile file, AnnotationExpr annotation, String description) {
+        if (ExecutionSources.test(file)) {
+            return violation(file, annotation, description
+                    + " Это тестовая модель. Проверьте, применяет ли тестовый маппер стратегию загрузки JPA.")
+                    .withConfidence(Confidence.SUSPICION);
+        }
+        return violation(file, annotation, description + " Проверьте план загрузки и число запросов при чтении списка."
+                + " Если связь редко нужна, рассмотрите FetchType.LAZY с явной загрузкой в нужных запросах.");
     }
 
     @Override

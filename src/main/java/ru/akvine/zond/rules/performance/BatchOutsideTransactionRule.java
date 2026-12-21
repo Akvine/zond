@@ -69,16 +69,16 @@ public class BatchOutsideTransactionRule extends AbstractContextRule {
             }
             for (MethodCallExpr call : source.nodesOf(MethodCallExpr.class)) {
                 Optional<String> advice = findAdvice(call);
-                if (advice.isEmpty() || CodeContexts.isStartup(call)
+                if (advice.isEmpty() || JdbcBatches.emptyNamedBatch(call) || CodeContexts.isStartup(call)
                         || TransactionScopes.isInTransaction(call, graph)) {
                     continue;
                 }
                 Violation violation = violation(source.path(),
                         call.getBegin().map(position -> position.line).orElse(1),
-                        "'" + call.getScope().get() + "." + call.getNameAsString() + "(...)' выполняется вне"
-                                + " транзакции: в режиме автофиксации MySQL, SQL Server и SQLite фиксируют каждую"
-                                + " строку пакета отдельно, и журнал сбрасывается на диск столько раз, сколько"
-                                + " строк; " + advice.get());
+                        "Для '" + call.getScope().get() + "." + call.getNameAsString() + "(...)' не видна общая"
+                                + " транзакция. При autoCommit возможна отдельная фиксация операций в пакете."
+                                + " Проверьте драйвер, источник данных и границы транзакции. При необходимости "
+                                + advice.get());
                 // С какой базой работает проект, не видно: PostgreSQL и Oracle транзакция пакет не ускорит
                 violations.add(commitsPerRow ? violation : violation.withConfidence(Confidence.SUSPICION));
             }

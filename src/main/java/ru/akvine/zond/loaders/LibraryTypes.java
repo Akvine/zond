@@ -31,6 +31,7 @@ public final class LibraryTypes implements TypeSolver {
         private final Path file;
         private final ClassFiles.Pool archives = ParserSession.archives();
         private final boolean directory;
+        private final Optional<SpringPropertyMetadata.Archive> springMetadata;
         private final Map<String, Map<String, String>> byOwner;
         private ClassPool pool;
 
@@ -40,9 +41,15 @@ public final class LibraryTypes implements TypeSolver {
             Map<String, Map<String, String>> classes = new HashMap<>();
             try (ClassFiles input = new ClassFiles(file)) {
                 input.forEachClass(name -> indexEntry(classes, name));
+                springMetadata = input.hasSpringMetadata()
+                        ? Optional.of(new SpringPropertyMetadata.Archive(file, archives)) : Optional.empty();
             }
             classes.replaceAll((owner, names) -> Map.copyOf(names));
             byOwner = Map.copyOf(classes);
+        }
+
+        public Optional<SpringPropertyMetadata.Archive> springMetadata() {
+            return springMetadata;
         }
 
         private static void indexEntry(Map<String, Map<String, String>> classes, String entry) {

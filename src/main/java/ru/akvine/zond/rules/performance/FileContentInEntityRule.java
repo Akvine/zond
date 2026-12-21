@@ -22,10 +22,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 
-/**
- * Содержимое файла лежит прямо в поле сущности. Такое поле загружается вместе с сущностью при каждом
- * ее чтении: список из ста записей - это сто файлов в памяти, даже если нужны были только названия.
- */
+/** Объём загружаемых двоичных полей зависит от запроса и выбранного плана загрузки. */
 @Component
 public class FileContentInEntityRule extends AbstractRule {
     private static final String LOB = "Lob";
@@ -125,10 +122,9 @@ public class FileContentInEntityRule extends AbstractRule {
     }
 
     private static String message(ClassOrInterfaceDeclaration entity, VariableDeclarator variable) {
-        return "Поле '" + variable.getNameAsString() + "' хранит содержимое файла прямо в сущности '"
-                + entity.getNameAsString() + "': оно загружается при каждом ее чтении, и список из ста записей -"
-                + " это сто файлов в памяти; вынесите содержимое в отдельную сущность с ленивой связью"
-                + " (@OneToOne(fetch = LAZY)) либо читайте его отдельным запросом, а списки стройте проекцией"
-                + " без этого поля";
+        return "Поле '" + variable.getNameAsString() + "' сущности '" + entity.getNameAsString()
+                + "' может содержать большой объём данных. При загрузке списка сущностей целиком"
+                + " расход памяти зависит от размеров всех этих значений. Проверьте план загрузки"
+                + " и используйте проекцию без поля, если оно не требуется.";
     }
 }

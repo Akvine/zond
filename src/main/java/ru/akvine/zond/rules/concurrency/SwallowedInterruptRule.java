@@ -18,7 +18,9 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.TestClasses;
 
 import java.util.List;
 import java.util.Optional;
@@ -48,10 +50,11 @@ public class SwallowedInterruptRule extends AbstractRule {
                 .filter(this::catchesInterrupt)
                 .filter(clause -> !restoresInterrupt(clause))
                 .filter(clause -> !stopsThread(clause))
+                .filter(clause -> !verifiesInterrupt(sourceFile, clause))
                 .map(clause -> violation(sourceFile, clause,
-                        "InterruptedException перехвачен, а флаг прерывания не восстановлен: поток не узнает, что"
-                                + " его просили остановиться, и пул не сможет завершить задачу; вызовите"
-                                + " Thread.currentThread().interrupt() либо пробросьте исключение"))
+                        "После InterruptedException не видно восстановления флага. Пробросьте исключение или"
+                                + " восстановите статус через Thread.currentThread().interrupt(). При непрерываемом"
+                                + " ожидании запомните прерывание и восстановите статус при выходе из цикла."))
                 .toList();
     }
 
@@ -100,10 +103,29 @@ public class SwallowedInterruptRule extends AbstractRule {
                 .isPresent();
     }
 
+    private boolean verifiesInterrupt(SourceFile file, CatchClause clause) {
+        if (!TestClasses.isFixture(file, clause)) {
+            return false;
+        }
+        return clause.getBody().getStatements().stream().filter(Statement::isExpressionStmt)
+                .map(statement -> statement.asExpressionStmt().getExpression())
+                .anyMatch(expression -> expression instanceof MethodCallExpr assertion
+                        && assertion.getNameAsString().equals("assertTrue")
+                        && assertion.getArguments().stream().anyMatch(value -> value instanceof MethodCallExpr flag
+                        && flag.getNameAsString().equals("isInterrupted") && currentThread(flag)));
+    }
+
+    private boolean currentThread(MethodCallExpr call) {
+        return call.getScope().filter(scope -> scope instanceof MethodCallExpr current
+                && current.getNameAsString().equals("currentThread")
+                && MethodCalls.isStaticCallOn(current, "java.lang.Thread")).isPresent();
+    }
+
     // Флаг восстановлен либо исключение пробрасывается дальше
     private boolean restoresInterrupt(CatchClause clause) {
         boolean interrupts = clause.getBody().findAll(MethodCallExpr.class).stream()
-                .anyMatch(call -> INTERRUPT.equals(call.getNameAsString()));
+                .anyMatch(call -> INTERRUPT.equals(call.getNameAsString()) && currentThread(call)
+                        && !Nodes.isInNestedScope(call, clause.getBody()));
         return interrupts || clause.getBody().findAll(ThrowStmt.class).stream()
                 .anyMatch(throwStmt -> !Nodes.isInNestedScope(throwStmt, clause.getBody()))
                 || remembersInterrupt(clause);
@@ -120,7 +142,7 @@ public class SwallowedInterruptRule extends AbstractRule {
                         && assignment.getValue().asBooleanLiteralExpr().getValue());
         return remembers && Nodes.enclosingCallable(clause)
                 .filter(callable -> callable.findAll(MethodCallExpr.class).stream()
-                        .anyMatch(call -> INTERRUPT.equals(call.getNameAsString())))
+                        .anyMatch(call -> INTERRUPT.equals(call.getNameAsString()) && currentThread(call)))
                 .isPresent();
     }
 }

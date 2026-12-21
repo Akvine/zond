@@ -1,6 +1,7 @@
 package ru.akvine.zond.rules.security;
 
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.ScanContext;
@@ -13,13 +14,11 @@ import ru.akvine.zond.rules.files.TextFiles;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
-import java.util.Set;
+import java.util.regex.Pattern;
 
 @Component
 public class DockerRootUserRule extends AbstractContextRule {
-    private static final String USER = "USER";
-    private static final Set<String> ROOT_USERS = Set.of("root", "0", "0:0", "root:root");
+    private static final Pattern ROOT = Pattern.compile("(?:root|0+)(?::.*)?");
 
     @Override
     public String code() {
@@ -38,19 +37,24 @@ public class DockerRootUserRule extends AbstractContextRule {
             if (!TextFiles.isDockerfile(file)) {
                 continue;
             }
-            List<Dockerfiles.Instruction> stage = Dockerfiles.finalStage(Dockerfiles.instructions(file));
-            if (stage.isEmpty()) {
+            List<Dockerfiles.Stage> stages = Dockerfiles.stages(file);
+            if (stages.isEmpty()) {
                 continue;
             }
-            // Действует последняя инструкция USER итогового этапа
-            Optional<Dockerfiles.Instruction> user = stage.stream()
-                    .filter(instruction -> USER.equals(instruction.keyword()))
-                    .reduce((first, second) -> second);
-            if (user.isEmpty() || ROOT_USERS.contains(user.get().arguments())) {
-                violations.add(violation(file.path(), user.map(Dockerfiles.Instruction::line).orElse(stage.get(0).line()),
-                        "Приложение в образе запускается от root: если его взломают, злоумышленник получит"
-                                + " полные права в контейнере и больше шансов выйти из него; создайте"
-                                + " пользователя и переключитесь на него инструкцией USER"));
+            Dockerfiles.Stage stage = stages.getLast();
+            Dockerfiles.Instruction user = stage.user().orElse(null);
+            if (user == null || user.arguments().contains("$")) {
+                String reason = user == null
+                        ? "Пользователь не задан явно и зависит от базового образа."
+                        : "Пользователь задан через переменную сборки.";
+                violations.add(violation(file.path(), user == null ? stage.line() : user.line(),
+                        reason + " Проверьте, что при запуске используется непривилегированная учётная запись.")
+                        .withConfidence(Confidence.SUSPICION));
+            } else if (ROOT.matcher(user.arguments()).matches()) {
+                violations.add(violation(file.path(), user.line(),
+                        "Последняя действующая инструкция USER задаёт root. Проверьте, можно ли использовать"
+                                + " непривилегированного пользователя в итоговом образе.")
+                        .confirmedBySyntax("В Dockerfile явно указан root или UID 0."));
             }
         }
         return violations;

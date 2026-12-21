@@ -48,7 +48,7 @@ public class InstanceConstantRule extends AbstractRule {
                 if (variable.getInitializer().filter(this::isLiteral).isPresent()) {
                     violations.add(violation(sourceFile, variable,
                             "Поле '" + variable.getNameAsString() + "' - константа, но объявлено без static: значение"
-                                    + " у всех объектов одно, а хранится в каждом; объявите его static final"));
+                                    + " у всех объектов одно. Рассмотрите static final, сохранив геттеры и контракт сериализации"));
                 }
             }
         }

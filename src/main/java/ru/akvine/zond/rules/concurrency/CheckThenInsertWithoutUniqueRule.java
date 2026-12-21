@@ -125,13 +125,12 @@ public class CheckThenInsertWithoutUniqueRule extends AbstractContextRule {
             if (entity.isEmpty()) {
                 continue;
             }
-            describeProblem(entity.get(), properties.get(), schema, entities).ifPresent(problem -> violations.add(
+            describeProblem(entity.get(), properties.get(), schema, entities, check, save.get()).ifPresent(problem -> violations.add(
                     violation(sourceFile, check,
                             "Проверка '" + check.getNameAsString() + "' и следом '"
                                     + MethodCalls.receiverName(save.get().getScope().get()) + "."
-                                    + save.get().getNameAsString() + "(...)': между ними другой запрос успеет вставить"
-                                    + " такую же запись, и обе проверки пройдут. " + problem.text()
-                                    + "; добавьте уникальный индекс и обрабатывайте DataIntegrityViolationException")
+                                    + save.get().getNameAsString() + "(...)'. Проверка и запись могут выполняться конкурентно. "
+                                    + problem.text() + ". Проверьте уникальность бизнес-ключа и обработку конфликта вставки")
                             .withConfidence(problem.confidence())));
         }
     }
@@ -140,11 +139,12 @@ public class CheckThenInsertWithoutUniqueRule extends AbstractContextRule {
      * @param text       что не так с защитой от дубликата
      * @param confidence уверенность: по схеме из миграций отсутствие ограничения видно точно, без нее - нет
      */
-    private record Problem(String text, Confidence confidence) {
+    public record Problem(String text, Confidence confidence) {
     }
 
     private Optional<Problem> describeProblem(
-            ClassOrInterfaceDeclaration entity, List<String> properties, DbSchema schema, DerivedQueries.EntityFields entities) {
+            ClassOrInterfaceDeclaration entity, List<String> properties, DbSchema schema, DerivedQueries.EntityFields entities,
+            MethodCallExpr check, MethodCallExpr save) {
         DerivedQueries.PropertyIndex fields = entities.forEntity(entity);
         List<String> columns = new ArrayList<>();
         for (String property : properties) {
@@ -167,11 +167,22 @@ public class CheckThenInsertWithoutUniqueRule extends AbstractContextRule {
                     "Уникального ограничения на " + where + " у сущности '" + entity.getNameAsString()
                             + "' не объявлено, а миграций для ее таблицы в проекте нет", Confidence.SUSPICION));
         }
-        return table.get().isUnique(columns)
-                ? Optional.empty()
-                : Optional.of(new Problem(
-                "Уникального ограничения на " + where + " в таблице '" + table.get().name() + "' нет, поэтому"
-                        + " дубликат сохранится", Confidence.PROBABLE));
+        if (table.get().isUnique(columns)) {
+            return Optional.empty();
+        }
+        Optional<RelatedUniqueKeys.Copy> copy = RelatedUniqueKeys.detect(
+                check, save, properties, entity, entities, schema, table.get());
+        if (copy.isPresent()) {
+            if (copy.get().required()) {
+                return Optional.empty();
+            }
+            return Optional.of(new Problem("Столбец " + copy.get().column() + " таблицы '" + table.get().name()
+                    + "' имеет уникальный индекс, но допускает NULL. При NULL он может не защитить от дублирования "
+                    + where, Confidence.SUSPICION));
+        }
+        return Optional.of(new Problem("В миграциях для таблицы '" + table.get().name()
+                + "' не найдено уникальное ограничение на " + where
+                + ". Учитывайте дополнительные условия запроса и область уникальности", Confidence.PROBABLE));
     }
 
     private boolean isDeclaredUnique(EntityMapping.MappedField field) {

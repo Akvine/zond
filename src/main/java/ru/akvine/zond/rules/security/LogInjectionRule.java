@@ -11,9 +11,11 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractTaintRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.LogValues;
 import ru.akvine.zond.rules.support.Loggers;
 import ru.akvine.zond.rules.support.Taint;
 import ru.akvine.zond.rules.support.TestClasses;
+import ru.akvine.zond.rules.support.ValidatedLogText;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -55,8 +57,9 @@ public class LogInjectionRule extends AbstractTaintRule {
             }
             findRawInput(call, taint).ifPresent(input -> {
                 Violation violation = violation(sourceFile, call,
-                        "В лог пишутся данные клиента '" + input.source() + "' как есть: переводом строки в значении"
-                                + " можно подделать записи лога; уберите из значения символы \\r и \\n");
+                        "Источник '" + input.source() + "' участвует в записи лога. "
+                                + (input.text() ? "Проверьте, исключены ли переводы строк в значении или при выводе."
+                                : "Проверьте, попадает ли текст в toString() и как кодируются переводы строк."));
                 // В лог уходит объект целиком: попадет ли в запись его строковое поле, зависит от toString()
                 violations.add(input.text() ? violation : violation.withConfidence(Confidence.SUSPICION));
             });
@@ -81,7 +84,8 @@ public class LogInjectionRule extends AbstractTaintRule {
     }
 
     private Optional<Input> findRawInput(MethodCallExpr call, Taint taint) {
-        for (Expression argument : call.getArguments()) {
+        for (int index = 0; index < call.getArguments().size(); index++) {
+            Expression argument = call.getArgument(index);
             Optional<String> type = LocalTypes.typeOf(argument);
             // Число, дата, идентификатор перевод строки содержать не могут
             if (CLEANED.matcher(argument.toString()).matches() || type.filter(LINE_FREE_TYPES::contains).isPresent()) {
@@ -93,9 +97,16 @@ public class LogInjectionRule extends AbstractTaintRule {
                     .filter(Taint.Source::isDirectInput)
                     .filter(found -> !LINE_FREE_REQUEST_PARTS.matcher(found.text()).find())
                     .map(found -> new Input(found.toString(), text));
-            if (source.isPresent()) {
-                return source;
+            if (source.isEmpty()) {
+                continue;
             }
+            String name = type.orElse("");
+            if (LogValues.omitted(call, index, name) || !name.isEmpty() && LogValues.plainEnum(argument, name)
+                    || LogValues.brokerQueue(argument)
+                    || text && ValidatedLogText.singleLine(call, argument)) {
+                continue;
+            }
+            return source;
         }
         return Optional.empty();
     }

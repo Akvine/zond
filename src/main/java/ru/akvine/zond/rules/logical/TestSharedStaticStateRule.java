@@ -61,7 +61,7 @@ public class TestSharedStaticStateRule extends AbstractRule {
                 for (VariableDeclarator variable : field.getVariables()) {
                     String name = variable.getNameAsString();
                     boolean reset = methods(type, RESET_ANNOTATIONS).stream().anyMatch(method -> findChange(method, name).isPresent());
-                    if (reset) {
+                    if (reset || TestIdSequences.onlyGeneratesIds(type, variable)) {
                         continue;
                     }
                     methods(type, TEST_ANNOTATIONS).stream()
@@ -69,10 +69,9 @@ public class TestSharedStaticStateRule extends AbstractRule {
                             .flatMap(Optional::stream)
                             .findFirst()
                             .ifPresent(change -> violations.add(violation(sourceFile, change,
-                                    "Тест меняет статическое поле '" + name + "', а перед следующим тестом оно не"
-                                            + " возвращается к исходному значению: тесты начинают зависеть друг от"
-                                            + " друга и от порядка запуска; сделайте поле нестатическим либо"
-                                            + " сбрасывайте его в @BeforeEach")));
+                                    "Тест меняет статическое поле '" + name + "'. Состояние может сохраниться между"
+                                            + " запусками, включая строки параметризованного теста. Проверьте, влияет ли"
+                                            + " порядок выполнения на результат и нужно ли изолировать данные")));
                 }
             }
         }

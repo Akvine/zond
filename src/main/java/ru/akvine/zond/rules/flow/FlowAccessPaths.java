@@ -1,6 +1,7 @@
 package ru.akvine.zond.rules.flow;
 
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
+import com.github.javaparser.ast.body.EnumDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.ArrayAccessExpr;
@@ -12,6 +13,7 @@ import com.github.javaparser.ast.stmt.BlockStmt;
 import com.github.javaparser.ast.stmt.ReturnStmt;
 import java.util.Optional;
 import ru.akvine.zond.rules.support.DeclaredMembers;
+import ru.akvine.zond.loaders.ProjectDeclarations;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.Types;
@@ -45,9 +47,20 @@ public final class FlowAccessPaths {
         return null;
     }
 
+    public static boolean isEnumConstant(Expression expression) {
+        if (!(expression instanceof FieldAccessExpr access) || !(access.getScope() instanceof NameExpr name)
+                || LocalTypes.findDeclaration(name).isPresent()) {
+            return false;
+        }
+        return ProjectDeclarations.of(name).find(name.getNameAsString(), name).orElse(null)
+                instanceof EnumDeclaration enumeration && !enumeration.isAncestorOf(access)
+                && enumeration.getEntries().stream()
+                        .anyMatch(entry -> entry.getNameAsString().equals(access.getNameAsString()));
+    }
+
     private static MethodDeclaration localGetter(MethodCallExpr call) {
         TypeDeclaration<?> type = LocalTypes.typeOf(call.getScope().orElseThrow())
-                .flatMap(name -> ru.akvine.zond.loaders.ProjectDeclarations.of(call).find(name, call))
+                .flatMap(name -> ProjectDeclarations.of(call).find(name, call))
                 .orElse(null);
         if (type == null) {
             return null;

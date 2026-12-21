@@ -54,9 +54,9 @@ public class UnbufferedFileStreamRule extends AbstractRule {
             }
             StreamSources.rawFileStream(wrapper.getArgument(0)).ifPresent(file -> violations.add(violation(
                     sourceFile, wrapper,
-                    "'" + type + "' работает с файлом без буфера ('" + Nodes.text(file) + "'): данные идут мелкими"
-                            + " порциями, и каждая - отдельное обращение к операционной системе; оберните файловый"
-                            + " поток в " + (type.contains(INPUT) ? "BufferedInputStream" : "BufferedOutputStream"))));
+                    "'" + type + "' обращается к файловому потоку '" + Nodes.text(file) + "' напрямую."
+                            + " При небольших блоках проверьте выигрыш от дополнительной буферизации через "
+                            + (type.contains(INPUT) ? "BufferedInputStream" : "BufferedOutputStream"))));
         }
         return violations;
     }

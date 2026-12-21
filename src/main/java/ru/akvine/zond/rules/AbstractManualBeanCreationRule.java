@@ -7,6 +7,7 @@ import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.support.Annotations;
+import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.TestClasses;
 import ru.akvine.zond.rules.support.Types;
 
@@ -20,6 +21,13 @@ import java.util.regex.Pattern;
  */
 public abstract class AbstractManualBeanCreationRule extends AbstractRule {
     private static final String BEAN = "Bean";
+    // Готовые реализации с публичным конструктором и настройкой через сеттеры.
+    // Одноимённые сервисы приложения по этому списку не исключаются.
+    private static final Set<String> STANDALONE_SERVICES = Set.of(
+            "org.springframework.security.oauth2.client.userinfo.DefaultOAuth2UserService",
+            "org.springframework.security.oauth2.client.oidc.userinfo.OidcUserService",
+            "org.springframework.core.convert.support.DefaultConversionService",
+            "org.springframework.format.support.DefaultFormattingConversionService");
     private static final Set<String> CONFIGURATION_ANNOTATIONS = Set.of("Configuration", "TestConfiguration");
     private static final Set<String> STEREOTYPE_ANNOTATIONS =
             Set.of("Component", "Service", "Repository", "Controller", "RestController");
@@ -66,7 +74,8 @@ public abstract class AbstractManualBeanCreationRule extends AbstractRule {
         }
         return Types.projectTypeAnnotations(creation.getType())
                 .map(annotations -> annotations.stream().noneMatch(STEREOTYPE_ANNOTATIONS::contains))
-                .orElseGet(() -> isDeclaredHereAsPlainClass(sourceFile, creation.getType().getNameAsString()));
+                .orElseGet(() -> isDeclaredHereAsPlainClass(sourceFile, creation.getType().getNameAsString())
+                        || STANDALONE_SERVICES.stream().anyMatch(type -> LibraryTypes.isType(creation.getType(), type)));
     }
 
     // Класс объявлен в этом же файле без стереотипа - это обычный класс, а не бин

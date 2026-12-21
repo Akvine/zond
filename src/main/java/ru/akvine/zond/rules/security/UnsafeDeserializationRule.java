@@ -30,9 +30,9 @@ public class UnsafeDeserializationRule extends AbstractRule {
         return sourceFile.nodesOf(ObjectCreationExpr.class).stream()
                 .filter(creation -> OBJECT_INPUT_STREAM.equals(creation.getType().getNameAsString()))
                 .map(creation -> violation(sourceFile, creation,
-                        "Десериализация через ObjectInputStream: если данные приходят извне, подобранный поток"
-                                + " байтов выполнит произвольный код еще до проверки типа; используйте JSON"
-                                + " либо ограничьте допустимые классы через ObjectInputFilter"))
+                        "Создаётся ObjectInputStream. Если источник недоверенный, проверьте границу доверия"
+                                + " и ограничения на допустимые классы, размер и глубину объектов."
+                                + " Учитывайте как локальный ObjectInputFilter, так и настройки JVM."))
                 .toList();
     }
 

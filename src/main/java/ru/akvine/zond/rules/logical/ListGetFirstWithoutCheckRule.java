@@ -25,6 +25,7 @@ import ru.akvine.zond.rules.support.CodeContexts;
 import ru.akvine.zond.rules.support.ElementTypes;
 import ru.akvine.zond.rules.support.Guards;
 import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.NonEmptyLists;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.TestClasses;
 
@@ -87,7 +88,7 @@ public class ListGetFirstWithoutCheckRule extends AbstractRule {
                         && FIRST_INDEX.equals(call.getArgument(0).asIntegerLiteralExpr().getValue()))
                 .filter(call -> call.getScope().filter(scope -> isUncheckedList(scope, call)).isPresent())
                 // В тестах размер списка проверяют утверждением (hasSize, assertEquals), а не условием
-                .filter(call -> !TestClasses.isInside(call))
+                .filter(call -> !TestClasses.isFixture(sourceFile, call))
                 // try { value = list.get(0); } catch (IndexOutOfBoundsException e) { ... }: пустой список уже учтен
                 .filter(call -> !CodeContexts.isCaught(call, CAUGHT))
                 .map(call -> violation(sourceFile, call,
@@ -97,7 +98,7 @@ public class ListGetFirstWithoutCheckRule extends AbstractRule {
         sourceFile.nodesOf(ArrayAccessExpr.class).stream()
                 .filter(this::isFirstIndex)
                 .filter(this::isUncheckedCallResult)
-                .filter(access -> !TestClasses.isInside(access) && !CodeContexts.isCaught(access, CAUGHT))
+                .filter(access -> !TestClasses.isFixture(sourceFile, access) && !CodeContexts.isCaught(access, CAUGHT))
                 .map(access -> violation(sourceFile, access,
                         "'" + access + "' без проверки длины массива: если вызов вернет пустой массив, будет"
                                 + " ArrayIndexOutOfBoundsException; проверьте length"))
@@ -196,7 +197,8 @@ public class ListGetFirstWithoutCheckRule extends AbstractRule {
             return LIST_SOURCES.contains(value.asMethodCallExpr().getNameAsString());
         }
         return LocalTypes.typeOf(value).filter(LIST_TYPES::contains).isPresent() && !isSizeChecked(value, call)
-                && !isFilledConstant(value) && !isFilledBefore(value, call) && !isGroup(value);
+                && !isFilledConstant(value) && !isFilledBefore(value, call) && !isGroup(value)
+                && !NonEmptyLists.proven(value, call);
     }
 
     /**

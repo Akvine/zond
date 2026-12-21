@@ -680,13 +680,16 @@ public final class ProjectUsages {
     private void traverseMethods(CallGraph graph, Set<MethodDeclaration> reachable, Set<String> possible,
                                  Set<String> called, boolean productionOnly) {
         Set<MethodDeclaration> invoked = identitySet();
+        Set<MethodDeclaration> inherited = InheritedContracts.implementations(classes,
+                productionOnly ? productionTypes : liveTypes);
         Deque<Calls> queue = new ArrayDeque<>();
         for (List<MethodDeclaration> methods : methodsByName.values()) {
             for (MethodDeclaration method : methods) {
                 if (productionOnly && isInTests(method)) {
                     continue;
                 }
-                boolean isRoot = ownerOf(method).map(owner -> isEntryPoint(method, owner, productionOnly)).orElse(true);
+                boolean isRoot = inherited.contains(method)
+                        || ownerOf(method).map(owner -> isEntryPoint(method, owner, productionOnly)).orElse(true);
                 if (isRoot && reachable.add(method)) {
                     queue.add(callsByMethod.getOrDefault(method, new Calls()));
                 }

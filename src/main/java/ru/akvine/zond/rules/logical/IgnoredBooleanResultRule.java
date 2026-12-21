@@ -6,14 +6,18 @@ import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.stmt.ExpressionStmt;
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
+import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.AttemptResults;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.TestDoubles;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -21,7 +25,7 @@ import java.util.Optional;
 import java.util.Set;
 
 @Component
-public class IgnoredBooleanResultRule extends AbstractRule {
+public class IgnoredBooleanResultRule extends AbstractRule implements ProjectRule {
     private static final String FILE = "File";
 
     // Методы File сообщают о неудаче не исключением, а значением false
@@ -51,7 +55,11 @@ public class IgnoredBooleanResultRule extends AbstractRule {
     }
 
     @Override
-    public List<Violation> check(SourceFile sourceFile) {
+    public List<Violation> checkProject(List<SourceFile> files) {
+        return files.stream().flatMap(file -> checkFile(files, file).stream()).toList();
+    }
+
+    private List<Violation> checkFile(List<SourceFile> files, SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
         for (ExpressionStmt statement : sourceFile.nodesOf(ExpressionStmt.class)) {
             // Тело лямбды-выражения хранится как оператор, но его результат возвращается
@@ -61,8 +69,13 @@ public class IgnoredBooleanResultRule extends AbstractRule {
             }
 
             MethodCallExpr call = statement.getExpression().asMethodCallExpr();
-            describeProblem(call).ifPresent(problem -> violations.add(violation(sourceFile, call,
-                    "Результат '" + call + "' не проверяется: " + problem)));
+            if (ATTEMPT_METHODS.contains(call.getNameAsString()) && call.getScope().isPresent()) {
+                checkAttempt(files, sourceFile, call).ifPresent(violations::add);
+            } else {
+                describeProblem(call).filter(problem -> !TestDoubles.simulated(call))
+                        .ifPresent(problem -> violations.add(violation(sourceFile, call,
+                                "Результат '" + call + "' не проверяется. " + problem)));
+            }
         }
         return violations;
     }
@@ -77,6 +90,20 @@ public class IgnoredBooleanResultRule extends AbstractRule {
         return ErrorType.LOGICAL;
     }
 
+    private Optional<Violation> checkAttempt(List<SourceFile> files, SourceFile file, MethodCallExpr call) {
+        if (TestDoubles.simulated(call) || AttemptResults.verifiesDelegation(call)) {
+            return Optional.empty();
+        }
+        return switch (AttemptResults.contract(files, call)) {
+            case NO_FAILURE_RESULT -> Optional.empty();
+            case DEPENDS_ON_IMPLEMENTATION -> Optional.of(violation(file, call, "Результат '" + call
+                    + "' отброшен. Часть реализаций всегда возвращает true при нормальном завершении."
+                    + " Проверьте контракт выбранной реализации при её замене.").withConfidence(Confidence.SUSPICION));
+            case MAY_FAIL -> Optional.of(violation(file, call, "Результат '" + call
+                    + "' не проверяется. Если метод возвращает false, проверьте, допустимо ли продолжать работу."));
+        };
+    }
+
     private Optional<String> describeProblem(MethodCallExpr call) {
         if (call.getScope().isEmpty()) {
             return Optional.empty();
@@ -87,15 +114,15 @@ public class IgnoredBooleanResultRule extends AbstractRule {
         Optional<String> type = LocalTypes.typeOf(scope);
 
         if (FILE_METHODS.contains(method) && type.filter(FILE::equals).isPresent()) {
-            return Optional.of("при неудаче метод не бросает исключение, а возвращает false, и ошибка останется"
-                    + " незамеченной; проверьте результат либо используйте методы Files, которые бросают IOException");
-        }
-        if (ATTEMPT_METHODS.contains(method)) {
-            return Optional.of("если попытка не удалась, код ниже все равно выполнится так, будто она удалась;"
-                    + " проверьте результат");
+            if (method.equals("createNewFile")) {
+                return Optional.of("createNewFile возвращает false, если файл уже существует."
+                        + " Если требуется новый файл, защитите существующий от перезаписи.");
+            }
+            return Optional.of("Значение false может указывать на невыполненную файловую операцию."
+                    + " Проверьте результат или используйте соответствующий метод Files.");
         }
         if (OFFER.equals(method) && type.filter(this::isQueue).isPresent() && mayBeFull(scope, type.get())) {
-            return Optional.of("если очередь заполнена, элемент молча теряется; проверьте результат"
+            return Optional.of("Если очередь заполнена, элемент не добавится. Проверьте результат"
                     + " либо используйте put / add");
         }
         return Optional.empty();

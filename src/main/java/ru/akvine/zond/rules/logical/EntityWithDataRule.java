@@ -1,5 +1,6 @@
 package ru.akvine.zond.rules.logical;
 
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
@@ -10,16 +11,15 @@ import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.JpaEntities;
+import ru.akvine.zond.rules.support.LombokEntityMethods;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
-import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 
 @Component
 public class EntityWithDataRule extends AbstractRule {
     private static final String DATA = "Data";
-    private static final Set<String> RELATIONS = Set.of(
-            "OneToMany", "ManyToOne", "OneToOne", "ManyToMany", "ElementCollection", "Any", "ManyToAny");
 
     @Override
     public String code() {
@@ -35,27 +35,29 @@ public class EntityWithDataRule extends AbstractRule {
     public List<Violation> check(SourceFile sourceFile) {
         return JpaEntities.findEntities(sourceFile).stream()
                 .filter(entity -> Annotations.has(entity, DATA))
-                .map(entity -> hasRelations(entity)
-                        ? violation(sourceFile, entity,
-                        "@Data на сущности '" + entity.getNameAsString() + "': Lombok сгенерирует equals / hashCode"
-                                + " / toString по всем полям, включая связи - это ленивые загрузки, рекурсия на"
-                                + " двусторонних связях и hashCode, меняющийся после сохранения; используйте"
-                                + " @Getter / @Setter и напишите equals / hashCode по идентификатору")
-                        // Без связей нет ни ленивых загрузок, ни рекурсии: остается только hashCode по изменяемым
-                        // полям, а он мешает, лишь если сущность кладут в HashSet или в ключи HashMap
-                        : violation(sourceFile, entity,
-                        "@Data на сущности '" + entity.getNameAsString() + "': связей у нее нет, поэтому ленивых"
-                                + " загрузок и рекурсии не будет, но hashCode считается по всем полям и меняется"
-                                + " после сохранения и любого изменения - сущность потеряется в HashSet и в ключах"
-                                + " HashMap; используйте @Getter / @Setter и equals / hashCode по идентификатору")
-                        .withConfidence(Confidence.SUSPICION))
+                .map(entity -> problem(sourceFile, entity))
+                .flatMap(Optional::stream)
                 .toList();
     }
 
-    // Связь объявлена в поле либо на геттере
-    private boolean hasRelations(ClassOrInterfaceDeclaration entity) {
-        return entity.getFields().stream().anyMatch(field -> Annotations.hasAny(field, RELATIONS))
-                || entity.getMethods().stream().anyMatch(method -> Annotations.hasAny(method, RELATIONS));
+    private Optional<Violation> problem(SourceFile file, ClassOrInterfaceDeclaration entity) {
+        Set<String> equality = LombokEntityMethods.includedRelations(entity, LombokEntityMethods.EQUALITY);
+        Set<String> output = LombokEntityMethods.includedRelations(entity, LombokEntityMethods.STRING);
+        String title = "@Data на сущности '" + entity.getNameAsString() + "'. ";
+        if (!equality.isEmpty() || !output.isEmpty()) {
+            String comparison = equality.isEmpty() ? "" : "В equals/hashCode входят связи ("
+                    + String.join(", ", equality) + "). ";
+            String printing = output.isEmpty() ? "" : "В toString входят связи (" + String.join(", ", output) + "). ";
+            return Optional.of(violation(file, entity, title + comparison + printing
+                    + "Возможны дополнительные загрузки и рекурсия. Исключите связи из указанных методов."));
+        }
+        if (!LombokEntityMethods.generated(entity, LombokEntityMethods.EQUALITY)) {
+            return Optional.empty();
+        }
+        return Optional.of(violation(file, entity, title
+                + "Проверьте, могут ли измениться поля, участвующие в hashCode, пока объект служит ключом"
+                + " HashMap или находится в HashSet. Для сравнения используйте стабильный ключ.")
+                .withConfidence(Confidence.SUSPICION));
     }
 
     @Override

@@ -21,7 +21,8 @@ public class WholeUploadInMemoryRule extends AbstractRule {
     private static final String GET_BYTES = "getBytes";
     private static final String READ_ALL_BYTES = "readAllBytes";
     private static final Set<String> UPLOAD_TYPES = Set.of("MultipartFile", "Part");
-    private static final Set<String> OTHER_SOURCES = Set.of("Process", "Socket", "ZipFile", "JarFile", "Blob", "Clob");
+    private static final Set<String> OTHER_SOURCES = Set.of("Process", "Socket", "ZipFile", "JarFile",
+            "Blob", "Clob", "ClassPathResource", "FileSystemResource", "ByteArrayResource");
     private static final Set<String> OTHER_SOURCE_NAMES = Set.of("process", "socket");
 
     // request.getInputStream().readAllBytes(), file.getInputStream().readAllBytes()
@@ -43,10 +44,7 @@ public class WholeUploadInMemoryRule extends AbstractRule {
                 .filter(call -> call.getArguments().isEmpty() && call.getScope().isPresent())
                 .filter(call -> readsUpload(call, Nodes.unwrap(call.getScope().get())))
                 .filter(call -> !TestClasses.isInside(call))
-                .map(call -> violation(sourceFile, call,
-                        "'" + call + "' читает загруженные данные в память целиком: несколько больших файлов"
-                                + " одновременно исчерпают память; обрабатывайте поток по частям"
-                                + " (getInputStream(), transferTo(...))"))
+                .map(call -> violation(sourceFile, call, message(call)))
                 .toList();
     }
 
@@ -58,6 +56,18 @@ public class WholeUploadInMemoryRule extends AbstractRule {
     @Override
     public ErrorType errorType() {
         return ErrorType.PERFORMANCE;
+    }
+
+    private String message(MethodCallExpr call) {
+        String prefix = "'" + call + "' читает все данные в память. ";
+        Expression scope = Nodes.unwrap(call.getScope().orElseThrow());
+        if (scope instanceof MethodCallExpr input && input.getScope().flatMap(LocalTypes::typeOf)
+                .filter(type -> type.equals("HttpServletRequest") || type.equals("ServletRequest")).isPresent()) {
+            return prefix + "Для запроса с неизвестной длиной Content-Length может отсутствовать."
+                    + " Ограничьте количество фактически прочитанных байтов.";
+        }
+        return prefix + "Проверьте предел размера файла и число параллельных загрузок."
+                + " Для больших объёмов используйте поток или transferTo(...).";
     }
 
     private boolean readsUpload(MethodCallExpr call, Expression scope) {

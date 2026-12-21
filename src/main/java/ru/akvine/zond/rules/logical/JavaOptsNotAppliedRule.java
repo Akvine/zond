@@ -1,6 +1,7 @@
 package ru.akvine.zond.rules.logical;
 
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.ScanContext;
@@ -98,13 +99,13 @@ public class JavaOptsNotAppliedRule extends AbstractContextRule {
         for (TextFile file : deployments) {
             for (Deployments.Line line : Deployments.lines(file)) {
                 if (defines(file, line, deployments)) {
-                    violations.add(violation(file.path(), line.number(),
-                            "Переменная JAVA_OPTS задана, но до JVM не дойдет: сама JVM ее не читает, а команда"
-                                    + " запуска образа ее не подставляет ('" + starts.get(0).command() + "' в "
-                                    + starts.get(0).place() + "). Параметры из нее - размер кучи, прокси, кодировка,"
-                                    + " агенты - не применяются, и ошибки при этом нет. Переименуйте переменную в"
-                                    + " JAVA_TOOL_OPTIONS - ее JVM читает сама - либо добавьте $JAVA_OPTS в"
-                                    + " команду запуска"));
+                    boolean chart = TextFiles.isHelmValues(file);
+                    String origin = chart ? "Проверьте, как чарт передаёт параметры JVM. " : "";
+                    Violation finding = violation(file.path(), line.number(),
+                            origin + "Команда запуска '" + starts.getFirst().command() + "' в "
+                                    + starts.getFirst().place() + " не подставляет JAVA_OPTS. JVM сама эту переменную"
+                                    + " не читает. Для параметров JVM рассмотрите JAVA_TOOL_OPTIONS.");
+                    violations.add(chart ? finding.withConfidence(Confidence.SUSPICION) : finding);
                 }
             }
         }

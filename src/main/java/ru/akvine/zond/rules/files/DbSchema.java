@@ -49,6 +49,7 @@ public final class DbSchema {
             "^create\\s+(unique\\s+)?(?:(?!index\\b)\\w+\\s+)?index\\s+(?:concurrently\\s+)?(?:if\\s+not\\s+exists\\s+)?"
                     + "(?:(?!on\\s)(\\S+)\\s+)?on\\s+(?:only\\s+)?([^\\s(]+)\\s*(?:using\\s+\\w+\\s*)?(\\(.*)$", FLAGS);
     // index idx_name (a, b), key idx_name (a) - обычный индекс, объявленный вместе с таблицей либо в alter table ... add
+    private static final Pattern FILTERED_INDEX = Pattern.compile("\\bwhere\\b", FLAGS);
     private static final int INDEX_UNIQUE = 1;
     private static final int INDEX_NAME = 2;
     private static final int INDEX_TABLE = 3;
@@ -225,6 +226,24 @@ public final class DbSchema {
             return keys.stream()
                     .filter(Key::unique)
                     .anyMatch(key -> !key.columns().isEmpty() && key.columns().stream().allMatch(this::isNotNull));
+        }
+
+        /** Для ключа в Java недостаточно UNIQUE, если несколько строк могут иметь значение NULL. */
+        public boolean guaranteesDistinct(Collection<String> columnNames) {
+            if (isOpaque()) {
+                return false;
+            }
+            Set<String> required = new LinkedHashSet<>();
+            for (String columnName : columnNames) {
+                String candidate = loose(columnName);
+                if (columns.values().stream().filter(column -> loose(column.name()).equals(candidate)).count() != 1) {
+                    return false;
+                }
+                required.add(candidate);
+            }
+            return keys.stream().filter(Key::unique)
+                    .anyMatch(key -> !key.columns().isEmpty() && required.containsAll(key.columns())
+                            && key.columns().stream().allMatch(this::isNotNull));
         }
 
         private boolean isNotNull(String looseName) {
@@ -457,9 +476,12 @@ public final class DbSchema {
         if (index.matches()) {
             String columns = index.group(INDEX_COLUMNS);
             int end = closingParenthesis(columns);
+            // Частичный UNIQUE гарантирует уникальность лишь внутри своего предиката.
+            boolean unique = index.group(INDEX_UNIQUE) != null && end >= 0
+                    && !FILTERED_INDEX.matcher(columns.substring(end + 1)).find();
             return end < 0
                     ? List.of()
-                    : List.of(Change.of(index.group(INDEX_UNIQUE) == null ? Kind.ADD_INDEX : Kind.ADD_UNIQUE,
+                    : List.of(Change.of(unique ? Kind.ADD_UNIQUE : Kind.ADD_INDEX,
                             name(index.group(INDEX_TABLE)), keyColumns(columns.substring(1, end)),
                             index.group(INDEX_NAME) == null ? null : name(index.group(INDEX_NAME))));
         }
@@ -580,6 +602,7 @@ public final class DbSchema {
     public static Change createTable(Definition declaration) {
         List<Column> columns = new ArrayList<>();
         Set<String> referencing = new LinkedHashSet<>();
+        Set<String> primaryColumns = new LinkedHashSet<>();
         boolean primaryKey = false;
         for (String part : declaration.parts()) {
             String definition = part.trim();
@@ -587,7 +610,13 @@ public final class DbSchema {
                 continue;
             }
             if (isConstraint(definition)) {
-                primaryKey |= PRIMARY_KEY.matcher(definition).find();
+                if (PRIMARY_KEY.matcher(definition).find()) {
+                    primaryKey = true;
+                    Matcher key = UNIQUE_KEY.matcher(definition);
+                    if (key.find()) {
+                        primaryColumns.addAll(List.of(keyColumns(key.group(1)).split(COLUMNS_DELIMITER)));
+                    }
+                }
                 referencing.addAll(foreignKeyColumns(definition));
                 continue;
             }
@@ -597,8 +626,11 @@ public final class DbSchema {
                 columns.add(column);
             }
         }
-        // Внешний ключ, объявленный отдельным ограничением, переносим на саму колонку
+        // Табличный PRIMARY KEY делает каждый свой столбец обязательным.
         List<Column> resolved = columns.stream()
+                .map(column -> primaryColumns.contains(column.name()) && !column.notNull()
+                        ? new Column(column.name(), column.type(), column.length(), true,
+                                column.references(), column.file(), column.line()) : column)
                 .map(column -> referencing.contains(column.name()) ? withReference(column) : column)
                 .toList();
         return new Change(Kind.CREATE_TABLE, declaration.table(), null, null, resolved, primaryKey, declaration.opaque());

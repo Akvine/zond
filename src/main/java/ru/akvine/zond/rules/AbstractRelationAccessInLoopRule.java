@@ -1,15 +1,21 @@
 package ru.akvine.zond.rules;
 
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
+import com.github.javaparser.ast.body.FieldDeclaration;
+import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import ru.akvine.zond.loaders.ProjectDeclarations;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
+import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.JpaEntities;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Loops;
 import ru.akvine.zond.rules.support.Nodes;
 
+import java.beans.Introspector;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -86,10 +92,56 @@ public abstract class AbstractRelationAccessInLoopRule extends AbstractRule {
         }
         return value.asMethodCallExpr().getScope()
                 .filter(Expression::isNameExpr)
-                .filter(element -> !isTransportObject(element))
+                .filter(element -> isRelation(element, value.asMethodCallExpr()))
                 .flatMap(LocalTypes::findDeclaration)
                 .filter(declaration -> !Loops.isDeclaredOutside(iteration, declaration))
                 .isPresent();
+    }
+
+    private boolean isRelation(Expression element, MethodCallExpr getter) {
+        ProjectDeclarations declarations = ProjectDeclarations.of(element);
+        Optional<ClassOrInterfaceDeclaration> owner = LocalTypes.typeOf(element)
+                .flatMap(name -> declarations.find(name, element))
+                .filter(ClassOrInterfaceDeclaration.class::isInstance)
+                .map(ClassOrInterfaceDeclaration.class::cast);
+        if (owner.isPresent()) {
+            ClassOrInterfaceDeclaration type = owner.get();
+            Optional<Boolean> mapping = mapping(type, getter.getNameAsString());
+            if (mapping.isPresent()) {
+                return mapping.get();
+            }
+            for (Node ancestor : declarations.ancestors(type)) {
+                if (ancestor instanceof ClassOrInterfaceDeclaration parent) {
+                    Optional<Boolean> inherited = mapping(parent, getter.getNameAsString());
+                    if (inherited.isPresent()) {
+                        return inherited.get();
+                    }
+                }
+            }
+        }
+        return !isTransportObject(element);
+    }
+
+    private Optional<Boolean> mapping(ClassOrInterfaceDeclaration type, String getter) {
+        String property = Introspector.decapitalize(getter.substring(3));
+        FieldDeclaration field = type.getFieldByName(property).orElse(null);
+        MethodDeclaration accessor = type.getMethodsByName(getter).stream()
+                .filter(method -> method.getParameters().isEmpty()).findFirst().orElse(null);
+        if (accessor != null && Annotations.hasAny(accessor, JpaEntities.RELATION_ANNOTATIONS)
+                || field != null && Annotations.hasAny(field, JpaEntities.RELATION_ANNOTATIONS)) {
+            return Optional.of(true);
+        }
+        Set<String> scalar = Set.of("Convert", "Column", "Transient", "Basic");
+        if (accessor != null && Annotations.hasAny(accessor, scalar)
+                || field != null && (Annotations.hasAny(field, scalar) || field.isTransient())) {
+            return Optional.of(false);
+        }
+        // Геттер поля обычного объекта с данными, для которого исходники найдены.
+        if (field != null && accessor == null && !Annotations.hasAny(type, Set.of("Entity", "MappedSuperclass", "Embeddable"))
+                && Annotations.hasAny(type, Set.of("Data", "Getter", "Value"))) {
+            return Optional.of(false);
+        }
+        return Optional.empty();
     }
 
     // cardDto.getSizes(), request.getItems(): у объекта для передачи данных связей с базой нет

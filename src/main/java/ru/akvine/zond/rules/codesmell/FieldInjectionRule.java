@@ -57,7 +57,7 @@ public class FieldInjectionRule implements Rule {
         for (FieldDeclaration field : sourceFile.nodesOf(FieldDeclaration.class)) {
             // Статические не учитываем: в них внедрение не работает в принципе, это ловит отдельное правило.
             // В тестах внедрение через поле - обычная практика: экземпляр создает тестовый фреймворк, а не Spring
-            if (field.isStatic() || TestClasses.isInside(field) || isCreatedByFramework(field)) {
+            if (field.isStatic() || TestClasses.isFixture(sourceFile, field) || isCreatedByFramework(field)) {
                 continue;
             }
 
@@ -69,10 +69,23 @@ public class FieldInjectionRule implements Rule {
                     sourceFile.path(),
                     field.getBegin().map(position -> position.line).orElse(0),
                     "Внедрение через поле '" + fieldNames(field) + "' (@" + annotation.getName().getIdentifier()
-                            + "): используйте внедрение через конструктор - зависимость станет явной,"
-                            + " а поле можно будет сделать final")));
+                            + "): " + advice(field, annotation))));
         }
         return violations;
+    }
+
+    private String advice(FieldDeclaration field, AnnotationExpr annotation) {
+        if (field.isFinal()) {
+            return "поле уже final. Проверьте внедрение через конструктор и сохраните выбор именованного бина,"
+                    + " если убираете аннотацию с поля";
+        }
+        if (annotation.isNormalAnnotationExpr() && annotation.asNormalAnnotationExpr().getPairs().stream()
+                .anyMatch(pair -> pair.getNameAsString().equals("required")
+                        && pair.getValue().isBooleanLiteralExpr() && !pair.getValue().asBooleanLiteralExpr().getValue())) {
+            return "сохраните необязательность зависимости при внедрении через конструктор,"
+                    + " например с помощью ObjectProvider";
+        }
+        return "используйте внедрение через конструктор - зависимость станет явной, а поле можно будет сделать final";
     }
 
     // Экран интерфейса (Jmix, CUBA, Vaadin Flow) создает сам фреймворк конструктором без параметров

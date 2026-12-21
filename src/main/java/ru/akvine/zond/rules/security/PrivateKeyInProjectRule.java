@@ -98,17 +98,16 @@ public class PrivateKeyInProjectRule extends AbstractContextRule {
             }
             String relative = root.relativize(file).toString().replace('\\', '/');
             String packaged = relative.contains(MAIN_RESOURCES)
-                    ? " Файл лежит в ресурсах приложения, поэтому попадает еще и в каждую сборку."
+                    ? " Файл ресурсов может попасть в каждую сборку. Проверьте правила упаковки."
                     : "";
             // Без .git и .gitignore неизвестно, хранится ли папка в репозитории вообще; ключ теста или примера
             // настоящим обычно не бывает
             boolean weakEvidence = !ignore.isRepository() || TestPaths.isTest(file)
                     || SAMPLE_NAME.matcher(name).matches() || isInSamples(root, file);
             violations.add(violation(file, found.get() + " '" + relative + "' лежит в папке проекта и не закрыт"
-                    + " .gitignore: закрытый ключ попадет в хранилище и останется в его истории у каждого, кто его"
-                    + " клонировал." + packaged + " Храните ключи вне кода - в хранилище секретов либо в секрете"
-                    + " среды развертывания, - подключайте файлом при запуске, а ключ, уже попавший в git, считайте"
-                    + " раскрытым и перевыпустите")
+                    + " .gitignore по доступным правилам." + packaged
+                    + " Проверьте, отслеживается ли файл в Git. Храните ключи отдельно от исходников."
+                    + " Если рабочий ключ был опубликован, перевыпустите его.")
                     .withConfidence(weakEvidence ? Confidence.SUSPICION : Confidence.PROBABLE));
         }
         return violations;

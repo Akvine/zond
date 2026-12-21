@@ -33,12 +33,16 @@ public class UnsupportedSpringBootRule extends AbstractContextRule {
             "января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября",
             "ноября", "декабря"};
 
-    // Ветка -> последний месяц открытой поддержки
+    // Учитываем месяц последнего открытого релиза, включая продление поддержки 2.7.
+    // https://spring.io/blog/2023/11/23/spring-boot-2-7-18-available-now/
+    // https://spring.io/blog/2023/11/16/spring-framework-5-3-31-and-6-0-14-available-now/
+    // https://spring.io/blog/2024/05/23/spring-boot-3-1-12-available-now/
+    // https://spring.io/blog/2024/11/21/spring-boot-3-2-12-available-now/
     private static final Map<String, YearMonth> SUPPORT_ENDS = new TreeMap<>(Map.of(
-            "2.7", YearMonth.of(2023, 6),
-            "3.0", YearMonth.of(2023, 12),
-            "3.1", YearMonth.of(2024, 6),
-            "3.2", YearMonth.of(2024, 12),
+            "2.7", YearMonth.of(2023, 11),
+            "3.0", YearMonth.of(2023, 11),
+            "3.1", YearMonth.of(2024, 5),
+            "3.2", YearMonth.of(2024, 11),
             "3.3", YearMonth.of(2025, 6),
             "3.4", YearMonth.of(2025, 12),
             "3.5", YearMonth.of(2026, 6),
@@ -82,12 +86,11 @@ public class UnsupportedSpringBootRule extends AbstractContextRule {
                     : "закончилась в конце " + month(end);
             violations.add(violation(declared.file().path(), declared.line(),
                     "Spring Boot " + version.major() + "." + version.minor() + "." + version.patch()
-                            + ": открытая поддержка ветки " + branch + " " + when + " - исправления ошибок и"
-                            + " уязвимостей для нее больше не публикуются (платная поддержка длится дольше);"
-                            + " переходите на поддерживаемую ветку"
+                            + ". Открытая поддержка ветки " + branch + " " + when
+                            + ". Проверьте условия коммерческой поддержки или запланируйте переход"
                             + (supported.isEmpty()
                             ? ""
-                            : ". Из известных правилу сейчас поддерживаются: " + supported)));
+                            : " на поддерживаемую ветку. По календарю Zond доступны " + supported)));
         }
         return violations;
     }

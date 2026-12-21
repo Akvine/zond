@@ -54,13 +54,13 @@ public class ComposePrivilegedServiceRule extends AbstractContextRule {
 
     private void check(TextFile file, String name, YamlNode service, List<Violation> violations) {
         if (service.get("privileged").is(TRUE)) {
-            report(file, service.get("privileged"), name, "запущен с privileged: true и получает все права хоста", violations);
+            report(file, service.get("privileged"), name, "запрашивает привилегированный режим", violations);
         }
         if (service.get("network_mode").is(HOST)) {
-            report(file, service.get("network_mode"), name, "работает в сети хоста и видит все его порты", violations);
+            report(file, service.get("network_mode"), name, "запрашивает доступ к сети хоста", violations);
         }
         if (service.get("pid").is(HOST)) {
-            report(file, service.get("pid"), name, "видит все процессы хоста (pid: host)", violations);
+            report(file, service.get("pid"), name, "использует пространство процессов хоста", violations);
         }
         for (YamlNode capability : service.get("cap_add").items()) {
             if (DANGEROUS_CAPABILITIES.contains(capability.text().toUpperCase(Locale.ROOT))) {
@@ -71,14 +71,14 @@ public class ComposePrivilegedServiceRule extends AbstractContextRule {
             // Короткая запись - строка "/var/run/docker.sock:/var/run/docker.sock", длинная - словарь с source
             String source = volume.isScalar() ? volume.text() : volume.get("source").text();
             if (source.contains(DOCKER_SOCKET)) {
-                report(file, volume, name, "получает docker.sock и может управлять всеми контейнерами хоста", violations);
+                report(file, volume, name, "монтирует docker.sock", violations);
             }
         }
     }
 
     private void report(TextFile file, YamlNode node, String service, String problem, List<Violation> violations) {
         violations.add(violation(file.path(), node.line(),
-                "Сервис '" + service + "' " + problem + ": взлом такого контейнера равен взлому всего сервера;"
-                        + " уберите настройку либо выдайте только те права, без которых сервис не работает"));
+                "Сервис '" + service + "' " + problem + ". Проверьте необходимость доступа"
+                        + " и ограничьте права процесса минимальным набором."));
     }
 }

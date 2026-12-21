@@ -99,12 +99,11 @@ public class TlsCheckDisabledInConfigRule extends AbstractConfigRule {
                     localOnly = GitIgnore.around(configFile.path()).isIgnored(configFile.path());
                 }
                 Violation violation = violation(configFile, property.line(),
-                        "Настройка '" + property.key() + "=" + property.value().trim() + "' отключает проверку "
-                                + (hostOnly ? "имени хоста: подойдет сертификат, выданный на любое другое имя"
-                                : "сертификата сервера: соединение примет любой сертификат")
-                                + ", и тот, кто встанет между приложением и сервером, прочитает и подменит данные;"
-                                + " добавьте сертификат сервера в truststore и включите проверку, а отключение"
-                                + " оставьте настройкам стенда разработчика");
+                        "Настройка '" + property.key() + "=" + property.value().trim()
+                                + "' может отключить проверку "
+                                + (hostOnly ? "имени хоста. Клиент может принять сертификат, выданный на любое другое имя"
+                                : "сертификата сервера. Клиент может принять любой сертификат")
+                                + ". Проверьте активный профиль, привязку свойства к клиенту и параметры TLS.");
                 violations.add(localOnly ? violation.withConfidence(Confidence.SUSPICION) : violation);
             }
         }

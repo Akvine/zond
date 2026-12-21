@@ -58,6 +58,11 @@ public class UtilityClassConstructorRule extends AbstractRule {
                 && type.getAnnotations().isEmpty()
                 && type.getExtendedTypes().isEmpty()
                 && type.getImplementedTypes().isEmpty()
+                && type.getMembers().stream().noneMatch(member ->
+                member.isInitializerDeclaration() && !member.asInitializerDeclaration().isStatic()
+                        || member.isClassOrInterfaceDeclaration()
+                        && !member.asClassOrInterfaceDeclaration().isInterface()
+                        && !member.asClassOrInterfaceDeclaration().isStatic())
                 && !type.getMethods().isEmpty()
                 && type.getMethods().stream().allMatch(MethodDeclaration::isStatic)
                 && type.getMethods().stream().noneMatch(method -> MAIN.equals(method.getNameAsString()))

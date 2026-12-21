@@ -76,9 +76,9 @@ public class MultipleWritesWithoutTransactionRule extends AbstractRule implement
                             ? writtenTogether(findWrites(method, graph, stores))
                             : Set.of();
                     if (writes.size() >= MIN_WRITES) {
-                        String text = "Метод '" + method.getNameAsString() + "' делает несколько записей в БД без общей"
-                                + " транзакции (" + String.join(", ", writes) + "): если вторая не удастся,"
-                                + " первая останется; объедините их одним @Transactional";
+                        String text = "В методе '" + method.getNameAsString() + "' возможны несколько записей в БД ("
+                                + String.join(", ", writes) + "). Общая транзакция не найдена. Если записи должны"
+                                + " быть атомарными, проверьте границы @Transactional и правила отката при исключениях";
                         // CommandLineRunner.run, @PostConstruct, @EventListener(ApplicationReadyEvent.class): начальные
                         // данные заливают один раз при запуске, и сбой виден сразу - приложение не поднимется
                         violations.add(CodeContexts.isStartupMethod(method)

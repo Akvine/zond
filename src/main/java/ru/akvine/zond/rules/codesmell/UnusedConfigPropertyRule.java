@@ -7,16 +7,15 @@ import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.ConfigFile;
 import ru.akvine.zond.models.ConfigProperty;
 import ru.akvine.zond.models.ScanContext;
-import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.TestPaths;
-import ru.akvine.zond.models.TextFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractContextRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.files.ConfigKeys;
 import ru.akvine.zond.rules.support.ExecutionSources;
+import ru.akvine.zond.rules.support.Modules;
+import ru.akvine.zond.rules.support.PropertyReaders;
 import ru.akvine.zond.rules.support.SpringBinding;
-import ru.akvine.zond.rules.support.StringLiterals;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -25,6 +24,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 @Component
@@ -61,27 +61,8 @@ public class UnusedConfigPropertyRule extends AbstractContextRule {
             return violations;
         }
 
-        // Все строки из кода и все значения настроек: свойство читают через @Value("${...}"),
-        // @ConfigurationProperties(prefix), environment.getProperty(...) либо подставляют в другое свойство
-        Set<String> literals = new HashSet<>();
-        StringBuilder text = new StringBuilder();
-        for (SourceFile sourceFile : context.sources()) {
-            for (StringLiterals.LiteralText literal : StringLiterals.findComplete(sourceFile.unit())) {
-                String normalized = ConfigKeys.normalize(literal.text());
-                literals.add(normalized);
-                text.append(normalized).append('\n');
-            }
-        }
-        for (ConfigFile configFile : context.configFiles()) {
-            configFile.properties().forEach(property -> text.append(ConfigKeys.normalize(property.value())).append('\n'));
-        }
-        // Свойство читают и не из Java: <springProperty source="..."> в logback, ${...} в XML и манифестах
-        for (TextFile textFile : context.textFiles()) {
-            textFile.lines().forEach(line -> text.append(ConfigKeys.normalize(line)).append('\n'));
-        }
-
-        // Одно и то же свойство повторяется в файлах всех профилей: это одна находка, а не по одной на файл
-        String haystack = text.toString();
+        PropertyReaders readers = new PropertyReaders(context);
+        Modules modules = Modules.of(context.sources());
         SpringBinding binding = new SpringBinding(context.sources());
         Set<String> unknownKeys = new HashSet<>();
         Map<String, List<Place>> unused = new LinkedHashMap<>();
@@ -89,11 +70,12 @@ public class UnusedConfigPropertyRule extends AbstractContextRule {
         Set<String> ownSections = new HashSet<>();
         boolean testsExcluded = ExecutionSources.testsExcluded(context.sources().getFirst());
         for (ConfigFile configFile : context.configFiles()) {
+            Optional<Path> module = modules.moduleOf(configFile.path());
             boolean missingReaders = testsExcluded && (isTestFile(configFile.path())
                     || TEST_DIRECTORY.equalsIgnoreCase(ConfigKeys.profile(configFile.path())));
             for (ConfigProperty property : configFile.properties()) {
                 String key = ConfigKeys.normalize(property.key());
-                SpringBinding.Problem problem = binding.check(property, key).orElse(null);
+                SpringBinding.Problem problem = binding.check(property, key, module).orElse(null);
                 if (problem != null && !problem.unknownKey()) {
                     violations.add(violation(configFile.path(), property.line(), problem.message())
                             .withLevel(ErrorLevel.MAJOR));
@@ -104,7 +86,8 @@ public class UnusedConfigPropertyRule extends AbstractContextRule {
                 if (missingReaders) {
                     continue;
                 }
-                if (problem != null && !haystack.contains(key)) {
+                boolean read = readers.reads(key, configFile.path());
+                if (problem != null && !read) {
                     if (unknownKeys.add(key)) {
                         violations.add(violation(configFile.path(), property.line(), problem.message()));
                     }
@@ -113,7 +96,7 @@ public class UnusedConfigPropertyRule extends AbstractContextRule {
                 if (ConfigKeys.isFramework(property.key())) {
                     continue;
                 }
-                if (haystack.contains(key) || hasKnownPrefix(key, literals)) {
+                if (read || binding.hasPrefix(key)) {
                     ownSections.add(sectionOf(key));
                 } else {
                     unused.computeIfAbsent(key, name -> new ArrayList<>()).add(new Place(configFile, property));
@@ -132,10 +115,9 @@ public class UnusedConfigPropertyRule extends AbstractContextRule {
             // Из этого раздела код не читает ничего: скорее всего, весь раздел принадлежит библиотеке
             boolean foreignSection = !ownSections.contains(sectionOf(ConfigKeys.normalize(shown.property().key())));
             Violation violation = violation(shown.file().path(), shown.property().line(),
-                    "Свойство '" + shown.property().key() + "' в коде нигде не читается"
+                    "Для свойства '" + shown.property().key() + "' не найдено чтение в доступном коде и метаданных"
                             + (others > 0 ? " (задано еще в " + others + " файл(ах) настроек)" : "")
-                            + ": похоже, оно осталось от удаленного кода либо в имени опечатка; удалите его или"
-                            + " исправьте имя. Если его читает библиотека, скройте находку комментарием zond:ignore");
+                            + ". Проверьте имя и возможное чтение библиотекой или по динамическому ключу.");
             violations.add(foreignSection ? violation.withConfidence(Confidence.SUSPICION) : violation);
         }
         return violations;
@@ -165,16 +147,5 @@ public class UnusedConfigPropertyRule extends AbstractContextRule {
 
     public boolean isTestFile(Path path) {
         return TestPaths.isTest(path);
-    }
-
-    // В коде записана только часть ключа: @ConfigurationProperties("app.mail") читает все свойства app.mail.*,
-    // @ConditionalOnProperty(prefix = "app.feature", name = "enabled") - свойство app.feature.enabled
-    public boolean hasKnownPrefix(String key, Set<String> literals) {
-        for (int dot = key.lastIndexOf('.'); dot > 0; dot = key.lastIndexOf('.', dot - 1)) {
-            if (literals.contains(key.substring(0, dot))) {
-                return true;
-            }
-        }
-        return false;
     }
 }

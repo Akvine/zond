@@ -92,7 +92,7 @@ public class TrustAllSslRule extends AbstractContextRule {
      *
      * @param source как отключение записано в коде - для текста находки
      */
-    private record Disabling(Node node, String source) {
+    public record Disabling(Node node, String source) {
     }
 
     /**
@@ -100,7 +100,7 @@ public class TrustAllSslRule extends AbstractContextRule {
      *
      * @param disablesWhen значение флага, при котором проверка отключается
      */
-    private record Flag(String name, boolean disablesWhen) {
+    public record Flag(String name, boolean disablesWhen) {
     }
 
     /**
@@ -112,7 +112,7 @@ public class TrustAllSslRule extends AbstractContextRule {
      * @param index      номер параметра, из которого берется флаг
      * @param place      где отключение записано: SecureConnections.java:118
      */
-    private record Switch(String type, int parameters, int index, Flag flag, String source, String place) {
+    public record Switch(String type, int parameters, int index, Flag flag, String source, String place) {
     }
 
     @Override
@@ -414,14 +414,16 @@ public class TrustAllSslRule extends AbstractContextRule {
         String condition = reason.isEmpty() ? "" : " Отключение стоит под условием, и " + reason + ".";
         // Отключена только сверка имени: сертификат проверяется, но подойдет выданный кому угодно
         boolean hostOnly = HOST_CHECK.matcher(disabling.source()).find();
-        return violation(sourceFile.path(), line,
-                "Проверка SSL отключена (" + disabling.source() + "): соединение примет "
-                        + (hostOnly ? "сертификат, выданный на любое другое имя" : "любой сертификат")
-                        + ", и тот, кто встанет между приложением и сервером, прочитает и подменит данные; "
-                        + (hostOnly
-                        ? "обращайтесь к серверу по имени из его сертификата либо добавьте это имя в сертификат"
-                        : "добавьте нужный сертификат в truststore")
-                        + " вместо отключения проверки." + condition);
+        String risk;
+        if (hostOnly) {
+            risk = "Проверка имени хоста не ограничивает выбор имени в сертификате."
+                    + " Клиент может принять сертификат, выданный на любое другое имя."
+                    + " Сопоставляйте имя сервера с указанными в сертификате именами.";
+        } else {
+            risk = "Проверка цепочки доверия может пропустить любой сертификат."
+                    + " Убедитесь, что отказ проверки доходит до вызывающего кода и используется нужное хранилище доверия.";
+        }
+        return violation(sourceFile.path(), line, disabling.source() + ". " + risk + condition);
     }
 
     // (host, session) -> true прямо в аргументе либо в поле или переменной, которую передали по имени

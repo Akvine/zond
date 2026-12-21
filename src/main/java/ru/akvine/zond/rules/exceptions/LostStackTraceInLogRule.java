@@ -2,13 +2,15 @@ package ru.akvine.zond.rules.exceptions;
 
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
+import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.InstanceOfExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.stmt.CatchClause;
-import com.github.javaparser.ast.stmt.IfStmt;
 import com.github.javaparser.ast.type.Type;
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
@@ -17,6 +19,7 @@ import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.CodeContexts;
+import ru.akvine.zond.rules.support.Guards;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Loggers;
 import ru.akvine.zond.rules.support.Nodes;
@@ -91,12 +94,8 @@ public class LostStackTraceInLogRule extends AbstractRule implements ProjectRule
                         && Loggers.isEnabledLevel(call)
                         && logsOnlyText(call, caught)
                         && !passesException(call, caught)
-                        && !isClassified(call, clause, caught)) {
-                    violations.add(violation(sourceFile, call,
-                            "В лог пишется только текст исключения '" + caught + "', без стека: по записи не"
-                                    + " понять, где возникла ошибка, а у NullPointerException текста может не быть"
-                                    + " вовсе; передайте исключение последним аргументом: log.error(\"...\", "
-                                    + caught + ")"));
+                        && !isClassified(call, caught)) {
+                    violations.add(report(sourceFile, call, caught));
                 }
             }
         }
@@ -160,25 +159,40 @@ public class LostStackTraceInLogRule extends AbstractRule implements ProjectRule
                         && call.getScope().filter(scope -> scope.toString().equals(caught)).isPresent());
     }
 
-    /**
-     * Запись стоит в ветке, которая уже разобрала, что это за исключение:
-     * {@code if (ex.getCause() instanceof PSQLException p && UNIQUE_VIOLATION.equals(p.getSQLState())) log.warn(...)}.
-     * Это известный случай, а не неожиданная ошибка: стек о нем ничего не скажет.
-     */
-    private boolean isClassified(MethodCallExpr logCall, CatchClause clause, String caught) {
-        Node child = logCall;
-        Node current = logCall.getParentNode().orElse(null);
-        while (current != null && current != clause) {
-            // Только ветка "да": в else попадает все остальное, в том числе неожиданное
-            if (current instanceof IfStmt branch && branch.getThenStmt() == child
-                    && branch.getCondition().findAll(NameExpr.class).stream()
-                    .anyMatch(name -> name.getNameAsString().equals(caught))) {
-                return true;
+    private Violation report(SourceFile file, MethodCallExpr log, String caught) {
+        for (Expression argument : log.getArguments()) {
+            if (!(Nodes.unwrap(argument) instanceof MethodCallExpr detail) || !detail.getArguments().isEmpty()
+                    || detail.getScope().filter(scope -> named(scope, caught)).isEmpty()) {
+                continue;
             }
-            child = current;
-            current = current.getParentNode().orElse(null);
+            if (detail.getNameAsString().equals("getStackTrace")) {
+                return violation(file, log, "В лог передан массив кадров '" + caught + ".getStackTrace()'."
+                        + " Чтобы сохранить также тип ошибки и цепочку причин, передайте само исключение.")
+                        .withLevel(ErrorLevel.MINOR).withConfidence(Confidence.SUSPICION);
+            }
+            if (detail.getNameAsString().equals("getCause")) {
+                return violation(file, log, "В лог передана причина '" + caught + ".getCause()'. Она может быть null."
+                        + " Чтобы сохранить стек внешнего исключения, передайте '" + caught + "' последним аргументом.");
+            }
         }
-        return false;
+        return violation(file, log, "В запись попадает текст исключения '" + caught
+                + "' без его стека. Для диагностики передайте исключение последним аргументом вызова логгера.");
+    }
+
+    private boolean isClassified(MethodCallExpr logCall, String caught) {
+        return Guards.isProven(logCall, (condition, positive) -> {
+            if (!positive || !(condition instanceof InstanceOfExpr check)) {
+                return false;
+            }
+            Expression value = Nodes.unwrap(check.getExpression());
+            return named(value, caught) || value instanceof MethodCallExpr cause
+                    && cause.getNameAsString().equals("getCause") && cause.getArguments().isEmpty()
+                    && cause.getScope().filter(scope -> named(scope, caught)).isPresent();
+        }, ignored -> false);
+    }
+
+    private boolean named(Expression expression, String caught) {
+        return Nodes.unwrap(expression) instanceof NameExpr name && name.getNameAsString().equals(caught);
     }
 
     // logAndPersist("onStop", e): исключение целиком ушло в свой метод, а не в логгер

@@ -121,7 +121,7 @@ public class Repositories {
      * @return true для вызова вида userRepository.findById(...)
      */
     public boolean isRepositoryCall(MethodCallExpr call) {
-        return call.getScope().filter(Repositories::isRepositoryObject).isPresent();
+        return call.getScope().filter(receiver -> isRepositoryObject(receiver, call.getNameAsString())).isPresent();
     }
 
     /**
@@ -153,13 +153,15 @@ public class Repositories {
 
     // По типу: сам он либо его предок - репозиторий (interface Users extends JpaRepository), либо на нем @Repository.
     // Если тип неизвестен - по имени объекта
-    private boolean isRepositoryObject(Expression scope) {
+    private boolean isRepositoryObject(Expression scope, String method) {
         if (Types.annotations(scope).contains(REPOSITORY_ANNOTATION)) {
             return true;
         }
         boolean looksLikeRepository = Types.matches(scope, type -> REPOSITORY.matcher(type).matches())
                 .orElseGet(() -> (isRepository(MethodCalls.receiverName(scope))
-                        || LocalTypes.typeOf(scope).filter(SPRING_DATA::contains).isPresent()) && !isLibraryType(scope)
+                        || LocalTypes.typeOf(scope).filter(type -> SPRING_DATA.contains(type)
+                        || REPOSITORY.matcher(type).matches() && QUERY_METHOD.matcher(method).matches()).isPresent())
+                        && !isLibraryType(scope)
                         && !isDeclaredAsOtherType(scope)
                         && (!Nodes.unwrap(scope).isMethodCallExpr() || isPersistenceFile(scope)));
         // Дорогие проверки - только для того, что уже похоже на репозиторий

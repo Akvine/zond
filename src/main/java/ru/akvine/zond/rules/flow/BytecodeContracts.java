@@ -24,6 +24,8 @@ public final class BytecodeContracts {
     private final Map<MethodCallExpr, List<Instruction>> sites = new IdentityHashMap<>();
     private final Map<String, Map<String, List<Instruction>>> classes = new ConcurrentHashMap<>();
     private final Map<PackageInfo, Boolean> packages = new ConcurrentHashMap<>();
+    private final Set<String> requiredColumnGetters = ConcurrentHashMap.newKeySet();
+    private final Set<String> requiredAttributes = ConcurrentHashMap.newKeySet();
     private final Set<String> checkedEquals = ConcurrentHashMap.newKeySet();
     private final Map<String, Annotations> annotations = new ConcurrentHashMap<>();
     private final Map<MethodCallExpr, Annotations> resolved = new IdentityHashMap<>();
@@ -121,6 +123,19 @@ public final class BytecodeContracts {
         this.libraryForClass = libraryForClass;
     }
 
+    /** Только чтение обязательного строкового столбца без вычислений или ветвлений. */
+    public boolean readsRequiredColumn(String qualifiedName, String getter) {
+        String file = qualifiedName.replace('.', '/') + ".class";
+        classes.computeIfAbsent(file, this::parse);
+        return requiredColumnGetters.contains(file + "#" + getter + "()Ljava/lang/String;");
+    }
+
+    public boolean requiredStringAttribute(String qualifiedName, String attribute) {
+        String owner = qualifiedName.replace('.', '/');
+        classes.computeIfAbsent(owner + ".class", this::parse);
+        return requiredAttributes.contains(owner + "." + attribute + "Ljava/lang/String;");
+    }
+
     public boolean equalsRequiresOwner(String qualifiedName) {
         String owner = qualifiedName.replace('.', '/');
         classes.computeIfAbsent(owner + ".class", this::parse);
@@ -168,6 +183,8 @@ public final class BytecodeContracts {
             reader.accept(
                     new ClassVisitor(ASM9) {
                         private final Set<String> fields = new HashSet<>();
+                        private final Set<String> required = new HashSet<>();
+                        private final Map<String, Code> columnReaders = new HashMap<>();
                         private boolean marked = packageMarked;
 
                         @Override
@@ -180,7 +197,11 @@ public final class BytecodeContracts {
                         public FieldVisitor visitField(
                                 int access, String name, String descriptor, String signature, Object value) {
                             if ((access & (ACC_STATIC | ACC_VOLATILE)) == 0) {
-                                fields.add(reader.getClassName() + "." + name + descriptor);
+                                String field = reader.getClassName() + "." + name + descriptor;
+                                fields.add(field);
+                                if (descriptor.equals("Ljava/lang/String;")) {
+                                    return new RequiredColumn(field, required);
+                                }
                             }
                             return null;
                         }
@@ -219,11 +240,25 @@ public final class BytecodeContracts {
                             MethodVisitor visitor = new Metadata(
                                     body, classFile + "#" + name + descriptor, annotations, abstractGetter,
                                     new LibraryNullness(marked, descriptor), signature != null);
+                            if (getter && body != null && !required.isEmpty() && descriptor.equals("()Ljava/lang/String;")) {
+                                body.columnOwner = reader.getClassName();
+                                columnReaders.put(name, body);
+                            }
                             if (name.equals("equals") && descriptor.equals("(Ljava/lang/Object;)Z")
                                     && (access & ACC_STATIC) == 0) {
                                 return new CheckedEquals(visitor, reader.getClassName(), checkedEquals::add);
                             }
                             return visitor;
+                        }
+
+                        @Override
+                        public void visitEnd() {
+                            requiredAttributes.addAll(required);
+                            columnReaders.forEach((name, body) -> {
+                                if (body.readsRequiredColumn(columnReaders, required)) {
+                                    requiredColumnGetters.add(classFile + "#" + name + "()Ljava/lang/String;");
+                                }
+                            });
                         }
                     },
                     ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
@@ -240,6 +275,10 @@ public final class BytecodeContracts {
         private final Set<String> fields;
         private final List<Instruction> instructions = new ArrayList<>();
         private boolean valid = true;
+        private String readField;
+        private String columnOwner;
+        private String loadedProperty;
+        private String delegate;
 
         public Code(Map<String, List<Instruction>> output, String key, int offset, Set<String> fields) {
             super(ASM9);
@@ -257,6 +296,38 @@ public final class BytecodeContracts {
                     && instructions.get(0).operand == -1
                     && instructions.get(1).opcode == GETFIELD
                     && instructions.get(2).opcode == ARETURN;
+        }
+
+        private boolean readsRequiredColumn(Map<String, Code> methods, Set<String> required) {
+            if (readsField()) {
+                return required.contains(readField);
+            }
+            // EclipseLink заменяет this.field на this._persistence_get_field().
+            // Проверяем фактическую реализацию делегата, включая проверку загруженности.
+            if (delegate == null || !matches(ALOAD, INVOKEVIRTUAL, ARETURN)) {
+                return false;
+            }
+            Code loader = methods.get(delegate);
+            if (loader == null || loader.loadedProperty == null || loader.delegate != null
+                    || !loader.matches(ALOAD, LDC, INVOKEVIRTUAL, ALOAD, GETFIELD, ARETURN)) {
+                return false;
+            }
+            String field = columnOwner + "." + loader.loadedProperty + "Ljava/lang/String;";
+            return delegate.equals("_persistence_get_" + loader.loadedProperty)
+                    && field.equals(loader.readField) && required.contains(field);
+        }
+
+        private boolean matches(int... opcodes) {
+            if (!valid || instructions.size() != opcodes.length) {
+                return false;
+            }
+            for (int i = 0; i < opcodes.length; i++) {
+                Instruction actual = instructions.get(i);
+                if (actual.opcode != opcodes[i] || actual.opcode == ALOAD && actual.operand != -1) {
+                    return false;
+                }
+            }
+            return true;
         }
 
         private void emit(int op, int operand) {
@@ -303,6 +374,9 @@ public final class BytecodeContracts {
         public void visitLdcInsn(Object value) {
             if (value instanceof Integer n) {
                 emit(BIPUSH, n);
+            } else if (columnOwner != null && value instanceof String property) {
+                loadedProperty = property;
+                emit(LDC, 0);
             } else {
                 valid = false;
             }
@@ -321,6 +395,7 @@ public final class BytecodeContracts {
         @Override
         public void visitFieldInsn(int op, String owner, String name, String desc) {
             if (op == GETFIELD && fields.contains(owner + "." + name + desc)) {
+                readField = owner + "." + name + desc;
                 emit(op, 0);
             } else {
                 valid = false;
@@ -329,6 +404,17 @@ public final class BytecodeContracts {
 
         @Override
         public void visitMethodInsn(int op, String owner, String name, String desc, boolean itf) {
+            if (op == INVOKEVIRTUAL && owner.equals(columnOwner)) {
+                if (name.startsWith("_persistence_get_") && desc.equals("()Ljava/lang/String;")) {
+                    delegate = name;
+                    emit(op, 0);
+                    return;
+                }
+                if (name.equals("_persistence_checkFetched") && desc.equals("(Ljava/lang/String;)V")) {
+                    emit(op, 0);
+                    return;
+                }
+            }
             valid = false;
         }
 
@@ -365,6 +451,7 @@ public final class BytecodeContracts {
         @Override
         public void visitEnd() {
             if (valid
+                    && delegate == null && loadedProperty == null
                     && output != null
                     && !instructions.isEmpty()
                     && instructions.stream()

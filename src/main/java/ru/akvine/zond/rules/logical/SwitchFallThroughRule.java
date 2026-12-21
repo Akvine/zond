@@ -1,10 +1,13 @@
 package ru.akvine.zond.rules.logical;
 
 import com.github.javaparser.ast.NodeList;
+import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.comments.Comment;
 import com.github.javaparser.ast.expr.ArrayAccessExpr;
 import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.VariableDeclarationExpr;
 import com.github.javaparser.ast.stmt.IfStmt;
 import com.github.javaparser.ast.stmt.Statement;
 import com.github.javaparser.ast.stmt.SwitchEntry;
@@ -17,6 +20,8 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.Loggers;
+import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
 
 import java.util.ArrayList;
@@ -52,12 +57,13 @@ public class SwitchFallThroughRule extends AbstractRule {
                 if (entry.getType() == SwitchEntry.Type.STATEMENT_GROUP
                         && !entry.getStatements().isEmpty()
                         && !endsWithJump(entry)
+                        && !usesDefaultOnFailure(entry, entries.get(index + 1))
                         && !isTailCascade(entry, entries.get(index + 1))
                         && !isMarkedIntentional(entry, entries.get(index + 1))) {
                     // Для перехода между присваиваниями показываем строку, после которой пропущен break.
                     Statement last = entry.getStatement(entry.getStatements().size() - 1);
                     violations.add(violation(sourceFile, assignment(last).isPresent() ? last : entry,
-                            "case без break: после этой ветки выполнится и следующая; добавьте break либо пометьте"
+                            "Возможен переход из case в следующую ветку. Добавьте break либо пометьте"
                                     + " намеренное проваливание комментарием // fall through"));
                 }
             }
@@ -77,6 +83,28 @@ public class SwitchFallThroughRule extends AbstractRule {
 
     public boolean endsWithJump(SwitchEntry entry) {
         return isJump(entry.getStatements().get(entry.getStatements().size() - 1));
+    }
+
+    private boolean usesDefaultOnFailure(SwitchEntry entry, SwitchEntry next) {
+        if (!next.getLabels().isEmpty() || next.getStatements().isEmpty()
+                || !(entry.getStatements().getLast().orElseThrow() instanceof TryStmt attempt)
+                || attempt.getFinallyBlock().isPresent() || attempt.getCatchClauses().isEmpty()
+                || attempt.getTryBlock().getStatements().size() != 2
+                || !attempt.getTryBlock().getStatement(1).isBreakStmt()) {
+            return false;
+        }
+        AssignExpr fallback = assignment(next.getStatement(0)).orElse(null);
+        return fallback != null && fallback.getTarget().isNameExpr()
+                && LocalTypes.findDeclaration(fallback.getTarget()).orElse(null) instanceof VariableDeclarator result
+                && result.getInitializer().isEmpty()
+                && result.getParentNode().filter(VariableDeclarationExpr.class::isInstance).isPresent()
+                && assignment(attempt.getTryBlock().getStatement(0))
+                        .filter(write -> write.getTarget().equals(fallback.getTarget())).isPresent()
+                && attempt.getCatchClauses().stream().allMatch(handler ->
+                        handler.getBody().getStatements().size() == 1
+                        && handler.getBody().getStatement(0).isExpressionStmt()
+                        && handler.getBody().getStatement(0).asExpressionStmt().getExpression() instanceof MethodCallExpr call
+                        && Loggers.isLogCall(call));
     }
 
     // Из команды нельзя выйти к следующей: break, return, throw, а также if / else и try, все ветки которых

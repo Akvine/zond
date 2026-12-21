@@ -29,6 +29,7 @@ import ru.akvine.zond.rules.support.SourceMarkers;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -93,7 +94,7 @@ public class RuleSourceTextPrecisionTest {
     }
 
     @Test
-    public void poolsOfBothKindsShareTheFileWideRejectionPolicy() {
+    public void commentsCannotHandleRejectionsForEitherPoolType() {
         String body = """
                 class Pools {
                     void start() {
@@ -107,7 +108,8 @@ public class RuleSourceTextPrecisionTest {
         ExecutorQueueSettingsRule rule = new ExecutorQueueSettingsRule();
         assertThat(rule.checkContext(context(parse("Pools", body))))
                 .extracting(Violation::line).containsExactly(4, 5, 6);
-        assertThat(rule.checkContext(context(parse("Pools", "/* RejectedExecutionException */ " + body)))).isEmpty();
+        assertThat(rule.checkContext(context(parse("Pools", "/* RejectedExecutionException */ " + body))))
+                .extracting(Violation::line).containsExactly(4, 5, 6);
     }
 
     @Test
@@ -197,7 +199,7 @@ public class RuleSourceTextPrecisionTest {
     }
 
     @Test
-    public void retainsFileWideSecurityAndRejectionMarkersAndMixedParserOrder() {
+    public void distinguishesRejectionCommentsFromSecurityMarkersAndKeepsParserOrder() {
         String program = """
                 class Config {
                     void run() {
@@ -216,7 +218,7 @@ public class RuleSourceTextPrecisionTest {
         assertThat(new XxeRule().check(plain)).extracting(Violation::line).containsExactly(5, 6);
         assertThat(new XxeRule().check(marked)).isEmpty();
         assertThat(new ExecutorQueueSettingsRule().checkContext(context(plain))).hasSize(1);
-        assertThat(new ExecutorQueueSettingsRule().checkContext(context(marked))).isEmpty();
+        assertThat(new ExecutorQueueSettingsRule().checkContext(context(marked))).extracting(Violation::line).containsExactly(8);
     }
 
     @Test
@@ -249,5 +251,89 @@ public class RuleSourceTextPrecisionTest {
 
     public ScanContext context(SourceFile... files) {
         return new ScanContext(Path.of("."), List.of(files), List.of(), List.of(BUILD));
+    }
+
+    @Test
+    public void catchesRejectionsForOneExecutorOnly() {
+        String example = """
+                class Sender {
+                    private final ExecutorService first;
+                    private final ExecutorService second;
+                    public Sender() {
+                        first = new ThreadPoolExecutor(1, 1, 0, SECONDS, new ArrayBlockingQueue<>(2));
+                        second = new ThreadPoolExecutor(1, 1, 0, SECONDS, new ArrayBlockingQueue<>(2));
+                    }
+                    public void event() {
+                        try { first.submit(this::write); } catch (Exception ex) { log.error("rejected", ex); }
+                        second.execute(this::write);
+                    }
+                }
+                """;
+        ExecutorQueueSettingsRule rule = new ExecutorQueueSettingsRule();
+        assertThat(rule.checkContext(context(parse("Sender", example)))).extracting(Violation::line).containsExactly(6);
+        for (String unsafe : List.of(example.replace("Exception ex", "IOException ex"),
+                example.replace("log.error(\"rejected\", ex);", "throw ex;"),
+                example.replace("second.execute", "first.execute(this::write); second.execute"))) {
+            assertThat(rule.checkContext(context(parse("Sender", unsafe)))).extracting(Violation::line)
+                    .containsExactly(5, 6);
+        }
+    }
+
+    @Test
+    public void verifiesSpringBatchLauncherAndKeepsOtherCallers() {
+        String example = """
+                import org.springframework.batch.core.launch.support.SimpleJobLauncher;
+                @Configuration class Config {
+                    @Bean public TaskExecutor pool() {
+                        ThreadPoolTaskExecutor worker = new ThreadPoolTaskExecutor();
+                        worker.setQueueCapacity(0);
+                        return worker;
+                    }
+                    @Bean public JobLauncher jobs() {
+                        SimpleJobLauncher launcher = new SimpleJobLauncher();
+                        launcher.setTaskExecutor(pool());
+                        return launcher;
+                    }
+                }
+                """;
+        ExecutorQueueSettingsRule rule = new ExecutorQueueSettingsRule();
+        assertThat(rule.checkContext(context(parse("Config", example)))).isEmpty();
+        String other = "class Other { public void submit() { pool().execute(job); } public Executor pool() { return worker; } }";
+        SourceFile[] configs = RuleTests.project(Map.of("Config.java", example, "Other.java", other))
+                .toArray(SourceFile[]::new);
+        assertThat(rule.checkContext(context(configs))).isEmpty();
+        assertThat(rule.checkContext(context(parse("Config", example.replace("return launcher;",
+                "pool().execute(job); return launcher;"))))).extracting(Violation::line).containsExactly(5);
+        assertThat(rule.checkContext(context(parse("Config", example.replace("org.springframework.batch", "external")))))
+                .extracting(Violation::line).containsExactly(5);
+    }
+
+    @Test
+    public void tracksExecutorRecordAcrossFilesAndRequiresEverySubmissionToBeProtected() {
+        String config = """
+                record Worker(ThreadPoolExecutor executor) {}
+                @Configuration class Config {
+                    @Bean public Worker worker() {
+                        ThreadPoolExecutor pool = new ThreadPoolExecutor(1, 1, 0, SECONDS, new ArrayBlockingQueue<>(1));
+                        return new Worker(pool);
+                    }
+                }
+                """;
+        String usage = """
+                @Service class Consumer {
+                    private final Worker worker;
+                    public void begin() {
+                        try { CompletableFuture.runAsync(this::run, worker.executor()); }
+                        catch (RejectedExecutionException ex) { throw new StartupException(ex); }
+                    }
+                }
+                """;
+        ExecutorQueueSettingsRule rule = new ExecutorQueueSettingsRule();
+        for (boolean extra : List.of(false, true)) {
+            String program = extra ? usage.replace("void begin() {", "void begin() { worker.executor().submit(task);") : usage;
+            SourceFile[] sources = RuleTests.project(Map.of("Config.java", config, "Consumer.java", program))
+                    .toArray(SourceFile[]::new);
+            assertThat(rule.checkContext(context(sources))).hasSize(extra ? 1 : 0);
+        }
     }
 }

@@ -182,4 +182,26 @@ class InputValidationRulesTest {
 
         assertThat(RuleTests.checkProject(new MassAssignmentRule(), files)).extracting(Violation::line).containsExactly(7);
     }
+
+    @Test
+    public void uploadReadsAreNotWritesAndParametersAreIndependent() {
+        assertThat(RuleTests.lines(new FileUploadWithoutValidationRule(), """
+                class Importer {
+                    public Object parse(MultipartFile file) { return reader.parse(file.getInputStream()); }
+                    public InputStream stream(MultipartFile file) { return file.getInputStream(); }
+                    public void store(MultipartFile first, MultipartFile second) {
+                        if (!"text/plain".equals(first.getContentType())) { return; }
+                        first.transferTo(target);
+                        second.transferTo(target);
+                    }
+                    public void copy(MultipartFile file) {
+                        InputStream data = file.getInputStream();
+                        Files.copy(data, target);
+                    }
+                    public void write(MultipartFile file) {
+                        file.getInputStream().transferTo(out);
+                    }
+                }
+                """)).containsExactly(7, 10, 14);
+    }
 }

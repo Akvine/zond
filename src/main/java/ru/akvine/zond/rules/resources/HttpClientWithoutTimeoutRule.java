@@ -10,7 +10,6 @@ import com.github.javaparser.ast.expr.FieldAccessExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.ast.expr.NameExpr;
-import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
@@ -74,33 +73,26 @@ public class HttpClientWithoutTimeoutRule extends AbstractRule {
 
     @Override
     public List<Violation> check(SourceFile sourceFile) {
-        // Сроки где-то в этом файле задают: к какому клиенту они относятся, по тексту не понять. Исключение -
-        // клиент в собственной переменной, которой только пользуются: чужие сроки к нему не относятся
         boolean timeoutsNearby = setsTimeouts(sourceFile);
-
         List<Violation> violations = new ArrayList<>();
         for (Expression expression : sourceFile.nodesOf(Expression.class)) {
-            if (timeoutsNearby) {
-                if (expression.isObjectCreationExpr() && describeClient(expression).isPresent()
-                        && isKeptAsCreated(expression.asObjectCreationExpr(), sourceFile)) {
-                    violations.add(violation(sourceFile, expression,
-                            "'" + describeClient(expression).get() + "' без таймаутов: сроки в этом файле заданы"
-                                    + " другому клиенту, а этот лежит в своей переменной и остается как создан - по"
-                                    + " умолчанию он ждет ответа бесконечно, зависший внешний сервис займет все"
-                                    + " потоки приложения; задайте таймауты соединения и чтения"));
+            if (expression instanceof MethodCallExpr call && isHttpConnection(call)) {
+                if (!timeoutsNearby || isKeptAsCreated(call, sourceFile)) {
+                    violations.add(violation(sourceFile, call, "'" + call + "' создаёт HTTP-соединение без видимых"
+                            + " таймаутов. Проверьте ограничения на установку соединения и чтение ответа"
+                            + " (setConnectTimeout и setReadTimeout)."));
                 }
                 continue;
             }
-            describeClient(expression).ifPresent(client -> violations.add(violation(sourceFile, expression,
-                    "'" + client + "' без таймаутов: по умолчанию клиент ждет ответа бесконечно,"
-                            + " зависший внешний сервис займет все потоки приложения; задайте"
-                            + " таймауты соединения и чтения")));
-            if (expression.isMethodCallExpr() && isHttpConnection(expression.asMethodCallExpr())) {
-                violations.add(violation(sourceFile, expression,
-                        "'" + expression + "' без таймаутов: у HttpURLConnection сроки соединения и чтения по"
-                                + " умолчанию не ограничены, зависший сервер займет поток навсегда; вызовите"
-                                + " setConnectTimeout и setReadTimeout"));
+            Optional<String> client = describeClient(expression);
+            if (client.isEmpty() || timeoutsNearby && (!expression.isObjectCreationExpr()
+                    || !isKeptAsCreated(expression, sourceFile))) {
+                continue;
             }
+            String context = timeoutsNearby ? " В этом файле есть настройки другого клиента." : "";
+            violations.add(violation(sourceFile, expression, "'" + client.get() + "' создан без явных таймаутов."
+                    + context + " Если запросы не ограничены отдельно, ожидание ответа может надолго занять поток."
+                    + " Проверьте таймауты соединения и чтения."));
         }
         violations.sort(Comparator.comparingInt(Violation::line));
         return violations;
@@ -121,19 +113,23 @@ public class HttpClientWithoutTimeoutRule extends AbstractRule {
      * переменной, и ее во всем файле только вызывают - не передают дальше, не возвращают и не дают ей другую
      * фабрику запросов
      */
-    private boolean isKeptAsCreated(ObjectCreationExpr creation, SourceFile sourceFile) {
-        Optional<Node> holder = creation.getParentNode().filter(parent -> parent instanceof VariableDeclarator);
-        if (holder.isEmpty()) {
+    private boolean isKeptAsCreated(Expression creation, SourceFile sourceFile) {
+        Optional<Node> holder = creation.getParentNode();
+        while (holder.isPresent() && (holder.get() instanceof CastExpr
+                || holder.get() instanceof Expression wrapper && wrapper.isEnclosedExpr())) {
+            holder = holder.get().getParentNode();
+        }
+        if (!(holder.orElse(null) instanceof VariableDeclarator declaration)) {
             return false;
         }
         // Поле, видимое другим классам, могли настроить и оттуда
-        boolean visibleOutside = holder.get().getParentNode()
+        boolean visibleOutside = declaration.getParentNode()
                 .filter(parent -> parent instanceof FieldDeclaration field && !field.isPrivate())
                 .isPresent();
         if (visibleOutside) {
             return false;
         }
-        String name = ((VariableDeclarator) holder.get()).getNameAsString();
+        String name = declaration.getNameAsString();
         List<Expression> usages = new ArrayList<>();
         sourceFile.nodesOf(NameExpr.class).stream()
                 .filter(usage -> usage.getNameAsString().equals(name))
@@ -143,13 +139,14 @@ public class HttpClientWithoutTimeoutRule extends AbstractRule {
                 .forEach(usages::add);
         boolean called = false;
         for (Expression usage : usages) {
-            if (LocalTypes.findDeclaration(usage).filter(declaration -> declaration == holder.get()).isEmpty()) {
+            if (LocalTypes.findDeclaration(usage).filter(target -> target == declaration).isEmpty()) {
                 continue;
             }
             boolean isOnlyCalled = usage.getParentNode()
                     .filter(parent -> parent instanceof MethodCallExpr call
                             && call.getScope().filter(scope -> scope == usage).isPresent()
-                            && !SET_REQUEST_FACTORY.equals(call.getNameAsString()))
+                            && !SET_REQUEST_FACTORY.equals(call.getNameAsString())
+                            && !isTimeoutSetter(call.getNameAsString()))
                     .isPresent();
             if (!isOnlyCalled) {
                 return false;

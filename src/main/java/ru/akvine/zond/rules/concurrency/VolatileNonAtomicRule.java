@@ -9,6 +9,7 @@ import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.UnaryExpr;
 import com.github.javaparser.ast.stmt.SynchronizedStmt;
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
@@ -16,10 +17,13 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.SerialTaskWriters;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 @Component
@@ -38,20 +42,21 @@ public class VolatileNonAtomicRule extends AbstractRule {
     @Override
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
+        Map<VariableDeclarator, SerialTaskWriters.Execution> executions = new IdentityHashMap<>();
 
         for (UnaryExpr unary : sourceFile.nodesOf(UnaryExpr.class)) {
             boolean changes = unary.getOperator().name().endsWith("INCREMENT")
                     || unary.getOperator().name().endsWith("DECREMENT");
-            if (changes && isUnprotectedVolatile(unary.getExpression(), unary)) {
-                violations.add(report(sourceFile, unary));
+            if (changes) {
+                checkUpdate(sourceFile, unary.getExpression(), unary, executions).ifPresent(violations::add);
             }
         }
 
         for (AssignExpr assign : sourceFile.nodesOf(AssignExpr.class)) {
             // x += 1 либо x = x + 1: новое значение зависит от старого
             boolean readsItself = assign.getOperator() != AssignExpr.Operator.ASSIGN || readsField(assign);
-            if (readsItself && isUnprotectedVolatile(assign.getTarget(), assign)) {
-                violations.add(report(sourceFile, assign));
+            if (readsItself) {
+                checkUpdate(sourceFile, assign.getTarget(), assign, executions).ifPresent(violations::add);
             }
         }
 
@@ -69,20 +74,26 @@ public class VolatileNonAtomicRule extends AbstractRule {
         return ErrorType.CONCURRENCY;
     }
 
-    private Violation report(SourceFile sourceFile, Expression operation) {
-        return violation(sourceFile, operation,
-                "Неатомарная операция '" + operation + "' над volatile-полем: volatile гарантирует видимость"
-                        + " значения, но чтение, изменение и запись - три отдельных шага, два потока потеряют"
-                        + " одно из обновлений; используйте AtomicInteger / AtomicLong либо синхронизацию");
-    }
-
-    private boolean isUnprotectedVolatile(Expression target, Node operation) {
-        boolean isVolatile = LocalTypes.findDeclaration(target)
-                .filter(declaration -> declaration instanceof VariableDeclarator)
-                .flatMap(Node::getParentNode)
-                .filter(parent -> parent instanceof FieldDeclaration field && field.isVolatile())
-                .isPresent();
-        return isVolatile && !isSynchronized(operation);
+    private Optional<Violation> checkUpdate(SourceFile file, Expression target, Expression operation,
+                                            Map<VariableDeclarator, SerialTaskWriters.Execution> executions) {
+        if (!(LocalTypes.findDeclaration(target).orElse(null) instanceof VariableDeclarator variable)
+                || !(variable.getParentNode().orElse(null) instanceof FieldDeclaration field)
+                || !field.isVolatile() || isSynchronized(operation)) {
+            return Optional.empty();
+        }
+        SerialTaskWriters.Execution execution = executions.computeIfAbsent(variable, key -> SerialTaskWriters.execution(file, key));
+        if (execution == SerialTaskWriters.Execution.SINGLE_WORKER) {
+            return Optional.empty();
+        }
+        if (execution == SerialTaskWriters.Execution.NAMED_FACTORY) {
+            return Optional.of(violation(file, operation, "Записи в '" + variable.getNameAsString()
+                    + "' найдены только в задачах одного исполнителя. Проверьте контракт его фабрики."
+                    + " При гарантии одного рабочего потока для этих записей дополнительная синхронизация не требуется.")
+                    .withConfidence(Confidence.SUSPICION));
+        }
+        return Optional.of(violation(file, operation,
+                "Неатомарная операция '" + operation + "' над volatile-полем. При конкурентной записи"
+                        + " возможно потерянное обновление. Используйте атомарный счётчик или синхронизацию."));
     }
 
     private boolean isSynchronized(Node node) {

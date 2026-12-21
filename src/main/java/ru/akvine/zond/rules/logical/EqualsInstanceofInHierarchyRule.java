@@ -43,8 +43,8 @@ public class EqualsInstanceofInHierarchyRule extends AbstractRule implements Pro
     private static final Set<String> LOMBOK_EQUALS = Set.of("Data", "Value", "EqualsAndHashCode");
     // Хранимые объекты сравнивают по идентификатору, а не по всем полям: наследник с новым полем им не мешает
     private static final Set<String> STORED = Set.of("Entity", "MappedSuperclass", "Embeddable", "Document", "Table");
-    private static final String NOT_COMPARED = ". В проекте такие объекты не сравнивают и не кладут в Set и ключи Map,"
-            + " поэтому сейчас это ни на что не влияет";
+    private static final String NOT_COMPARED = ". Прямое использование сравнения в проекте не найдено."
+            + " Если такие объекты не сравнивают и не используют как ключи, изменение может не требоваться";
     // Коллекции, которые находят элемент через equals и hashCode
     private static final Pattern HASH_COLLECTION = Pattern.compile(
             "(Hash|LinkedHash|ConcurrentHash|Concurrent|Immutable)?(Set|Map)|Multimap|Multiset");
@@ -52,8 +52,8 @@ public class EqualsInstanceofInHierarchyRule extends AbstractRule implements Pro
     private static final Set<String> COMPARING_CALLS = Set.of(
             "equals", "contains", "containsKey", "indexOf", "lastIndexOf", "remove", "assertEquals",
             "assertNotEquals", "isEqualTo", "isNotEqualTo", "containsExactly", "containsExactlyInAnyOrder");
-    private static final String COMPOSITION = "; объявите класс-значение final, а новые данные добавляйте композицией:"
-            + " отдельный класс, в котором исходный объект - одно из полей";
+    private static final String COMPOSITION = ". Для независимых типов можно объявить базовый класс final"
+            + " и заменить наследование композицией";
 
     // Как класс сравнивает объекты
     private enum Kind {
@@ -185,7 +185,7 @@ public class EqualsInstanceofInHierarchyRule extends AbstractRule implements Pro
         if (own == Kind.LOMBOK && !decidesOnSuper(type)) {
             return Optional.of(new Problem("Lombok пишет equals и hashCode у '" + child + "' только по его"
                     + " собственным полям: поля предка '" + ancestor + "' в сравнении не участвуют, и объекты,"
-                    + " которые различаются только ими, считаются равными; укажите"
+                    + " которые различаются только ими, считаются равными. Если различие существенно, рассмотрите"
                     + " @EqualsAndHashCode(callSuper = true)", Confidence.CONFIRMED, true));
         }
         return Optional.empty();

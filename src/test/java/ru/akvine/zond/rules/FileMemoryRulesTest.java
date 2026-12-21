@@ -234,7 +234,8 @@ class FileMemoryRulesTest {
                 .filter(violation -> violation.file().toString().startsWith("ReportController"))
                 .toList();
         assertThat(inController).extracting(Violation::line).containsExactly(8, 11, 17, 23);
-        assertThat(inController.get(0).message()).contains("body(file)").contains("StreamingResponseBody");
+        assertThat(inController.get(0).message()).contains("body(file)").contains("StreamingResponseBody")
+                .contains("Бинарный ответ").doesNotContain("файл отдается");
         // Заголовки файла заданы не здесь - о том, что это файл, говорит только название
         assertThat(violations).filteredOn(violation -> violation.file().toString().startsWith("ResponseConverter"))
                 .extracting(Violation::confidence).containsExactly(Confidence.SUSPICION);
@@ -447,7 +448,8 @@ class FileMemoryRulesTest {
         assertThat(violations).extracting(Violation::line).containsExactly(6, 7, 12);
         assertThat(violations).extracting(Violation::confidence)
                 .containsExactly(Confidence.PROBABLE, Confidence.SUSPICION, Confidence.SUSPICION);
-        assertThat(violations.get(0).message()).contains("'content'").contains("'Document'");
+        assertThat(violations.get(0).message()).contains("'content'").contains("'Document'")
+                .contains("план загрузки").doesNotContain("сто файлов");
     }
 
     @Test

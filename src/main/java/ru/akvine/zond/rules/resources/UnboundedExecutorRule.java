@@ -1,5 +1,6 @@
 package ru.akvine.zond.rules.resources;
 
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
@@ -14,13 +15,17 @@ import com.github.javaparser.ast.nodeTypes.NodeWithArguments;
 import com.github.javaparser.ast.stmt.ReturnStmt;
 import com.github.javaparser.ast.stmt.TryStmt;
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.CodeContexts;
+import ru.akvine.zond.rules.support.ExecutionSources;
+import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
 
@@ -78,6 +83,12 @@ public class UnboundedExecutorRule extends AbstractRule {
                                 + " столько, сколько придет задач; используйте ThreadPoolExecutor с явными пределами"));
             }
             if (UNBOUNDED_QUEUE_FACTORIES.contains(name) && isQueueGrowing(call, name)) {
+                if (ExecutionSources.test(sourceFile) && closedAfterEachTest(call)) {
+                    violations.add(violation(sourceFile, call, "Очередь пула не ограничена."
+                            + " Пул закрывается после каждого теста. Проверьте объём задач внутри одного теста,"
+                            + " если их число зависит от входных данных").withConfidence(Confidence.SUSPICION));
+                    continue;
+                }
                 violations.add(violation(sourceFile, call,
                         "Executors." + name + "(...): очередь задач не ограничена, при медленной обработке задачи"
                                 + " копятся до OutOfMemoryError; используйте ThreadPoolExecutor с ограниченной"
@@ -194,6 +205,27 @@ public class UnboundedExecutorRule extends AbstractRule {
         return resource || callable.get().findAll(MethodCallExpr.class).stream()
                 .anyMatch(call -> SHUTDOWN_METHODS.contains(call.getNameAsString())
                         && call.getScope().filter(scope -> scope.toString().equals(name)).isPresent());
+    }
+
+    private boolean closedAfterEachTest(MethodCallExpr creation) {
+        if (!(creation.getParentNode().orElse(null) instanceof AssignExpr assignment)
+                || assignment.getValue() != creation || assignment.getOperator() != AssignExpr.Operator.ASSIGN
+                || !(LocalTypes.findDeclaration(assignment.getTarget()).orElse(null) instanceof VariableDeclarator pool)
+                || !(pool.getParentNode().orElse(null) instanceof FieldDeclaration field) || field.isStatic()
+                || !(field.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration type)
+                || creation.findAncestor(MethodDeclaration.class)
+                .filter(method -> Annotations.hasAny(method, Set.of("Before", "BeforeEach"))).isEmpty()) {
+            return false;
+        }
+        return type.getMethods().stream()
+                .filter(method -> Annotations.hasAny(method, Set.of("After", "AfterEach")))
+                .flatMap(method -> method.getBody().stream())
+                .flatMap(body -> body.getStatements().stream())
+                .filter(statement -> statement.isExpressionStmt()
+                        && statement.asExpressionStmt().getExpression() instanceof MethodCallExpr)
+                .map(statement -> statement.asExpressionStmt().getExpression().asMethodCallExpr())
+                .anyMatch(call -> SHUTDOWN_METHODS.contains(call.getNameAsString())
+                        && call.getScope().flatMap(LocalTypes::findDeclaration).orElse(null) == pool);
     }
 
     // new LinkedBlockingQueue<>() без емкости либо Integer.MAX_VALUE

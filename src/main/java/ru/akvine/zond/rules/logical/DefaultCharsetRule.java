@@ -1,6 +1,8 @@
 package ru.akvine.zond.rules.logical;
 
+import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import org.springframework.stereotype.Component;
@@ -15,6 +17,7 @@ import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.files.JavaVersions;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.ReachingDefinitions;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -66,8 +69,8 @@ public class DefaultCharsetRule extends AbstractRule implements ContextRule {
 
         // text.getBytes() именно на строке: у MultipartFile.getBytes() кодировки нет
         for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
-            boolean onString = call.getScope().flatMap(LocalTypes::typeOf).filter(STRING::equals).isPresent();
-            if (GET_BYTES.equals(call.getNameAsString()) && call.getArguments().isEmpty() && onString
+            if (GET_BYTES.equals(call.getNameAsString()) && call.getArguments().isEmpty()
+                    && call.getScope().flatMap(LocalTypes::typeOf).filter(STRING::equals).isPresent()
                     && !isAsciiLiteral(call.getScope().get())) {
                 violations.add(report(sourceFile, call));
             }
@@ -93,18 +96,25 @@ public class DefaultCharsetRule extends AbstractRule implements ContextRule {
         return ErrorType.LOGICAL;
     }
 
-    // "".getBytes(), "OK".getBytes(): латиница и цифры кодируются одинаково в любой кодировке по умолчанию
+    // Для неизменённого локального литерала действует тот же фильтр, что и для "OK".getBytes().
     private boolean isAsciiLiteral(Expression scope) {
         Expression value = Nodes.unwrap(scope);
+        if (value instanceof NameExpr name && LocalTypes.findDeclaration(name).orElse(null) instanceof VariableDeclarator local
+                && local.getInitializer().filter(Expression::isStringLiteralExpr).isPresent()
+                && Nodes.enclosingCallable(local).isPresent()
+                && Nodes.enclosingCallable(name).map(ReachingDefinitions::of)
+                .flatMap(flow -> flow.definitionsOf(name))
+                .filter(definitions -> definitions.size() == 1 && definitions.iterator().next() == local).isPresent()) {
+            value = local.getInitializer().orElseThrow();
+        }
         return value.isStringLiteralExpr()
                 && value.asStringLiteralExpr().asString().chars().allMatch(symbol -> symbol <= LAST_ASCII);
     }
 
     private Violation report(SourceFile sourceFile, Expression expression) {
         return violation(sourceFile, expression,
-                "'" + expression + "' без кодировки: используется кодировка той машины, где запущен код, на"
-                        + " сервере и на компьютере разработчика она может отличаться - кириллица превратится"
-                        + " в вопросительные знаки; укажите StandardCharsets.UTF_8");
+                "'" + expression + "' использует кодировку по умолчанию. Если формат данных задан извне,"
+                        + " укажите его кодировку явно, например StandardCharsets.UTF_8 для UTF-8.");
     }
 
     // new String(bytes), new FileReader(file), new InputStreamReader(stream)

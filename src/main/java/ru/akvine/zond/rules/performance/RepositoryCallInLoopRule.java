@@ -19,6 +19,7 @@ import ru.akvine.zond.rules.support.CallGraph;
 import ru.akvine.zond.rules.support.CodeContexts;
 import ru.akvine.zond.rules.support.DatabaseExecution;
 import ru.akvine.zond.rules.support.DatabaseIterations;
+import ru.akvine.zond.rules.support.DatabasePartitions;
 import ru.akvine.zond.rules.support.IterationBounds;
 import ru.akvine.zond.rules.support.Lifecycle;
 import ru.akvine.zond.rules.support.Loops;
@@ -65,7 +66,8 @@ public class RepositoryCallInLoopRule extends AbstractRule implements ProjectRul
         for (SourceFile sourceFile : sourceFiles) {
             // ids.stream().map(repository::findById): вызова в коде нет, но запрос уходит на каждый элемент
             for (MethodReferenceExpr reference : sourceFile.nodesOf(MethodReferenceExpr.class)) {
-                if (MethodReferences.perElementOperation(reference).isEmpty() || CodeContexts.isInCatch(reference)) {
+                if (MethodReferences.perElementOperation(reference).isEmpty() || CodeContexts.isInCatch(reference)
+                        || Repositories.isRepositoryReference(reference) && DatabasePartitions.consumesBatch(reference)) {
                     continue;
                 }
                 describe(reference, graph, classes)
@@ -86,6 +88,7 @@ public class RepositoryCallInLoopRule extends AbstractRule implements ProjectRul
                 }
                 describe(call, graph)
                         .filter(problem -> !lifecycle.isAtStartupOrShutdown(call) && !DatabaseIterations.fixedTestCases(call))
+                        .filter(problem -> problem.chain().isPresent() || !DatabasePartitions.consumesBatch(call))
                         .ifPresent(problem -> violations.add(report(sourceFile, call, problem)));
             }
         }

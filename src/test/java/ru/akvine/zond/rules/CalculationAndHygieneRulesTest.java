@@ -171,4 +171,14 @@ class CalculationAndHygieneRulesTest {
                 .containsExactlyInAnyOrder("java_pid12876.hprof", "trace.db", "sql.log.2024-07-09");
         assertThat(violations).extracting(Violation::confidenceOrDefault).containsOnly(Confidence.PROBABLE);
     }
+
+    @Test
+    public void untrackedEmptyLogOutsideGitOnlyCarriesAConditionalWarning() {
+        List<Violation> findings = new ProjectFixture(dir).write("app.log", "")
+                .check(new DumpFileInProjectRule());
+        assertThat(findings).singleElement().satisfies(finding -> {
+            assertThat(finding.message()).contains("может").doesNotContain("git add", "попадет");
+            assertThat(finding.confidenceOrDefault()).isEqualTo(Confidence.SUSPICION);
+        });
+    }
 }

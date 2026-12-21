@@ -249,4 +249,18 @@ class BatchAndBuildRulesTest {
                 .write("pom.xml", "<project/>\n")
                 .check(ruleAt(2026, 11))).isEmpty();
     }
+
+    @Test
+    public void endOfOssSupportFollowsFinalReleases(@TempDir Path projects) {
+        Map<String, YearMonth> dates = Map.of("2.7.18", YearMonth.of(2023, 11),
+                "3.0.13", YearMonth.of(2023, 11), "3.1.12", YearMonth.of(2024, 5),
+                "3.2.12", YearMonth.of(2024, 11), "3.3.13", YearMonth.of(2025, 6),
+                "3.4.13", YearMonth.of(2025, 12), "3.5.16", YearMonth.of(2026, 6));
+        dates.forEach((version, lastMonth) -> {
+            ProjectFixture project = new ProjectFixture(projects.resolve(version)).write("pom.xml", pom(version, ""));
+            YearMonth next = lastMonth.plusMonths(1);
+            assertThat(project.check(ruleAt(lastMonth.getYear(), lastMonth.getMonthValue()))).as(version).isEmpty();
+            assertThat(project.check(ruleAt(next.getYear(), next.getMonthValue()))).as(version).hasSize(1);
+        });
+    }
 }

@@ -99,8 +99,9 @@ public class WorkBeforeCacheLookupUnderLockRule extends AbstractRule implements 
                 violations.add(violation(sourceFile, call,
                         "'" + call.getScope().get() + "." + call.getNameAsString() + "(...)' выполняется под"
                                 + " блокировкой до проверки кеша '" + found.get().cache() + "': этот вызов ждут"
-                                + " все потоки, даже когда значение уже в кеше; вынесите его из-под блокировки"
-                                + " либо выполняйте только при промахе"));
+                                + " другие потоки, даже при попадании в кеш. Если результат нужен для ключа,"
+                                + " проверьте возможность вычислять его до блокировки. Иначе перенесите вызов"
+                                + " в ветку промаха"));
             }
         }
         return violations;

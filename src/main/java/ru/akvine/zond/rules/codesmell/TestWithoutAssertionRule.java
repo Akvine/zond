@@ -6,6 +6,7 @@ import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.MethodReferenceExpr;
+import com.github.javaparser.ast.stmt.AssertStmt;
 import com.github.javaparser.ast.stmt.IfStmt;
 import com.github.javaparser.ast.stmt.ThrowStmt;
 import org.springframework.stereotype.Component;
@@ -18,10 +19,12 @@ import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Annotations;
+import ru.akvine.zond.rules.support.JUnitDisabling;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.ProjectClasses;
 import ru.akvine.zond.rules.support.TestClasses;
+import ru.akvine.zond.rules.support.TestIntent;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -39,7 +42,6 @@ public class TestWithoutAssertionRule extends AbstractRule implements ProjectRul
             List.of("assert", "verify", "expect", "fail", "andExpect", "then", "should", "await", "check");
     // ev.new Scenario().testLookup("x", 1), testExpression(...): метод помощника, который сам проверяет
     private static final Pattern TESTING_HELPER = Pattern.compile("^test[A-Z].*");
-    private static final Set<String> DISABLED_ANNOTATIONS = Set.of("Ignore", "Disabled");
     private static final Pattern NO_EXCEPTION_COMMENT = Pattern.compile(
             "(?i)(n[o']t need to assert|without throwing|does(n't| not) throw|no exception|should(n't| not) throw|not crash)");
 
@@ -84,12 +86,13 @@ public class TestWithoutAssertionRule extends AbstractRule implements ProjectRul
                 .filter(method -> !CONTEXT_LOADS.equals(method.getNameAsString()))
                 .filter(method -> !NO_EXCEPTION_INTENT.matcher(method.getNameAsString()).matches())
                 // @Ignore / @Disabled: тест не выполняется
-                .filter(method -> !Annotations.hasAny(method, DISABLED_ANNOTATIONS))
+                .filter(method -> !JUnitDisabling.disabled(method))
                 .filter(method -> !isFixtureOfAnotherTest(method) && !explainsNoAssertion(method))
                 // Пустой @Override - так в подклассе отключают унаследованный тест
                 .filter(method -> !(Annotations.has(method, OVERRIDE)
                         && method.getBody().filter(body -> body.getStatements().isEmpty()).isPresent()))
                 .filter(method -> method.getBody().isPresent() && !hasAssertion(method, classes, HELPER_DEPTH))
+                .filter(method -> !TestIntent.expectsSuccess(method, classes))
                 .toList();
         // Набор на сотни тестов в одном файле создан генератором (ClientCompatibilityTest_2_9 в Hazelcast на 985
         // тестов): его пустые тесты - одна находка на файл. В обычном классе тестов каждая находка своя
@@ -112,13 +115,15 @@ public class TestWithoutAssertionRule extends AbstractRule implements ProjectRul
                                 + " но числится пройденным; напишите проверку либо удалите тест"));
                 continue;
             }
-            // Тест вызывает код и ничего не сравнивает - он проверяет лишь то, что код не падает. Это слабая, но
-            // настоящая проверка (validate() на верных данных, запуск сценария): уверенность здесь ниже
-            violations.add(violation(sourceFile, method,
-                    "Тест '" + method.getNameAsString() + "' не проверяет результат: он пройдет при любом"
-                            + " поведении кода, кроме исключения; добавьте проверку результата либо, если нужно"
-                            + " именно отсутствие исключения, скажите об этом явно - assertDoesNotThrow(...)")
-                    .withConfidence(Confidence.PROBABLE));
+            boolean library = method.findAll(MethodCallExpr.class).stream()
+                    .filter(call -> call.getNameAsString().endsWith("Test") && call.getScope().isPresent())
+                    .anyMatch(call -> LocalTypes.typeOf(call.getScope().get())
+                            .filter(type -> type.endsWith("Test") && classes.find(type).isEmpty()).isPresent());
+            String advice = library ? "Проверьте, что вызываемый тест из библиотеки проверяет результат."
+                    : "Проверьте результат или явно укажите ожидаемое отсутствие исключения через assertDoesNotThrow().";
+            violations.add(violation(sourceFile, method, "В тесте '" + method.getNameAsString()
+                    + "' не найдена явная проверка. " + advice)
+                    .withConfidence(library ? Confidence.SUSPICION : Confidence.PROBABLE));
         }
         return violations;
     }
@@ -137,7 +142,8 @@ public class TestWithoutAssertionRule extends AbstractRule implements ProjectRul
         boolean expectsException = Annotations.find(method, TEST_ANNOTATIONS)
                 .filter(annotation -> annotation.toString().contains(EXPECTED))
                 .isPresent();
-        if (expectsException) {
+        if (expectsException || method.findFirst(AssertStmt.class,
+                assertion -> Nodes.enclosingCallable(assertion).orElse(null) == method).isPresent()) {
             return true;
         }
         List<MethodCallExpr> calls = method.findAll(MethodCallExpr.class);

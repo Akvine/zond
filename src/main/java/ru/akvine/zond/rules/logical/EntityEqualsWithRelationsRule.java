@@ -43,8 +43,8 @@ public class EntityEqualsWithRelationsRule extends AbstractEntityMethodWithRelat
 
     @Override
     protected String message(String entity, String source, String relations) {
-        return source + " сущности '" + entity + "' использует связи (" + relations + "): сравнение загрузит"
-                + " связанные сущности из БД, а на двусторонней связи уйдет в бесконечную рекурсию;"
-                + " сравнивайте сущности по идентификатору";
+        return source + " сущности '" + entity + "' использует связи (" + relations + "). При сравнении"
+                + " возможна загрузка связанных сущностей и рекурсия по обратной ссылке."
+                + " Сравнивайте сущности по стабильному ключу";
     }
 }

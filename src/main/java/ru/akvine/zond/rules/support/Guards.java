@@ -80,6 +80,16 @@ public class Guards {
      * @param assertion вызов, который сам бросает исключение, если значение не подходит
      */
     public boolean isProven(Node usage, BiPredicate<Expression, Boolean> proves, Predicate<MethodCallExpr> assertion) {
+        return provenOnPath(usage, proves, assertion, true);
+    }
+
+    /** Проверяет только условия переходов. Java assert может быть отключён при запуске. */
+    public boolean guardedByBranch(Node usage, BiPredicate<Expression, Boolean> proves) {
+        return provenOnPath(usage, proves, call -> false, false);
+    }
+
+    private boolean provenOnPath(Node usage, BiPredicate<Expression, Boolean> proves,
+                                 Predicate<MethodCallExpr> assertion, boolean allowAssertions) {
         Node boundary = Nodes.enclosingCallable(usage).orElse(null);
         for (Node child = usage; child != boundary; ) {
             Node parent = child.getParentNode().orElse(null);
@@ -88,7 +98,7 @@ public class Guards {
             }
             if (provenOnBranch(parent, child, proves)
                     || parent instanceof NodeWithStatements<?> block
-                    && provenBefore(block.getStatements(), child, proves, assertion)) {
+                    && provenBefore(block.getStatements(), child, proves, assertion, allowAssertions)) {
                 return true;
             }
             child = parent;
@@ -115,13 +125,18 @@ public class Guards {
     }
 
     private boolean provenBefore(List<Statement> statements, Node child, BiPredicate<Expression, Boolean> proves,
-                                 Predicate<MethodCallExpr> assertion) {
+                                 Predicate<MethodCallExpr> assertion, boolean allowAssertions) {
         for (Statement statement : statements) {
             if (statement == child) {
                 break;
             }
-            if (statement instanceof IfStmt branch && provenAfter(branch, proves)
-                    || statement instanceof AssertStmt check && implies(check.getCheck(), true, proves)) {
+            if (statement instanceof IfStmt branch && provenAfter(branch, proves)) {
+                return true;
+            }
+            if (!allowAssertions) {
+                continue;
+            }
+            if (statement instanceof AssertStmt check && implies(check.getCheck(), true, proves)) {
                 return true;
             }
             if (statement.isExpressionStmt()

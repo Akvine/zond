@@ -23,9 +23,12 @@ import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.CallGraph;
+import ru.akvine.zond.rules.support.Jmix;
 import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.SideEffects;
 import ru.akvine.zond.rules.support.TestClasses;
+import ru.akvine.zond.rules.support.Types;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -153,6 +156,9 @@ public class UsuallyCheckedResultIgnoredRule extends AbstractRule implements Pro
                 continue;
             }
             for (MethodCallExpr call : usage.ignored) {
+                if (returnsVoid(call) || intentionalResult(call, graph)) {
+                    continue;
+                }
                 violations.add(violation(files.get(call), call,
                         "Результат '" + call + "' отброшен, хотя в остальных местах проекта его используют ("
                                 + usage.used + " из " + usage.total + " вызовов): скорее всего здесь забыли"
@@ -163,6 +169,52 @@ public class UsuallyCheckedResultIgnoredRule extends AbstractRule implements Pro
                 ? Integer.compare(left.line(), right.line())
                 : left.file().compareTo(right.file()));
         return violations;
+    }
+
+    private boolean returnsVoid(MethodCallExpr call) {
+        if (Types.resolve(call).filter(type -> type.isVoid()).isPresent()) {
+            return true;
+        }
+        // Все перегрузки java.beans.PropertyChangeSupport.firePropertyChange возвращают void.
+        return "firePropertyChange".equals(call.getNameAsString())
+                && call.getScope().flatMap(LocalTypes::typeOf).filter("PropertyChangeSupport"::equals).isPresent()
+                && call.findCompilationUnit().filter(unit -> unit.getImports().stream()
+                        .anyMatch(item -> item.getNameAsString().equals("java.beans.PropertyChangeSupport"))).isPresent();
+    }
+
+    private boolean intentionalResult(MethodCallExpr call, CallGraph graph) {
+        List<MethodDeclaration> targets = graph.targetsOf(call);
+        if (targets.size() != 1) {
+            return false;
+        }
+        MethodDeclaration method = targets.getFirst();
+        if (method.getBody().isEmpty() || isBoolean(method)) {
+            return false;
+        }
+        List<ReturnStmt> returns = method.getBody().get().findAll(ReturnStmt.class, statement ->
+                !Nodes.isInNestedScope(statement, method));
+        if (returns.size() != 1 || returns.getFirst().getExpression().isEmpty()) {
+            return false;
+        }
+        Expression value = returns.getFirst().getExpression().get();
+        if (value instanceof MethodCallExpr save && Jmix.isDataManagerCall(save, Set.of("save"))
+                && save.getArguments().size() == 1 && method.getParameters().size() == 1
+                && LocalTypes.findDeclaration(save.getArgument(0)).orElse(null) == method.getParameter(0)) {
+            return true;
+        }
+        if (!startsWithWord(method.getNameAsString(), List.of("get", "find", "load"))) {
+            return false;
+        }
+        Expression lookup = value.isObjectCreationExpr() && value.asObjectCreationExpr().getArguments().size() == 1
+                ? value.asObjectCreationExpr().getArgument(0) : value;
+        if (!(lookup instanceof MethodCallExpr query)) {
+            return false;
+        }
+        List<MethodDeclaration> loaders = graph.targetsOf(query);
+        return loaders.size() == 1 && loaders.getFirst().getBody().filter(body -> body.findFirst(ReturnStmt.class,
+                result -> result.getExpression().orElse(null) instanceof MethodCallExpr terminal
+                        && OR_ELSE_THROW.equals(terminal.getNameAsString())
+                        && !Nodes.isInNestedScope(result, loaders.getFirst())).isPresent()).isPresent();
     }
 
     // clientService.getByUuid(uuid) без результата у метода с orElseThrow - проверка, что запись есть

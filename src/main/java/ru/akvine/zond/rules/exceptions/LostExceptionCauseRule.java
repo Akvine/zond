@@ -9,12 +9,14 @@ import com.github.javaparser.ast.stmt.ThrowStmt;
 import com.github.javaparser.ast.stmt.TryStmt;
 import com.github.javaparser.ast.type.Type;
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
 
 import java.util.ArrayList;
@@ -73,13 +75,21 @@ public class LostExceptionCauseRule extends AbstractRule {
             for (ThrowStmt throwStmt : exits) {
                 String created = lost.get(throwStmt);
                 if (created != null && !isClassified(throwStmt, clause, caught)
-                        && !WITHOUT_CAUSE_CONSTRUCTOR.contains(created)) {
+                        && !WITHOUT_CAUSE_CONSTRUCTOR.contains(created)
+                        && !ValidationConversions.translatesEnum(clause, created)) {
                     String advice = created.equals("InterruptedIOException")
                             ? "Повторно выбросьте '" + caught + "' или сохраните причину через initCause()."
                             : "Проверьте, что конструктор передаёт '" + caught
                                     + "' как причину в конструктор суперкласса или в initCause().";
-                    violations.add(violation(sourceFile, throwStmt,
-                            "Исключение " + created + " не сохраняет исходное '" + caught + "'. " + advice));
+                    String title = "Исключение " + created + " не сохраняет исходное '" + caught + "'. ";
+                    if (numericInput(clause)) {
+                        violations.add(violation(sourceFile, throwStmt, title
+                                + "Для проверки числового ввода достаточно обработать NumberFormatException."
+                                + " Если возможны другие сбои, сохраните их причины.")
+                                .withConfidence(Confidence.SUSPICION));
+                    } else {
+                        violations.add(violation(sourceFile, throwStmt, title + advice));
+                    }
                 }
             }
         }
@@ -135,14 +145,18 @@ public class LostExceptionCauseRule extends AbstractRule {
     // try { groupType = RoleType.valueOf(strGroupType); } catch (IllegalArgumentException e): неверное значение
     // параметра, и новое исключение его называет
     private boolean isParsingTry(CatchClause clause) {
-        return clause.getParentNode()
-                .filter(parent -> parent instanceof TryStmt)
-                .map(parent -> ((TryStmt) parent).getTryBlock().getStatements())
-                .filter(statements -> statements.size() == 1)
-                .filter(statements -> statements.get(0).findAll(MethodCallExpr.class).stream()
-                        .anyMatch(call -> isParse(call.getNameAsString())
-                                || call.getScope().filter(scope -> isParse(scope.toString())).isPresent()))
-                .isPresent();
+        return ValidationConversions.conversion(clause).filter(call -> isParse(call.getNameAsString())
+                || call.getScope().filter(scope -> isParse(scope.toString())).isPresent()).isPresent();
+    }
+
+    private boolean numericInput(CatchClause clause) {
+        return ValidationConversions.conversion(clause).filter(call -> switch (call.getNameAsString()) {
+            case "parseDouble" -> MethodCalls.isStaticCallOn(call, "java.lang.Double");
+            case "parseFloat" -> MethodCalls.isStaticCallOn(call, "java.lang.Float");
+            case "parseInt" -> MethodCalls.isStaticCallOn(call, "java.lang.Integer");
+            case "parseLong" -> MethodCalls.isStaticCallOn(call, "java.lang.Long");
+            default -> false;
+        }).isPresent();
     }
 
     // valueOf.apply(param): функция разбора передана параметром

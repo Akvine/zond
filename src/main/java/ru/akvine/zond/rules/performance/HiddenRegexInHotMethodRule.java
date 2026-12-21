@@ -107,9 +107,9 @@ public class HiddenRegexInHotMethodRule extends AbstractRule implements ProjectR
         Violation violation = violation(sourceFile, call.getName(),
                 "'" + call.getNameAsString() + "(" + call.getArgument(0)
                         + (call.getArguments().size() > 1 ? ", ..." : "") + ")'" + others
-                        + ": регулярное выражение компилируется при каждом вызове, а метод '"
-                        + method.getNameAsString() + "' вызывается на каждом элементе (" + site.place() + "), и шаблон"
-                        + " разбирается столько раз, сколько элементов; " + (plainText
+                        + ". Регулярное выражение в '" + method.getNameAsString()
+                        + "' может компилироваться для каждого элемента при обходе (" + site.place() + "). "
+                        + (plainText
                         ? "здесь ищется обычный текст - замените вызов на replace(...), ему регулярные выражения"
                         + " не нужны"
                         : "вынесите Pattern.compile(...) в private static final и используйте его matcher(...)"

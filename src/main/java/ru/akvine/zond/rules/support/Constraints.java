@@ -1,9 +1,11 @@
 package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.ImportDeclaration;
+import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.nodeTypes.NodeWithAnnotations;
 import lombok.experimental.UtilityClass;
+import ru.akvine.zond.loaders.ProjectDeclarations;
 
 import java.util.List;
 import java.util.Optional;
@@ -29,9 +31,21 @@ public class Constraints {
      * @return true, если на узле есть хотя бы одно ограничение
      */
     public boolean hasAny(NodeWithAnnotations<?> node) {
-        return node.getAnnotations().stream()
-                .anyMatch(annotation -> CONSTRAINT_ANNOTATIONS.contains(annotation.getName().getIdentifier())
-                        && isBeanValidation(annotation));
+        return node.getAnnotations().stream().anyMatch(Constraints::isConstraint);
+    }
+
+    public boolean isConstraint(AnnotationExpr annotation) {
+        return CONSTRAINT_ANNOTATIONS.contains(annotation.getName().getIdentifier()) && isBeanValidation(annotation);
+    }
+
+    public boolean cascaded(NodeWithAnnotations<?> node) {
+        return Annotations.find(node, VALID).filter(Constraints::isBeanValidation).isPresent();
+    }
+
+    public boolean validated(TypeDeclaration<?> owner) {
+        return Annotations.has(owner, VALIDATED)
+                || ProjectDeclarations.of(owner).ancestors(owner).stream()
+                .anyMatch(parent -> Annotations.has(parent, VALIDATED));
     }
 
     /**

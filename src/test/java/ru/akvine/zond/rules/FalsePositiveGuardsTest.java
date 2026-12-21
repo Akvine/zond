@@ -71,8 +71,8 @@ class FalsePositiveGuardsTest {
     public void numberIsValidatedBeforeParsing() {
         assertThat(RuleTests.lines(new UnhandledNumberFormatRule(), """
                 class Settings {
-                    private static final Pattern NUMBER = Pattern.compile("\\\\d+");
-                    private static final Pattern SIZE = Pattern.compile("(\\\\d+)(mb|gb)");
+                    private static final Pattern NUMBER = Pattern.compile("\\\\d{1,9}");
+                    private static final Pattern SIZE = Pattern.compile("(\\\\d{1,18})(mb|gb)");
                     int threads(String value) {
                         if (!NUMBER.matcher(value).matches()) {
                             return 1;
@@ -80,7 +80,7 @@ class FalsePositiveGuardsTest {
                         return Integer.parseInt(value);
                     }
                     int limit(String value) {
-                        return value.matches("\\\\d+") ? Integer.parseInt(value) : 0;
+                        return value.matches("\\\\d{1,9}") ? Integer.parseInt(value) : 0;
                     }
                     long size(String text) {
                         Matcher matcher = SIZE.matcher(text);
