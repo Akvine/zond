@@ -10,15 +10,19 @@ import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
+import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Annotations;
-import ru.akvine.zond.rules.support.LibraryTypes;
+import ru.akvine.zond.loaders.ProjectDeclarations;
+import ru.akvine.zond.rules.support.SpringLookupContracts;
+import ru.akvine.zond.rules.support.SpringRefreshUses;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.SpringContainer;
 import ru.akvine.zond.rules.support.TestClasses;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -34,7 +38,7 @@ import java.util.regex.Pattern;
  * все реализации - {@code List<T>}.
  */
 @Component
-public class ManualBeanLookupRule extends AbstractRule {
+public class ManualBeanLookupRule extends AbstractRule implements ProjectRule {
     private static final String GET_BEAN = "getBean";
     private static final String BEAN = "Bean";
     private static final String MAIN = "main";
@@ -80,14 +84,21 @@ public class ManualBeanLookupRule extends AbstractRule {
     }
 
     @Override
-    public List<Violation> check(SourceFile sourceFile) {
-        return sourceFile.nodesOf(MethodCallExpr.class).stream()
-                .filter(call -> LOOKUPS.containsKey(call.getNameAsString()))
-                .filter(call -> call.getScope().filter(this::isContainer).isPresent())
-                .filter(call -> !TestClasses.isInside(call) && !SpringContainer.isInsideInfrastructure(call)
-                        && !isInsideBeanFactoryMethod(call) && !collectsPluginsOnRefresh(call))
-                .map(call -> violation(sourceFile, call.getName(), message(call)))
-                .toList();
+    public List<Violation> checkProject(List<SourceFile> sourceFiles) {
+        SpringRefreshUses refresh = new SpringRefreshUses(sourceFiles);
+        List<Violation> findings = new ArrayList<>();
+        for (SourceFile source : sourceFiles) {
+            for (MethodCallExpr call : source.nodesOf(MethodCallExpr.class)) {
+                if (!LOOKUPS.containsKey(call.getNameAsString()) || call.getScope().filter(this::isContainer).isEmpty()
+                        || TestClasses.isInside(call) || SpringContainer.isInsideInfrastructure(call)
+                        || isInsideBeanFactoryMethod(call) || SpringLookupContracts.readsLocalDefinitions(call)
+                        || SpringLookupContracts.resolvesDataSource(call) || refresh.registers(call)) {
+                    continue;
+                }
+                findings.add(violation(source, call.getName(), message(call)));
+            }
+        }
+        return findings;
     }
 
     @Override
@@ -107,10 +118,14 @@ public class ManualBeanLookupRule extends AbstractRule {
         }
         // SpringContext.getBean(Foo.class) - статический доступ к контексту, сохраненному в поле класса
         if (isClassReference(receiver)) {
-            return true;
+            String name = receiver.asNameExpr().getNameAsString();
+            return ProjectDeclarations.of(receiver).find(name, receiver)
+                    .map(SpringContainer::isHolder)
+                    .orElseGet(() -> name.contains("Context") || name.contains("BeanFactory") || name.contains("Spring"));
         }
-        return LocalTypes.isAnyOf(receiver, SpringContainer.TYPES,
-                () -> CONTEXT_NAME.matcher(MethodCalls.receiverName(receiver)).matches());
+        return !SpringLookupContracts.unrelatedType(receiver)
+                && LocalTypes.isAnyOf(receiver, SpringContainer.TYPES,
+                        () -> CONTEXT_NAME.matcher(MethodCalls.receiverName(receiver)).matches());
     }
 
     // Имя с заглавной буквы, за которым не стоит переменная, - имя класса
@@ -124,18 +139,6 @@ public class ManualBeanLookupRule extends AbstractRule {
     private boolean isInsideBeanFactoryMethod(MethodCallExpr call) {
         return call.findAncestor(MethodDeclaration.class)
                 .filter(method -> Annotations.has(method, BEAN) || method.isStatic() && MAIN.equals(method.getNameAsString()))
-                .isPresent();
-    }
-
-    private boolean collectsPluginsOnRefresh(MethodCallExpr call) {
-        if (!call.getNameAsString().equals("getBeansWithAnnotation") || call.getArguments().size() != 1
-                || !call.getArgument(0).isClassExpr()) {
-            return false;
-        }
-        return call.findAncestor(MethodDeclaration.class)
-                .filter(method -> Annotations.has(method, "EventListener") && method.getParameters().size() == 1)
-                .filter(method -> LibraryTypes.isType(method.getParameter(0).getType(),
-                        "org.springframework.context.event.ContextRefreshedEvent"))
                 .isPresent();
     }
 

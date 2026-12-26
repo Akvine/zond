@@ -403,7 +403,7 @@ public class Types {
 
     public synchronized Optional<ResolvedMethodDeclaration> resolveDirectly(MethodCallExpr call) {
         try {
-            return Optional.of(call.resolve());
+            return MethodReceivers.unresolved(call) ? Optional.empty() : Optional.of(call.resolve());
         } catch (RuntimeException | StackOverflowError unresolved) {
             return Optional.empty();
         }
@@ -457,6 +457,9 @@ public class Types {
             }
             if (expression.isFieldAccessExpr()) {
                 return Optional.of(valueType(expression.asFieldAccessExpr().resolve().getType()));
+            }
+            if (expression instanceof MethodCallExpr call && MethodReceivers.unresolved(call)) {
+                return Lombok.resolve(call);
             }
             ResolvedType inferred = valueType(expression.calculateResolvedType());
             if (inferred.isTypeVariable() && expression instanceof MethodCallExpr call) {

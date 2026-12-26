@@ -4,12 +4,12 @@ import lombok.experimental.UtilityClass;
 import ru.akvine.zond.enums.TextFileType;
 import ru.akvine.zond.models.TestPaths;
 import ru.akvine.zond.models.TextFile;
+import ru.akvine.zond.parsers.PropertyLines;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -30,8 +30,6 @@ public class TextFiles {
             Pattern.compile("(?i)examples?|demos?|.*[-_]demo|demo[-_].*|quickstart");
     private static final Set<String> BUILD_IMAGE_DIRECTORIES =
             Set.of("compilation", ".devcontainer", "devcontainer", "build-env");
-    // key=value, key: value, key value
-    private static final Pattern PROPERTY_LINE = Pattern.compile("^\\s*([^=:\\s]+)\\s*[=:]?\\s*(.*)$");
 
     /**
      * Строка файла свойств
@@ -137,34 +135,8 @@ public class TextFiles {
      * @return записи файла .properties по порядку, вместе с повторами ключей
      */
     public List<Entry> properties(List<String> lines) {
-        List<Entry> entries = new ArrayList<>();
-        for (int index = 0; index < lines.size(); index++) {
-            String line = lines.get(index).trim();
-            if (line.isEmpty() || line.startsWith("#") || line.startsWith("!")) {
-                continue;
-            }
-            // Значение, перенесенное на следующие строки через \, - одна запись: продолжение дописывается к ней
-            int first = index;
-            StringBuilder logical = new StringBuilder();
-            while (endsWithContinuation(line) && index + 1 < lines.size()) {
-                logical.append(line, 0, line.length() - 1);
-                line = lines.get(++index).trim();
-            }
-            logical.append(line);
-            Matcher matcher = PROPERTY_LINE.matcher(logical);
-            if (matcher.matches()) {
-                entries.add(new Entry(matcher.group(1), matcher.group(2).trim(), first + 1));
-            }
-        }
-        return entries;
-    }
-
-    // Нечетное число \ в конце строки - перенос; четное - экранированные обратные черты самого значения
-    private boolean endsWithContinuation(String line) {
-        int slashes = 0;
-        for (int index = line.length() - 1; index >= 0 && line.charAt(index) == '\\'; index--) {
-            slashes++;
-        }
-        return slashes % 2 == 1;
+        return PropertyLines.parse(lines, new ArrayList<>()).stream()
+                .map(item -> new Entry(item.key(), item.value(), item.line()))
+                .toList();
     }
 }

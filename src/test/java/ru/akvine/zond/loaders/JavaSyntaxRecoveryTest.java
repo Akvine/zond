@@ -174,4 +174,60 @@ public class JavaSyntaxRecoveryTest {
         assertThat(result.diagnostics()).extracting(JavaParseDiagnostic::file).containsExactly(corrupt, missing);
         assertThat(result.diagnostics()).allSatisfy(problem -> assertThat(problem.recovered()).isFalse());
     }
+
+    @Test
+    public void parsesOneIntactJavaUnitBetweenZeroFilledRangesWithoutChangingTheFile() throws IOException {
+        Path file = root.resolve("Padded.java");
+        String text = "\0".repeat(3177) + "public class Padded {\r\n    public int get() { return 7; }\r\n}\r\n"
+                + "\0".repeat(602367);
+        Files.writeString(file, text);
+        for (boolean incremental : List.of(false, true)) {
+            FileSystemSourceLoader loader = new FileSystemSourceLoader();
+            ReflectionTestUtils.setField(loader, "incremental", incremental);
+            LoadResult result = loader.load(root, path -> true, List.of(), 2);
+            assertThat(result.failedFiles()).isEmpty();
+            assertThat(result.diagnostics()).singleElement().satisfies(diagnostic -> {
+                assertThat(diagnostic.recovered()).isTrue();
+                assertThat(diagnostic.message()).contains("нулев").doesNotContain("return 7");
+            });
+            CompilationUnit unit = result.sources().getFirst().unit();
+            assertThat(unit.getStorage().orElseThrow().getPath()).isEqualTo(file.toAbsolutePath());
+            assertThat(unit.getType(0).getBegin().orElseThrow().column).isEqualTo(3178);
+            MethodDeclaration method = unit.findFirst(MethodDeclaration.class).orElseThrow();
+            assertThat(method.getBegin().orElseThrow().line).isEqualTo(2);
+            assertThat(method.getBegin().orElseThrow().column).isEqualTo(5);
+            assertThat(Files.readString(file)).isEqualTo(text);
+        }
+    }
+
+    @Test
+    public void acceptsCompactDeclarationsWithStructureEvenWhenPaddingDominates() throws IOException {
+        Path file = root.resolve("Padded.java");
+        FileSystemSourceLoader loader = new FileSystemSourceLoader();
+        for (String code : List.of("package api; public interface Padded {}", "record Padded(long id) {}",
+                "enum Padded { YES, NO }", "class Padded { int value; }")) {
+            Files.writeString(file, "\0".repeat(256) + code + "\0".repeat(300));
+            LoadResult result = loader.load(root);
+            assertThat(result.failedFiles()).as(code).isEmpty();
+            assertThat(result.diagnostics()).singleElement().satisfies(issue -> assertThat(issue.recovered()).isTrue());
+        }
+    }
+
+    @Test
+    public void acceptsTrailingPaddingButRefusesEmptyOrInternallyDamagedSources() throws IOException {
+        Path file = root.resolve("Padded.java");
+        FileSystemSourceLoader loader = new FileSystemSourceLoader();
+        Files.writeString(file, "class Padded {}\0\0");
+        assertThat(loader.load(root).diagnostics()).singleElement()
+                .satisfies(diagnostic -> assertThat(diagnostic.recovered()).isTrue());
+        for (String invalid : List.of("\0".repeat(200) + "class Fragment {}" + "\0".repeat(200),
+                "\0\0", "\0  \r\n\0", "\0class A {}\0class B {}",
+                "\0class Padded { public int value = ; }", "\0// nothing here\n\0", "\0class A { int \0x; }")) {
+            Files.writeString(file, invalid);
+            LoadResult result = loader.load(root);
+            assertThat(result.failedFiles()).containsExactly(file);
+            assertThat(result.sources()).isEmpty();
+            assertThat(result.diagnostics()).allSatisfy(issue -> assertThat(issue.recovered()).isFalse());
+        }
+    }
 }

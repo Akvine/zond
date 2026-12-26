@@ -1,11 +1,8 @@
 package ru.akvine.zond.rules.support;
 
-import com.github.javaparser.ast.body.VariableDeclarator;
-import com.github.javaparser.ast.expr.ArrayCreationExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import lombok.experimental.UtilityClass;
-import ru.akvine.zond.loaders.ProjectDeclarations;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.TestPaths;
 
@@ -36,6 +33,9 @@ public class JdbcBatches {
      * @return true для объекта JdbcTemplate либо NamedParameterJdbcTemplate
      */
     public boolean isJdbcTemplate(Expression scope) {
+        if (LocalTypes.typeOf(scope).filter(JDBC_TEMPLATE_TYPES::contains).isPresent()) {
+            return hasSpringContract(scope);
+        }
         return LocalTypes.isAnyOf(scope, JDBC_TEMPLATE_TYPES,
                 () -> JDBC_TEMPLATE_NAME.matcher(MethodCalls.receiverName(scope)).matches());
     }
@@ -48,6 +48,25 @@ public class JdbcBatches {
                 () -> NAMED_TEMPLATE_NAME.matcher(MethodCalls.receiverName(scope)).matches());
     }
 
+    /** Подтверждает принадлежность к Spring JDBC до применения контракта конкретной перегрузки. */
+    public boolean hasSpringContract(Expression scope) {
+        String name = LocalTypes.typeOf(scope).orElse("");
+        if (!JDBC_TEMPLATE_TYPES.contains(name)) {
+            return false;
+        }
+        String owner = NAMED_TEMPLATE_TYPES.contains(name)
+                ? "org.springframework.jdbc.core.namedparam." + name
+                : "org.springframework.jdbc.core." + name;
+        return JdbcReceivers.contract(scope, name, owner);
+    }
+
+    /** Для подтверждённой диагностики требуется разрешённый тип, полное имя или импорт Spring. */
+    public boolean explicitNamedContract(Expression scope) {
+        String name = LocalTypes.typeOf(scope).orElse("");
+        return NAMED_TEMPLATE_TYPES.contains(name)
+                && LibraryTypes.isType(scope, "org.springframework.jdbc.core.namedparam." + name);
+    }
+
     /**
      * @return true для вызова jdbcTemplate.batchUpdate(...)
      */
@@ -56,44 +75,12 @@ public class JdbcBatches {
                 && call.getScope().filter(JdbcBatches::isJdbcTemplate).isPresent();
     }
 
-    /** Для именованных параметров Spring завершает вызов до создания PreparedStatement. */
-    public boolean emptyNamedBatch(MethodCallExpr call) {
-        if (!BATCH_UPDATE.equals(call.getNameAsString()) || call.getArguments().size() != 2 || call.getScope().isEmpty()) {
-            return false;
-        }
-        Expression rows = Nodes.unwrap(call.getArgument(1));
-        if (!emptyArray(rows)) {
-            return false;
-        }
-        Expression receiver = call.getScope().get();
-        String type = LocalTypes.typeOf(receiver).orElse("");
-        if (!NAMED_TEMPLATE_TYPES.contains(type) || ProjectDeclarations.of(call).find(type, call).isPresent()) {
-            return false;
-        }
-        return call.findCompilationUnit().stream().flatMap(unit -> unit.getImports().stream())
-                .noneMatch(item -> item.getNameAsString().endsWith("." + type)
-                        && !item.getNameAsString().equals("org.springframework.jdbc.core.namedparam." + type));
-    }
-
-    private boolean emptyArray(Expression rows) {
-        Expression value = LocalTypes.stableLocal(rows).flatMap(VariableDeclarator::getInitializer).orElse(rows);
-        if (value.isArrayInitializerExpr()) {
-            return value.asArrayInitializerExpr().getValues().isEmpty();
-        }
-        if (!(value instanceof ArrayCreationExpr array) || array.getLevels().size() != 1) {
-            return false;
-        }
-        return array.getInitializer().filter(init -> init.getValues().isEmpty()).isPresent()
-                || array.getLevels().get(0).getDimension().flatMap(ConstantValues::evaluate)
-                .filter(number -> number instanceof Number size && size.longValue() == 0).isPresent();
-    }
-
     /**
      * @return true для вызова statement.executeBatch()
      */
     public boolean isExecuteBatch(MethodCallExpr call) {
         return EXECUTE_BATCH.contains(call.getNameAsString()) && call.getArguments().isEmpty()
-                && call.getScope().isPresent();
+                && call.getScope().filter(JdbcReceivers::statement).isPresent();
     }
 
     /**
@@ -106,8 +93,40 @@ public class JdbcBatches {
     }
 
     public boolean writes(SourceFile source) {
-        return source.nodesOf(MethodCallExpr.class).stream()
-                .anyMatch(call -> ADD_BATCH.equals(call.getNameAsString())
-                        || isBatchUpdate(call) && !emptyNamedBatch(call));
+        return source.nodesOf(MethodCallExpr.class).stream().anyMatch(call ->
+                ADD_BATCH.equals(call.getNameAsString()) && call.getScope().filter(JdbcReceivers::statement).isPresent()
+                        || isBatchUpdate(call) && !JdbcBatchRows.empty(call));
+    }
+
+    /** Для неизвестного SQL сохраняем рекомендацию с оговоркой об INSERT. */
+    public boolean mayInsertMultipleRows(SourceFile source) {
+        for (MethodCallExpr call : source.nodesOf(MethodCallExpr.class)) {
+            if (isBatchUpdate(call) && !call.getArguments().isEmpty() && !JdbcBatchRows.atMostOne(call)) {
+                if (mayInsert(call.getArgument(0))) {
+                    return true;
+                }
+                // Перегрузка batchUpdate(String... sql) может содержать команды разных видов.
+                for (int index = 1; index < call.getArguments().size(); index++) {
+                    Expression argument = call.getArgument(index);
+                    if (LocalTypes.typeOf(argument).filter("String"::equals).isPresent() && mayInsert(argument)) {
+                        return true;
+                    }
+                }
+            }
+            if (isExecuteBatch(call) && JdbcStatementBatch.of(call)
+                    .map(batch -> !batch.atMostOne() && batch.sql().map(JdbcBatches::mayInsert).orElse(true))
+                    .orElse(true)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean mayInsert(Expression expression) {
+        return new QueryConstants().resolve(expression).map(sql -> {
+            SqlTokens tokens = SqlTokens.parse(sql);
+            String command = tokens.symbol(tokens.command());
+            return !tokens.singleStatement() || !Set.of("update", "delete", "select").contains(command);
+        }).orElse(true);
     }
 }

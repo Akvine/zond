@@ -146,14 +146,14 @@ class BatchWriteOptimizationRulesTest {
         assertThat(new ProjectFixture(dir.resolve("url"))
                 .write("src/main/resources/application.properties",
                         "spring.datasource.url=jdbc:postgresql://db:5432/app?reWriteBatchedInserts=true\n")
-                .source("Writer.java", "class Writer { void write(JdbcTemplate jdbc) { jdbc.batchUpdate(\"x\"); } }")
+                .source("Writer.java", "class Writer { void write(JdbcTemplate jdbc) { jdbc.batchUpdate(\"x\", \"y\"); } }")
                 .check(new JdbcUrlWithoutBatchRewriteRule())).isEmpty();
         assertThat(new ProjectFixture(dir.resolve("hikari"))
                 .write("src/main/resources/application.properties", """
                         spring.datasource.url=jdbc:postgresql://db:5432/app
                         spring.datasource.hikari.data-source-properties.reWriteBatchedInserts=true
                         """)
-                .source("Writer.java", "class Writer { void write(JdbcTemplate jdbc) { jdbc.batchUpdate(\"x\"); } }")
+                .source("Writer.java", "class Writer { void write(JdbcTemplate jdbc) { jdbc.batchUpdate(\"x\", \"y\"); } }")
                 .check(new JdbcUrlWithoutBatchRewriteRule())).isEmpty();
 
         // Пакетами проект не пишет - параметр ничего бы не дал
@@ -220,7 +220,7 @@ class BatchWriteOptimizationRulesTest {
                     void raw(String sql) throws SQLException {
                         try (Connection connection = dataSource.getConnection();
                              PreparedStatement statement = connection.prepareStatement(sql)) {
-                            statement.addBatch();
+                            for (int i = 0; i < 2; i++) { statement.addBatch(); }
                             statement.executeBatch();
                         }
                     }
@@ -228,7 +228,7 @@ class BatchWriteOptimizationRulesTest {
                         try (Connection connection = dataSource.getConnection();
                              PreparedStatement statement = connection.prepareStatement(sql)) {
                             connection.setAutoCommit(false);
-                            statement.addBatch();
+                            for (int i = 0; i < 2; i++) { statement.addBatch(); }
                             statement.executeBatch();
                             connection.commit();
                         }

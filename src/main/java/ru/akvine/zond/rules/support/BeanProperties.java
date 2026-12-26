@@ -10,6 +10,7 @@ import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
+import com.github.javaparser.ast.type.Type;
 import ru.akvine.zond.loaders.ProjectDeclarations;
 
 import java.util.ArrayList;
@@ -20,9 +21,14 @@ import java.util.Optional;
 import java.util.Set;
 
 /** Свойства объекта для Spring JDBC. Читаемость параметров и запись результата — разные контракты. */
-public record BeanProperties(Map<String, String> readable, Map<String, String> writable) {
+public record BeanProperties(Map<String, String> readable, Map<String, String> writable,
+                             Map<String, Type> propertyTypes) {
     private static final Set<String> GETTERS = Set.of("Getter", "Data", "Value");
     private static final Set<String> SETTERS = Set.of("Setter", "Data");
+
+    public BeanProperties(Map<String, String> readable, Map<String, String> writable) {
+        this(readable, writable, Map.of());
+    }
 
     public static Optional<BeanProperties> of(Expression object) {
         Expression value = Nodes.unwrap(object);
@@ -39,20 +45,19 @@ public record BeanProperties(Map<String, String> readable, Map<String, String> w
         if (owner instanceof ClassOrInterfaceDeclaration type && (type.isInterface() || type.isAbstract())) {
             return Optional.empty();
         }
-        Map<String, String> readable = new LinkedHashMap<>();
+        Map<String, Type> readable = new LinkedHashMap<>();
         Map<String, String> writable = new LinkedHashMap<>();
         ProjectDeclarations declarations = ProjectDeclarations.of(owner);
         List<TypeDeclaration<?>> hierarchy = new ArrayList<>();
         hierarchy.add(owner);
         hierarchy.addAll(declarations.ancestors(owner));
-        readable.put("class", "Class");
         for (TypeDeclaration<?> type : hierarchy) {
             if (Annotations.has(type, "Accessors") || !complete(type, declarations)) {
                 return Optional.empty();
             }
             if (type instanceof RecordDeclaration record) {
                 for (Parameter component : record.getParameters()) {
-                    readable.putIfAbsent(component.getNameAsString(), LocalTypes.typeName(component.getType()));
+                    readable.putIfAbsent(component.getNameAsString(), component.getType());
                 }
             }
             for (MethodDeclaration method : type.getMethods()) {
@@ -64,7 +69,10 @@ public record BeanProperties(Map<String, String> readable, Map<String, String> w
                 }
             }
         }
-        return Optional.of(new BeanProperties(Map.copyOf(readable), Map.copyOf(writable)));
+        Map<String, String> names = new LinkedHashMap<>();
+        names.put("class", "Class");
+        readable.forEach((name, type) -> names.put(name, LocalTypes.typeName(type)));
+        return Optional.of(new BeanProperties(Map.copyOf(names), Map.copyOf(writable), Map.copyOf(readable)));
     }
 
     private static boolean complete(TypeDeclaration<?> type, ProjectDeclarations declarations) {
@@ -78,7 +86,7 @@ public record BeanProperties(Map<String, String> readable, Map<String, String> w
         return true;
     }
 
-    private static void collectMethod(MethodDeclaration method, Map<String, String> readable,
+    private static void collectMethod(MethodDeclaration method, Map<String, Type> readable,
                                       Map<String, String> writable) {
         if (method.isStatic() || !method.isPublic() && !(method.getParentNode().orElse(null)
                 instanceof ClassOrInterfaceDeclaration type && type.isInterface())) {
@@ -87,9 +95,9 @@ public record BeanProperties(Map<String, String> readable, Map<String, String> w
         String name = method.getNameAsString();
         if (method.getParameters().isEmpty() && !method.getType().isVoidType()) {
             if (name.startsWith("get") && name.length() > 3) {
-                readable.putIfAbsent(property(name.substring(3)), LocalTypes.typeName(method.getType()));
+                readable.putIfAbsent(property(name.substring(3)), method.getType());
             } else if (name.startsWith("is") && name.length() > 2 && method.getType().asString().equals("boolean")) {
-                readable.putIfAbsent(property(name.substring(2)), "boolean");
+                readable.putIfAbsent(property(name.substring(2)), method.getType());
             }
         } else if (name.startsWith("set") && name.length() > 3 && method.getParameters().size() == 1) {
             String target = property(name.substring(3));
@@ -99,7 +107,7 @@ public record BeanProperties(Map<String, String> readable, Map<String, String> w
     }
 
     private static void collectGenerated(TypeDeclaration<?> owner, FieldDeclaration field,
-                                         Map<String, String> readable, Map<String, String> writable) {
+                                         Map<String, Type> readable, Map<String, String> writable) {
         boolean getter = Annotations.hasAny(owner, GETTERS) || Annotations.has(field, "Getter");
         boolean setter = !field.isFinal() && (Annotations.hasAny(owner, SETTERS) || Annotations.has(field, "Setter"));
         for (VariableDeclarator variable : field.getVariables()) {
@@ -110,7 +118,7 @@ public record BeanProperties(Map<String, String> readable, Map<String, String> w
                 name = property(name.substring(2));
             }
             if (getter) {
-                readable.putIfAbsent(name, type);
+                readable.putIfAbsent(name, variable.getType());
             }
             if (setter) {
                 writable.putIfAbsent(name, type);

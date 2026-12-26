@@ -658,7 +658,7 @@ zond.scan.ci=true
 | `zond.scan.sql` | `--scan-sql` | `*.sql`, журналы Liquibase в XML и YAML |
 | `zond.scan.build-files` | `--scan-build-files` | `pom.xml`, `build.gradle`, `build.gradle.kts` |
 | `zond.scan.docker` | `--scan-docker` | `Dockerfile`, `Dockerfile.*`, `*.Dockerfile`, `docker-compose*.yml`, `compose*.yml` |
-| `zond.scan.config` | `--scan-config` | `application*`, `bootstrap*` с расширениями `.properties`, `.yml`, `.yaml` |
+| `zond.scan.config` | `--scan-config` | `application*`, `bootstrap*` с расширениями `.properties`, `.yml`, `.yaml`, а также `spring.properties` |
 | `zond.scan.messages` | `--scan-messages` | `messages*.properties` |
 | `zond.scan.logging` | `--scan-logging` | `logback*.xml`, `log4j2*.xml` |
 | `zond.scan.kubernetes` | `--scan-kubernetes` | YAML-файлы с `apiVersion` и `kind`; `values*.yaml` чартов Helm |
@@ -669,7 +669,33 @@ zond.scan.ci=true
 Значение — только `true` или `false`, любое другое останавливает запуск с кодом 2. То же переключается
 пунктом «Файлы помимо Java» в настройках меню.
 
-Что стоит знать:
+### Сверка ключей конфигурации
+
+По умолчанию `jr:305` сравнивает собственные ключи разных профилей одного приложения,
+например `application-dev.properties` и `application-prod.yml` в одном каталоге.
+Общие настройки, в том числе из `spring.profiles.include`, не нужно дублировать.
+Zond различает документы `---` в YAML и `#---` в properties с простыми именами профилей
+в `spring.config.activate.on-profile`. Сложные условия активации могут потребовать ручной проверки.
+
+Если файлы одного профиля должны содержать одинаковые ключи, включите в `app.properties` сверку
+одноимённых файлов в одном каталоге. Она охватывает и стандартные ключи Spring.
+
+```properties
+zond.rule.jr-305.compare-files=1
+zond.rule.jr-305.include-framework=1
+zond.rule.jr-305.max-shown-keys=0
+```
+
+Первая строка сравнивает, например, `application.properties` и `application.yml`.
+Вторая добавляет стандартные настройки Spring и библиотек при сравнении **разных** профилей.
+Третья выводит все пропущенные имена. По умолчанию видны первые пять.
+Оба режима сверяют уникальные ключи в обе стороны, даже если их количество совпадает.
+Вложенные ключи YAML приводятся к виду `service.hosts[0].name`, а `retry-count`,
+`retryCount` и `retry_count` считаются одним именем. Пустое значение сохраняет ключ.
+Результаты входят в общий отчёт с уверенностью `SUSPICION` и не содержат значений настроек.
+Конфликт значений общего ключа одного профиля проверяет `jr:306` независимо от этих параметров.
+
+### Особенности чтения файлов
 
 - При сверке кода с настройками `jr:301` и `jr:302` учитывают `@Value("${...}")`,
   `@ConfigurationProperties`, `@ConditionalOnProperty` и `getProperty(...)`.

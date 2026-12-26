@@ -70,7 +70,12 @@ public final class StatementBindings {
 
     /** JdbcTemplate выполняет запрос сам после возврата из PreparedStatementSetter. */
     public void checkSetter(LambdaExpr setter) {
-        if (setter.getParameters().size() == 1) {
+        checkSetter(setter, 1);
+    }
+
+    /** Второй аргумент ParameterizedPreparedStatementSetter содержит текущую строку пакета. */
+    public void checkSetter(LambdaExpr setter, int arity) {
+        if (setter.getParameters().size() == arity) {
             inspectUses(setter.getBody(), setter.getParameter(0), setter.getParameter(0).getNameAsString());
             execute(setter);
         }

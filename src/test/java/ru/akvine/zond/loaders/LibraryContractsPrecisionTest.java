@@ -2,6 +2,9 @@ package ru.akvine.zond.loaders;
 
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration;
+import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration;
+import com.github.javaparser.resolution.types.ResolvedType;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
@@ -12,6 +15,7 @@ import ru.akvine.zond.rules.flow.FlowAnalysis;
 import ru.akvine.zond.rules.flow.JdbcResultContracts;
 import ru.akvine.zond.rules.logical.EqualsOnPossibleNullRule;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.Types;
 
 import javax.tools.ToolProvider;
 import java.io.IOException;
@@ -166,6 +170,23 @@ public class LibraryContractsPrecisionTest {
                     public abstract <T> @Nullable T queryForObject(String sql, ResultSetExtractor<T> mapper);
                 }
                 """).toString());
+        options.add(source(directory, "Catalog.java", """
+                package ext;
+                public interface Catalog<T> {
+                    public Iterable<T> items();
+                    public void store(T value);
+                }
+                """).toString());
+        options.add(source(directory, "BookCatalog.java", """
+                package ext;
+                import java.util.List;
+                public interface BookCatalog extends Catalog<String> {
+                    @Override public List<String> items();
+                    @Override public void store(String value);
+                    public List<String> items(int limit);
+                    public default Runnable cleanup() { return () -> store("empty"); }
+                }
+                """).toString());
         assertThat(ToolProvider.getSystemJavaCompiler().run(null, null, null, options.toArray(String[]::new))).isZero();
         library = directory.resolve("contracts.jar");
         try (JarOutputStream out = new JarOutputStream(Files.newOutputStream(library));
@@ -176,6 +197,38 @@ public class LibraryContractsPrecisionTest {
                 out.closeEntry();
             }
         }
+    }
+
+    @Test
+    public void listsOnlySourceLevelMethodsOfCompiledInterfaces() {
+        ProjectTypeSolver solver = new ProjectTypeSolver(List.of(library));
+        ResolvedReferenceTypeDeclaration catalog = solver.solver().solveType("ext.BookCatalog");
+
+        assertThat(catalog.getDeclaredMethods()).extracting(ResolvedMethodDeclaration::getSignature)
+                .containsExactlyInAnyOrder("items()", "items(int)", "store(java.lang.String)", "cleanup()");
+        assertThat(catalog.getDeclaredMethods()).filteredOn(method -> method.getName().equals("items"))
+                .extracting(method -> method.getReturnType().describe())
+                .containsOnly("java.util.List<java.lang.String>");
+    }
+
+    @Test
+    public void preservesCovariantReturnAndOverloadsInInheritedCalls(@TempDir Path directory) throws IOException {
+        source(directory, "src/main/java/example/Books.java", """
+                package example;
+                public interface Books extends ext.BookCatalog {
+                    public default String first() { return items().get(0).trim(); }
+                    public default int count() { return items(5).size(); }
+                }
+                """);
+        SourceFile source = new FileSystemSourceLoader().load(directory, path -> true, List.of(library))
+                .sources().getFirst();
+        List<MethodCallExpr> calls = source.nodesOf(MethodCallExpr.class);
+        assertThat(calls).filteredOn(call -> call.getNameAsString().equals("items")).hasSize(2)
+                .allSatisfy(call -> assertThat(Types.resolve(call).map(ResolvedType::describe))
+                        .contains("java.util.List<java.lang.String>"));
+        assertThat(calls).filteredOn(call -> call.getNameAsString().equals("get")).singleElement()
+                .satisfies(call -> assertThat(Types.resolve(call).map(ResolvedType::describe))
+                        .contains("java.lang.String"));
     }
 
     @Test

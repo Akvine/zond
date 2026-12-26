@@ -2,19 +2,19 @@ package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.DataKey;
 import com.github.javaparser.ast.Node;
-import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.ConditionalExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
-import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.UnaryExpr;
+import com.github.javaparser.ast.nodeTypes.SwitchNode;
+import com.github.javaparser.ast.stmt.ForStmt;
 import com.github.javaparser.ast.stmt.IfStmt;
 import com.github.javaparser.ast.stmt.Statement;
 import com.github.javaparser.ast.stmt.SwitchEntry;
-import com.github.javaparser.ast.stmt.SwitchStmt;
+import com.github.javaparser.ast.stmt.WhileStmt;
 import lombok.experimental.UtilityClass;
 
 import java.util.ArrayList;
@@ -29,7 +29,8 @@ import java.util.Set;
  * таким начальным значением, которой больше ничего не присваивают. По ним видно, какая ветка if, switch и ?:
  * не выполнится никогда: (7 * 18) + num > 200 ? "safe" : param при int num = 106 всегда дает "safe".
  * <p>
- * Целые числа и символы считаются как long, дробные - как double, строки и логические значения - как есть.
+ * Промежуточные операции сохраняют тип Java. Для правил готовое целое значение и символ
+ * возвращаются как Long, дробное как Double, строки и логические значения без преобразования.
  */
 @UtilityClass
 public class ConstantValues {
@@ -46,7 +47,7 @@ public class ConstantValues {
      * @return значение выражения, если оно известно без запуска кода
      */
     public Optional<Object> evaluate(Expression expression) {
-        return evaluate(expression, 0);
+        return evaluate(expression, 0).map(ConstantArithmetic::result);
     }
 
     /**
@@ -76,7 +77,19 @@ public class ConstantValues {
                     return true;
                 }
             }
-            if (parent instanceof SwitchEntry entry && entry.getParentNode().orElse(null) instanceof SwitchStmt choice
+            if (parent instanceof BinaryExpr binary && binary.getRight() == child
+                    && shortCircuited(binary)) {
+                return true;
+            }
+            if (parent instanceof WhileStmt loop && loop.getBody() == child
+                    && condition(loop.getCondition()).filter(Boolean.FALSE::equals).isPresent()) {
+                return true;
+            }
+            if (parent instanceof ForStmt loop && (loop.getBody() == child || containsUpdate(loop, child))
+                    && loop.getCompare().flatMap(ConstantValues::condition).filter(Boolean.FALSE::equals).isPresent()) {
+                return true;
+            }
+            if (parent instanceof SwitchEntry entry && entry.getParentNode().orElse(null) instanceof SwitchNode choice
                     && containsStatement(entry, child) && isSkipped(choice, entry)) {
                 return true;
             }
@@ -90,17 +103,30 @@ public class ConstantValues {
      * @return true, если оба значения известны и равны; числа и символы сравниваются как числа
      */
     public boolean same(Object left, Object right) {
-        if (isNumeric(left) && isNumeric(right)) {
-            return number(left).doubleValue() == number(right).doubleValue();
+        if (ConstantArithmetic.numeric(left) && ConstantArithmetic.numeric(right)) {
+            return ConstantArithmetic.binary(BinaryExpr.Operator.EQUALS, left, right)
+                    .filter(Boolean.TRUE::equals).isPresent();
         }
         return left.equals(right);
+    }
+
+    private boolean shortCircuited(BinaryExpr binary) {
+        return switch (binary.getOperator()) {
+            case AND -> condition(binary.getLeft()).filter(Boolean.FALSE::equals).isPresent();
+            case OR -> condition(binary.getLeft()).filter(Boolean.TRUE::equals).isPresent();
+            default -> false;
+        };
+    }
+
+    private boolean containsUpdate(ForStmt loop, Node child) {
+        return loop.getUpdate().stream().anyMatch(update -> update == child);
     }
 
     private boolean containsStatement(SwitchEntry entry, Node child) {
         return entry.getStatements().stream().anyMatch(statement -> statement == child);
     }
 
-    private boolean isSkipped(SwitchStmt choice, SwitchEntry entry) {
+    private boolean isSkipped(SwitchNode choice, SwitchEntry entry) {
         return liveEntries(choice).filter(reached -> reached.stream().noneMatch(found -> found == entry)).isPresent();
     }
 
@@ -109,7 +135,7 @@ public class ConstantValues {
      *
      * @return пусто, если значение или метки неизвестны (case RED у enum) и выполниться может любая ветка
      */
-    public Optional<List<SwitchEntry>> liveEntries(SwitchStmt choice) {
+    public Optional<List<SwitchEntry>> liveEntries(SwitchNode choice) {
         Optional<Object> selector = evaluate(choice.getSelector());
         if (selector.isEmpty()) {
             return Optional.empty();
@@ -155,7 +181,8 @@ public class ConstantValues {
             return false;
         }
         Statement last = entry.getStatements().get(entry.getStatements().size() - 1);
-        return last.isBreakStmt() || last.isReturnStmt() || last.isThrowStmt() || last.isContinueStmt();
+        return last.isBreakStmt() || last.isReturnStmt() || last.isThrowStmt() || last.isContinueStmt()
+                || last.isYieldStmt();
     }
 
     private Optional<Object> evaluate(Expression expression, int depth) {
@@ -165,19 +192,30 @@ public class ConstantValues {
         Expression value = Nodes.unwrap(expression);
         try {
             if (value.isIntegerLiteralExpr()) {
-                return Optional.of(value.asIntegerLiteralExpr().asNumber().longValue());
+                return Optional.of(value.asIntegerLiteralExpr().asNumber().intValue());
             }
             if (value.isLongLiteralExpr()) {
                 return Optional.of(value.asLongLiteralExpr().asNumber().longValue());
             }
+            if (value.isDoubleLiteralExpr()) {
+                String literal = value.asDoubleLiteralExpr().getValue();
+                if (literal.endsWith("f") || literal.endsWith("F")) {
+                    return Optional.of(Float.parseFloat(literal.replace("_", "")));
+                }
+                return Optional.of(value.asDoubleLiteralExpr().asDouble());
+            }
         } catch (NumberFormatException exception) {
             return Optional.empty();
         }
-        if (value.isDoubleLiteralExpr()) {
-            return Optional.of(value.asDoubleLiteralExpr().asDouble());
-        }
         if (value.isCharLiteralExpr()) {
-            return Optional.of((long) value.asCharLiteralExpr().asChar());
+            return Optional.of(value.asCharLiteralExpr().asChar());
+        }
+        if (value.isCastExpr() && value.asCastExpr().getType().isPrimitiveType()) {
+            String type = value.asCastExpr().getType().asPrimitiveType().getType().asString();
+            return evaluate(value.asCastExpr().getExpression(), depth + 1)
+                    .filter(known -> known instanceof Boolean && type.equals("boolean")
+                            || ConstantArithmetic.numeric(known) && !type.equals("boolean"))
+                    .map(known -> ConstantArithmetic.convert(type, known));
         }
         if (value.isBooleanLiteralExpr()) {
             return Optional.of(value.asBooleanLiteralExpr().getValue());
@@ -195,10 +233,10 @@ public class ConstantValues {
             ConditionalExpr branch = value.asConditionalExpr();
             return evaluate(branch.getCondition(), depth + 1)
                     .filter(Boolean.class::isInstance)
-                    .flatMap(known -> evaluate((Boolean) known ? branch.getThenExpr() : branch.getElseExpr(), depth + 1));
+                    .flatMap(known -> selectedValue(branch, (Boolean) known, depth));
         }
-        if (value.isNameExpr()) {
-            return variable(value.asNameExpr(), depth);
+        if (value.isNameExpr() || value.isFieldAccessExpr()) {
+            return variable(value, depth);
         }
         if (value.isMethodCallExpr()) {
             return stringMethod(value.asMethodCallExpr(), depth);
@@ -206,19 +244,53 @@ public class ConstantValues {
         return Optional.empty();
     }
 
+    private Optional<Object> selectedValue(ConditionalExpr branch, boolean thenSelected, int depth) {
+        Expression selected = thenSelected ? branch.getThenExpr() : branch.getElseExpr();
+        Expression other = thenSelected ? branch.getElseExpr() : branch.getThenExpr();
+        Optional<Object> known = evaluate(selected, depth + 1);
+        if (known.isEmpty() || !ConstantArithmetic.numeric(known.get())) {
+            return known;
+        }
+        // Условное выражение может расширять результат даже при известном условии.
+        Optional<String> type = NumericTypes.promoted(selected, other);
+        if (type.isEmpty()) {
+            return known;
+        }
+        if (type.get().equals("int") && charResult(selected, other, depth)) {
+            return known.map(value -> ConstantArithmetic.convert("char", value));
+        }
+        return known.map(value -> ConstantArithmetic.convert(type.get(), value));
+    }
+
+    // В паре char и int типом всего выражения остаётся char, только если int —
+    // константа времени компиляции и представима без потерь.
+    private boolean charResult(Expression selected, Expression other, int depth) {
+        String first = LocalTypes.typeOf(selected).orElse("");
+        String second = LocalTypes.typeOf(other).orElse("");
+        if (first.equals("char") && second.equals("char")) {
+            return true;
+        }
+        Expression integer;
+        if (first.equals("char") && second.equals("int")) {
+            integer = other;
+        } else if (first.equals("int") && second.equals("char")) {
+            integer = selected;
+        } else {
+            return false;
+        }
+        if (!Nodes.unwrap(integer).isIntegerLiteralExpr()) {
+            return false;
+        }
+        return evaluate(integer, depth + 1).filter(value -> value instanceof Integer n
+                && n >= Character.MIN_VALUE && n <= Character.MAX_VALUE).isPresent();
+    }
+
     private Optional<Object> unary(UnaryExpr unary, int depth) {
         Optional<Object> operand = evaluate(unary.getExpression(), depth + 1);
-        if (operand.isEmpty()) {
-            return Optional.empty();
+        if (unary.getOperator() == UnaryExpr.Operator.LOGICAL_COMPLEMENT) {
+            return operand.filter(Boolean.class::isInstance).map(value -> !(Boolean) value);
         }
-        Object known = operand.get();
-        return switch (unary.getOperator()) {
-            case LOGICAL_COMPLEMENT -> known instanceof Boolean flag ? Optional.of(!flag) : Optional.empty();
-            case MINUS -> known instanceof Double fraction ? Optional.of(-fraction)
-                    : known instanceof Long whole ? Optional.of(-whole) : Optional.empty();
-            case PLUS -> isNumeric(known) ? Optional.of(known) : Optional.empty();
-            default -> Optional.empty();
-        };
+        return operand.flatMap(value -> ConstantArithmetic.unary(unary.getOperator(), value));
     }
 
     private Optional<Object> binary(BinaryExpr binary, int depth) {
@@ -237,28 +309,42 @@ public class ConstantValues {
         if (binary.getOperator() == BinaryExpr.Operator.PLUS && (a instanceof String || b instanceof String)) {
             return Optional.of(String.valueOf(a) + b);
         }
+        if ((binary.getOperator() == BinaryExpr.Operator.EQUALS
+                || binary.getOperator() == BinaryExpr.Operator.NOT_EQUALS)
+                && referenceOperand(binary.getLeft()) && referenceOperand(binary.getRight())) {
+            // Для двух ссылок == проверяет идентичность объектов, в том числе у классов-обёрток.
+            return Optional.empty();
+        }
         if (a instanceof Boolean first && b instanceof Boolean second) {
             return switch (binary.getOperator()) {
-                case AND -> Optional.of(first && second);
-                case OR -> Optional.of(first || second);
+                case AND, BINARY_AND -> Optional.of(first && second);
+                case OR, BINARY_OR -> Optional.of(first || second);
+                case XOR -> Optional.of(first ^ second);
                 case EQUALS -> Optional.of(first.equals(second));
                 case NOT_EQUALS -> Optional.of(!first.equals(second));
                 default -> Optional.empty();
             };
         }
-        if (!isNumeric(a) || !isNumeric(b)) {
-            return Optional.empty();
+        return ConstantArithmetic.binary(binary.getOperator(), a, b);
+    }
+
+    private boolean referenceOperand(Expression expression) {
+        Expression value = Nodes.unwrap(expression);
+        if (value.isNameExpr() || value.isFieldAccessExpr()) {
+            return ConstantDeclarations.variable(value).map(variable -> !variable.getType().isPrimitiveType())
+                    .orElseGet(() -> value.isNameExpr() || JdkConstants.read(value.asFieldAccessExpr()).isEmpty());
         }
-        if (a instanceof Double || b instanceof Double) {
-            return fractional(binary.getOperator(), number(a).doubleValue(), number(b).doubleValue());
+        if (value.isConditionalExpr()) {
+            return LocalTypes.typeOf(value).map(type -> !isPrimitive(type)).orElse(true);
         }
-        Optional<Object> result = whole(binary.getOperator(), number(a).longValue(), number(b).longValue());
-        if (result.orElse(null) instanceof Long value && (value < Integer.MIN_VALUE || value > Integer.MAX_VALUE)
-                && intWidth(binary.getLeft()) && intWidth(binary.getRight())) {
-            // Операция над двумя int переполняется до последующего присваивания long.
-            return Optional.of((long) value.intValue());
-        }
-        return result;
+        return value.isStringLiteralExpr();
+    }
+
+    private boolean isPrimitive(String type) {
+        return switch (type) {
+            case "boolean", "byte", "short", "int", "long", "char", "float", "double" -> true;
+            default -> false;
+        };
     }
 
     public boolean intWidth(Expression expression) {
@@ -270,7 +356,9 @@ public class ConstantValues {
             return intWidth(value.asUnaryExpr().getExpression());
         }
         if (value.isBinaryExpr()) {
-            return intWidth(value.asBinaryExpr().getLeft()) && intWidth(value.asBinaryExpr().getRight());
+            BinaryExpr binary = value.asBinaryExpr();
+            return intWidth(binary.getLeft())
+                    && (ConstantArithmetic.isShift(binary.getOperator()) || intWidth(binary.getRight()));
         }
         return LocalTypes.typeOf(value).filter(type -> switch (type) {
             case "int", "Integer", "byte", "Byte", "short", "Short", "char", "Character" -> true;
@@ -278,51 +366,20 @@ public class ConstantValues {
         }).isPresent();
     }
 
-    private Optional<Object> whole(BinaryExpr.Operator operator, long a, long b) {
-        return switch (operator) {
-            case PLUS -> Optional.of(a + b);
-            case MINUS -> Optional.of(a - b);
-            case MULTIPLY -> Optional.of(a * b);
-            case DIVIDE -> b == 0 ? Optional.empty() : Optional.of(a / b);
-            case REMAINDER -> b == 0 ? Optional.empty() : Optional.of(a % b);
-            case LESS -> Optional.of(a < b);
-            case LESS_EQUALS -> Optional.of(a <= b);
-            case GREATER -> Optional.of(a > b);
-            case GREATER_EQUALS -> Optional.of(a >= b);
-            case EQUALS -> Optional.of(a == b);
-            case NOT_EQUALS -> Optional.of(a != b);
-            default -> Optional.empty();
-        };
-    }
-
-    private Optional<Object> fractional(BinaryExpr.Operator operator, double a, double b) {
-        return switch (operator) {
-            case PLUS -> Optional.of(a + b);
-            case MINUS -> Optional.of(a - b);
-            case MULTIPLY -> Optional.of(a * b);
-            case DIVIDE -> Optional.of(a / b);
-            case LESS -> Optional.of(a < b);
-            case LESS_EQUALS -> Optional.of(a <= b);
-            case GREATER -> Optional.of(a > b);
-            case GREATER_EQUALS -> Optional.of(a >= b);
-            default -> Optional.empty();
-        };
-    }
-
-    // final-константа с начальным значением либо локальная переменная, которой больше ничего не присваивают
-    private Optional<Object> variable(NameExpr name, int depth) {
-        Optional<Node> declaration = LocalTypes.findDeclaration(name);
-        if (declaration.isEmpty() || !(declaration.get() instanceof VariableDeclarator variable)
-                || variable.getInitializer().isEmpty()) {
+    private Optional<Object> variable(Expression name, int depth) {
+        VariableDeclarator variable = ConstantDeclarations.variable(name).orElse(null);
+        if (variable == null) {
+            return name.isFieldAccessExpr() ? JdkConstants.read(name.asFieldAccessExpr()) : Optional.empty();
+        }
+        if (variable.getInitializer().isEmpty() || !ConstantDeclarations.stable(variable)) {
             return Optional.empty();
         }
-        Optional<FieldDeclaration> field = variable.findAncestor(FieldDeclaration.class);
-        if (field.isPresent()) {
-            return field.get().isFinal() ? evaluate(variable.getInitializer().get(), depth + 1) : Optional.empty();
+        Optional<Object> initial = evaluate(variable.getInitializer().get(), depth + 1);
+        if (variable.getType().isPrimitiveType()) {
+            String type = variable.getType().asPrimitiveType().getType().asString();
+            return initial.map(value -> ConstantArithmetic.convert(type, value));
         }
-        Optional<Node> callable = Nodes.enclosingCallable(variable);
-        boolean changed = callable.isEmpty() || changedIn(callable.get()).contains(variable);
-        return changed ? Optional.empty() : evaluate(variable.getInitializer().get(), depth + 1);
+        return initial;
     }
 
     public boolean isReassigned(Node variable) {
@@ -369,27 +426,20 @@ public class ConstantValues {
         String method = call.getNameAsString();
         if (arguments.isEmpty()) {
             return switch (method) {
-                case "length" -> Optional.of((long) text.length());
+                case "length" -> Optional.of(text.length());
+                case "isBlank" -> Optional.of(text.isBlank());
                 case "isEmpty" -> Optional.of(text.isEmpty());
                 default -> Optional.empty();
             };
         }
         Object argument = arguments.get(0).get();
-        if (arguments.size() == 1 && "charAt".equals(method) && argument instanceof Long index
+        if (arguments.size() == 1 && "charAt".equals(method) && argument instanceof Integer index
                 && index >= 0 && index < text.length()) {
-            return Optional.of((long) text.charAt(index.intValue()));
+            return Optional.of(text.charAt(index));
         }
         if (arguments.size() == 1 && "equals".equals(method)) {
             return Optional.of(text.equals(argument));
         }
         return Optional.empty();
-    }
-
-    private boolean isNumeric(Object value) {
-        return value instanceof Long || value instanceof Double;
-    }
-
-    private Number number(Object value) {
-        return (Number) value;
     }
 }

@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -50,20 +51,30 @@ public class JdbcDatabases {
      *
      * @param kind база из адреса: postgresql, mysql, sqlserver
      */
-    public record Url(Path file, int line, String kind, String text) {
+    public record Url(Path file, int line, String kind, String text, Optional<LiteralStringValueExpr> literal) {
     }
 
     /**
      * @return JDBC-адреса из рабочих настроек и рабочего кода; адреса тестов и профилей разработки не считаются
      */
     public List<Url> urls(ScanContext context) {
+        return context.indexes().module(UrlIndex.class, () -> new UrlIndex(collect(context))).urls();
+    }
+
+    public record UrlIndex(List<Url> urls) {
+        public UrlIndex {
+            urls = List.copyOf(urls);
+        }
+    }
+
+    private List<Url> collect(ScanContext context) {
         List<Url> urls = new ArrayList<>();
         for (ConfigFile config : context.configFiles()) {
-            if (config.isNonProduction()) {
+            if (TestPaths.isTest(config.path())) {
                 continue;
             }
-            for (ConfigProperty property : config.properties()) {
-                add(urls, config.path(), property.line(), property.value());
+            for (ConfigProperty property : config.productionProperties()) {
+                add(urls, config.path(), property.line(), property.value(), null);
             }
         }
         for (SourceFile source : context.sources()) {
@@ -73,7 +84,7 @@ public class JdbcDatabases {
             for (LiteralStringValueExpr literal : source.nodesOf(LiteralStringValueExpr.class)) {
                 if (literal.isStringLiteralExpr() || literal.isTextBlockLiteralExpr()) {
                     add(urls, source.path(), literal.getBegin().map(position -> position.line).orElse(1),
-                            literal.getValue());
+                            literal.getValue(), literal);
                 }
             }
         }
@@ -101,13 +112,20 @@ public class JdbcDatabases {
         return kinds;
     }
 
-    private void add(List<Url> urls, Path file, int line, String text) {
+    public Optional<String> driver(BuildFiles.Dependency dependency) {
+        String coordinates = dependency.coordinates();
+        return DRIVERS.entrySet().stream()
+                .filter(item -> coordinates.contains(item.getKey()))
+                .map(Map.Entry::getValue).findFirst();
+    }
+
+    private void add(List<Url> urls, Path file, int line, String text, LiteralStringValueExpr literal) {
         if (text == null) {
             return;
         }
         Matcher matcher = URL.matcher(text);
         if (matcher.find()) {
-            urls.add(new Url(file, line, matcher.group(1), text));
+            urls.add(new Url(file, line, matcher.group(1), text, Optional.ofNullable(literal)));
         }
     }
 }

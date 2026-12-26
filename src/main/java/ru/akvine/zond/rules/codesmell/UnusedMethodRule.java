@@ -60,7 +60,7 @@ public class UnusedMethodRule extends AbstractUnusedDeclarationRule {
 
             // Метод, который вызывается только из мертвого кода, сам мертв: удалять их нужно вместе
             String reason = callers.isEmpty()
-                    ? "нигде в проекте не вызывается"
+                    ? "нигде " + scope(sourceFile) + " не вызывается"
                     // Имена идут по алфавиту: порядок в множестве от запуска к запуску разный, а текст находки
                     // должен оставаться тем же
                     : "вызывается только из неиспользуемого кода (" + String.join(", ", new TreeSet<>(callers)) + ")";
@@ -70,7 +70,7 @@ public class UnusedMethodRule extends AbstractUnusedDeclarationRule {
             String signature = type.getMethodsByName(method.getNameAsString()).size() > 1
                     ? " (" + method.getSignature().asString() + ")" : "";
             violations.add(violation(sourceFile, method,
-                    "Метод '" + type.getNameAsString() + "." + method.getNameAsString() + "'" + signature + " " + reason
+                    "Метод '" + type.getNameAsString() + "." + method.getNameAsString() + "'" + signature + " " + reason + coverage(sourceFile)
                             + ". Перед удалением проверьте вызовы из других модулей, шаблонов и через рефлексию.")
                     // Открытый метод модуля без точки входа - API, его могут вызывать снаружи проекта
                     .withConfidence(usages.isModuleApi(method) ? Confidence.SUSPICION : null));

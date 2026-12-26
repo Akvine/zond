@@ -3,6 +3,8 @@ package ru.akvine.zond.loaders;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.models.ConfigFile;
 import ru.akvine.zond.models.ConfigProperty;
+import ru.akvine.zond.models.DuplicateKey;
+import ru.akvine.zond.parsers.PropertyLines;
 import ru.akvine.zond.parsers.YamlNode;
 import ru.akvine.zond.parsers.YamlParser;
 
@@ -32,13 +34,9 @@ public class FileSystemConfigLoader implements ConfigLoader {
     // Каталоги сборки: там лежат копии тех же файлов
     private static final Set<String> BUILD_DIRECTORIES = Set.of("build", "target", "out", "node_modules");
 
-    // key=value, key: value, key value
-    private static final Pattern PROPERTY_LINE = Pattern.compile("^\\s*([^=:\\s]+)\\s*[=:]?\\s*(.*)$");
-
     // Отступ, ключ и значение одной строки YAML
     private static final Pattern YAML_LINE = Pattern.compile("^(\\s*)([^\\s:#\\-][^:]*):(?:\\s+(.*))?$");
     private static final String YAML_DOCUMENT_SEPARATOR = "---";
-    private static final Set<String> PROPERTIES_DOCUMENT_SEPARATORS = Set.of("#---", "!---");
     // on-profile бывает и списком: spring.config.activate.on-profile[0]
     private static final Pattern PROFILE_CONDITION =
             Pattern.compile("^spring\\.(config\\.activate\\.on-profile|profiles)(\\[\\d+])?$");
@@ -71,10 +69,11 @@ public class FileSystemConfigLoader implements ConfigLoader {
         List<String> lines = Files.readAllLines(path, StandardCharsets.UTF_8);
         Set<Integer> profileLines = new HashSet<>();
         List<Integer> documentEnds = new ArrayList<>();
+        List<DuplicateKey> duplicates = new ArrayList<>();
         List<ConfigProperty> properties = path.getFileName().toString().endsWith(PROPERTIES_EXTENSION)
                 ? parseProperties(lines, profileLines, documentEnds)
-                : parseYaml(lines, profileLines, documentEnds);
-        return new ConfigFile(path, properties, Set.copyOf(profileLines), List.copyOf(documentEnds));
+                : parseYaml(lines, profileLines, documentEnds, duplicates);
+        return new ConfigFile(path, properties, Set.copyOf(profileLines), List.copyOf(documentEnds), List.copyOf(duplicates));
     }
 
     public boolean isConfig(Path path, Predicate<String> custom) {
@@ -96,35 +95,12 @@ public class FileSystemConfigLoader implements ConfigLoader {
     }
 
     public List<ConfigProperty> parseProperties(List<String> lines, Set<Integer> profileLines, List<Integer> documentEnds) {
-        List<ConfigProperty> properties = new ArrayList<>();
-        // Начало текущего документа в списке свойств: #--- делит application.properties на документы профилей
-        int documentStart = 0;
-        for (int index = 0; index < lines.size(); index++) {
-            String line = lines.get(index).trim();
-            if (PROPERTIES_DOCUMENT_SEPARATORS.contains(line)) {
-                documentEnds.add(properties.size());
-                markProfileDocument(properties.subList(documentStart, properties.size()), profileLines);
-                documentStart = properties.size();
-            }
-            if (line.isEmpty() || line.startsWith("#") || line.startsWith("!")) {
-                continue;
-            }
-            // Значение, перенесенное через \ в конце строки, продолжается на следующих: это одно свойство,
-            // а не несколько. Иначе каждая строка продолжения стала бы отдельным ключом
-            int firstLine = index;
-            StringBuilder logical = new StringBuilder();
-            while (endsWithContinuation(line) && index + 1 < lines.size()) {
-                logical.append(line, 0, line.length() - 1);
-                line = lines.get(++index).trim();
-            }
-            logical.append(line);
-            Matcher matcher = PROPERTY_LINE.matcher(logical);
-            if (matcher.matches()) {
-                properties.add(new ConfigProperty(matcher.group(1), matcher.group(2).trim(), firstLine + 1));
-            }
+        List<ConfigProperty> properties = PropertyLines.parse(lines, documentEnds);
+        int start = 0;
+        for (int end : documentEnds) {
+            markProfileDocument(properties.subList(start, end), profileLines);
+            start = end;
         }
-        documentEnds.add(properties.size());
-        markProfileDocument(properties.subList(documentStart, properties.size()), profileLines);
         return properties;
     }
 
@@ -141,19 +117,15 @@ public class FileSystemConfigLoader implements ConfigLoader {
         }
     }
 
-    // Нечетное число \ в конце строки - перенос; четное - экранированные обратные черты самого значения
-    private boolean endsWithContinuation(String line) {
-        int slashes = 0;
-        for (int index = line.length() - 1; index >= 0 && line.charAt(index) == '\\'; index--) {
-            slashes++;
-        }
-        return slashes % 2 == 1;
-    }
-
     // Ключи вложенных словарей соединяются точкой, элементы списков получают индекс - так же свойства
     // называет Spring: app.servers[0].host
     public List<ConfigProperty> parseYaml(List<String> lines, Set<Integer> profileLines, List<Integer> documentEnds) {
-        Optional<List<YamlNode>> documents = YamlParser.parse(lines);
+        return parseYaml(lines, profileLines, documentEnds, new ArrayList<>());
+    }
+
+    private List<ConfigProperty> parseYaml(List<String> lines, Set<Integer> profileLines,
+                                           List<Integer> documentEnds, List<DuplicateKey> duplicates) {
+        Optional<List<YamlNode>> documents = YamlParser.parse(lines, duplicates);
         if (documents.isEmpty()) {
             // Файл с подстановками сборки (@project.version@) - не корректный YAML, но ключи в нем прочитать можно
             return parseYamlByLines(lines, profileLines, documentEnds);
@@ -170,8 +142,8 @@ public class FileSystemConfigLoader implements ConfigLoader {
 
     private void flatten(String prefix, YamlNode node, List<ConfigProperty> properties) {
         if (node.isScalar()) {
-            // Свойство без значения прежний разбор тоже пропускал: проверять в нем нечего
-            if (!prefix.isEmpty() && !node.text().isEmpty()) {
+            // Пустая строка всё равно задаёт ключ и может переопределять значение предыдущего документа.
+            if (!prefix.isEmpty()) {
                 properties.add(new ConfigProperty(prefix, node.text(), node.line()));
             }
             return;

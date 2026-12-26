@@ -14,7 +14,11 @@ import java.util.regex.Pattern;
  *                     и тестов: {@code spring.config.activate.on-profile: dev} после разделителя {@code ---}
  */
 public record ConfigFile(Path path, List<ConfigProperty> properties, Set<Integer> profileLines,
-                         List<Integer> documentEnds) {
+                         List<Integer> documentEnds, List<DuplicateKey> duplicateKeys) {
+    public ConfigFile(Path path, List<ConfigProperty> properties, Set<Integer> profileLines, List<Integer> documentEnds) {
+        this(path, properties, profileLines, documentEnds, List.of());
+    }
+
     public ConfigFile(Path path, List<ConfigProperty> properties, Set<Integer> profileLines) {
         this(path, properties, profileLines, List.of(properties.size()));
     }

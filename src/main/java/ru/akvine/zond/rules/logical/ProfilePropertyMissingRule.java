@@ -5,24 +5,38 @@ import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.ConfigFile;
+import ru.akvine.zond.models.ConfigProperty;
+import ru.akvine.zond.models.RuleParameter;
 import ru.akvine.zond.models.ScanContext;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractContextRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.files.ConfigKeys;
+import ru.akvine.zond.rules.files.ConfigSections;
+import ru.akvine.zond.rules.files.ConfigSections.Section;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.stream.Collectors;
 
 @Component
 public class ProfilePropertyMissingRule extends AbstractContextRule {
-    private static final int SHOWN_KEYS = 5;
-    private static final int MIN_PROFILES = 2;
+    private static final RuleParameter COMPARE_FILES = new RuleParameter("compare-files", 0,
+            "1 включает сверку ключей одноимённых файлов .properties, .yml и .yaml в одном каталоге");
+    private static final RuleParameter INCLUDE_FRAMEWORK = new RuleParameter("include-framework", 0,
+            "1 включает стандартные настройки Spring и библиотек при сравнении разных профилей");
+    private static final RuleParameter SHOWN_KEYS = new RuleParameter("max-shown-keys", 5,
+            "Сколько пропущенных ключей показывать в сообщении. При 0 выводятся все ключи");
+
+    @Override
+    public List<RuleParameter> parameters() {
+        return List.of(COMPARE_FILES, INCLUDE_FRAMEWORK, SHOWN_KEYS);
+    }
 
     @Override
     public String code() {
@@ -31,32 +45,82 @@ public class ProfilePropertyMissingRule extends AbstractContextRule {
 
     @Override
     public String description() {
-        return "Сканирует настройки профилей и ищет свои свойства, которые заданы в одном профиле и пропущены в другом";
+        return "Ищет пропущенные ключи в профилях Spring и по настройке сравнивает файлы одного профиля";
     }
 
     @Override
     public List<Violation> checkContext(ScanContext context) {
-        // Каталог и имя без профиля -> файлы одного набора настроек: application, application-dev, application-prod
-        Map<String, List<ConfigFile>> groups = new LinkedHashMap<>();
-        for (ConfigFile file : context.configFiles()) {
-            groups.computeIfAbsent(file.path().toAbsolutePath().getParent() + "/" + ConfigKeys.baseName(file.path()),
-                    key -> new ArrayList<>()).add(file);
-        }
-
+        ConfigSections sections = ConfigSections.of(context);
         List<Violation> violations = new ArrayList<>();
+        if (value(COMPARE_FILES) > 0) {
+            for (List<Section> group : sections.matchingFiles()) {
+                compareFiles(group, violations);
+            }
+        }
+        Map<Path, List<ConfigFile>> groups = new LinkedHashMap<>();
+        for (ConfigFile file : context.configFiles()) {
+            Path group = file.path().toAbsolutePath().normalize().resolveSibling(ConfigKeys.baseName(file.path()));
+            groups.computeIfAbsent(group, key -> new ArrayList<>()).add(file);
+        }
         ProfileReaders readers = null;
         for (List<ConfigFile> group : groups.values()) {
-            long profiles = group.stream().map(file -> ConfigKeys.profile(file.path()))
-                    .filter(name -> !name.isEmpty()).distinct().limit(MIN_PROFILES).count();
-            if (profiles < MIN_PROFILES) {
+            long profiles = group.stream().flatMap(file -> sections.sections(file).stream())
+                    .map(Section::profile).filter(name -> !name.isEmpty()).distinct().limit(2).count();
+            if (profiles < 2) {
                 continue;
             }
             if (readers == null) {
                 readers = new ProfileReaders(context);
             }
-            check(group, violations, readers);
+            ProfileKeys keys = new ProfileKeys(readers, value(INCLUDE_FRAMEWORK) > 0);
+            for (ConfigFile file : group) {
+                if (!readers.separateResource(file, group)) {
+                    sections.sections(file).forEach(keys::add);
+                }
+            }
+            for (ProfileKeys.Missing missing : keys.missing()) {
+                Section target = missing.target();
+                String message = "В профиле '" + target.profile() + "' пропущены свойства из других профилей ("
+                        + missing.keys().size() + "). Проверьте " + names(missing.keys())
+                        + ". Обязательные свойства могут поступать из внешних источников.";
+                violations.add(violation(target.file().path(), target.line(), message).withConfidence(Confidence.SUSPICION));
+            }
         }
         return violations;
+    }
+
+    private void compareFiles(List<Section> group, List<Violation> violations) {
+        Map<String, ConfigProperty> all = new LinkedHashMap<>();
+        for (Section section : group) {
+            section.keys().forEach(all::putIfAbsent);
+        }
+        String counts = group.stream().map(section ->
+                        section.file().path().getFileName() + " (" + section.keys().size() + ")")
+                .sorted().collect(Collectors.joining(", "));
+        for (Section section : group) {
+            if (section.keys().size() == all.size()) {
+                continue;
+            }
+            Set<String> missing = new TreeSet<>();
+            all.forEach((key, property) -> {
+                if (!section.keys().containsKey(key)) {
+                    missing.add(property.key());
+                }
+            });
+            String profile = section.profile().isEmpty() ? "" : " для профиля '" + section.profile() + "'";
+            String message = "Различаются наборы ключей" + profile + " в " + counts + ". В файле "
+                    + section.file().path().getFileName() + (missing.size() == 1 ? " отсутствует ключ " : " отсутствуют ключи ") + names(missing)
+                    + ". Всего пропущено " + missing.size() + ". Проверьте, должны ли файлы совпадать.";
+            violations.add(violation(section.file().path(), section.line(), message).withConfidence(Confidence.SUSPICION));
+        }
+    }
+
+    private String names(Set<String> keys) {
+        int maximum = value(SHOWN_KEYS);
+        if (maximum == 0 || keys.size() <= maximum) {
+            return String.join(", ", keys);
+        }
+        return keys.stream().limit(maximum).collect(Collectors.joining(", ")) + " и другие";
     }
 
     @Override
@@ -67,53 +131,5 @@ public class ProfilePropertyMissingRule extends AbstractContextRule {
     @Override
     public ErrorType errorType() {
         return ErrorType.LOGICAL;
-    }
-
-    private void check(List<ConfigFile> group, List<Violation> violations, ProfileReaders readers) {
-        // Свойство из основного файла действует во всех профилях - о нем беспокоиться не нужно
-        Set<String> common = new HashSet<>();
-        Map<String, Map<String, String>> byProfile = new LinkedHashMap<>();
-        Map<String, ConfigFile> files = new LinkedHashMap<>();
-        for (ConfigFile file : group) {
-            if (readers.separateResource(file, group)) {
-                continue;
-            }
-            String profile = ConfigKeys.profile(file.path());
-            Map<String, String> keys = profile.isEmpty() ? null : byProfile.computeIfAbsent(profile, key -> new LinkedHashMap<>());
-            file.properties().stream()
-                    .filter(property -> !ConfigKeys.isFramework(property.key()))
-                    .forEach(property -> {
-                        if (keys == null) {
-                            common.add(ConfigKeys.normalize(property.key()));
-                        } else {
-                            keys.putIfAbsent(ConfigKeys.normalize(property.key()), property.key());
-                        }
-                    });
-            if (!profile.isEmpty()) {
-                files.putIfAbsent(profile, file);
-            }
-        }
-        if (byProfile.size() < MIN_PROFILES) {
-            return;
-        }
-
-        byProfile.forEach((profile, keys) -> {
-            Set<String> missing = new TreeSet<>();
-            byProfile.forEach((other, otherKeys) -> otherKeys.forEach((normalized, key) -> {
-                if (!other.equals(profile) && !keys.containsKey(normalized) && !common.contains(normalized)
-                        && !readers.testOnly(other, normalized)) {
-                    missing.add(key);
-                }
-            }));
-            if (!missing.isEmpty()) {
-                List<String> shown = new ArrayList<>(missing).subList(0, Math.min(SHOWN_KEYS, missing.size()));
-                violations.add(violation(files.get(profile).path(),
-                        "В профиле '" + profile + "' нет свойств, которые заданы в других профилях"
-                                + " и отсутствуют в основном файле (" + missing.size() + "): " + String.join(", ", shown)
-                                + (missing.size() > SHOWN_KEYS ? " и другие" : "")
-                                + ". Если свойство обязательно, проверьте подключённые профили и внешние источники.")
-                        .withConfidence(Confidence.SUSPICION));
-            }
-        });
     }
 }

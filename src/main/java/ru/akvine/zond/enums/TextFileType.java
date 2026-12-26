@@ -28,6 +28,7 @@ public enum TextFileType {
     COMPOSE(FileKind.DOCKER),
     MESSAGES(FileKind.MESSAGES),
     JMIX_SCREEN(FileKind.CONFIG),
+    SPRING_PROPERTIES(FileKind.CONFIG),
     LOGBACK(FileKind.LOGGING),
     LOG4J2(FileKind.LOGGING),
     KUBERNETES(FileKind.KUBERNETES),
@@ -53,6 +54,7 @@ public enum TextFileType {
 
     // Настройки Spring читает и разбирает ConfigLoader
     private static final Pattern SPRING_CONFIG_NAME = Pattern.compile("(application|bootstrap).*\\.ya?ml");
+    private static final String FRAMEWORK_PROPERTIES = "spring.properties";
     private static final String POM_NAME = "pom.xml";
     private static final String GITHUB_DIRECTORY = ".github";
     private static final String WORKFLOWS_DIRECTORY = "workflows";
@@ -78,7 +80,8 @@ public enum TextFileType {
                 || YAML_NAME.matcher(name).matches() && !SPRING_CONFIG_NAME.matcher(name).matches()
                 || GRADLE_NAME.matcher(name).matches()
                 || DOCKERFILE_NAME.matcher(name).matches()
-                || MESSAGES_NAME.matcher(name).matches();
+                || MESSAGES_NAME.matcher(name).matches()
+                || FRAMEWORK_PROPERTIES.equals(name);
     }
 
     /**
@@ -101,6 +104,9 @@ public enum TextFileType {
         // Dockerfile.dockerignore - список исключений, а не Dockerfile
         if (DOCKERFILE_NAME.matcher(name).matches() && !name.endsWith(DOCKERIGNORE)) {
             return Optional.of(DOCKERFILE);
+        }
+        if (FRAMEWORK_PROPERTIES.equals(name)) {
+            return Optional.of(SPRING_PROPERTIES);
         }
         return MESSAGES_NAME.matcher(name).matches() ? Optional.of(MESSAGES) : Optional.empty();
     }

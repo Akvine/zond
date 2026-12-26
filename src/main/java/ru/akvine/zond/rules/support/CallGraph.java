@@ -1,6 +1,7 @@
 package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.CompilationUnit;
+import com.github.javaparser.ast.ImportDeclaration;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
@@ -389,7 +390,7 @@ public final class CallGraph {
         Optional<Expression> scope = site.getScope().map(Nodes::unwrap);
         Optional<String> typeName;
         if (scope.isEmpty() || scope.get().isThisExpr()) {
-            typeName = enclosingType(site).map(type -> type.getNameAsString());
+            return resolveLexicalCall(site, testing);
         } else if (scope.get().isObjectCreationExpr()) {
             // new Helper().build(param): метод того класса, объект которого только что создан
             typeName = Optional.of(scope.get().asObjectCreationExpr().getType().getNameAsString());
@@ -433,6 +434,74 @@ public final class CallGraph {
             candidates = visibleFrom(site, candidates);
         }
         return MethodCalls.selectOverload(site, candidates).stream().toList();
+    }
+
+    private List<MethodDeclaration> resolveLexicalCall(MethodCallExpr site, boolean testing) {
+        Optional<TypeDeclaration<?>> owner = enclosingType(site);
+        String name = site.getNameAsString();
+        while (owner.isPresent()) {
+            List<MethodDeclaration> methods = DeclaredMembers.of(owner.get()).methods(name);
+            if (!methods.isEmpty()) {
+                return choose(site, methods, testing);
+            }
+            if (site.getScope().isPresent()) {
+                return List.of();
+            }
+            owner = enclosingType(owner.get());
+        }
+        if (site.getScope().isPresent()) {
+            return List.of();
+        }
+        return site.findCompilationUnit().map(unit -> importedMethods(unit, site, testing)).orElse(List.of());
+    }
+
+    // Одиночный import static приоритетнее группового. Сопоставлять по одному имени класса нельзя.
+    private List<MethodDeclaration> importedMethods(CompilationUnit unit, MethodCallExpr site, boolean testing) {
+        String name = site.getNameAsString();
+        List<MethodDeclaration> candidates = new ArrayList<>();
+        boolean explicit = false;
+        for (ImportDeclaration item : unit.getImports()) {
+            if (!item.isStatic()) {
+                continue;
+            }
+            String owner;
+            if (item.isAsterisk()) {
+                if (explicit) {
+                    continue;
+                }
+                owner = item.getNameAsString();
+            } else {
+                if (!item.getName().getIdentifier().equals(name) || item.getName().getQualifier().isEmpty()) {
+                    continue;
+                }
+                if (!explicit) {
+                    candidates.clear();
+                    explicit = true;
+                }
+                owner = item.getName().getQualifier().get().asString();
+            }
+            String simple = owner.substring(owner.lastIndexOf('.') + 1);
+            for (MethodDeclaration method : byTypeName.getOrDefault(simple, List.of())) {
+                if (!method.isStatic() || method.isPrivate() || !method.getNameAsString().equals(name)
+                        || enclosingType(method).flatMap(TypeDeclaration::getFullyQualifiedName)
+                        .filter(owner::equals).isEmpty()) {
+                    continue;
+                }
+                if (method.isPublic() || method.findCompilationUnit().map(this::packageOf)
+                        .filter(packageOf(unit)::equals).isPresent()) {
+                    candidates.add(method);
+                }
+            }
+        }
+        return choose(site, candidates, testing);
+    }
+
+    private List<MethodDeclaration> choose(MethodCallExpr site, List<MethodDeclaration> methods, boolean testing) {
+        List<MethodDeclaration> matching = methods.stream()
+                .filter(method -> testing || !testMethods.contains(method))
+                .filter(method -> MethodCalls.matches(method, site))
+                .toList();
+        return MethodCalls.selectOverload(site, matching).stream().toList();
     }
 
     private Optional<ClassOrInterfaceType> receiverType(Expression scope) {

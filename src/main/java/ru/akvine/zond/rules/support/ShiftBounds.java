@@ -7,11 +7,9 @@ import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.BinaryExpr.Operator;
 import com.github.javaparser.ast.expr.Expression;
-import com.github.javaparser.ast.expr.FieldAccessExpr;
 import com.github.javaparser.ast.expr.UnaryExpr;
 import com.github.javaparser.ast.expr.VariableDeclarationExpr;
 import com.github.javaparser.ast.stmt.IfStmt;
-import ru.akvine.zond.loaders.ProjectDeclarations;
 import ru.akvine.zond.rules.flow.IntegralRange;
 
 import java.util.Optional;
@@ -24,23 +22,7 @@ public final class ShiftBounds {
     }
 
     public static Optional<Long> constant(Expression expression) {
-        Expression value = Nodes.unwrap(expression);
-        if (value instanceof FieldAccessExpr field && field.getNameAsString().equals("SIZE")) {
-            String owner = field.getScope().toString();
-            if (LocalTypes.findDeclaration(field.getScope()).isPresent()
-                    || ProjectDeclarations.of(value).find(owner, value).isPresent()
-                    || value.findCompilationUnit().stream().flatMap(unit -> unit.getImports().stream())
-                    .anyMatch(item -> item.getNameAsString().endsWith("." + owner)
-                            && !item.getNameAsString().equals("java.lang." + owner))) {
-                return Optional.empty();
-            }
-            return switch (owner) {
-                case "Integer", "java.lang.Integer" -> Optional.of((long) Integer.SIZE);
-                case "Long", "java.lang.Long" -> Optional.of((long) Long.SIZE);
-                default -> Optional.empty();
-            };
-        }
-        return ConstantValues.evaluate(value).filter(Long.class::isInstance).map(Long.class::cast);
+        return ConstantValues.evaluate(expression).filter(Long.class::isInstance).map(Long.class::cast);
     }
 
     public static boolean outsideWidth(Expression amount, int width) {

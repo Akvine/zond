@@ -1,6 +1,7 @@
 package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 
 import java.util.Optional;
@@ -42,25 +43,41 @@ public enum DaoApi {
         return "setParameter".equals(method) || "setParameterList".equals(method);
     }
 
+    public static boolean namedExecution(MethodCallExpr call) {
+        String name = call.getNameAsString();
+        return (templateMethod(name) || name.equals("execute"))
+                && call.getScope().filter(JdbcBatches::hasSpringContract).filter(JdbcBatches::isNamedTemplate).isPresent();
+    }
+
     public static Optional<DaoApi> of(MethodCallExpr call) {
         String method = call.getNameAsString();
         if (call.getScope().isEmpty() || call.getArguments().isEmpty() || !accepts(method)) {
             return Optional.empty();
         }
-        String type = LocalTypes.typeOf(call.getScope().get()).orElse("");
+        Expression scope = call.getScope().get();
+        String type = LocalTypes.typeOf(scope).orElse("");
         if (templateMethod(method)) {
-            return switch (type) {
-                case "JdbcTemplate", "JdbcOperations" -> Optional.of(TEMPLATE);
-                case "NamedParameterJdbcTemplate", "NamedParameterJdbcOperations" -> Optional.of(NAMED_TEMPLATE);
-                default -> Optional.empty();
-            };
+            if (!JdbcBatches.hasSpringContract(scope)) {
+                return Optional.empty();
+            }
+            return Optional.of(JdbcBatches.isNamedTemplate(scope) ? NAMED_TEMPLATE : TEMPLATE);
         }
         if ("prepareStatement".equals(method)) {
             // В лямбде PreparedStatementCreator тип connection может быть не указан.
             boolean statement = call.getParentNode().orElse(null) instanceof VariableDeclarator variable
                     && "PreparedStatement".equals(LocalTypes.typeName(variable.getType()));
-            return statement || "Connection".equals(type) ? Optional.of(PREPARED) : Optional.empty();
+            if ("Connection".equals(type)) {
+                return JdbcReceivers.connection(scope) ? Optional.of(PREPARED) : Optional.empty();
+            }
+            return statement ? Optional.of(PREPARED) : Optional.empty();
         }
-        return JPA_FACTORIES.contains(type) ? Optional.of(JPA) : Optional.empty();
+        if (!JPA_FACTORIES.contains(type)) {
+            return Optional.empty();
+        }
+        boolean contract = type.equals("EntityManager")
+                ? JdbcReceivers.contract(scope, type, "jakarta.persistence.EntityManager")
+                || JdbcReceivers.contract(scope, type, "javax.persistence.EntityManager")
+                : JdbcReceivers.contract(scope, type, "org.hibernate." + type);
+        return contract ? Optional.of(JPA) : Optional.empty();
     }
 }

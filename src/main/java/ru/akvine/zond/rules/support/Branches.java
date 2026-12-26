@@ -130,22 +130,27 @@ public class Branches {
 
     /** После проверки порядка и взаимоисключения определяет, можно ли дойти до site в обход event. */
     public boolean isConditionalBefore(Node event, Node site) {
-        return conditional(event, site, null);
+        return conditional(event, site, null, true);
     }
 
     /** Проверяет только путь от участка к границе метода, включая явные ветвления. */
     public boolean isConditionalWithin(Node event, Node boundary) {
-        return conditional(event, null, boundary);
+        return conditional(event, null, boundary, true);
     }
 
-    private boolean conditional(Node event, Node site, Node boundary) {
+    /** Проверяет явные развилки. Вход в тело try на обычном пути не зависит от условия. */
+    public boolean isGuardedOnNormalPath(Node event, Node boundary) {
+        return conditional(event, null, boundary, false);
+    }
+
+    private boolean conditional(Node event, Node site, Node boundary, boolean exceptionalPath) {
         Node child = event;
         Node parent = event.getParentNode().orElse(null);
-        while (parent != null && parent != boundary && (site == null || !parent.isAncestorOf(site))) {
+        while (parent != null && parent != boundary && (site == null || !Nodes.isInside(site, parent))) {
             if (parent instanceof IfStmt branch && branch.getCondition() != child
                     || parent instanceof SwitchEntry || parent instanceof CatchClause || parent instanceof LambdaExpr
                     || parent instanceof ConditionalExpr choice && choice.getCondition() != child
-                    || parent instanceof TryStmt attempt && attempt.getFinallyBlock().orElse(null) != child
+                    || exceptionalPath && parent instanceof TryStmt attempt && attempt.getFinallyBlock().orElse(null) != child
                     || parent instanceof BinaryExpr binary && shortCircuited(binary, child)
                     || Nodes.isLoop(parent)) {
                 return true;

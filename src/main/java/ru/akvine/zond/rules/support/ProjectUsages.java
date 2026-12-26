@@ -15,6 +15,7 @@ import com.github.javaparser.ast.expr.Name;
 import com.github.javaparser.ast.expr.SimpleName;
 import com.github.javaparser.ast.expr.StringLiteralExpr;
 import com.github.javaparser.ast.expr.TextBlockLiteralExpr;
+import com.github.javaparser.ast.expr.ThisExpr;
 import com.github.javaparser.ast.modules.ModuleProvidesDirective;
 import com.github.javaparser.ast.modules.ModuleUsesDirective;
 import com.github.javaparser.ast.nodeTypes.NodeWithAnnotations;
@@ -328,7 +329,7 @@ public final class ProjectUsages {
     public boolean isIdleBean(TypeDeclaration<?> type) {
         if (library || dynamicBeanLookup || !(type instanceof ClassOrInterfaceDeclaration bean)
                 || bean.isInterface() || bean.isAbstract() || bean.getMethods().stream().anyMatch(ApplicationEntrypoints::registered)
-                || isInTests(type) || isInSamples(type) || !referencesTo(type).isEmpty()) {
+                || isInTests(type) || isInSamples(type) || referencesTo(type).stream().anyMatch(use -> !isInTests(use))) {
             return false;
         }
         Set<String> annotations = Annotations.names(bean);
@@ -347,8 +348,10 @@ public final class ProjectUsages {
         // Конструктор с вызовами мог сам куда-то записать бин: registry.register(this)
         boolean quietCreation = bean.getConstructors().stream()
                 .allMatch(constructor -> constructor.findAll(MethodCallExpr.class).isEmpty())
-                && bean.getMembers().stream().noneMatch(member -> member instanceof InitializerDeclaration);
-        return passiveMembers && quietCreation && !stringWords.contains(beanName)
+                && bean.getMembers().stream().noneMatch(member -> member instanceof InitializerDeclaration)
+                && bean.getFields().stream().filter(field -> !field.isStatic())
+                .noneMatch(field -> field.findFirst(ThisExpr.class).isPresent());
+        return passiveMembers && quietCreation && !productionWords.contains(beanName)
                 && bean.getMethods().stream().anyMatch(method -> !method.isPrivate());
     }
 
@@ -402,6 +405,12 @@ public final class ProjectUsages {
         } else if (node instanceof Name name) {
             identifiers.computeIfAbsent(name.getIdentifier(), key -> new ArrayList<>()).add(name);
         } else if (node instanceof MethodCallExpr call) {
+            if (ReflectiveMethodUses.enumeratesMethods(call)) {
+                List<MethodDeclaration> registered = ReflectiveMethodUses.targets(call, classes);
+                if (!registered.isEmpty()) {
+                    link(call, registered);
+                }
+            }
             UsageReferences.lookupName(call).filter(argument -> isInTests(call))
                     .ifPresent(argument -> indexLookup(call, argument));
         } else if (node instanceof StringLiteralExpr literal) {
@@ -782,14 +791,17 @@ public final class ProjectUsages {
                 .anyMatch(declaration -> declaration.getNameAsString().startsWith(JAVAFX_PACKAGE));
     }
 
-    // Открытый класс, вложенный только в открытые: виден снаружи библиотеки
+    // Типы, объявленные прямо в интерфейсе, неявно public. Видимость всех внешних типов важна тоже.
     private boolean isPublicApi(TypeDeclaration<?> type) {
         Node current = type;
         while (current != null) {
-            if (current instanceof TypeDeclaration<?> declaration && !declaration.isPublic()) {
+            Node parent = current.getParentNode().orElse(null);
+            if (current instanceof TypeDeclaration<?> declaration && !declaration.isPublic()
+                    && !(parent instanceof AnnotationDeclaration)
+                    && !(parent instanceof ClassOrInterfaceDeclaration container && container.isInterface())) {
                 return false;
             }
-            current = current.getParentNode().orElse(null);
+            current = parent;
         }
         return true;
     }

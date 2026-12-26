@@ -51,7 +51,7 @@ public class UnusedClassRule extends AbstractUnusedDeclarationRule {
         // Класс, на который ссылается только мертвый код, сам мертв: удалять их нужно вместе
         Set<String> users = usages.deadUsersOf(type);
         String reason = users.isEmpty()
-                ? "нигде в проекте не используется"
+                ? "нигде " + scope(sourceFile) + " не используется"
                 : "используется только в неиспользуемых классах (" + String.join(", ", users) + ")";
         if (usages.isModuleApi(type)) {
             reason = "не имеет достижимых ссылок в проверенных исходниках и может быть частью публичного API модуля";
@@ -59,7 +59,7 @@ public class UnusedClassRule extends AbstractUnusedDeclarationRule {
         String kind = type instanceof ClassOrInterfaceDeclaration owner && owner.isInterface()
                 ? "Интерфейс" : "Класс";
         violations.add(violation(sourceFile, type,
-                kind + " '" + type.getNameAsString() + "' " + reason
+                kind + " '" + type.getNameAsString() + "' " + reason + coverage(sourceFile)
                         + ". Перед удалением проверьте другие модули, конфигурацию и загрузку через рефлексию.")
                 // Открытый класс модуля без точки входа - API, которым могут пользоваться снаружи проекта
                 .withConfidence(usages.isModuleApi(type) ? Confidence.SUSPICION : null));
@@ -69,9 +69,14 @@ public class UnusedClassRule extends AbstractUnusedDeclarationRule {
     private void checkLive(
             SourceFile sourceFile, TypeDeclaration<?> type, ProjectUsages usages, List<Violation> violations) {
         if (usages.isIdleBean(type)) {
+            Set<String> tests = usages.testUsersOf(type);
+            String evidence = tests.isEmpty()
+                    ? scope(sourceFile) + " нет ссылок на него" + coverage(sourceFile)
+                    : "ссылки на него найдены только в тестах (" + testNames(tests) + ")";
             violations.add(violation(sourceFile, type,
-                    "Бин '" + type.getNameAsString() + "' создается контейнером, но в проекте нет ссылок на него"
-                            + " и методов, которые Spring вызывает сам. Проверьте конфигурацию и поиск бина по имени.")
+                    "Бин '" + type.getNameAsString() + "' создается контейнером, но " + evidence
+                            + ". Методы, которые Spring вызывает сам, не найдены."
+                            + " Проверьте конфигурацию и поиск бина по имени.")
                     .withConfidence(Confidence.PROBABLE));
             return;
         }
@@ -85,8 +90,7 @@ public class UnusedClassRule extends AbstractUnusedDeclarationRule {
         if (tests.isEmpty()) {
             return;
         }
-        String users = " (из " + String.join(", ", tests.stream().sorted().limit(MAX_NAMED).toList())
-                + (tests.size() > MAX_NAMED ? " и еще " + (tests.size() - MAX_NAMED) : "") + ")";
+        String users = " (из " + testNames(tests) + ")";
         String pulled = cluster.get().isEmpty()
                 ? ""
                 : " Через него только тестам нужны и другие классы (" + cluster.get().size() + "): "
@@ -97,6 +101,11 @@ public class UnusedClassRule extends AbstractUnusedDeclarationRule {
                         + " приложении на него нет ссылок - код написан и проверен, но не подключен." + pulled
                         + " Проверьте, нужно ли подключить класс или перенести его в тестовые исходники.")
                 .withConfidence(Confidence.PROBABLE));
+    }
+
+    private String testNames(Set<String> tests) {
+        return String.join(", ", tests.stream().sorted().limit(MAX_NAMED).toList())
+                + (tests.size() > MAX_NAMED ? " и еще " + (tests.size() - MAX_NAMED) : "");
     }
 
     // Заготовки для тестов, которые лежат рядом с кодом приложения намеренно: MockClock, test/fixtures

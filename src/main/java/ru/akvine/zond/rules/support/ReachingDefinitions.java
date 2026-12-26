@@ -17,6 +17,7 @@ import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.expr.SwitchExpr;
 import com.github.javaparser.ast.expr.UnaryExpr;
 import com.github.javaparser.ast.expr.VariableDeclarationExpr;
+import com.github.javaparser.ast.nodeTypes.SwitchNode;
 import com.github.javaparser.ast.stmt.AssertStmt;
 import com.github.javaparser.ast.stmt.BlockStmt;
 import com.github.javaparser.ast.stmt.BreakStmt;
@@ -39,12 +40,10 @@ import com.github.javaparser.ast.stmt.SynchronizedStmt;
 import com.github.javaparser.ast.stmt.ThrowStmt;
 import com.github.javaparser.ast.stmt.TryStmt;
 import com.github.javaparser.ast.stmt.WhileStmt;
+import com.github.javaparser.ast.stmt.YieldStmt;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Collections;
-import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -74,35 +73,39 @@ public final class ReachingDefinitions {
     private Set<Node> visitedWrites;
     private final boolean separateUpdates;
     private final Set<String> tracked = new HashSet<>();
-    private final Deque<List<State>> breaks = new ArrayDeque<>();
-    private final Deque<List<State>> continues = new ArrayDeque<>();
+    private final DefinitionTransfers transfers = new DefinitionTransfers();
 
     /**
      * Переменная -> определения, которые до этой точки могут дойти
      */
     public static final class State {
-        private final Map<String, Set<Node>> definitions = new HashMap<>();
+        private final Map<String, DefinitionSites> definitions = new HashMap<>();
 
         public State copy() {
             State copy = new State();
-            definitions.forEach((name, nodes) -> copy.definitions.put(name, identitySet(nodes)));
+            definitions.forEach((name, nodes) -> copy.definitions.put(name, nodes.copy()));
             return copy;
         }
 
         public void define(String name, Node definition) {
-            Set<Node> nodes = identitySet(List.of());
-            nodes.add(definition);
-            definitions.put(name, nodes);
+            definitions.put(name, new DefinitionSites(definition));
         }
 
         public void add(String name, Node definition) {
-            definitions.computeIfAbsent(name, key -> identitySet(List.of())).add(definition);
+            definitions.computeIfAbsent(name, key -> new DefinitionSites()).add(definition);
+        }
+
+        public void include(State other) {
+            if (other != null) {
+                other.definitions.forEach((name, nodes) ->
+                        definitions.computeIfAbsent(name, key -> new DefinitionSites()).addAll(nodes));
+            }
         }
 
         public void replaceWith(State other) {
             definitions.clear();
             if (other != null) {
-                other.definitions.forEach((name, nodes) -> definitions.put(name, identitySet(nodes)));
+                other.definitions.forEach((name, nodes) -> definitions.put(name, nodes.copy()));
             }
         }
 
@@ -113,8 +116,9 @@ public final class ReachingDefinitions {
 
         public void retainNormalExit(State normal, BlockStmt cleanup) {
             definitions.forEach((name, values) -> {
-                Set<Node> incoming = normal.definitions.getOrDefault(name, Set.of());
-                values.removeIf(value -> !incoming.contains(value) && !Nodes.isInside(value, cleanup));
+                Set<Node> incoming = normal.definitions.get(name);
+                values.removeIf(value -> (incoming == null || !incoming.contains(value))
+                        && !Nodes.isInside(value, cleanup));
             });
         }
     }
@@ -148,7 +152,7 @@ public final class ReachingDefinitions {
     public static Set<Node> unreadWrites(Node callable, Set<String> names) {
         ReachingDefinitions analysis = new ReachingDefinitions(true);
         analysis.tracked.addAll(names);
-        analysis.visitedWrites = identitySet(List.of());
+        analysis.visitedWrites = new DefinitionSites();
         analysis.analyze(callable);
         for (Set<Node> consumed : analysis.reaching.values()) {
             for (Node definition : consumed) {
@@ -243,21 +247,18 @@ public final class ReachingDefinitions {
             return executeIf(branch, state);
         }
         if (statement instanceof WhileStmt loop) {
-            return loop(loop.getCondition(), loop.getBody(), List.of(), null, state);
+            return loop(loop, loop.getCondition(), loop.getBody(), List.of(), null, state);
         }
         if (statement instanceof DoStmt loop) {
-            if (separateUpdates) {
-                return executeDoWhile(loop, state);
-            }
-            return loop(loop.getCondition(), loop.getBody(), List.of(), null, state);
+            return executeDoWhile(loop, state);
         }
         if (statement instanceof ForStmt loop) {
             loop.getInitialization().forEach(initialization -> visit(initialization, state));
-            return loop(loop.getCompare().orElse(null), loop.getBody(), loop.getUpdate(), null, state);
+            return loop(loop, loop.getCompare().orElse(null), loop.getBody(), loop.getUpdate(), null, state);
         }
         if (statement instanceof ForEachStmt loop) {
             visit(loop.getIterable(), state);
-            return loop(null, loop.getBody(), List.of(), loop.getVariable(), state);
+            return loop(loop, null, loop.getBody(), List.of(), loop.getVariable(), state);
         }
         if (statement instanceof SwitchStmt choice) {
             return executeSwitch(choice, state);
@@ -273,26 +274,34 @@ public final class ReachingDefinitions {
             visit(thrown.getExpression(), state);
             return null;
         }
-        if (statement instanceof BreakStmt) {
-            Optional.ofNullable(breaks.peek()).ifPresent(targets -> targets.add(state.copy()));
+        if (statement instanceof YieldStmt yielded) {
+            visit(yielded.getExpression(), state);
+            transfers.transfer(yielded, state);
             return null;
         }
-        if (statement instanceof ContinueStmt) {
-            Optional.ofNullable(continues.peek()).ifPresent(targets -> targets.add(state.copy()));
+        if (statement instanceof BreakStmt || statement instanceof ContinueStmt) {
+            transfers.transfer(statement, state);
             return null;
         }
         if (statement instanceof LabeledStmt labeled) {
-            return execute(labeled.getStatement(), state);
+            transfers.enter(labeled);
+            State after = execute(labeled.getStatement(), state);
+            return join(after, joinAll(transfers.leave().exits()));
         }
         if (statement instanceof SynchronizedStmt synchronizedStatement) {
             visit(synchronizedStatement.getExpression(), state);
             return execute(synchronizedStatement.getBody(), state);
         }
         if (statement instanceof AssertStmt assertion) {
-            State enabled = separateUpdates ? state.copy() : state;
+            // При отключённых проверках не вычисляется даже условие. Сообщение
+            // вычисляется только при AssertionError, с него нет нормального выхода.
+            State enabled = state.copy();
             visit(assertion.getCheck(), enabled);
-            assertion.getMessage().ifPresent(message -> visit(message, separateUpdates ? enabled.copy() : enabled));
-            return separateUpdates ? join(state, enabled) : state;
+            Optional<Boolean> condition = ConstantValues.condition(assertion.getCheck());
+            if (!condition.orElse(false)) {
+                assertion.getMessage().ifPresent(message -> visit(message, enabled.copy()));
+            }
+            return condition.orElse(true) ? join(state, enabled) : state;
         }
         if (statement instanceof ExplicitConstructorInvocationStmt invocation) {
             invocation.getArguments().forEach(argument -> visit(argument, state));
@@ -301,7 +310,7 @@ public final class ReachingDefinitions {
         if (statement instanceof LocalClassDeclarationStmt || statement instanceof LocalRecordDeclarationStmt) {
             return state;
         }
-        // yield и прочие редкие операторы: выражения в них читаются как есть
+        // В остальных операторах читаем дочерние выражения.
         statement.getChildNodes().stream()
                 .filter(Expression.class::isInstance)
                 .forEach(child -> visit((Expression) child, state));
@@ -324,31 +333,27 @@ public final class ReachingDefinitions {
 
     // У do-while нет пути непосредственно от входа к условию.
     public State executeDoWhile(DoStmt statement, State state) {
-        breaks.push(new ArrayList<>());
-        continues.push(new ArrayList<>());
-        State after = execute(statement.getBody(), state);
-        for (State continued : continues.pop()) {
-            after = join(after, continued);
-        }
-        State exit = null;
-        for (State stopped : breaks.pop()) {
-            exit = join(exit, stopped);
-        }
+        transfers.enter(statement);
+        State normal = execute(statement.getBody(), state);
+        DefinitionTransfers.Scope completed = transfers.leave();
+        State after = join(normal, joinAll(completed.continues()));
+        State exit = joinAll(completed.exits());
         if (after == null) {
             return exit;
         }
-        return join(exit, loop(statement.getCondition(), statement.getBody(), List.of(), null, after));
+        State repeated = loop(statement, statement.getCondition(), statement.getBody(), List.of(), null, after);
+        return join(exit, repeated);
     }
 
     // Голова цикла копит все, что приходит с прошлых итераций; выход - с головы (условие ложно) и из break
-    private State loop(Expression condition, Statement body, List<Expression> update, VariableDeclarationExpr element,
-                       State entry) {
+    private State loop(Statement owner, Expression condition, Statement body, List<Expression> update,
+                       VariableDeclarationExpr element, State entry) {
         Optional<Boolean> known = condition == null ? Optional.empty() : ConstantValues.condition(condition);
-        if (separateUpdates && known.filter(value -> !value).isPresent()) {
+        if (known.filter(value -> !value).isPresent()) {
             visit(condition, entry);
             return entry;
         }
-        boolean endless = known.orElse(false) || separateUpdates && condition == null && element == null;
+        boolean endless = known.orElse(false) || condition == null && element == null;
         State head = entry.copy();
         List<State> exits = new ArrayList<>();
         for (int pass = 0; pass < MAX_LOOP_PASSES; pass++) {
@@ -359,18 +364,11 @@ public final class ReachingDefinitions {
             if (element != null) {
                 element.getVariables().forEach(variable -> start.define(variable.getNameAsString(), variable));
             }
-            breaks.push(new ArrayList<>());
-            continues.push(new ArrayList<>());
+            transfers.enter(owner);
             State bodyEnd = execute(body, start.copy());
-            exits.addAll(breaks.pop());
-            List<State> repeated = new ArrayList<>(continues.pop());
-            if (bodyEnd != null) {
-                repeated.add(bodyEnd);
-            }
-            State back = null;
-            for (State state : repeated) {
-                back = join(back, state);
-            }
+            DefinitionTransfers.Scope completed = transfers.leave();
+            exits.addAll(completed.exits());
+            State back = join(joinAll(completed.continues()), bodyEnd);
             if (back != null) {
                 for (Expression step : update) {
                     visit(step, back);
@@ -385,59 +383,50 @@ public final class ReachingDefinitions {
             }
             head = next;
         }
-        State exit = null;
-        for (State state : exits) {
-            exit = join(exit, state);
-        }
-        return exit;
+        return joinAll(exits);
     }
 
-    private State executeSwitch(SwitchStmt choice, State state) {
+    private State executeSwitch(SwitchNode choice, State state) {
         visit(choice.getSelector(), state);
         Optional<List<SwitchEntry>> live = ConstantValues.liveEntries(choice);
-        boolean hasDefault = choice.getEntries().stream().anyMatch(entry -> entry.getLabels().isEmpty());
-        breaks.push(new ArrayList<>());
+        List<SwitchEntry> entries = live.orElseGet(choice::getEntries);
+        boolean hasDefault = entries.stream().anyMatch(entry -> entry.getLabels().isEmpty());
+        transfers.enter((Node) choice);
         List<State> exits = new ArrayList<>();
         State fallthrough = null;
-        for (SwitchEntry entry : choice.getEntries()) {
-            if (live.isPresent() && live.get().stream().noneMatch(found -> found == entry)) {
-                fallthrough = null;
-                continue;
-            }
-            State start = entry.getType() == SwitchEntry.Type.STATEMENT_GROUP
-                    ? join(state.copy(), fallthrough)
-                    : state.copy();
-            State end = start;
+        boolean first = true;
+        for (SwitchEntry entry : entries) {
+            boolean group = entry.getType() == SwitchEntry.Type.STATEMENT_GROUP;
+            // После известного case к следующей метке можно попасть только из предыдущей ветки.
+            State end = live.isPresent() && !first ? fallthrough : join(state, fallthrough);
+            first = false;
             for (Statement inner : entry.getStatements()) {
                 if (end == null) {
                     break;
                 }
                 end = execute(inner, end);
             }
-            if (entry.getType() == SwitchEntry.Type.STATEMENT_GROUP) {
-                fallthrough = end;
-            } else if (end != null) {
+            fallthrough = group ? end : null;
+            if (!group && end != null) {
                 exits.add(end);
             }
         }
-        exits.addAll(breaks.pop());
+        exits.addAll(transfers.leave().exits());
         if (fallthrough != null) {
             exits.add(fallthrough);
         }
-        // Значение не совпало ни с одной меткой, а default нет - switch не выполнил ничего
-        if (live.map(List::isEmpty).orElse(!hasDefault)) {
+        if (choice instanceof SwitchStmt && live.map(List::isEmpty).orElse(!hasDefault)) {
             exits.add(state);
         }
-        State exit = null;
-        for (State end : exits) {
-            exit = join(exit, end);
-        }
-        return exit;
+        return joinAll(exits);
     }
 
     // В catch доходит все, что успело присвоиться в try до исключения: считаем, что любое из присваиваний
     private State executeTry(TryStmt attempt, State state) {
         attempt.getResources().forEach(resource -> visit(resource, state));
+        if (attempt.getFinallyBlock().isPresent()) {
+            transfers.enter(attempt);
+        }
         State tryEnd = execute(attempt.getTryBlock(), state.copy());
         State caught = state.copy();
         if (separateUpdates) {
@@ -456,25 +445,38 @@ public final class ReachingDefinitions {
             normal = join(normal, execute(clause.getBody(), inCatch));
         }
         if (attempt.getFinallyBlock().isPresent()) {
-            if (separateUpdates) {
-                // Выход через return или throw в catch также проходит через finally.
-                for (CatchClause clause : attempt.getCatchClauses()) {
-                    includeWrites(clause.getBody(), caught);
-                }
+            DefinitionTransfers.Scope completed = transfers.leave();
+            // Даже аварийный выход из catch может передать записи в finally.
+            for (CatchClause clause : attempt.getCatchClauses()) {
+                includeWrites(clause.getBody(), caught);
             }
-            BlockStmt cleanup = attempt.getFinallyBlock().orElseThrow();
-            State finallyEnd = execute(cleanup, join(normal, caught));
-            if (normal == null || finallyEnd == null) {
-                return null;
-            }
-            if (separateUpdates) {
-                // finally читает также значения с аварийных выходов. При продолжении
-                // после try остаются только нормальные выходы и записи самого finally.
-                finallyEnd.retainNormalExit(normal, cleanup);
-            }
-            return finallyEnd;
+            return executeCleanup(attempt.getFinallyBlock().get(), normal, caught, completed.pending());
         }
         return normal;
+    }
+
+    private State executeCleanup(BlockStmt cleanup, State normal, State exceptional,
+                                 List<DefinitionTransfers.Pending> pending) {
+        State incoming = join(normal, exceptional);
+        for (DefinitionTransfers.Pending jump : pending) {
+            incoming.include(jump.state());
+        }
+        State end = execute(cleanup, incoming);
+        if (end == null) {
+            return null;
+        }
+        // finally может переопределить значение для любого выхода. В остальные
+        // пути не должны попасть записи, существовавшие только на этом выходе.
+        for (DefinitionTransfers.Pending jump : pending) {
+            State continued = end.copy();
+            continued.retainNormalExit(jump.state(), cleanup);
+            transfers.transfer(jump.jump(), continued);
+        }
+        if (normal == null) {
+            return null;
+        }
+        end.retainNormalExit(normal, cleanup);
+        return end;
     }
 
     public void includeWrites(BlockStmt body, State state) {
@@ -513,7 +515,7 @@ public final class ReachingDefinitions {
             String name = LocalTypes.typeName(reference.getScope().asTypeExpr().getType());
             Set<Node> definitions = state.definitions.get(name);
             if (tracked.contains(name) && definitions != null) {
-                reaching.computeIfAbsent(reference, key -> identitySet(List.of())).addAll(definitions);
+                reaching.computeIfAbsent(reference, key -> new DefinitionSites()).addAll(definitions);
             }
             return;
         }
@@ -554,6 +556,13 @@ public final class ReachingDefinitions {
         if (expression instanceof BinaryExpr binary
                 && (binary.getOperator() == BinaryExpr.Operator.AND || binary.getOperator() == BinaryExpr.Operator.OR)) {
             visit(binary.getLeft(), state);
+            Optional<Boolean> left = ConstantValues.condition(binary.getLeft());
+            if (left.isPresent()) {
+                if (left.get() == (binary.getOperator() == BinaryExpr.Operator.AND)) {
+                    visit(binary.getRight(), state);
+                }
+                return;
+            }
             State right = state.copy();
             visit(binary.getRight(), right);
             state.replaceWith(join(state, right));
@@ -563,11 +572,9 @@ public final class ReachingDefinitions {
             // Тело выполнится неизвестно когда: видит то, что есть сейчас, а снаружи ничего не меняет
             State inner = state.copy();
             lambda.getParameters().forEach(parameter -> inner.define(parameter.getNameAsString(), parameter));
-            breaks.push(new ArrayList<>());
-            continues.push(new ArrayList<>());
+            transfers.enter(lambda);
             execute(lambda.getBody(), inner);
-            breaks.pop();
-            continues.pop();
+            transfers.leave();
             return;
         }
         if (expression instanceof ObjectCreationExpr creation) {
@@ -576,19 +583,7 @@ public final class ReachingDefinitions {
             return;
         }
         if (expression instanceof SwitchExpr choice) {
-            visit(choice.getSelector(), state);
-            State merged = null;
-            for (SwitchEntry entry : choice.getEntries()) {
-                State branch = state.copy();
-                for (Statement inner : entry.getStatements()) {
-                    if (branch == null) {
-                        break;
-                    }
-                    branch = execute(inner, branch);
-                }
-                merged = join(merged, branch);
-            }
-            state.replaceWith(join(state, merged));
+            state.replaceWith(executeSwitch(choice, state));
             return;
         }
         for (Node child : expression.getChildNodes()) {
@@ -635,7 +630,7 @@ public final class ReachingDefinitions {
         if (!tracked.contains(name) || definitions == null) {
             return;
         }
-        reaching.computeIfAbsent(usage, key -> identitySet(List.of())).addAll(definitions);
+        reaching.computeIfAbsent(usage, key -> new DefinitionSites()).addAll(definitions);
     }
 
     private static State join(State left, State right) {
@@ -643,16 +638,19 @@ public final class ReachingDefinitions {
             return right == null ? null : right.copy();
         }
         State joined = left.copy();
-        if (right != null) {
-            right.definitions.forEach((name, nodes) -> joined.definitions
-                    .computeIfAbsent(name, key -> identitySet(List.of())).addAll(nodes));
-        }
+        joined.include(right);
         return joined;
     }
 
-    private static Set<Node> identitySet(Collection<Node> nodes) {
-        Set<Node> set = Collections.newSetFromMap(new IdentityHashMap<>());
-        set.addAll(nodes);
-        return set;
+    // При большом switch не копируем накопленные определения после каждой ветки.
+    private static State joinAll(List<State> paths) {
+        if (paths.isEmpty()) {
+            return null;
+        }
+        State result = paths.getFirst().copy();
+        for (int index = 1; index < paths.size(); index++) {
+            result.include(paths.get(index));
+        }
+        return result;
     }
 }

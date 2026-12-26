@@ -10,6 +10,7 @@ import com.github.javaparser.ast.expr.MemberValuePair;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
+import ru.akvine.zond.rules.support.JdbcBatchRows;
 import ru.akvine.zond.rules.support.SqlLexer;
 import ru.akvine.zond.rules.support.SqlSources;
 import ru.akvine.zond.rules.support.SqlTokens;
@@ -110,7 +111,7 @@ public abstract class AbstractSqlWithoutWhereRule extends AbstractRule {
             return QUERY_ANNOTATIONS.contains(annotation.getName().getIdentifier());
         }
         if (parent instanceof MethodCallExpr call) {
-            return QUERY_METHODS.contains(call.getNameAsString());
+            return QUERY_METHODS.contains(call.getNameAsString()) && !JdbcBatchRows.empty(call);
         }
         return parent instanceof VariableDeclarator variable
                 && QUERY_VARIABLE.matcher(variable.getNameAsString()).matches();

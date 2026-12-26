@@ -118,7 +118,7 @@ public final class SqlSources {
                 case "createNativeQuery", "createNativeMutationQuery", "createSQLQuery", "prepareStatement" ->
                         add(queries, source.path(), call.getArgument(0), true);
                 default -> {
-                    if (JDBC.contains(name) && jdbc(call)) {
+                    if (JDBC.contains(name) && jdbc(call) && !JdbcBatchRows.empty(call)) {
                         add(queries, source.path(), call.getArgument(0), true);
                     }
                 }

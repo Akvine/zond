@@ -23,6 +23,8 @@ import java.util.regex.Pattern;
 /** Одна попытка разбора с сохранением позиций. Текст ошибки JavaParser может содержать фрагменты исходника. */
 public final class JavaSyntaxRecovery {
     private static final char BACKTICK = '`';
+    // JavaParser сохраняет токены для пробелов перед первым объявлением.
+    private static final int MAX_PADDING_COLUMNS = 64 * 1024;
     private static final int MAX_RECOVERY_BYTES = 2 * 1024 * 1024;
     // У TokenMgrException нет структурированных координат. При неизвестном формате восстановление запрещено.
     private static final Pattern LEXICAL_POSITION =
@@ -56,6 +58,12 @@ public final class JavaSyntaxRecovery {
                                     + "Для частичного анализа они заменены пробелами в памяти", true));
                 }
                 return failed(file, line, column, "Недопустимая обратная кавычка в Java");
+            }
+            Optional<CompilationUnit> unpadded = retryPadding(file, parser);
+            if (unpadded.isPresent()) {
+                return new Attempt(unpadded, new JavaParseDiagnostic(file, line, column,
+                        "Нулевые байты по краям Java-файла. Для частичного анализа нулевое заполнение "
+                                + "исключено в памяти с сохранением позиций кода", true));
             }
             return failed(file, line, column, "Ошибка лексического анализа Java");
         }
@@ -131,6 +139,54 @@ public final class JavaSyntaxRecovery {
                 && name.getBegin().filter(start -> start.line == line && start.column == column + 1).isPresent())
                 .isPresent();
         return verified ? Optional.of(unit.setStorage(file, StandardCharsets.UTF_8)) : Optional.empty();
+    }
+
+    // Оставляем исходные координаты первой строки, но не передаём лексеру
+    // потенциально большой хвост пустого заполнения. Нули внутри текста не трогаем.
+    private static Optional<CompilationUnit> retryPadding(Path file, JavaParser parser) throws IOException {
+        if (Files.size(file) > MAX_RECOVERY_BYTES) {
+            return Optional.empty();
+        }
+        String source = Files.readString(file, StandardCharsets.UTF_8);
+        int start = 0;
+        int end = source.length();
+        while (start < end && source.charAt(start) == '\0') {
+            start++;
+        }
+        while (end > start && source.charAt(end - 1) == '\0') {
+            end--;
+        }
+        if (start == end || start == 0 && end == source.length() || start > MAX_PADDING_COLUMNS) {
+            return Optional.empty();
+        }
+        String content = source.substring(start, end);
+        if (content.indexOf('\0') >= 0 || content.isBlank()) {
+            return Optional.empty();
+        }
+        ParseResult<CompilationUnit> retry = parser.parse(" ".repeat(start) + content);
+        if (!retry.isSuccessful()) {
+            return Optional.empty();
+        }
+        boolean mostlyPadding = source.length() - content.length() > content.length();
+        return retry.getResult().filter(unit -> plausibleSource(unit, mostlyPadding))
+                .map(unit -> unit.setStorage(file, StandardCharsets.UTF_8));
+    }
+
+    private static boolean plausibleSource(CompilationUnit unit, boolean mostlyPadding) {
+        if (unit.getModule().isPresent()) {
+            return true;
+        }
+        if (unit.getTypes().isEmpty()) {
+            return false;
+        }
+        // Короткое пустое объявление в массе нулей возможно и внутри двоичного файла.
+        // Для такого входа нужны дополнительные признаки связного исходного кода.
+        if (!mostlyPadding || unit.getPackageDeclaration().isPresent() || !unit.getImports().isEmpty()) {
+            return true;
+        }
+        return unit.getTypes().stream().anyMatch(type -> !type.getMembers().isEmpty()
+                || type.isRecordDeclaration() && !type.asRecordDeclaration().getParameters().isEmpty()
+                || type.isEnumDeclaration() && !type.asEnumDeclaration().getEntries().isEmpty());
     }
 
     private static int offset(String source, int line, int column) {

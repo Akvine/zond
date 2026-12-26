@@ -6,6 +6,7 @@ import com.github.javaparser.resolution.model.SymbolReference;
 import com.github.javaparser.symbolsolver.javassistmodel.JavassistFactory;
 import javassist.ClassPath;
 import javassist.ClassPool;
+import javassist.CtClass;
 import javassist.NotFoundException;
 
 import java.io.ByteArrayInputStream;
@@ -111,7 +112,11 @@ public final class LibraryTypes implements TypeSolver {
                 library.appendClassPath(this);
                 pool = library;
             }
-            return JavassistFactory.toTypeDeclaration(pool.get(binary), module);
+            CtClass declaration = pool.get(binary);
+            if (declaration.isInterface() && !declaration.isAnnotation()) {
+                return new LibraryInterface(declaration, module);
+            }
+            return JavassistFactory.toTypeDeclaration(declaration, module);
         }
     }
 

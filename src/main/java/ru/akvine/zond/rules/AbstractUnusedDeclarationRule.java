@@ -4,6 +4,7 @@ import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
+import ru.akvine.zond.rules.support.ExecutionSources;
 import ru.akvine.zond.rules.support.ProjectUsages;
 
 import java.util.ArrayList;
@@ -21,6 +22,14 @@ public abstract class AbstractUnusedDeclarationRule extends AbstractRule impleme
      */
     protected abstract void check(
             SourceFile sourceFile, TypeDeclaration<?> type, ProjectUsages usages, List<Violation> violations);
+
+    protected String coverage(SourceFile source) {
+        return ExecutionSources.testsExcluded(source) ? " (тесты исключены)" : "";
+    }
+
+    protected String scope(SourceFile source) {
+        return ExecutionSources.testsExcluded(source) ? "в проверенных исходниках" : "в проекте";
+    }
 
     @Override
     public List<Violation> checkProject(List<SourceFile> sourceFiles) {

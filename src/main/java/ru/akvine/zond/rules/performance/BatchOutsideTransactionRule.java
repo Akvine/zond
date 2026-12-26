@@ -12,10 +12,15 @@ import ru.akvine.zond.models.TestPaths;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractContextRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.files.JdbcBatchEnvironment;
 import ru.akvine.zond.rules.files.JdbcDatabases;
 import ru.akvine.zond.rules.support.CallGraph;
 import ru.akvine.zond.rules.support.CodeContexts;
+import ru.akvine.zond.rules.support.JdbcBatchRows;
 import ru.akvine.zond.rules.support.JdbcBatches;
+import ru.akvine.zond.rules.support.JdbcStatementBatch;
+import ru.akvine.zond.rules.support.JdbcStatementBatch.AutoCommit;
+import ru.akvine.zond.rules.support.SpringContexts;
 import ru.akvine.zond.rules.support.TransactionScopes;
 
 import java.util.ArrayList;
@@ -35,7 +40,8 @@ public class BatchOutsideTransactionRule extends AbstractContextRule {
     private static final Set<String> COMMIT_PER_ROW = Set.of(
             JdbcDatabases.MYSQL, JdbcDatabases.MARIADB, JdbcDatabases.SQL_SERVER, JdbcDatabases.SYBASE,
             JdbcDatabases.SQLITE);
-    private static final String GET_CONNECTION = "getConnection";
+    public record Advice(String text, boolean uncertain) {
+    }
 
     private static final String TEMPLATE_ADVICE = "выполняйте пакет в одной транзакции - @Transactional"
             + " или TransactionTemplate";
@@ -54,13 +60,6 @@ public class BatchOutsideTransactionRule extends AbstractContextRule {
 
     @Override
     public List<Violation> checkContext(ScanContext context) {
-        Set<String> databases = JdbcDatabases.of(context);
-        boolean commitsPerRow = databases.stream().anyMatch(COMMIT_PER_ROW::contains);
-        // Проект работает только с базами, которым транзакция пакет не ускоряет
-        if (!databases.isEmpty() && !commitsPerRow) {
-            return List.of();
-        }
-
         CallGraph graph = CallGraph.of(context.sources());
         List<Violation> violations = new ArrayList<>();
         for (SourceFile source : context.sources()) {
@@ -68,9 +67,13 @@ public class BatchOutsideTransactionRule extends AbstractContextRule {
                 continue;
             }
             for (MethodCallExpr call : source.nodesOf(MethodCallExpr.class)) {
-                Optional<String> advice = findAdvice(call);
-                if (advice.isEmpty() || JdbcBatches.emptyNamedBatch(call) || CodeContexts.isStartup(call)
-                        || TransactionScopes.isInTransaction(call, graph)) {
+                Optional<Advice> advice = advice(call, graph);
+                if (advice.isEmpty() || CodeContexts.isStartup(call)) {
+                    continue;
+                }
+                Set<String> databases = JdbcBatchEnvironment.of(context).databases(source.path());
+                boolean commitsPerRow = databases.stream().anyMatch(COMMIT_PER_ROW::contains);
+                if (!databases.isEmpty() && !commitsPerRow) {
                     continue;
                 }
                 Violation violation = violation(source.path(),
@@ -78,9 +81,10 @@ public class BatchOutsideTransactionRule extends AbstractContextRule {
                         "Для '" + call.getScope().get() + "." + call.getNameAsString() + "(...)' не видна общая"
                                 + " транзакция. При autoCommit возможна отдельная фиксация операций в пакете."
                                 + " Проверьте драйвер, источник данных и границы транзакции. При необходимости "
-                                + advice.get());
+                                + advice.get().text());
                 // С какой базой работает проект, не видно: PostgreSQL и Oracle транзакция пакет не ускорит
-                violations.add(commitsPerRow ? violation : violation.withConfidence(Confidence.SUSPICION));
+                violations.add(commitsPerRow && !advice.get().uncertain() ? violation
+                        : violation.withConfidence(Confidence.SUSPICION));
             }
         }
         return violations;
@@ -96,22 +100,31 @@ public class BatchOutsideTransactionRule extends AbstractContextRule {
         return ErrorType.PERFORMANCE;
     }
 
-    /**
-     * @return как выполнить пакет в транзакции, если вызов - пакетная запись
-     */
-    private Optional<String> findAdvice(MethodCallExpr call) {
+    private Optional<Advice> advice(MethodCallExpr call, CallGraph graph) {
         if (JdbcBatches.isBatchUpdate(call)) {
-            return Optional.of(TEMPLATE_ADVICE);
+            if (JdbcBatchRows.atMostOne(call) || TransactionScopes.isInTransaction(call, graph)) {
+                return Optional.empty();
+            }
+            return Optional.of(new Advice(TEMPLATE_ADVICE, false));
         }
         if (!JdbcBatches.isExecuteBatch(call)) {
             return Optional.empty();
         }
-        // Режим соединения известен, только когда метод сам берет его из источника данных: соединение,
-        // полученное параметром, мог настроить вызывающий код
-        boolean opensConnection = call.findAncestor(MethodDeclaration.class)
-                .filter(method -> method.findAll(MethodCallExpr.class).stream()
-                        .anyMatch(other -> GET_CONNECTION.equals(other.getNameAsString())))
-                .isPresent();
-        return opensConnection ? Optional.of(CONNECTION_ADVICE) : Optional.empty();
+        Optional<JdbcStatementBatch> batch = JdbcStatementBatch.of(call);
+        if (batch.isEmpty()) {
+            return Optional.empty();
+        }
+        AutoCommit state = batch.get().autoCommit();
+        if (state == AutoCommit.DISABLED || state == AutoCommit.EXTERNAL || batch.get().atMostOne()) {
+            return Optional.empty();
+        }
+        // Ручная транзакция другого соединения не защищает этот statement.
+        boolean manual = call.findAncestor(MethodDeclaration.class)
+                .map(method -> graph.contexts().of(method).at(call) == SpringContexts.Scope.MANUAL)
+                .orElse(false);
+        if (state != AutoCommit.ENABLED && !manual && TransactionScopes.isInTransaction(call, graph)) {
+            return Optional.empty();
+        }
+        return Optional.of(new Advice(CONNECTION_ADVICE, state == AutoCommit.UNCERTAIN));
     }
 }

@@ -9,7 +9,6 @@ import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 
-import java.util.LinkedHashSet;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
@@ -27,27 +26,7 @@ public final class JdbcTemplateBindings {
 
     public static void named(MethodCallExpr call, QueryParameters parameters, BiConsumer<Node, String> report,
                              QueryBindingPath reachable) {
-        Set<String> missing = new LinkedHashSet<>();
-        for (QueryParameters.Token token : parameters.tokens()) {
-            if (token.value().startsWith(":")) {
-                missing.add(token.value());
-            }
-        }
-        if (missing.isEmpty()) {
-            return;
-        }
-        if (call.getArguments().size() > 1) {
-            Optional<Set<String>> supplied = NamedParameterKeys.of(call.getArgument(1), reachable);
-            if (supplied.isEmpty()) {
-                return;
-            }
-            // Лишние ключи разрешены. Одна и та же карта часто используется для данных и для COUNT.
-            missing.removeAll(supplied.get());
-        }
-        if (!missing.isEmpty()) {
-            report.accept(call, "В NamedParameterJdbcTemplate не переданы параметры запроса "
-                    + String.join(", ", missing) + ". Проверьте имена ключей");
-        }
+        NamedBindingMismatch.find(call, parameters, reachable).ifPresent(issue -> report.accept(call, issue.message()));
     }
 
     public static void positional(MethodCallExpr call, QueryParameters parameters, BiConsumer<Node, String> report,
