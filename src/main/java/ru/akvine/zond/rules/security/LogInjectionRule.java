@@ -56,7 +56,7 @@ public class LogInjectionRule extends AbstractTaintRule {
                 continue;
             }
             findRawInput(call, taint).ifPresent(input -> {
-                Violation violation = violation(sourceFile, call,
+                Violation violation = violation(taint, sourceFile, call,
                         "Источник '" + input.source() + "' участвует в записи лога. "
                                 + (input.text() ? "Проверьте, исключены ли переводы строк в значении или при выводе."
                                 : "Проверьте, попадает ли текст в toString() и как кодируются переводы строк."));

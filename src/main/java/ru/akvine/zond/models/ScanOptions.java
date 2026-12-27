@@ -87,6 +87,8 @@ public record ScanOptions(
             "third_party", "third-party", "thirdparty", "third_parties", "vendor", "vendored");
     private static final Set<String> SERVICE_DIRECTORIES =
             Set.of(".claude", ".git", ".idea", ".gradle", ".mvn", ".vscode", ".svn", ".hg");
+    private static final Set<String> GRADLE_REPORTS = Set.of("reports", "test-results");
+    private static final Set<String> MAVEN_REPORTS = Set.of("site", "surefire-reports", "failsafe-reports");
     private static final String OLD_NAME_PREFIX = "Check";
 
     /**
@@ -198,10 +200,24 @@ public record ScanOptions(
         Path absoluteRoot = root.toAbsolutePath().normalize();
         Path absoluteFile = file.toAbsolutePath().normalize();
         Path relative = absoluteFile.startsWith(absoluteRoot) ? absoluteRoot.relativize(absoluteFile) : file;
+        return servicePath(relative);
+    }
+
+    /** Путь всегда от выбранного корня. Внутри src имена build и reports могут быть частью Java-пакета. */
+    public static boolean servicePath(Path relative) {
+        String previous = "";
+        boolean sources = false;
         for (Path part : relative) {
-            if (SERVICE_DIRECTORIES.contains(part.toString())) {
+            String name = part.toString();
+            if (SERVICE_DIRECTORIES.contains(name)) {
                 return true;
             }
+            if (!sources && (previous.equals("build") && GRADLE_REPORTS.contains(name)
+                    || previous.equals("target") && MAVEN_REPORTS.contains(name))) {
+                return true;
+            }
+            sources |= SOURCE_DIRECTORY.equals(name);
+            previous = name;
         }
         return false;
     }

@@ -1,157 +1,106 @@
 package ru.akvine.zond.rules.logical;
 
-import com.github.javaparser.ast.Node;
-import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
-import com.github.javaparser.ast.body.MethodDeclaration;
-import com.github.javaparser.ast.expr.AnnotationExpr;
+import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
-import ru.akvine.zond.models.ConfigProperty;
-import ru.akvine.zond.models.ScanContext;
-import ru.akvine.zond.models.SourceFile;
-import ru.akvine.zond.models.Violation;
-import ru.akvine.zond.rules.AbstractContextRule;
+import ru.akvine.zond.rules.EnterpriseRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.support.CacheAnnotations;
-import ru.akvine.zond.rules.support.ProjectWords;
-import ru.akvine.zond.rules.support.StringLiterals;
+import ru.akvine.zond.rules.support.AnnotationValues;
+import ru.akvine.zond.rules.support.Evidence;
+import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.Review;
 import ru.akvine.zond.rules.support.TestClasses;
+import ru.akvine.zond.rules.support.cache.CacheOperations;
+import ru.akvine.zond.rules.support.cache.CacheOperations.Operation;
+import ru.akvine.zond.rules.support.cache.CacheOperations.Region;
 
-import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 
 @Component
-public class CacheWithoutEvictionRule extends AbstractContextRule {
-    // Срок жизни записей и готовые менеджеры кеша со своими настройками вытеснения: устаревшее уйдет само
-    private static final Set<String> EXPIRATION = Set.of(
-            "expireAfterWrite", "expireAfterAccess", "expireAfter", "refreshAfterWrite", "entryTtl",
-            "setTimeToLive", "timeToLiveSeconds", "setDefaultExpiration", "setExpiryPolicyFactory",
-            "CreatedExpiryPolicy", "withExpiry", "EhCacheCacheManager", "JCacheCacheManager", "HazelcastCacheManager");
-    // Свойства, которыми срок жизни либо внешний файл настроек кеша задаются без кода
-    private static final List<String> EXPIRATION_PROPERTIES = List.of(
-            "spring.cache.redis.time-to-live", "spring.cache.jcache.config", "spring.cache.ehcache.config",
-            "spring.cache.couchbase.expiration", "spring.cache.infinispan.config", "spring.cache.hazelcast.config");
-    private static final String CAFFEINE_SPEC = "spring.cache.caffeine.spec";
-    private static final String EXPIRE = "expire";
-    private static final String REFRESH = "refresh";
-    private static final String CACHE_TYPE = "spring.cache.type";
-    private static final String NO_CACHE = "none";
+public class CacheWithoutEvictionRule extends EnterpriseRule {
+    private static final Set<String> INVALIDATION = Set.of("evict", "evictIfPresent", "clear", "invalidate", "put");
+    private static final Set<String> REGION_NAMES = Set.of("value", "cacheNames");
 
-    // Кеш чистят вручную через менеджер: cacheManager.getCache("users").clear()
-    private static final String GET_CACHE = "getCache";
-    private static final String GET_CACHE_NAMES = "getCacheNames";
-
-    private record Place(SourceFile source, Node node, String method) {
+    public CacheWithoutEvictionRule() {
+        super(RuleCodes.CACHE_WITHOUT_EVICTION_RULE_CODE,
+                "Для кеша не найдено обновления записей или срока жизни",
+                ErrorLevel.MAJOR, ErrorType.LOGICAL, Confidence.PROBABLE);
     }
 
     @Override
-    public String code() {
-        return RuleCodes.CACHE_WITHOUT_EVICTION_RULE_CODE;
-    }
-
-    @Override
-    public String description() {
-        return "Сканирует проект и ищет кеши @Cacheable, которые нигде не сбрасываются и не имеют срока жизни";
-    }
-
-    @Override
-    public List<Violation> checkContext(ScanContext context) {
-        Map<String, Place> cached = new LinkedHashMap<>();
-        Set<String> evicted = new HashSet<>();
-        if (expiresByItself(context) || !collect(context.sources(), cached, evicted)) {
-            return List.of();
+    public void inspect(Review scan) {
+        CacheOperations model = CacheOperations.of(scan);
+        Map<Region, Operation> readers = new LinkedHashMap<>();
+        Set<Region> updated = new HashSet<>();
+        for (Operation operation : model.all()) {
+            if (!operation.active() || operation.manager().expires() || operation.manager().ambiguous()
+                    || operation.customResolver()) {
+                continue;
+            }
+            List<Region> regions = operation.regions();
+            if (regions.isEmpty()) {
+                regions = symbolicRegions(operation);
+            }
+            if (operation.kind().equals(CacheOperations.READ)) {
+                regions.forEach(region -> readers.putIfAbsent(region, operation));
+            } else {
+                updated.addAll(regions);
+            }
         }
-        List<Violation> violations = new ArrayList<>();
-        cached.forEach((name, place) -> {
-            if (!evicted.contains(name)) {
-                violations.add(violation(place.source(), place.node(),
-                        "Кеш '" + name + "' только наполняется (метод '" + place.method() + "'): в проекте нет"
-                                + " ни @CacheEvict / @CachePut для него, ни срока жизни записей - то, что попало"
-                                + " в кеш, останется там до перезапуска, и изменения в базе приложение не увидит;"
-                                + " сбрасывайте кеш при изменении данных либо задайте срок жизни"));
+        if (readers.isEmpty()) {
+            return;
+        }
+        Set<String> dynamic = new HashSet<>();
+        scan.calls("getCache").filter(this::cacheAccess).filter(this::invalidated).forEach(call -> {
+            String manager = model.injection(Evidence.receiver(call)).id();
+            String name = AnnotationValues.text(call.getArgument(0), scan.classes()).orElse("");
+            if (name.isEmpty()) {
+                dynamic.add(manager);
+            } else {
+                updated.add(new Region(manager, name));
             }
         });
-        return violations;
-    }
-
-    @Override
-    public ErrorLevel errorLevel() {
-        return ErrorLevel.MAJOR;
-    }
-
-    @Override
-    public ErrorType errorType() {
-        return ErrorType.LOGICAL;
-    }
-
-    /**
-     * @return false, если кеши чистят так, что по коду не понять какие: по имени из переменной или все подряд
-     */
-    private boolean collect(List<SourceFile> sources, Map<String, Place> cached, Set<String> evicted) {
-        for (SourceFile source : sources) {
-            for (ClassOrInterfaceDeclaration type : source.nodesOf(ClassOrInterfaceDeclaration.class)) {
-                if (TestClasses.isInside(type)) {
-                    continue;
-                }
-                Set<String> defaults = new HashSet<>();
-                CacheAnnotations.find(type, Set.of(CacheAnnotations.CACHE_CONFIG))
-                        .forEach(config -> defaults.addAll(CacheAnnotations.names(config)));
-                for (MethodDeclaration method : type.getMethods()) {
-                    for (AnnotationExpr annotation : CacheAnnotations.find(method, Set.of(CacheAnnotations.CACHEABLE))) {
-                        namesOf(annotation, defaults).forEach(name ->
-                                cached.putIfAbsent(name, new Place(source, annotation, method.getNameAsString())));
-                    }
-                    CacheAnnotations.find(method, CacheAnnotations.EVICTING)
-                            .forEach(annotation -> evicted.addAll(namesOf(annotation, defaults)));
-                }
+        readers.forEach((region, operation) -> {
+            if (!updated.contains(region) && !dynamic.contains(region.manager())) {
+                String name = region.name();
+                String display = name.startsWith("@") ? name.substring(name.lastIndexOf('.') + 1) : name;
+                scan.report(operation.annotation(), "Кеш '" + display + "' наполняется в методе '"
+                        + operation.method().getNameAsString()
+                        + "'. Проверьте устаревание данных, внешний сброс и настройки срока жизни у выбранного менеджера.");
             }
-            for (MethodCallExpr call : source.nodesOf(MethodCallExpr.class)) {
-                if (GET_CACHE_NAMES.equals(call.getNameAsString())) {
-                    return false;
-                }
-                if (GET_CACHE.equals(call.getNameAsString()) && call.getArguments().size() == 1) {
-                    Optional<String> name = StringLiterals.textOf(call.getArgument(0));
-                    if (name.isEmpty()) {
-                        return false;
-                    }
-                    evicted.add(name.get());
-                }
-            }
+        });
+    }
+
+    private List<Region> symbolicRegions(Operation operation) {
+        return AnnotationValues.expressions(operation.annotation(), REGION_NAMES).stream()
+                .filter(name -> name.isFieldAccessExpr() || name.isNameExpr())
+                .map(name -> new Region(operation.manager().id(), "@." + name)).toList();
+    }
+
+    private boolean cacheAccess(MethodCallExpr lookup) {
+        if (lookup.getArguments().size() != 1 || TestClasses.isInside(lookup)) {
+            return false;
         }
-        return true;
+        String type = Evidence.receiverType(lookup);
+        return type.endsWith("CacheManager") || type.equals("TransactionAwareCacheManagerProxy")
+                || type.isBlank() && Evidence.receiver(lookup).endsWith("cacheManager");
     }
 
-    private Set<String> namesOf(AnnotationExpr annotation, Set<String> defaults) {
-        Set<String> own = CacheAnnotations.names(annotation);
-        return own.isEmpty() ? defaults : own;
-    }
-
-    private boolean expiresByItself(ScanContext context) {
-        if (ProjectWords.hasAny(context.sources(), EXPIRATION)) {
+    private boolean invalidated(MethodCallExpr lookup) {
+        if (lookup.getParentNode().orElse(null) instanceof MethodCallExpr call
+                && call.getScope().orElse(null) == lookup && INVALIDATION.contains(call.getNameAsString())) {
             return true;
         }
-        return context.configFiles().stream()
-                .flatMap(file -> file.properties().stream())
-                .anyMatch(this::limitsLifetime);
-    }
-
-    private boolean limitsLifetime(ConfigProperty property) {
-        String key = property.key().toLowerCase(Locale.ROOT);
-        String value = property.value() == null ? "" : property.value().toLowerCase(Locale.ROOT);
-        if (key.equals(CACHE_TYPE)) {
-            return NO_CACHE.equals(value.trim());
-        }
-        if (key.equals(CAFFEINE_SPEC)) {
-            return value.contains(EXPIRE) || value.contains(REFRESH);
-        }
-        return EXPIRATION_PROPERTIES.contains(key);
+        VariableDeclarator local = Evidence.assigned(lookup).orElse(null);
+        return local != null && Evidence.method(lookup).stream().flatMap(Evidence::inside)
+                .filter(c -> INVALIDATION.contains(c.getNameAsString()) && Evidence.before(lookup, c))
+                .anyMatch(c -> c.getScope().flatMap(LocalTypes::aliasRoot).orElse(null) == local);
     }
 }

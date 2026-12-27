@@ -13,7 +13,8 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.Rule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.support.MethodCalls;
+import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.time.TemporalTypes;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -22,7 +23,6 @@ import java.util.stream.Collectors;
 
 @Component
 public class PeriodBetweenForExactIntervalRule implements Rule {
-    private static final String PERIOD = "Period";
     private static final String BETWEEN = "between";
 
     private static final String GET_DAYS = "getDays";
@@ -54,7 +54,8 @@ public class PeriodBetweenForExactIntervalRule implements Rule {
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
         for (MethodCallExpr between : sourceFile.nodesOf(MethodCallExpr.class)) {
-            if (!MethodCalls.isCallOn(between, PERIOD, BETWEEN)) {
+            if (!between.getNameAsString().equals(BETWEEN) || between.getArguments().size() != 2
+                    || !TemporalTypes.on(between, "java.time.Period") || !TemporalTypes.active(between)) {
                 continue;
             }
 
@@ -120,7 +121,8 @@ public class PeriodBetweenForExactIntervalRule implements Rule {
 
         List<MethodCallExpr> usages = new ArrayList<>();
         for (NameExpr reference : container.findAll(NameExpr.class)) {
-            if (!reference.getNameAsString().equals(variable.getNameAsString())) {
+            if (!reference.getNameAsString().equals(variable.getNameAsString())
+                    || LocalTypes.findDeclaration(reference).orElse(variable) != variable) {
                 continue;
             }
 

@@ -37,7 +37,7 @@ public class ComposePrivilegedServiceRule extends AbstractContextRule {
     public List<Violation> checkContext(ScanContext context) {
         List<Violation> violations = new ArrayList<>();
         for (TextFile file : context.textFiles()) {
-            ComposeFiles.services(file).forEach((name, service) -> check(file, name, service, violations));
+            ComposeFiles.services(file, context).forEach((name, service) -> check(file, name, service, violations));
         }
         return violations;
     }

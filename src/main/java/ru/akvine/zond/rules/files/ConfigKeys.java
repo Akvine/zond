@@ -15,6 +15,7 @@ import java.util.regex.Pattern;
 public class ConfigKeys {
     // Настройки самого Spring и распространенных библиотек: их читает не код проекта
     private static final List<String> FRAMEWORK_PREFIXES = List.of(
+            "quarkus.", "smallrye.", "mp.config.", "mp.messaging.", "mp.openapi.", "config_ordinal",
             "spring.", "server.", "management.", "logging.", "debug", "trace", "info.", "eureka.", "feign.",
             "resilience4j.", "springdoc.", "swagger.", "hibernate.", "jakarta.", "javax.", "mybatis.", "camel.",
             "micrometer.", "otel.", "sentry.", "zuul.", "ribbon.", "hystrix.", "vaadin.", "grpc.", "kafka.",

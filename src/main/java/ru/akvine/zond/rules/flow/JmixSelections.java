@@ -31,12 +31,14 @@ public final class JmixSelections {
             "setItems", "setSelectionMode", "setDataProvider", "setDataContainer");
     private static final Set<String> CONTAINER_CHANGES = Set.of("setItems", "setItem", "getMutableItems");
 
+    private final JmixScreenDescriptors screen;
     private final VariableDeclarator field;
     private final XmlElement grid;
     private final String container;
     private final String loader;
 
     private JmixSelections(JmixScreenDescriptors screen, VariableDeclarator field, XmlElement grid) {
+        this.screen = screen;
         this.field = field;
         this.grid = grid;
         this.container = grid.attribute("dataContainer");
@@ -58,7 +60,7 @@ public final class JmixSelections {
                 || Nodes.isInNestedScope(use, method) || changesData(method)) {
             return false;
         }
-        if (removeAction(method) || Guards.guardedByBranch(use, this::checked)
+        if (removeAction(method) || enabledAction(method) || Guards.guardedByBranch(use, this::checked)
                 || previousSetterDereferencesSelection(use)) {
             return true;
         }
@@ -90,6 +92,11 @@ public final class JmixSelections {
                         && id.equals(field.getNameAsString() + "." + action.attribute("id")));
     }
 
+    private boolean enabledAction(MethodDeclaration handler) {
+        return JmixEnabledRules.requiresSelection(handler, screen, grid, this::selectionTest)
+                && handler.findFirst(MethodCallExpr.class, this::localCall).isEmpty();
+    }
+
     private boolean checked(Expression test, boolean truth) {
         if (selectionTest(test, truth)) {
             return true;
@@ -116,12 +123,38 @@ public final class JmixSelections {
     }
 
     private boolean selectionTest(Expression test, boolean truth) {
-        if (!(test instanceof BinaryExpr binary)
-                || binary.getOperator() != (truth ? BinaryExpr.Operator.NOT_EQUALS : BinaryExpr.Operator.EQUALS)) {
+        if (!truth && selectedSetCall(test, "isEmpty")) {
+            return true;
+        }
+        if (!(test instanceof BinaryExpr binary)) {
+            return false;
+        }
+        if (selectedSetCall(binary.getLeft(), "size") && binary.getRight().isIntegerLiteralExpr()) {
+            String count = binary.getRight().asIntegerLiteralExpr().getValue();
+            if (count.equals("0") || count.equals("1")) {
+                return switch (binary.getOperator()) {
+                    case EQUALS -> truth == count.equals("1");
+                    case NOT_EQUALS -> truth == count.equals("0");
+                    case GREATER -> truth;
+                    case GREATER_EQUALS -> truth && count.equals("1");
+                    case LESS -> !truth && count.equals("1");
+                    case LESS_EQUALS -> !truth;
+                    default -> false;
+                };
+            }
+        }
+        if (binary.getOperator() != (truth ? BinaryExpr.Operator.NOT_EQUALS : BinaryExpr.Operator.EQUALS)) {
             return false;
         }
         return binary.getRight().isNullLiteralExpr() && selection(binary.getLeft())
                 || binary.getLeft().isNullLiteralExpr() && selection(binary.getRight());
+    }
+
+    private boolean selectedSetCall(Expression expression, String operation) {
+        return expression instanceof MethodCallExpr call && call.getNameAsString().equals(operation)
+                && call.getArguments().isEmpty() && call.getScope().orElse(null) instanceof MethodCallExpr selected
+                && selected.getNameAsString().equals("getSelected") && selected.getArguments().isEmpty()
+                && selected.getScope().map(JmixComponentContracts::injected).orElse(null) == field;
     }
 
     private boolean selection(Expression value) {

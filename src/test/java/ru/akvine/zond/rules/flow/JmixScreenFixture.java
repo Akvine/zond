@@ -49,7 +49,18 @@ public abstract class JmixScreenFixture {
                 """));
         options.add(source(directory, "Subscribe", """
                 package io.jmix.ui.screen;
-                public @interface Subscribe { String value() default ""; }
+                public @interface Subscribe {
+                    String value() default "";
+                    Target target() default Target.COMPONENT;
+                    String id() default "";
+                }
+                """));
+        options.add(source(directory, "Action", """
+                package io.jmix.ui.action;
+                public interface Action {
+                    public static class ActionPerformedEvent {}
+                    public void actionPerform(Object target);
+                }
                 """));
         options.add(source(directory, "CollectionContainer", """
                 package io.jmix.ui.model;
@@ -67,6 +78,7 @@ public abstract class JmixScreenFixture {
                 import org.jspecify.annotations.Nullable;
                 public interface DataGrid<E> {
                     @Nullable E getSingleSelected();
+                    java.util.Set<E> getSelected();
                     @Nullable String getColumn(String id);
                     void addColumn(String id, Object description);
                     void deselectAll();

@@ -30,9 +30,6 @@ public abstract class AbstractTaintRule extends AbstractRule implements ProjectR
         return List.of(MAX_CALL_DEPTH);
     }
 
-    // Отслеживание данных текущего сканирования: по нему находка узнает свою уверенность
-    private Taint current;
-
     @Override
     public Confidence confidence() {
         return Confidence.CONFIRMED;
@@ -47,19 +44,20 @@ public abstract class AbstractTaintRule extends AbstractRule implements ProjectR
 
     // Находка достоверна настолько, насколько достоверен источник, найденный перед ней: данные запроса -
     // подтверждено, сообщение из очереди или ответ другого сервиса - вероятно, источник не найден - подозрение
-    @Override
-    protected Violation violation(SourceFile sourceFile, Node node, String message) {
-        Violation violation = super.violation(sourceFile, node, message);
-        return current == null ? violation : violation.withConfidence(current.takeConfidence());
+    protected Violation violation(Taint taint, SourceFile sourceFile, Node node, String message) {
+        return super.violation(sourceFile, node, message).withConfidence(taint.takeConfidence());
     }
 
     @Override
     public List<Violation> checkProject(List<SourceFile> sourceFiles) {
         Taint taint = Taint.of(sourceFiles);
-        current = taint;
         taint.takeConfidence();
         taint.limitDepth(value(MAX_CALL_DEPTH));
         taint.useSink(sink());
-        return sourceFiles.stream().flatMap(sourceFile -> check(sourceFile, taint).stream()).toList();
+        try {
+            return sourceFiles.stream().flatMap(sourceFile -> check(sourceFile, taint).stream()).toList();
+        } finally {
+            taint.releaseThread();
+        }
     }
 }

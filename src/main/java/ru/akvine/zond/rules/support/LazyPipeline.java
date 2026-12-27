@@ -21,7 +21,9 @@ public final class LazyPipeline {
     private static final Set<String> REACTIVE = Set.of("Flux", "Mono");
     private static final Set<String> REACTIVE_STAGES = Set.of(
             "map", "flatMap", "filter", "concatMap", "doOnNext", "doOnSuccess", "doOnError", "take",
-            "collectList", "switchIfEmpty", "retry", "repeat", "subscribeOn", "publishOn", "then", "cache");
+            "collectList", "switchIfEmpty", "retry", "retryWhen", "repeat", "repeatWhen", "subscribeOn", "publishOn",
+            "then", "cache", "share", "timeout", "hide", "onErrorComplete", "onErrorReturn", "onErrorResume",
+            "onErrorMap", "doFinally", "doOnSubscribe", "doOnEach", "doOnTerminate");
     private static final int MAX_LINKS = 24;
 
     private LazyPipeline() {}

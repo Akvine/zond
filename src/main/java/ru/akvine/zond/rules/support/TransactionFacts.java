@@ -8,6 +8,7 @@ import com.github.javaparser.ast.expr.*;
 import com.github.javaparser.ast.stmt.*;
 import java.util.*;
 import lombok.experimental.UtilityClass;
+import ru.akvine.zond.rules.support.retry.RetryPolicy;
 
 @UtilityClass
 public class TransactionFacts {
@@ -155,40 +156,18 @@ public class TransactionFacts {
         return sum;
     }
 
-    /** Паузы Spring Retry учитываем только при вызове через прокси и заданном фиксированном интервале. */
+    /** Паузы относятся к внешней транзакции только при реальном синхронном вызове через прокси. */
     public long retryWait(CallGraph.Call edge) {
         MethodDeclaration method = edge.target();
-        long count = attempts(method);
-        if (count < 2
-                || !TransactionScopes.throughProxy(edge.site(), method)
+        if (!TransactionScopes.throughProxy(edge.site(), method)
                 || TransactionScopes.isAsync(method)
                 || CodeContexts.isDeferred(edge.site())) {
             return 0;
         }
-        long delay = Annotations.find(method, "Retryable")
-                .flatMap(a -> Queries.member(a, "backoff"))
-                .filter(Expression::isAnnotationExpr)
-                .map(Expression::asAnnotationExpr)
-                .filter(a -> member(a, "multiplier").isEmpty()
-                        && member(a, "delayExpression").isEmpty())
-                .map(a -> positive(member(a, "delay").isEmpty() ? member(a, "value") : member(a, "delay")))
-                .orElse(-1L);
-        return delay > 0 && delay <= Long.MAX_VALUE / count ? delay * (count - 1) : 0;
+        return RetryPolicy.of(method).totalWaitMillis();
     }
 
     public long attempts(MethodDeclaration method) {
-        return Annotations.find(method, "Retryable")
-                .map(a -> {
-                    String value = member(a, "maxAttempts");
-                    if (!value.isEmpty()) {
-                        return positive(value);
-                    }
-                    String retries = member(a, "maxRetries");
-                    if (!retries.isEmpty()) {
-                        return positive(retries) + 1;
-                    }
-                    return -1L;
-                })
-                .orElse(-1L);
+        return RetryPolicy.of(method).attempts();
     }
 }

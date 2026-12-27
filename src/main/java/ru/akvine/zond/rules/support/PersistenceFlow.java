@@ -15,7 +15,13 @@ public final class PersistenceFlow {
         ENTITY,
         SESSION,
         DISCARDED_MANAGED_CHANGE,
-        QUERY_BEFORE_EXPLICIT_FLUSH
+        QUERY_BEFORE_EXPLICIT_FLUSH,
+        REFRESH_BEFORE_FLUSH,
+        CLEAR_BEFORE_FLUSH;
+
+        public boolean checksPendingChanges() {
+            return this == REFRESH_BEFORE_FLUSH || this == CLEAR_BEFORE_FLUSH;
+        }
     }
 
     public enum Status {
@@ -66,6 +72,8 @@ public final class PersistenceFlow {
     private static final class Budget {
         private final Traversal traversal;
         int next;
+        // Один и тот же параметр или внедрённый менеджер может впервые встретиться в разных ветвях.
+        private final Map<Node, Map<String, Integer>> persistenceContexts = new IdentityHashMap<>();
         int calls = 64;
         int expandedDepth = 1;
         boolean transactionBound;
@@ -103,7 +111,9 @@ public final class PersistenceFlow {
     private final Map<Integer, Relation> relations = new HashMap<>();
     private final Set<Integer> contexts = new HashSet<>(), closed = new HashSet<>();
     private final Set<String> loaded = new HashSet<>();
-    private final Set<Integer> dirty = new HashSet<>(), deferredFlush = new HashSet<>();
+    // Сохраняем владельца изменения даже после выхода локальной ссылки из области видимости.
+    private final Map<Integer, Integer> dirty = new LinkedHashMap<>();
+    private final Set<Integer> deferredFlush = new HashSet<>();
 
     public record Query(int context, String entity, Boolean deferred, Optional<RepositoryFetch.Plan> plan) {
     }
@@ -120,6 +130,12 @@ public final class PersistenceFlow {
     }
 
     public static void inspect(Review scan, Kind kind) {
+        if (kind.checksPendingChanges()) {
+            String terminal = kind == Kind.REFRESH_BEFORE_FLUSH ? "refresh" : "clear";
+            if (scan.calls(terminal).noneMatch(PersistenceFlow::contextOperation)) {
+                return;
+            }
+        }
         boolean transactionBound = scan.setting("spring.jpa.open-in-view")
                 .filter("false"::equalsIgnoreCase)
                 .isPresent();
@@ -466,6 +482,14 @@ public final class PersistenceFlow {
                     continue;
                 }
                 intersect(yes);
+            } else if (kind.checksPendingChanges() && Nodes.isLoop(statement)) {
+                inspectLoop(statement);
+            } else if (kind.checksPendingChanges() && statement instanceof SynchronizedStmt synchronizedBlock) {
+                if (!block(synchronizedBlock.getBody())) {
+                    return false;
+                }
+            } else if (kind.checksPendingChanges() && statement instanceof TryStmt guarded) {
+                inspectGuarded(guarded);
             } else {
                 names.clear();
                 entities.clear();
@@ -473,6 +497,55 @@ public final class PersistenceFlow {
             }
         }
         return true;
+    }
+
+    /** Для предупреждения достаточно одного выполнимого прохода. Нулевое число итераций тоже возможно. */
+    private void inspectLoop(Statement loop) {
+        if (loop instanceof WhileStmt test && test.getCondition() instanceof BooleanLiteralExpr condition
+                && !condition.getValue()) {
+            return;
+        }
+        Statement body = switch (loop) {
+            case ForEachStmt each -> each.getBody();
+            case ForStmt counted -> counted.getBody();
+            case WhileStmt repeated -> repeated.getBody();
+            case DoStmt once -> once.getBody();
+            default -> null;
+        };
+        if (body == null) {
+            return;
+        }
+        PersistenceFlow iteration = fork();
+        if (iteration.body(body)) {
+            if (loop instanceof DoStmt) {
+                adopt(iteration);
+            } else {
+                intersect(iteration);
+            }
+        }
+    }
+
+    private void inspectGuarded(TryStmt attempt) {
+        PersistenceFlow normal = fork();
+        for (Expression resource : attempt.getResources()) {
+            normal.eval(resource);
+        }
+        boolean continues = normal.block(attempt.getTryBlock());
+        for (CatchClause handler : attempt.getCatchClauses()) {
+            PersistenceFlow caught = fork();
+            if (caught.block(handler.getBody())) {
+                if (continues) {
+                    normal.intersect(caught);
+                } else {
+                    normal.adopt(caught);
+                    continues = true;
+                }
+            }
+        }
+        if (continues) {
+            adopt(normal);
+        }
+        attempt.getFinallyBlock().ifPresent(this::block);
     }
 
     private boolean body(Statement stmt) {
@@ -497,6 +570,9 @@ public final class PersistenceFlow {
     /** Не вычисляем условие повторно, если оно содержит вызовы с побочными эффектами. */
     public Optional<Boolean> membership(Expression condition) {
         Expression value = Nodes.unwrap(condition);
+        if (value instanceof BooleanLiteralExpr literal) {
+            return Optional.of(literal.getValue());
+        }
         boolean negate = false;
         while (value instanceof UnaryExpr unary && unary.getOperator() == UnaryExpr.Operator.LOGICAL_COMPLEMENT) {
             negate = !negate;
@@ -536,7 +612,12 @@ public final class PersistenceFlow {
         managed.entrySet().removeIf(e -> !e.getValue().equals(other.managed.get(e.getKey())));
         closed.retainAll(other.closed);
         loaded.addAll(other.loaded);
-        dirty.retainAll(other.dirty);
+        if (kind.checksPendingChanges()) {
+            // Для риска потери достаточно пути, на котором синхронизации не было.
+            dirty.putAll(other.dirty);
+        } else {
+            dirty.entrySet().retainAll(other.dirty.entrySet());
+        }
         deferredFlush.retainAll(other.deferredFlush);
         queries.entrySet().removeIf(e -> !e.getValue().equals(other.queries.get(e.getKey())));
     }
@@ -559,7 +640,7 @@ public final class PersistenceFlow {
         loaded.clear();
         loaded.addAll(branch.loaded);
         dirty.clear();
-        dirty.addAll(branch.dirty);
+        dirty.putAll(branch.dirty);
         deferredFlush.clear();
         deferredFlush.addAll(branch.deferredFlush);
         queries.clear();
@@ -589,6 +670,15 @@ public final class PersistenceFlow {
             return receiver + e;
         }
         return e.toString();
+    }
+
+    private int contextIdentity(Expression expression, String name) {
+        if (!kind.checksPendingChanges()) {
+            return ++budget.next;
+        }
+        Node declaration = LocalTypes.findDeclaration(expression).orElse(expression);
+        return budget.persistenceContexts.computeIfAbsent(declaration, ignored -> new HashMap<>())
+                .computeIfAbsent(name, ignored -> ++budget.next);
     }
 
     private int eval(Expression expression) {
@@ -629,7 +719,7 @@ public final class PersistenceFlow {
                 return names.get(name);
             }
             if (LocalTypes.typeOf(e).filter(CONTEXTS::contains).isPresent()) {
-                int id = ++budget.next;
+                int id = contextIdentity(e, name);
                 names.put(name, id);
                 contexts.add(id);
                 if (budget.transactionBound
@@ -690,7 +780,7 @@ public final class PersistenceFlow {
                 if (!deferred) {
                     flushed(query.context);
                 } else if (kind == Kind.QUERY_BEFORE_EXPLICIT_FLUSH) {
-                    for (int id : dirty) {
+                    for (int id : dirty.keySet()) {
                         Entity value = entities.get(id);
                         if (value != null
                                 && value.status == Status.MANAGED
@@ -994,7 +1084,8 @@ public final class PersistenceFlow {
     }
 
     private void mutate(int id, String field, Node site) {
-        if (kind != Kind.DISCARDED_MANAGED_CHANGE && kind != Kind.QUERY_BEFORE_EXPLICIT_FLUSH) {
+        if (!kind.checksPendingChanges() && kind != Kind.DISCARDED_MANAGED_CHANGE
+                && kind != Kind.QUERY_BEFORE_EXPLICIT_FLUSH) {
             return;
         }
         PersistenceFlow.Entity entity = entities.get(id);
@@ -1002,23 +1093,24 @@ public final class PersistenceFlow {
             return;
         }
         ClassOrInterfaceDeclaration type = scan.classes().find(entity.type).orElse(null);
-        if (type == null || Annotations.has(type, "Immutable")) {
+        if (type != null && Annotations.has(type, "Immutable")) {
             return;
         }
-        FieldDeclaration member = type.getFieldByName(field).orElse(null);
-        if (member == null
-                || member.isStatic()
-                || member.isTransient()
-                || Annotations.has(member, "Transient")
+        FieldDeclaration member = type == null ? null : type.getFieldByName(field).orElse(null);
+        if (member == null) {
+            if (!kind.checksPendingChanges()) {
+                return;
+            }
+        } else if (member.isStatic() || member.isTransient() || Annotations.has(member, "Transient")
                 || "false".equals(Evidence.annotation(member, "Column", "updatable"))) {
             return;
         }
-        dirty.add(id);
+        dirty.put(id, entity.context);
         record(id, site, "изменение " + entity.type + "." + field);
     }
 
     private void flushed(int context) {
-        dirty.removeIf(i -> !entities.containsKey(i) || entities.get(i).context == context);
+        dirty.values().removeIf(owner -> owner == context);
     }
 
     private int operation(int owner, MethodCallExpr call, int[] args) {
@@ -1031,6 +1123,14 @@ public final class PersistenceFlow {
         }
         if (method.equals("flush")) {
             flushed(owner);
+        }
+        if (kind == Kind.CLEAR_BEFORE_FLUSH && method.equals("clear")) {
+            for (Map.Entry<Integer, Integer> pending : dirty.entrySet()) {
+                if (pending.getValue() == owner) {
+                    report(pending.getKey(), call, "В этом контексте остались изменения. Проверьте flush() перед clear()");
+                    break;
+                }
+            }
         }
         if (method.equals("clear") || method.equals("close")) {
             flushed(owner);
@@ -1081,10 +1181,25 @@ public final class PersistenceFlow {
             }
             int copy = ++budget.next;
             entities.put(copy, new Entity(owner, entity == null ? "" : entity.type, Status.MANAGED, false));
+            if (kind == Kind.CLEAR_BEFORE_FLUSH) {
+                dirty.put(copy, owner);
+            }
             record(copy, call, "merge() возвращает управляемую копию");
             return copy;
         }
+        if (entity == null && kind.checksPendingChanges() && method.equals("persist")
+                && call.getArgument(0).isNameExpr()) {
+            id = ++budget.next;
+            entity = new Entity(owner, LocalTypes.typeOf(call.getArgument(0)).orElse(""), Status.NEW, false);
+            entities.put(id, entity);
+            names.put(reference(call.getArgument(0)), id);
+        }
         if (entity == null) {
+            if (kind == Kind.CLEAR_BEFORE_FLUSH && (method.equals("persist") || method.equals("remove"))) {
+                // У записи без доступной ссылки остаётся хотя бы идентичность контекста.
+                dirty.put(owner, owner);
+                record(owner, call, method + "()");
+            }
             return 0;
         }
         if (entity.context != 0 && entity.context != owner && entity.status != Status.DETACHED) {
@@ -1100,11 +1215,14 @@ public final class PersistenceFlow {
                 if (entity.status == Status.DETACHED) {
                     invalid(id, call, entity);
                 } else {
+                    if (kind == Kind.CLEAR_BEFORE_FLUSH && entity.status != Status.MANAGED) {
+                        dirty.put(id, owner);
+                    }
                     entities.put(id, entity.update(owner, Status.MANAGED));
                 }
             }
             case "detach", "evict" -> {
-                if (dirty.remove(id) && kind == Kind.DISCARDED_MANAGED_CHANGE) {
+                if (dirty.remove(id) != null && kind == Kind.DISCARDED_MANAGED_CHANGE) {
                     report(id, call, method + "() отсоединяет изменённую " + entity.type + " до flush()");
                 }
                 if (entity.status == Status.MANAGED || entity.status == Status.REMOVED) {
@@ -1117,12 +1235,17 @@ public final class PersistenceFlow {
                     invalid(id, call, entity);
                 }
                 if (entity.status == Status.MANAGED) {
+                    if (kind == Kind.CLEAR_BEFORE_FLUSH) {
+                        dirty.put(id, owner);
+                    }
                     entities.put(id, entity.update(owner, Status.REMOVED));
                 }
             }
             case "refresh", "lock" -> {
                 if (method.equals("refresh")) {
-                    dirty.remove(id);
+                    if (dirty.remove(id) != null && kind == Kind.REFRESH_BEFORE_FLUSH && entity.status == Status.MANAGED) {
+                        report(id, call, "Изменения этой сущности ещё не отправлены в БД. Проверьте flush() перед refresh()");
+                    }
                 }
                 if (entity.status != Status.MANAGED) {
                     invalid(id, call, entity);

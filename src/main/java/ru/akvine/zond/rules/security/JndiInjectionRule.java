@@ -45,7 +45,7 @@ public class JndiInjectionRule extends AbstractTaintRule {
                 continue;
             }
             Optional<Taint.Source> source = taint.findSource(call.getArgument(0));
-            source.ifPresent(input -> violations.add(violation(sourceFile, call,
+            source.ifPresent(input -> violations.add(violation(taint, sourceFile, call,
                     "Имя для поиска в JNDI берется из данных '" + input + "': значение вида ldap://чужой-сервер/x"
                             + " заставит приложение загрузить и выполнить чужой объект; не передавайте в lookup"
                             + " данные клиента либо сверяйте имя со списком допустимых")));

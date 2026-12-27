@@ -14,6 +14,7 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.routes.RouteParameter;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -52,7 +53,8 @@ public class OptionalAsFieldOrParameterRule extends AbstractRule {
         for (Parameter parameter : sourceFile.nodesOf(Parameter.class)) {
             Node owner = parameter.getParentNode().orElse(null);
             boolean isDeclared = owner instanceof MethodDeclaration || owner instanceof ConstructorDeclaration;
-            if (isDeclared && OPTIONAL.equals(LocalTypes.typeName(parameter.getType()))) {
+            if (isDeclared && OPTIONAL.equals(LocalTypes.typeName(parameter.getType()))
+                    && !RouteParameter.frameworkOptional(parameter)) {
                 violations.add(violation(sourceFile, parameter,
                         "Optional в роли параметра '" + parameter.getNameAsString() + "': вызывающему коду придется"
                                 + " оборачивать значение, а сам параметр все равно может прийти null;"

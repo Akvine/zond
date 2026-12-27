@@ -41,7 +41,7 @@ public class EqualityHierarchyPrecisionTest {
         results.put(right, 2);
         assertThat(results).hasSize(1).containsEntry(left, 2);
         String source = Files.readString(Path.of("src/test/java/accuracy/ResponseEquality.java"));
-        assertThat(problems(source)).singleElement().asString().contains("'VariableAnswer'");
+        assertThat(problems(source)).filteredOn(message -> message.contains("'VariableAnswer'")).hasSize(1);
     }
 
     @Test
@@ -194,5 +194,84 @@ public class EqualityHierarchyPrecisionTest {
                 .satisfiesExactlyInAnyOrder(
                         issue -> assertThat(issue.file().startsWith("one") && issue.errorLevel() == ErrorLevel.INFO).isTrue(),
                         issue -> assertThat(issue.file().startsWith("two") && issue.errorLevel() == ErrorLevel.MINOR).isTrue());
+    }
+
+    @Test
+    public void comparisonCannotBeInferredFromAnUnrelatedSignatureOrAnIdentityMap() {
+        String source = """
+                import java.util.*;
+                @Data class Base { String id; }
+                @Data class Row extends Base { int number; }
+                class Client {
+                    Map<Row, String> byIdentity = new IdentityHashMap<>();
+                    Set<Row> ordered = new TreeSet<>(Comparator.comparing(Row::getNumber));
+                    boolean equals(Row row, int n) { return row.getNumber() == n; }
+                    boolean compare(Row row) { return equals(row, 2) || row.equals(null) || row.equals(row); }
+                }
+                """;
+        assertThat(scan(source)).singleElement().satisfies(issue -> assertThat(issue.errorLevel()).isEqualTo(ErrorLevel.INFO));
+    }
+
+    @Test
+    public void recognizesComparisonsThroughHashOperationsAndStreamDistinct() {
+        String source = """
+                import java.util.*;
+                @Data class Base { String id; }
+                @Data class Row extends Base { int number; }
+                class Client {
+                    public void compute(Row a, Row b, List<Row> rows, Map<Object, Integer> index) {
+                        %s
+                    }
+                }
+                """;
+        for (String action : List.of("index.put(a, 1);", "index.get(a);", "rows.stream().distinct().count();",
+                "rows.stream().collect(java.util.stream.Collectors.toSet());", "Objects.equals(a, b);",
+                "rows.stream().filter(Objects::nonNull).distinct().count();")) {
+            assertThat(scan(source.formatted(action))).as(action).singleElement().satisfies(issue ->
+                    assertThat(issue.errorLevel()).isEqualTo(ErrorLevel.MINOR));
+        }
+        for (String action : List.of("rows.stream().map(Row::getNumber).distinct().count();",
+                "index.put(1, a.getNumber());", "rows.get(0).getNumber();")) {
+            assertThat(scan(source.formatted(action))).as(action).singleElement().satisfies(issue ->
+                    assertThat(issue.errorLevel()).isEqualTo(ErrorLevel.INFO));
+        }
+    }
+
+    @Test
+    public void generatedParentComparedToAChildWithAnExplicitOverrideCanBeAsymmetric() throws IOException {
+        ResponseEquality.Variable parent = new ResponseEquality.Variable();
+        ResponseEquality.ManualAnswer child = new ResponseEquality.ManualAnswer();
+        parent.setId("AA");
+        child.setId("AA");
+        assertThat(parent.equals(child)).isTrue();
+        assertThat(child.equals(parent)).isFalse();
+        String source = Files.readString(Path.of("src/test/java/accuracy/ResponseEquality.java"));
+        assertThat(problems(source)).anySatisfy(issue -> assertThat(issue).contains("'ManualAnswer'", "симметр"));
+    }
+
+    @Test
+    public void anInstanceofUnrelatedToTheComparedArgumentDoesNotProveAsymmetry() {
+        assertThat(problems("""
+                class Parent {
+                    Object item;
+                    public boolean equals(Object other) { return item instanceof String && super.equals(other); }
+                }
+                class Child extends Parent {
+                    public boolean equals(Object other) { return other instanceof Child && super.equals(other); }
+                }
+                """)).isEmpty();
+        assertThat(problems("""
+                class Parent {
+                    int n;
+                    public boolean equals(Object value) { return value instanceof Parent that && that.n == n; }
+                }
+                class Child extends Parent {
+                    public boolean equals(Object other) { return other instanceof Parent && super.equals(other); }
+                }
+                """)).isEmpty();
+    }
+
+    private List<Violation> scan(String source) {
+        return RuleTests.check(new EqualsInstanceofInHierarchyRule(), source);
     }
 }

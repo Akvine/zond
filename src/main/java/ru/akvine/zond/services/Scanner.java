@@ -10,6 +10,7 @@ import ru.akvine.zond.config.RuleSettings;
 import ru.akvine.zond.enums.FileKind;
 import ru.akvine.zond.loaders.ConfigLoader;
 import ru.akvine.zond.loaders.ParserSession;
+import ru.akvine.zond.loaders.ProjectJavaInputs;
 import ru.akvine.zond.loaders.SourceLoader;
 import ru.akvine.zond.loaders.TextFileLoader;
 import ru.akvine.zond.models.AnalysisRun;
@@ -36,6 +37,9 @@ public class Scanner {
 
     @Value("${zond.scan.incremental:true}")
     private boolean incremental = true;
+
+    @Value("${zond.scan.include-build-sources:false}")
+    private boolean includeBuildSources;
 
     @Value("${zond.scan.cache-dir:}")
     private String cacheDir = "";
@@ -87,7 +91,8 @@ public class Scanner {
         return ParserSession.run(() -> {
             ConfidenceCalibration calibration = ConfidenceCalibration.load(labels);
             LoadResult loaded = sourceLoader.load(
-                    root, file -> options.includes(root, file), options.classpath(), options.threadCount(), options.modules());
+                    root, new ProjectJavaInputs(root, options, includeBuildSources),
+                    options.classpath(), options.threadCount(), options.modules());
             ExecutionSources.register(root, loaded.sources(), options);
             ScanContext context = loadContext(root, loaded, options);
             prepare.accept(context);

@@ -61,10 +61,6 @@ final class LibraryContracts {
                         .contains(owner)) {
             boolean wide = owner.endsWith("Long");
             long value = first.min();
-            if (method.equals("bitCount")) {
-                int count = wide ? Long.bitCount(value) : Integer.bitCount((int) value);
-                return FlowValue.number(count, count);
-            }
             if (method.equals("highestOneBit") || method.equals("lowestOneBit")) {
                 long bit = method.equals("highestOneBit")
                         ? (wide ? Long.highestOneBit(value) : Integer.highestOneBit((int) value))
@@ -110,10 +106,6 @@ final class LibraryContracts {
             FlowValue second = args.get(1);
             long a = first.min(), b = second.min();
             boolean wide = first.range().wide() || second.range().wide();
-            if (method.equals("floorMod") && b != 0) {
-                return FlowValue.number(IntegralRange.constant(
-                        Math.floorMod(a, b), second.range().wide()));
-            }
             if (method.equals("floorDiv") && b != 0) {
                 return FlowValue.number(IntegralRange.constant(Math.floorDiv(a, b), wide));
             }

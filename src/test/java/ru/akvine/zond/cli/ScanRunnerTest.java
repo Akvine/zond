@@ -11,6 +11,7 @@ import org.springframework.boot.DefaultApplicationArguments;
 import org.springframework.mock.env.MockEnvironment;
 import ru.akvine.zond.config.RuleSettings;
 import ru.akvine.zond.config.ZondSettings;
+import ru.akvine.zond.enums.FileKind;
 import ru.akvine.zond.loaders.FileSystemConfigLoader;
 import ru.akvine.zond.loaders.FileSystemSourceLoader;
 import ru.akvine.zond.loaders.FileSystemTextFileLoader;
@@ -150,9 +151,9 @@ class ScanRunnerTest {
                 "3",                           // тесты: не сканировать
                 "4", "1",                      // минимальный уровень: CRITICAL
                 "5", "2",                      // минимальная уверенность: PROBABLE
-                "6", "1", "jr:1, jr:999", "4", // отключить правило, неизвестное пропускается
+                "6", "1", "jr:1, jr:999999", "4", // отключить правило, неизвестное пропускается
                 "7", "generated, *Dto.java",   // исключенные пути
-                "8", "1", "9",                 // миграции БД: не проверять
+                "8", "1", Integer.toString(FileKind.values().length + 1), // миграции БД: не проверять
                 "9", "2",                      // единица времени: секунды
                 "10", "много", "-2", "500", "4", // потоки: неверный ввод спрашивается заново
                 "11", "3",                     // изменения рабочей копии
@@ -183,7 +184,10 @@ class ScanRunnerTest {
                 "zond.scan.messages=true",
                 "zond.scan.logging=true",
                 "zond.scan.kubernetes=true",
-                "zond.scan.ci=true");
+                "zond.scan.ci=true",
+                "zond.scan.protobuf=true",
+                "zond.scan.nosql=true",
+                "zond.scan.openapi=true");
         // Единственное правило отключено - проблем нет, отчет лежит в новой папке
         assertThat(reports.resolve("old.xlsx")).exists();
         assertThat(runner.getExitCode()).isZero();
@@ -527,7 +531,7 @@ class ScanRunnerTest {
 
     @Test
     public void mistakeInRuleSettingsIsAnError() {
-        ruleSettings = RuleSettings.of(Map.of("jr-999.level", "INFO"));
+        ruleSettings = RuleSettings.of(Map.of("jr-999999.level", "INFO"));
         ScanRunner runner = runner("");
 
         runner.run(new DefaultApplicationArguments("--path=" + dir));
@@ -651,5 +655,16 @@ class ScanRunnerTest {
                 "--auto-classpath=false"));
         assertThat(pageSettings.getClasspathFile()).isEqualTo(file);
         assertThat(pageSettings.isAutoClasspath()).isFalse();
+    }
+
+    @Test
+    public void explicitEmptyPathCannotStartAnUnrequestedScanOfTheCurrentDirectory() {
+        Path report = dir.resolve("blank-path.txt");
+        for (String option : List.of("--path", "--path=", "--path=   ", "   ")) {
+            ScanRunner runner = runner(report.toString());
+            runner.run(new DefaultApplicationArguments(option));
+            assertThat(runner.getExitCode()).as(option).isEqualTo(ScanExecutor.EXIT_ERROR);
+            assertThat(report).doesNotExist();
+        }
     }
 }

@@ -29,6 +29,7 @@ import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Loggers;
 import ru.akvine.zond.rules.support.ProjectClasses;
 import ru.akvine.zond.rules.support.TestClasses;
+import ru.akvine.zond.rules.support.concurrent.PoolLimits;
 
 import java.util.List;
 import java.util.Optional;
@@ -80,7 +81,7 @@ public class PeriodicTaskWithoutCatchRule extends AbstractRule implements Projec
 
     private Stream<Violation> check(SourceFile sourceFile, ScheduledTaskWrappers wrappers) {
         return sourceFile.nodesOf(MethodCallExpr.class).stream()
-                .filter(call -> !TestClasses.isInside(call))
+                .filter(call -> !TestClasses.isInside(call) && !PoolLimits.invalidPeriod(call))
                 .filter(call -> taskOf(call).filter(task -> !catchesEverything(task, call)).isPresent())
                 .filter(call -> !wrappers.protects(call))
                 .map(call -> violation(sourceFile, call,
@@ -120,7 +121,7 @@ public class PeriodicTaskWithoutCatchRule extends AbstractRule implements Projec
     }
 
     private boolean isGuarded(List<Statement> body, int depth) {
-        return !body.isEmpty() && body.stream().allMatch(statement -> isGuarded(statement, depth));
+        return body.stream().allMatch(statement -> isGuarded(statement, depth));
     }
 
     // try с catch (Exception); if (!enabled) return; цикл, каждая итерация которого внутри такого try;
@@ -147,6 +148,10 @@ public class PeriodicTaskWithoutCatchRule extends AbstractRule implements Projec
         }
         if (statement instanceof ForStmt loop) {
             return isGuarded(loop.getBody(), depth);
+        }
+        if (statement.isEmptyStmt() || statement.isReturnStmt()
+                && statement.asReturnStmt().getExpression().isEmpty()) {
+            return true;
         }
         if (!statement.isExpressionStmt()) {
             return false;

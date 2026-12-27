@@ -17,18 +17,17 @@ import ru.akvine.zond.rules.support.ConstantValues;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.money.DecimalInputs;
+import ru.akvine.zond.rules.support.money.DecimalValues;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 @Component
 public class BigDecimalMisuseRule extends AbstractRule {
-    // 0.5d, 12.0F
-    private static final Pattern TYPE_SUFFIX = Pattern.compile("[dDfF]$");
     private static final String BIG_DECIMAL = "BigDecimal";
     private static final String EQUALS = "equals";
     private static final Set<String> FLOATING_TYPES = Set.of("double", "float", "Double", "Float");
@@ -48,9 +47,10 @@ public class BigDecimalMisuseRule extends AbstractRule {
         List<Violation> violations = new ArrayList<>();
 
         for (ObjectCreationExpr creation : sourceFile.nodesOf(ObjectCreationExpr.class)) {
-            if (BIG_DECIMAL.equals(creation.getType().getNameAsString())
+            if (DecimalValues.construction(creation)
                     && (creation.getArguments().size() == 1 || creation.getArguments().size() == 2)
-                    && isFloating(creation.getArgument(0)) && !isExactLiteral(creation.getArgument(0))
+                    && isFloating(creation.getArgument(0)) && !DecimalInputs.nonFinite(creation.getArgument(0))
+                    && !DecimalInputs.exactLiteral(creation.getArgument(0))
                     && !isRoundedConversion(creation)) {
                 violations.add(violation(sourceFile, creation,
                         "В '" + creation + "' конструктор получает двоичное значение до округления."
@@ -103,6 +103,12 @@ public class BigDecimalMisuseRule extends AbstractRule {
     }
 
     public boolean sameScale(Expression first, Expression second) {
+        BigDecimal one = DecimalValues.amount(first);
+        BigDecimal two = DecimalValues.amount(second);
+        if (one != null && two != null) {
+            // При различных числах equals и compareTo == 0 дают один и тот же отрицательный ответ.
+            return one.scale() == two.scale() || one.compareTo(two) != 0;
+        }
         if (isNormalized(first) && isNormalized(second)) {
             return true;
         }
@@ -111,32 +117,11 @@ public class BigDecimalMisuseRule extends AbstractRule {
     }
 
     public Optional<Long> explicitScale(Expression expression) {
-        if (Nodes.unwrap(expression) instanceof MethodCallExpr call && call.getNameAsString().equals("setScale")
+        if (DecimalValues.source(expression) instanceof MethodCallExpr call && call.getNameAsString().equals("setScale")
                 && !call.getArguments().isEmpty() && call.getScope().filter(this::isBigDecimal).isPresent()) {
             return ConstantValues.evaluate(call.getArgument(0)).filter(Long.class::isInstance).map(Long.class::cast);
         }
         return Optional.empty();
-    }
-
-    // new BigDecimal(0.00), new BigDecimal(1299.0), new BigDecimal(0.5): такое число двоичная дробь хранит точно,
-    // и погрешности в нем нет
-    private boolean isExactLiteral(Expression argument) {
-        Expression value = Nodes.unwrap(argument);
-        if (!value.isDoubleLiteralExpr()) {
-            return false;
-        }
-        String raw = value.asDoubleLiteralExpr().getValue().replace("_", "");
-        String text = TYPE_SUFFIX.matcher(raw).replaceAll("");
-        try {
-            // Конструктор от double здесь нужен намеренно: он дает точное двоичное значение, с которым и
-            // сравнивается десятичная запись
-            double binary = raw.endsWith("f") || raw.endsWith("F") ? Float.parseFloat(text) : Double.parseDouble(text);
-            // zond:ignore jr:26
-            return new BigDecimal(binary).compareTo(new BigDecimal(text)) == 0;
-        } catch (NumberFormatException exception) {
-            // Шестнадцатеричная запись дробного числа: проверять нечем, оставляем находку
-            return false;
-        }
     }
 
     @Override
@@ -152,10 +137,10 @@ public class BigDecimalMisuseRule extends AbstractRule {
     // 0.1, -0.1, переменная типа double / float
     private boolean isFloating(Expression expression) {
         Expression value = Nodes.unwrap(expression);
-        if (value.isUnaryExpr() && value.asUnaryExpr().getOperator() == UnaryExpr.Operator.MINUS) {
+        if (value instanceof UnaryExpr unary && DecimalInputs.sign(unary)) {
             return isFloating(value.asUnaryExpr().getExpression());
         }
-        return LocalTypes.typeOf(value).filter(FLOATING_TYPES::contains).isPresent();
+        return value.isDoubleLiteralExpr() || LocalTypes.typeOf(value).filter(FLOATING_TYPES::contains).isPresent();
     }
 
     // Переменная типа BigDecimal, new BigDecimal(...), BigDecimal.ZERO, BigDecimal.valueOf(...)
@@ -164,7 +149,7 @@ public class BigDecimalMisuseRule extends AbstractRule {
     }
 
     public boolean isNormalized(Expression expression) {
-        Expression value = Nodes.unwrap(expression);
+        Expression value = DecimalValues.source(expression);
         return value instanceof MethodCallExpr call && call.getNameAsString().equals("stripTrailingZeros")
                 && call.getArguments().isEmpty() && call.getScope().filter(this::isBigDecimal).isPresent();
     }
@@ -177,19 +162,6 @@ public class BigDecimalMisuseRule extends AbstractRule {
                             .anyMatch(type -> BIG_DECIMAL.equals(type.getNameAsString())))
                     .filter(owner -> owner.getMethodsByName(EQUALS).isEmpty()).isPresent();
         }
-        if (value instanceof MethodCallExpr method && method.getNameAsString().equals("setScale")
-                && method.getScope().filter(this::isBigDecimal).isPresent()) {
-            return true;
-        }
-        if (value.isFieldAccessExpr() && MethodCalls.isType(value.asFieldAccessExpr().getScope(), BIG_DECIMAL)) {
-            return true;
-        }
-        if (value.isMethodCallExpr()
-                && value.asMethodCallExpr().getScope()
-                .filter(scope -> MethodCalls.isType(scope, BIG_DECIMAL))
-                .isPresent()) {
-            return true;
-        }
-        return LocalTypes.typeOf(value).filter(BIG_DECIMAL::equals).isPresent();
+        return DecimalValues.decimal(value);
     }
 }

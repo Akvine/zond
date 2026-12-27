@@ -54,7 +54,7 @@ public class TrustBoundaryViolationRule extends AbstractTaintRule {
                     .map(taint::findSource)
                     .flatMap(Optional::stream)
                     .findFirst()
-                    .ifPresent(input -> violations.add(violation(sourceFile, call,
+                    .ifPresent(input -> violations.add(violation(taint, sourceFile, call,
                             "В сессию кладутся данные клиента '" + input + "' без проверки: код, который потом"
                                     + " читает сессию, сочтет их установленными сервером - так подменяют"
                                     + " идентификатор пользователя, роль или признак пройденной проверки;"

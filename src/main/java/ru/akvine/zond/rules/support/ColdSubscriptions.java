@@ -7,6 +7,11 @@ import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.ast.stmt.BlockStmt;
+import ru.akvine.zond.rules.support.retry.ReactorAttempts;
+import ru.akvine.zond.rules.support.retry.ReactorPath;
+import ru.akvine.zond.rules.support.retry.ReactorRetries;
+import ru.akvine.zond.rules.support.retry.ReactorSources;
+
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.IdentityHashMap;
@@ -26,6 +31,7 @@ public final class ColdSubscriptions {
         }
     }
 
+    private final Map<MethodCallExpr, MethodCallExpr> repeated = new IdentityHashMap<>();
     private final Review scan;
     private final Map<MethodCallExpr, List<Subscription>> previous = new IdentityHashMap<>();
 
@@ -50,15 +56,22 @@ public final class ColdSubscriptions {
             return null;
         }
         List<MethodCallExpr> caches = new ArrayList<>();
-        for (MethodCallExpr step : ReactiveExecution.upstream(terminal.getScope().get())) {
-            if (Evidence.named(step, "cache", "share")) {
-                caches.add(step);
+        for (MethodCallExpr step : ReactorPath.upstream(scan, terminal.getScope().get())) {
+            if (ReactorPath.cache(step)) {
+                if (ReactorSources.shared(scan, step) || Evidence.named(step, "transform")) {
+                    caches.add(step);
+                }
+            } else if (Evidence.named(step, "fromFuture", "fromCompletionStage")) {
+                if (ReactorSources.future(scan, step) == ReactorSources.FutureSource.FACTORY) {
+                    return new Subscription(terminal, step, List.copyOf(caches));
+                }
+                return null;
             } else if (Evidence.named(step, "flatMap", "flatMapMany", "concatMap", "switchMap", "delayUntil")) {
                 MethodCallExpr write = nestedWrite(step);
                 if (write != null && ReactiveFacts.onPublisher(scan, step)) {
                     return new Subscription(terminal, write, List.copyOf(caches));
                 }
-            } else if (!ReactiveFacts.operator(step)) {
+            } else if (!ReactiveFacts.operator(step) && !ReactorPath.transparent(step)) {
                 if (ReactiveFacts.source(scan, step) && !Evidence.named(step, "just", "empty", "error", "range", "fromIterable")) {
                     return new Subscription(terminal, step, List.copyOf(caches));
                 }
@@ -82,7 +95,7 @@ public final class ColdSubscriptions {
         }
         Expression result = TaskInterleavings.composedStage(lambda).orElse(null);
         for (MethodCallExpr operation : ReactiveExecution.upstream(result)) {
-            if (Evidence.named(operation, "cache", "share") && !Nodes.isInside(operation, lambda)) {
+            if (ReactorSources.shared(scan, operation) && !Nodes.isInside(operation, lambda)) {
                 return null;
             }
             if (ReactiveFacts.reactiveWrite(scan, operation)) {
@@ -120,8 +133,21 @@ public final class ColdSubscriptions {
         if (subscription == null || !subscription.caches().isEmpty() || LazyPipeline.unconsumed(operator, false, 32)) {
             return;
         }
-        String reason = operator.getNameAsString().startsWith("retry") ? "после ошибки" : "после завершения";
+        boolean retry = Evidence.named(operator, "retry", "retryWhen");
+        if (retry && operator.getScope().filter(scope -> ReactorRetries.masksFailure(scan, scope)).isPresent()) {
+            return;
+        }
+        MethodCallExpr prior = repeated.put(subscription.source(), operator);
+        if (prior != null && (includes(operator, prior) || includes(prior, operator))) {
+            return;
+        }
+        String reason = retry ? "после ошибки" : "после завершения";
         report(subscription, subscription.source(), operator.getNameAsString() + "() " + reason);
+    }
+
+    private boolean includes(MethodCallExpr outer, MethodCallExpr inner) {
+        return outer.getScope().stream().flatMap(scope -> ReactiveExecution.upstream(scope).stream())
+                .anyMatch(stage -> stage == inner);
     }
 
     public void report(Subscription subscription, Node first, String reason) {
@@ -137,6 +163,9 @@ public final class ColdSubscriptions {
     }
 
     public static boolean canRepeat(MethodCallExpr operator) {
+        if (Evidence.named(operator, "retry", "retryWhen") && ReactorAttempts.of(operator).retries() == 0) {
+            return false;
+        }
         if (operator.getArguments().isEmpty()) {
             return true;
         }
@@ -149,7 +178,7 @@ public final class ColdSubscriptions {
             count = lambda.getExpressionBody().get();
         }
         Object value = ConstantValues.evaluate(count).orElse(null);
-        return !Boolean.FALSE.equals(value) && (!(value instanceof Long limit) || limit > 0);
+        return !Boolean.FALSE.equals(value) && (!(value instanceof Number limit) || limit.longValue() > 0);
     }
 
     public static boolean ordered(MethodCallExpr first, MethodCallExpr next) {

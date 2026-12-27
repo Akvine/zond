@@ -9,6 +9,7 @@ import ru.akvine.zond.models.ScanContext;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.TextFile;
 import ru.akvine.zond.rules.files.ConfigKeys;
+import ru.akvine.zond.rules.support.binding.MicroProfileBindings;
 
 import java.nio.file.Path;
 import java.util.HashMap;
@@ -36,6 +37,13 @@ public final class PropertyReaders {
         classes = ProjectClasses.of(context.sources());
         for (ConfigFile file : context.configFiles()) {
             file.properties().forEach(property -> candidates.add(ConfigKeys.normalize(property.key())));
+        }
+        for (MicroProfileBindings.Usage usage : MicroProfileBindings.of(context).usages()) {
+            String name = ConfigKeys.normalize(usage.key());
+            used.add(name);
+            if (usage.prefix()) {
+                mapPrefixes.add(name);
+            }
         }
         for (SourceFile source : context.sources()) {
             if (source.unit().containsData(SpringPropertyMetadata.KEY)) {
@@ -74,7 +82,11 @@ public final class PropertyReaders {
     }
 
     public boolean reads(String key, Path file) {
-        if (used.contains(key)) {
+        if (key.startsWith("%") && key.contains(".")) {
+            key = key.substring(key.indexOf('.') + 1);
+        }
+        int index = key.indexOf('[');
+        if (used.contains(key) || index > 0 && mapPrefixes.contains(key.substring(0, index))) {
             return true;
         }
         for (int dot = key.lastIndexOf('.'); dot > 0; dot = key.lastIndexOf('.', dot - 1)) {
@@ -82,8 +94,9 @@ public final class PropertyReaders {
                 return true;
             }
         }
+        String actualKey = key;
         Set<SpringPropertyMetadata> metadata = libraries.get(modules.moduleOf(file));
-        return metadata != null && metadata.stream().anyMatch(library -> library.recognizes(key));
+        return metadata != null && metadata.stream().anyMatch(library -> library.recognizes(actualKey));
     }
 
     private void mapBinding(MethodCallExpr call) {

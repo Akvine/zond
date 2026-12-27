@@ -7,10 +7,12 @@ import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.stmt.Statement;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
 
+import ru.akvine.zond.rules.support.hibernate.JpaLocks;
+import ru.akvine.zond.rules.support.hibernate.QuerySession;
+
 import java.util.HashSet;
 import java.util.Optional;
 import java.util.Set;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -20,9 +22,7 @@ import java.util.stream.Collectors;
  * Такой запрос ждет, пока строку держит другая транзакция, и ожидание может закончиться исключением.
  */
 public final class PessimisticLocks {
-    private static final String LOCK = "Lock";
     private static final String QUERY = "Query";
-    private static final Pattern MODE = Pattern.compile("PESSIMISTIC_[A-Z_]+");
     // select ... for update, for no key update, for share
     private static final Pattern FOR_UPDATE = Pattern.compile(
             "\\bfor\\s+(no\\s+key\\s+)?(update|share)\\b", Pattern.CASE_INSENSITIVE);
@@ -62,11 +62,10 @@ public final class PessimisticLocks {
     public Optional<String> describe(MethodCallExpr call) {
         String name = call.getNameAsString();
         if (ENTITY_MANAGER_METHODS.contains(name)) {
-            Optional<String> mode = call.getArguments().stream()
-                    .map(argument -> MODE.matcher(argument.toString()))
-                    .filter(Matcher::find)
-                    .map(Matcher::group)
-                    .findFirst();
+            Optional<String> mode = JpaLocks.mode(call).filter(value -> value.startsWith("PESSIMISTIC_"));
+            if (name.equals("setLockMode") && mode.isPresent() && !QuerySession.effective(call)) {
+                return Optional.empty();
+            }
             if (mode.isPresent()) {
                 // Подсказку с таймаутом задают в той же цепочке либо в том же вызове
                 String statement = call.findAncestor(Statement.class)
@@ -112,15 +111,13 @@ public final class PessimisticLocks {
         if (SKIP_LOCKED.matcher(annotations).find()) {
             return Optional.empty();
         }
-        Optional<String> mode = Annotations.find(method, LOCK)
-                .map(annotation -> MODE.matcher(annotation.toString()))
-                .filter(Matcher::find)
-                .map(Matcher::group);
+        Optional<String> mode = JpaLocks.mode(method).filter(value -> value.startsWith("PESSIMISTIC_"));
         if (mode.isPresent()) {
             return Optional.of("@Lock(" + mode.get() + ")");
         }
         return Annotations.find(method, QUERY)
-                .filter(query -> FOR_UPDATE.matcher(query.toString()).find())
+                .flatMap(Queries::text)
+                .filter(sql -> FOR_UPDATE.matcher(SqlLexer.mask(sql)).find())
                 .map(query -> "запрос FOR UPDATE");
     }
 

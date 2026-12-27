@@ -6,8 +6,8 @@ import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.rules.EnterpriseRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.support.EnterpriseAnalysis;
 import ru.akvine.zond.rules.support.Review;
+import ru.akvine.zond.rules.support.money.DecimalArithmetic;
 
 @Component
 public class ExactDecimalArithmeticRule extends EnterpriseRule {
@@ -18,7 +18,7 @@ public class ExactDecimalArithmeticRule extends EnterpriseRule {
     }
 
     @Override
-    protected void inspect(Review scan) {
-        EnterpriseAnalysis.inspect(scan, EnterpriseAnalysis.Kind.EXACT_DECIMAL_ARITHMETIC);
+    public void inspect(Review scan) {
+        DecimalArithmetic.inspect(scan);
     }
 }

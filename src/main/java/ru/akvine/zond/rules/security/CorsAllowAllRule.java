@@ -1,35 +1,21 @@
 package ru.akvine.zond.rules.security;
 
-import com.github.javaparser.ast.Node;
-import com.github.javaparser.ast.expr.AnnotationExpr;
-import com.github.javaparser.ast.expr.MethodCallExpr;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
+import ru.akvine.zond.models.ScanContext;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
-import ru.akvine.zond.rules.AbstractRule;
+import ru.akvine.zond.rules.AbstractContextRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.web.CorsPolicies;
 
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
-import java.util.Set;
-import java.util.regex.Pattern;
 
 @Component
-public class CorsAllowAllRule extends AbstractRule {
-    private static final String CROSS_ORIGIN = "CrossOrigin";
-    private static final Pattern CREDENTIALS = Pattern.compile(
-            "[aA]llowCredentials\\s*(\\(\\s*true|=\\s*\"true\")");
-    private static final String ANY_ORIGIN = "\"*\"";
-    private static final String ORIGINS = "origins";
-    private static final String ORIGIN_PATTERNS = "originPatterns";
-    private static final Set<String> ORIGIN_METHODS = Set.of(
-            "allowedOrigins", "allowedOriginPatterns", "addAllowedOrigin", "addAllowedOriginPattern",
-            "setAllowedOrigins", "setAllowedOriginPatterns");
-
+public class CorsAllowAllRule extends AbstractContextRule {
     @Override
     public String code() {
         return RuleCodes.CORS_ALLOW_ALL_RULE_CODE;
@@ -42,18 +28,25 @@ public class CorsAllowAllRule extends AbstractRule {
 
     @Override
     public List<Violation> check(SourceFile sourceFile) {
+        return checkSources(List.of(sourceFile));
+    }
+
+    @Override
+    public List<Violation> checkContext(ScanContext context) {
+        return checkSources(context.sources());
+    }
+
+    private List<Violation> checkSources(List<SourceFile> sources) {
+        CorsPolicies policies = CorsPolicies.of(sources);
         List<Violation> violations = new ArrayList<>();
-        for (AnnotationExpr annotation : sourceFile.nodesOf(AnnotationExpr.class)) {
-            if (CROSS_ORIGIN.equals(annotation.getName().getIdentifier()) && allowsAnyOrigin(annotation)) {
-                violations.add(report(sourceFile, annotation));
+        for (SourceFile source : sources) {
+            for (CorsPolicies.Finding finding : policies.forFile(source)) {
+                if (!finding.invalid()) {
+                    Confidence confidence = finding.credentials() ? Confidence.CONFIRMED : Confidence.SUSPICION;
+                    violations.add(violation(source, finding.node(), finding.detail()).withConfidence(confidence));
+                }
             }
         }
-        for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
-            if (ORIGIN_METHODS.contains(call.getNameAsString()) && call.toString().contains(ANY_ORIGIN)) {
-                violations.add(report(sourceFile, call));
-            }
-        }
-        violations.sort(Comparator.comparingInt(Violation::line));
         return violations;
     }
 
@@ -65,26 +58,5 @@ public class CorsAllowAllRule extends AbstractRule {
     @Override
     public ErrorType errorType() {
         return ErrorType.SECURITY;
-    }
-
-    // @CrossOrigin без списка сайтов разрешает все; так же и origins = "*"
-    private boolean allowsAnyOrigin(AnnotationExpr annotation) {
-        String text = annotation.toString();
-        boolean listsOrigins = annotation.isSingleMemberAnnotationExpr()
-                || text.contains(ORIGINS) || text.contains(ORIGIN_PATTERNS);
-        return !listsOrigins || text.contains(ANY_ORIGIN);
-    }
-
-    // Любой сайт вместе с отправкой cookie - прямая уязвимость; без учетных данных открытый CORS бывает
-    // осознанным решением для публичного API
-    private Violation report(SourceFile sourceFile, Node node) {
-        boolean withCredentials = CREDENTIALS.matcher(sourceFile.text()).find();
-        return describe(sourceFile, node).withConfidence(withCredentials ? Confidence.CONFIRMED : Confidence.SUSPICION);
-    }
-
-    private Violation describe(SourceFile sourceFile, Node node) {
-        return violation(sourceFile, node,
-                "CORS разрешен для любых сайтов: чужая страница сможет обращаться к API от имени пользователя,"
-                        + " который на нее зашел; перечислите доверенные адреса явно");
     }
 }

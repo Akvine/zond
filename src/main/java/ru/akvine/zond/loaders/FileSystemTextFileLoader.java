@@ -3,6 +3,7 @@ package ru.akvine.zond.loaders;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.TextFileType;
 import ru.akvine.zond.models.TextFile;
+import ru.akvine.zond.parsers.JsonHeader;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -42,6 +43,13 @@ public class FileSystemTextFileLoader implements TextFileLoader {
             if (Files.size(path) > MAX_FILE_BYTES) {
                 System.err.println("Файл " + path + " пропущен: он больше " + MAX_FILE_MEGABYTES + " МБ");
                 return Optional.empty();
+            }
+            if (JsonHeader.matches(path)) {
+                Optional<TextFileType> type = JsonHeader.of(path);
+                if (type.isEmpty()) {
+                    return Optional.empty();
+                }
+                return Optional.of(new TextFile(path, Files.readAllLines(path, StandardCharsets.UTF_8), type.get()));
             }
             List<String> lines = Files.readAllLines(path, StandardCharsets.UTF_8);
             // XML и YAML бывают какими угодно: что это за файл, видно только по содержимому

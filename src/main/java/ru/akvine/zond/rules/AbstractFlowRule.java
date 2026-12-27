@@ -69,7 +69,8 @@ public abstract class AbstractFlowRule extends AbstractRule implements ProjectRu
             FlowAnalysis.Kind.UNREACHABLE_CODE,
             FlowAnalysis.Kind.DIVISION_BY_ZERO,
             FlowAnalysis.Kind.NON_FINITE_ARITHMETIC,
-            FlowAnalysis.Kind.EMPTY_OPTIONAL);
+            FlowAnalysis.Kind.EMPTY_OPTIONAL,
+            FlowAnalysis.Kind.NULL_STREAM_ELEMENT);
 
     @Override
     public Confidence confidence() {

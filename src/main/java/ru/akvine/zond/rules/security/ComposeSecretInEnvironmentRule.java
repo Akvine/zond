@@ -30,7 +30,7 @@ public class ComposeSecretInEnvironmentRule extends AbstractContextRule {
     public List<Violation> checkContext(ScanContext context) {
         List<Violation> violations = new ArrayList<>();
         for (TextFile file : context.textFiles()) {
-            ComposeFiles.services(file).forEach((service, node) ->
+            ComposeFiles.services(file, context).forEach((service, node) ->
                     ComposeFiles.environment(node).forEach((name, variable) -> {
                         String value = ComposeFiles.valueOf(name, variable);
                         // ${DB_PASSWORD} - значение придет из окружения или файла .env, в репозитории его нет

@@ -7,11 +7,8 @@ import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.NameExpr;
-import com.github.javaparser.ast.expr.UnaryExpr;
-import com.github.javaparser.ast.stmt.DoStmt;
-import com.github.javaparser.ast.stmt.ForStmt;
+import com.github.javaparser.ast.stmt.IfStmt;
 import com.github.javaparser.ast.stmt.Statement;
-import com.github.javaparser.ast.stmt.WhileStmt;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
@@ -19,14 +16,21 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.Branches;
+import ru.akvine.zond.rules.support.ConstantValues;
+import ru.akvine.zond.rules.support.Evidence;
+import ru.akvine.zond.rules.support.Guards;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.Types;
+import ru.akvine.zond.rules.support.ValueOrigins;
+import ru.akvine.zond.rules.support.io.IoTypes;
+import ru.akvine.zond.rules.support.io.NioTransfers;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 /**
  * Цикл чтения, который не заканчивается на конце потока (CWE-835, бесконечный цикл): read() в конце возвращает -1,
@@ -44,8 +48,6 @@ public class ReadLoopWithoutEofRule extends AbstractRule {
     private static final String SKIP = "skip";
     // Своя константа конца потока: if (n == EOF)
     private static final String EOF = "EOF";
-    // InputStream, Reader, FileChannel, RandomAccessFile и их наследники по имени типа
-    private static final Pattern STREAM_TYPE = Pattern.compile(".*(InputStream|Reader|Channel|RandomAccessFile)$");
     private static final Set<String> STREAM_NAMES = Set.of("in", "is", "input", "inputStream", "stream", "reader", "channel");
     private static final Set<AssignExpr.Operator> COUNTING = Set.of(AssignExpr.Operator.MINUS, AssignExpr.Operator.PLUS);
 
@@ -62,19 +64,18 @@ public class ReadLoopWithoutEofRule extends AbstractRule {
     @Override
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
-        List<Statement> loops = new ArrayList<>();
-        loops.addAll(sourceFile.findAll(WhileStmt.class));
-        loops.addAll(sourceFile.findAll(DoStmt.class));
-        loops.addAll(sourceFile.findAll(ForStmt.class));
-        for (Statement loop : loops) {
-            for (MethodCallExpr call : loop.findAll(MethodCallExpr.class)) {
-                if (!isStreamCall(call) || Nodes.enclosingLoop(call).filter(found -> found == loop).isEmpty()) {
-                    continue;
-                }
-                problem(call, loop).ifPresent(problem -> violations.add(violation(sourceFile, call,
-                        "'" + call + "' в цикле: " + problem + "; на обрезанном или пустом потоке цикл не"
-                                + " закончится и займет поток навсегда - проверяйте конец потока и выходите из цикла")));
+        for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
+            if (!Evidence.named(call, READ, SKIP) || call.getScope().isEmpty()) {
+                continue;
             }
+            Node loop = Nodes.enclosingLoop(call).orElse(null);
+            if (loop == null || Nodes.isInNestedScope(call, loop) || ConstantValues.isUnreachable(call, loop)
+                    || !isStreamCall(call)) {
+                continue;
+            }
+            problem(call, loop).ifPresent(problem -> violations.add(violation(sourceFile, call,
+                    "'" + call + "' в цикле. " + problem
+                            + ". Проверьте выход при обрыве потока и отсутствие прогресса")));
         }
         return violations;
     }
@@ -90,114 +91,138 @@ public class ReadLoopWithoutEofRule extends AbstractRule {
     }
 
     private boolean isStreamCall(MethodCallExpr call) {
-        String method = call.getNameAsString();
-        if (!READ.equals(method) && !SKIP.equals(method) || call.getScope().isEmpty()) {
-            return false;
+        Expression scope = Nodes.unwrap(call.getScope().orElseThrow());
+        if (IoTypes.source(call) || IoTypes.channel(call)) {
+            return true;
         }
-        Expression scope = Nodes.unwrap(call.getScope().get());
-        Optional<String> type = LocalTypes.typeOf(scope);
-        if (type.isPresent()) {
-            return STREAM_TYPE.matcher(type.get()).matches();
-        }
-        return scope.isNameExpr() && STREAM_NAMES.contains(scope.asNameExpr().getNameAsString());
+        return Types.isKindOf(scope, Set.of("InputStream", "Reader", "ReadableByteChannel", "RandomAccessFile"))
+                .orElseGet(() -> scope.isNameExpr() && STREAM_NAMES.contains(scope.asNameExpr().getNameAsString())
+                        && LocalTypes.typeOf(scope).isEmpty());
     }
 
-    private Optional<String> problem(MethodCallExpr call, Statement loop) {
+    private Optional<String> problem(MethodCallExpr call, Node loop) {
         boolean skip = SKIP.equals(call.getNameAsString());
-        String end = skip ? "skip() на конце потока возвращает 0" : "read() на конце потока возвращает -1";
-        Node parent = parentSkippingParentheses(call);
-        // while ((n = in.read(buffer)) != 0)
-        Expression compared = parent instanceof AssignExpr assignment && assignment.getValue() == call
-                ? assignment
-                : call;
-        Node comparisonParent = parentSkippingParentheses(compared);
-        if (!skip && comparisonParent instanceof BinaryExpr comparison && comparesWithZeroOnly(comparison)) {
-            return Optional.of(end + ", а условие сравнивает результат только с нулем");
-        }
-        // remaining -= in.read(buffer, 0, size), toSkip -= in.skip(toSkip)
-        if (parent instanceof AssignExpr counting && counting.getValue() == call && COUNTING.contains(counting.getOperator())) {
-            return Optional.of(end + ", и счетчик цикла перестает уменьшаться");
-        }
-        // long skipped = in.skip(toSkip); toSkip -= skipped; - без проверки skipped
-        Optional<String> variable = resultVariable(call, parent);
-        if (variable.isEmpty() || hasEndCheck(loop, variable.get(), skip)) {
+        int end = skip ? 0 : -1;
+        String reason = skip ? "skip() может вернуть 0" : "read() на конце потока вернёт -1";
+        Node parent = ValueOrigins.parent(call);
+        Expression compared = parent instanceof AssignExpr assignment && assignment.getOperator() == AssignExpr.Operator.ASSIGN
+                ? assignment : call;
+        Node check = ValueOrigins.parent(compared);
+        Node result = result(call, parent);
+        Expression test = NioTransfers.condition(loop);
+        if (test != null && Guards.implies(test, true,
+                (condition, truth) -> excludesEnd(condition, truth, call, result, end))) {
             return Optional.empty();
         }
-        boolean counts = loop.findAll(AssignExpr.class).stream()
-                .anyMatch(assignment -> COUNTING.contains(assignment.getOperator())
-                        && assignment.getValue().findAll(NameExpr.class).stream()
-                        .anyMatch(name -> name.getNameAsString().equals(variable.get())));
-        return counts ? Optional.of(end + ", а результат '" + variable.get() + "' на это не проверяется") : Optional.empty();
-    }
-
-    // != 0 и == 0: -1 под такое условие не попадает. > 0, != -1, < 0 конец потока замечают
-    private boolean comparesWithZeroOnly(BinaryExpr comparison) {
-        boolean byEquality = comparison.getOperator() == BinaryExpr.Operator.NOT_EQUALS
-                || comparison.getOperator() == BinaryExpr.Operator.EQUALS;
-        return byEquality && (isZero(comparison.getLeft()) || isZero(comparison.getRight()));
-    }
-
-    private Optional<String> resultVariable(MethodCallExpr call, Node parent) {
-        if (parent instanceof VariableDeclarator variable && variable.getInitializer().filter(value -> value == call).isPresent()) {
-            return Optional.of(variable.getNameAsString());
+        if (result != null && exitsAtEnd(loop, call, result, end)) {
+            return Optional.empty();
         }
-        if (parent instanceof AssignExpr assignment && assignment.getOperator() == AssignExpr.Operator.ASSIGN
-                && assignment.getValue() == call && assignment.getTarget().isNameExpr()) {
-            return Optional.of(assignment.getTarget().asNameExpr().getNameAsString());
+        if (test != null && check instanceof BinaryExpr comparison
+                && (comparison == test || Nodes.isInside(comparison, test))
+                && comparison.getOperator() == BinaryExpr.Operator.NOT_EQUALS
+                && endValue(comparison, call, result, end).filter(Boolean::booleanValue).isPresent()) {
+            return Optional.of(reason + ", при этом условие остаётся истинным");
+        }
+        for (AssignExpr update : loop.findAll(AssignExpr.class)) {
+            if (!COUNTING.contains(update.getOperator()) || Nodes.isInNestedScope(update, loop)
+                    || !controlsProgress(test, update) || Branches.areExclusive(call, update)) {
+                continue;
+            }
+            if (Nodes.unwrap(update.getValue()) == call || result != null && Evidence.before(call, update)
+                    && update.getValue().findAll(NameExpr.class).stream()
+                    .anyMatch(name -> LocalTypes.findDeclaration(name).orElse(null) == result)) {
+                return Optional.of(reason + ", а шаг счётчика не учитывает это значение");
+            }
         }
         return Optional.empty();
     }
 
-    // n < 0, n == -1, n <= 0, n != -1, n > 0 в цикле - конец потока проверен; для skip - сравнение с нулем
-    private boolean hasEndCheck(Statement loop, String variable, boolean skip) {
-        return loop.findAll(BinaryExpr.class).stream()
-                .filter(comparison -> isComparison(comparison.getOperator()))
-                .filter(comparison -> mentions(comparison.getLeft(), variable) || mentions(comparison.getRight(), variable))
-                .anyMatch(comparison -> skip
-                        ? isZero(comparison.getLeft()) || isZero(comparison.getRight())
-                        || isOne(comparison.getLeft()) || isOne(comparison.getRight())
-                        : isMinusOne(comparison.getLeft()) || isMinusOne(comparison.getRight())
-                        || isZero(comparison.getLeft()) || isZero(comparison.getRight()));
-    }
-
-    private boolean isComparison(BinaryExpr.Operator operator) {
-        return operator == BinaryExpr.Operator.LESS || operator == BinaryExpr.Operator.LESS_EQUALS
-                || operator == BinaryExpr.Operator.GREATER || operator == BinaryExpr.Operator.GREATER_EQUALS
-                || operator == BinaryExpr.Operator.EQUALS || operator == BinaryExpr.Operator.NOT_EQUALS;
-    }
-
-    private boolean mentions(Expression expression, String variable) {
-        Expression value = Nodes.unwrap(expression);
-        return value.isNameExpr() && value.asNameExpr().getNameAsString().equals(variable)
-                || value.isAssignExpr() && value.asAssignExpr().getTarget().toString().equals(variable);
-    }
-
-    private boolean isZero(Expression expression) {
-        return literal(expression, "0");
-    }
-
-    private boolean isOne(Expression expression) {
-        return literal(expression, "1");
-    }
-
-    private boolean isMinusOne(Expression expression) {
-        Expression value = Nodes.unwrap(expression);
-        return value instanceof UnaryExpr unary && unary.getOperator() == UnaryExpr.Operator.MINUS
-                && literal(unary.getExpression(), "1")
-                || value.isNameExpr() && value.asNameExpr().getNameAsString().equals(EOF);
-    }
-
-    private boolean literal(Expression expression, String text) {
-        Expression value = Nodes.unwrap(expression);
-        return (value.isIntegerLiteralExpr() || value.isLongLiteralExpr())
-                && value.toString().replaceAll("[lL]$", "").equals(text);
-    }
-
-    private Node parentSkippingParentheses(Node node) {
-        Node parent = node.getParentNode().orElse(null);
-        while (parent != null && parent instanceof Expression expression && expression.isEnclosedExpr()) {
-            parent = parent.getParentNode().orElse(null);
+    private boolean controlsProgress(Expression test, AssignExpr update) {
+        if (test == null || test.isBooleanLiteralExpr()) {
+            return true;
         }
-        return parent;
+        Expression target = Nodes.unwrap(update.getTarget());
+        return target.isNameExpr() && test.findAll(NameExpr.class).stream()
+                .anyMatch(name -> Evidence.same(name, target));
+    }
+
+    private Node result(MethodCallExpr call, Node parent) {
+        if (parent instanceof VariableDeclarator variable
+                && variable.getInitializer().map(Nodes::unwrap).orElse(null) == call) {
+            return variable;
+        }
+        if (parent instanceof AssignExpr assignment && assignment.getOperator() == AssignExpr.Operator.ASSIGN) {
+            return LocalTypes.findDeclaration(assignment.getTarget()).orElse(null);
+        }
+        return null;
+    }
+
+    private boolean exitsAtEnd(Node loop, MethodCallExpr call, Node result, int end) {
+        for (IfStmt branch : loop.findAll(IfStmt.class)) {
+            if (!Evidence.before(call, branch) && !Nodes.isInside(call, branch.getCondition())
+                    || Branches.guardedBeforeOnNormalPath(branch, call)
+                    || Nodes.enclosingLoop(branch).orElse(null) != loop) {
+                continue;
+            }
+            if (exits(branch.getThenStmt()) && Guards.implies(branch.getCondition(), false,
+                    (condition, truth) -> excludesEnd(condition, truth, call, result, end))
+                    || branch.getElseStmt().filter(this::exits).isPresent() && Guards.implies(branch.getCondition(), true,
+                    (condition, truth) -> excludesEnd(condition, truth, call, result, end))) {
+                return true;
+            }
+        }
+        return loop.findAll(MethodCallExpr.class).stream()
+                .filter(guard -> Evidence.named(guard, "isTrue", "checkState", "state", "checkArgument")
+                        && !guard.getArguments().isEmpty() && Evidence.before(call, guard)
+                        && !Branches.guardedBeforeOnNormalPath(guard, call))
+                .anyMatch(guard -> Guards.implies(guard.getArgument(0), true,
+                        (condition, truth) -> excludesEnd(condition, truth, call, result, end)));
+    }
+
+    private boolean exits(Statement action) {
+        if (action.isBlockStmt()) {
+            return action.asBlockStmt().getStatements().getLast().filter(this::exits).isPresent();
+        }
+        return action.isReturnStmt() || action.isThrowStmt() || action.isBreakStmt();
+    }
+
+    private boolean excludesEnd(Expression expression, boolean truth, MethodCallExpr call, Node result, int end) {
+        return expression instanceof BinaryExpr comparison
+                && endValue(comparison, call, result, end).filter(value -> value != truth).isPresent();
+    }
+
+    private Optional<Boolean> endValue(BinaryExpr comparison, MethodCallExpr call, Node result, int end) {
+        boolean left = refersTo(comparison.getLeft(), call, result);
+        if (!left && !refersTo(comparison.getRight(), call, result)) {
+            return Optional.empty();
+        }
+        Expression bound = Nodes.unwrap(left ? comparison.getRight() : comparison.getLeft());
+        long value = ValueOrigins.number(bound);
+        if (value == Long.MIN_VALUE) {
+            if (bound.isCharLiteralExpr()) {
+                value = bound.asCharLiteralExpr().asChar();
+            } else if (EOF.equals(Evidence.ref(bound))) {
+                value = -1;
+            } else {
+                return Optional.empty();
+            }
+        }
+        long a = left ? end : value;
+        long b = left ? value : end;
+        return switch (comparison.getOperator()) {
+            case LESS -> Optional.of(a < b);
+            case LESS_EQUALS -> Optional.of(a <= b);
+            case GREATER -> Optional.of(a > b);
+            case GREATER_EQUALS -> Optional.of(a >= b);
+            case EQUALS -> Optional.of(a == b);
+            case NOT_EQUALS -> Optional.of(a != b);
+            default -> Optional.empty();
+        };
+    }
+
+    private boolean refersTo(Expression expression, MethodCallExpr call, Node result) {
+        Expression value = Nodes.unwrap(expression);
+        return value == call || value instanceof AssignExpr assignment && Nodes.unwrap(assignment.getValue()) == call
+                || result != null && value.isNameExpr() && LocalTypes.findDeclaration(value).orElse(null) == result;
     }
 }

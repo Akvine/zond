@@ -6,6 +6,7 @@ import org.junit.jupiter.api.io.TempDir;
 import ru.akvine.zond.config.RuleSettings;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
+import ru.akvine.zond.enums.FileKind;
 import ru.akvine.zond.loaders.FileSystemConfigLoader;
 import ru.akvine.zond.loaders.FileSystemSourceLoader;
 import ru.akvine.zond.loaders.FileSystemTextFileLoader;
@@ -25,9 +26,15 @@ import ru.akvine.zond.printers.ReportFormatter;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.Rule;
+import ru.akvine.zond.rules.logical.IncompatibleProtoFieldRule;
+import ru.akvine.zond.rules.logical.InvalidProtoFieldNumberRule;
+import ru.akvine.zond.rules.logical.MongoSortDirectionRule;
+import ru.akvine.zond.rules.logical.RenumberedProtoMemberRule;
+import ru.akvine.zond.rules.logical.RequiredOpenApiInputRule;
 import ru.akvine.zond.rules.logical.SqlBreakingChangeRule;
 import ru.akvine.zond.rules.logical.SqlDestructiveStatementRule;
 import ru.akvine.zond.rules.logical.TransactionOnPrivateMethodRule;
+import ru.akvine.zond.rules.logical.UnreservedProtoRemovalRule;
 import ru.akvine.zond.services.Scanner;
 
 import java.io.IOException;
@@ -345,5 +352,125 @@ public class GitBranchScanTest {
         public ErrorType errorType() {
             return ErrorType.LOGICAL;
         }
+    }
+
+    @Test
+    public void comparesProtobufFieldsAtForkPointAndHonorsFileFilter() throws IOException {
+        Path schemas = Files.createDirectories(module.resolve("src/main/proto"));
+        Path contract = schemas.resolve("account.proto");
+        String base = """
+                syntax = "proto3";
+                package ledger;
+                message Account {
+                    string id = 1;
+                    int64 cents = 2;
+                    string note = 3;
+                    int64 old = 4;
+                }
+                """;
+        Files.writeString(contract, base);
+        Files.writeString(schemas.resolve("untouched.proto"), "message Invalid { optional string y = 0; }");
+        commit("Initial schema");
+        git("checkout", "-qb", FEATURE);
+        Files.writeString(contract, """
+                syntax = "proto3";
+                package ledger;
+                message Account {
+                    string id = 8;
+                    string cents = 2;
+                    reserved 4;
+                    reserved "old";
+                }
+                """);
+        commit("Changed schema");
+        git("checkout", "-q", "main");
+        Files.writeString(contract, "message Local { optional int32 id = 0; }");
+        commit("New main");
+        Files.writeString(contract, "message Worktree {}");
+        SessionSettings settings = new SessionSettings();
+        settings.setBranch(FEATURE);
+        settings.setChangedSince("main");
+        ScanExecutor executor = executor(new InvalidProtoFieldNumberRule(), new RenumberedProtoMemberRule(),
+                new UnreservedProtoRemovalRule(), new IncompatibleProtoFieldRule());
+        for (Path target : List.of(module, contract)) {
+            ScanResult scan = executor.run(target, settings, false);
+            assertThat(scan.changedFilesCount()).isOne();
+            assertThat(scan.violations()).extracting(Violation::ruleCode).containsExactlyInAnyOrder("jr:921", "jr:922", "jr:923");
+            assertThat(scan.violations()).allMatch(issue -> issue.file().equals(contract));
+            assertThat(scan.violations()).extracting(Violation::line).containsExactlyInAnyOrder(3, 4, 5);
+        }
+        settings.setScanned(FileKind.PROTOBUF, false);
+        assertThat(executor.run(module, settings, false).violations()).isEmpty();
+        assertThat(Files.readString(contract)).isEqualTo("message Worktree {}");
+    }
+
+    @Test
+    public void scansOnlySelectedMongoScriptsFromTheBranch() throws IOException {
+        Path script = module.resolve("init.mongo.js");
+        Files.writeString(script, "db.orders.find().sort({name:1});");
+        Files.writeString(module.resolve("untouched.mongosh"), "db.orders.find().sort({name:0});");
+        commit("Initial scripts");
+        git("checkout", "-qb", FEATURE);
+        Files.writeString(script, "db.orders.find()\n  .sort({name:2});");
+        Files.writeString(module.resolve("other.js"), "db.orders.find().sort({name:0});");
+        commit("Changed scripts");
+        git("checkout", "-q", "main");
+        String worktree = "db.orders.find().sort({name:-1});";
+        Files.writeString(script, worktree);
+        SessionSettings settings = new SessionSettings();
+        settings.setBranch(FEATURE);
+        settings.setChangedSince("main");
+        ScanExecutor executor = executor(new MongoSortDirectionRule());
+        for (Path target : List.of(module, script)) {
+            ScanResult scan = executor.run(target, settings, false);
+            assertThat(scan.violations()).extracting(Violation::line).containsExactly(2);
+            assertThat(scan.violations().get(0).file()).isEqualTo(script);
+        }
+        settings.setScanned(FileKind.NOSQL, false);
+        assertThat(executor.run(module, settings, false).violations()).isEmpty();
+        assertThat(Files.readString(script)).isEqualTo(worktree);
+    }
+
+    @Test
+    public void comparesOpenApiAtForkPointWithoutSwitchingWorkingTree() throws IOException {
+        Path contract = module.resolve("orders.json");
+        String base = """
+                {
+                  "openapi":"3.1.1",
+                  "info":{"title":"Orders","version":"1"},
+                  "paths":{"/orders":{"post":{
+                    "parameters":[
+                      {"name":"q","in":"query","required":false,"schema":{"type":"number"}}
+                    ],
+                    "responses":{"200":{"description":"OK"}}
+                  }}}
+                }
+                """;
+        Files.writeString(contract, base);
+        Files.writeString(module.resolve("ignored.json"), "{\"api\":{\"openapi\":\"3.1.1\"}}");
+        commit("Initial rest contract");
+        git("checkout", "-qb", FEATURE);
+        Files.writeString(contract, base.replace("false", "true"));
+        commit("Require search field");
+        git("checkout", "-q", "main");
+        Files.writeString(contract, base.replace("false", "true").replace("1.1", "1.0"));
+        commit("Another main");
+        Files.writeString(contract, "{\"local\":true}");
+        SessionSettings settings = new SessionSettings();
+        settings.setBranch(FEATURE);
+        settings.setChangedSince("main");
+        ScanExecutor executor = executor(new RequiredOpenApiInputRule());
+        for (Path target : List.of(module, contract)) {
+            ScanResult scan = executor.run(target, settings, false);
+            assertThat(scan.changedFilesCount()).isOne();
+            assertThat(scan.violations()).singleElement().satisfies(issue -> {
+                assertThat(issue.ruleCode()).isEqualTo("jr:981");
+                assertThat(issue.file()).isEqualTo(contract);
+                assertThat(issue.line()).isEqualTo(6);
+            });
+        }
+        settings.setScanned(FileKind.OPENAPI, false);
+        assertThat(executor.run(module, settings, false).violations()).isEmpty();
+        assertThat(Files.readString(contract)).isEqualTo("{\"local\":true}");
     }
 }

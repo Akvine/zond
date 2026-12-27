@@ -32,7 +32,11 @@ public final class JmixScreenDescriptors {
 
     private final Map<String, String> containers;
 
-    private JmixScreenDescriptors(Map<String, XmlElement> components, Map<String, String> containers) {
+    private final Set<String> buttonActions;
+
+    private JmixScreenDescriptors(Map<String, XmlElement> components, Map<String, String> containers,
+                                  Set<String> buttonActions) {
+        this.buttonActions = Set.copyOf(buttonActions);
         this.components = Map.copyOf(components);
         this.containers = Map.copyOf(containers);
     }
@@ -70,6 +74,11 @@ public final class JmixScreenDescriptors {
         return node.findAncestor(TypeDeclaration.class)
                 .filter(controller -> controller.containsData(KEY))
                 .map(controller -> controller.getData(KEY));
+    }
+
+    /** Проверку доступности действия нельзя переносить через кнопку с собственной настройкой enabled. */
+    public boolean guardedByAction(String id) {
+        return buttonActions.contains(id);
     }
 
     public Optional<XmlElement> component(String id, String tag) {
@@ -119,6 +128,8 @@ public final class JmixScreenDescriptors {
         }
         Map<String, XmlElement> found = new HashMap<>();
         Set<String> repeated = new HashSet<>();
+        Set<String> actions = new HashSet<>();
+        Set<String> overrides = new HashSet<>();
         Map<String, String> containers = new HashMap<>();
         Deque<XmlElement> pending = new ArrayDeque<>(root.children());
         int count = 0;
@@ -127,6 +138,14 @@ public final class JmixScreenDescriptors {
                 return Optional.empty();
             }
             XmlElement component = pending.removeFirst();
+            String action = component.attribute("action");
+            if (!action.isBlank()) {
+                if (component.name().equals("button") && component.attribute("enabled").isBlank()) {
+                    actions.add(action);
+                } else {
+                    overrides.add(action);
+                }
+            }
             String id = component.attribute("id");
             if (!id.isEmpty() && found.putIfAbsent(id, component) != null) {
                 repeated.add(id);
@@ -147,7 +166,8 @@ public final class JmixScreenDescriptors {
         }
         repeated.forEach(found::remove);
         repeated.forEach(containers::remove);
-        return Optional.of(new JmixScreenDescriptors(found, containers));
+        actions.removeAll(overrides);
+        return Optional.of(new JmixScreenDescriptors(found, containers, actions));
     }
 
     private static void bind(Map<String, String> containers, XmlElement form, XmlElement field) {

@@ -46,6 +46,7 @@ public class JdbcBatchSetterPrecisionTest {
         assertThat(RuleTests.lines(new EmptyJdbcBatchRule(), source))
                 .containsExactly(line(source, "return template.batchUpdate(INSERT, rows)"));
         assertThat(RuleTests.check(new DaoQueryParameterMismatchRule(), source))
+                .filteredOn(issue -> issue.line() < line(source, "public void repeatedAmount()"))
                 .hasSize(2).extracting(Violation::message).satisfiesExactly(
                         missing -> assertThat(missing).contains("?2"),
                         extra -> assertThat(extra).contains("?0"));
@@ -105,5 +106,97 @@ public class JdbcBatchSetterPrecisionTest {
 
     private int line(String source, String snippet) {
         return source.substring(0, source.indexOf(snippet)).split("\\R", -1).length;
+    }
+
+    @Test
+    public void skipsAChangingBindingOnLaterRowsAndReusesThePreviousAmount() throws IOException {
+        rows.repeatedAmount();
+        assertThat(totals()).containsExactly(160, 160);
+        jdbc.execute("delete from receipt");
+        rows.repeatedOffset();
+        assertThat(totals()).containsExactly(30, 45, 45);
+        jdbc.execute("delete from receipt");
+        rows.sharedFixedAmount();
+        assertThat(totals()).containsExactly(30, 30);
+        jdbc.execute("delete from receipt");
+        assertThatThrownBy(rows::incompleteFirst).isInstanceOf(DataAccessException.class);
+        jdbc.execute("delete from receipt");
+        assertThatThrownBy(rows::clearBeforeLaterRow).isInstanceOf(DataAccessException.class);
+
+        String source = Files.readString(FILE);
+        assertThat(RuleTests.check(new DaoQueryParameterMismatchRule(), source))
+                .filteredOn(issue -> issue.line() >= line(source, "public void repeatedAmount()"))
+                .extracting(Violation::message).satisfiesExactly(
+                        second -> assertThat(second).contains("?2", "строке 2", "предыдущ"),
+                        first -> assertThat(first).contains("?2", "строке 1").doesNotContain("предыдущ"),
+                        third -> assertThat(third).contains("?2", "строке 3", "предыдущ"),
+                        cleared -> assertThat(cleared).contains("?2", "строке 2", "clearParameters")
+                                .doesNotContain("предыдущ"));
+    }
+
+    @Test
+    public void preservesConstantValuesAndStopsOnUnknownInputsOrSideEffects() {
+        String source = """
+                import java.util.*;
+                import org.springframework.jdbc.core.JdbcTemplate;
+                class Client {
+                    public void insert(JdbcTemplate jdbc, boolean enabled, List<Integer> input) {
+                        String sql = "insert into t values(?, ?)";
+                        jdbc.batchUpdate(sql, List.of(1, 3), 9, (s, n) -> {
+                            s.setInt(1, n);
+                            if (n == 1) { s.setInt(2, n % 2); }
+                        });
+                        jdbc.batchUpdate(sql, List.of(1, 2), 9, (s, n) -> {
+                            s.setInt(1, n);
+                            if (enabled) { s.setInt(2, n * 10); }
+                        });
+                        jdbc.batchUpdate(sql, List.of(1, 2), 9, (s, n) -> {
+                            s.setInt(1, n);
+                            n = 1;
+                            if (n == 1) { s.setInt(2, n); }
+                        });
+                        jdbc.batchUpdate(sql, input, 9, (s, n) -> {
+                            s.setInt(1, n);
+                            if (n == 1) { s.setInt(2, n * 10); }
+                        });
+                        jdbc.batchUpdate(sql, List.of(2, 4), 9, (s, n) -> {
+                            if (n == 2) { s.setInt(1, n); s.setInt(2, n); return; }
+                            s.setInt(1, n); s.setNull(2, java.sql.Types.INTEGER);
+                        });
+                        jdbc.batchUpdate(sql, List.of(1, 2), 9, (s, n) -> {
+                            s.setInt(1, n);
+                            if (n == 1) { s.setInt(2, n); } else { external(s, n); }
+                        });
+                    }
+                }
+                """;
+        assertThat(RuleTests.check(new DaoQueryParameterMismatchRule(), source)).isEmpty();
+    }
+
+    @Test
+    public void jdbcKeepsAnIntentionallySharedParameterBetweenBatches() throws Exception {
+        try (java.sql.Connection connection = database.getConnection();
+             java.sql.PreparedStatement ps = connection.prepareStatement("insert into receipt values (?, ?)")) {
+            ps.setInt(1, 1);
+            ps.setInt(2, 100);
+            ps.addBatch();
+            ps.setInt(1, 2);
+            ps.addBatch();
+            ps.executeBatch();
+        }
+        assertThat(totals()).containsExactly(100, 100);
+        String code = """
+                import java.sql.*;
+                class Client {
+                    public void insert(Connection c) throws SQLException {
+                        try (PreparedStatement ps = c.prepareStatement("insert into receipt values (?, ?)")) {
+                            ps.setInt(1, 1); ps.setInt(2, 100); ps.addBatch();
+                            ps.setInt(1, 2); ps.addBatch();
+                            ps.executeBatch();
+                        }
+                    }
+                }
+                """;
+        assertThat(RuleTests.check(new DaoQueryParameterMismatchRule(), code)).isEmpty();
     }
 }

@@ -52,9 +52,7 @@ public final class JdbcBatchBindings {
     }
 
     private void checkSetter(JdbcBatchSetter setter) {
-        StatementBindings bindings = new StatementBindings(parameters, true, report, path);
-        bindings.inspectUses(setter.body(), setter.statement(), setter.statement().getNameAsString());
-        bindings.execute(setter.site());
+        new StatementBindings(parameters, true, report, path).checkSetter(setter, call);
     }
 
     private void positionalRows(List<Expression> rows) {
@@ -146,17 +144,29 @@ public final class JdbcBatchBindings {
 
     private OptionalInt width(Expression expression) {
         Expression value = JdbcBatchValues.contents(expression, call);
+        for (int step = 0; step < 12; step++) {
+            Optional<Expression> wrapped = JdbcCollections.source(value);
+            if (wrapped.isEmpty()) {
+                break;
+            }
+            value = JdbcBatchValues.contents(wrapped.get(), call);
+        }
         if (value.isLiteralExpr()) {
             return OptionalInt.of(1);
         }
         if (!(value instanceof MethodCallExpr collection)) {
             return OptionalInt.empty();
         }
+        Optional<Integer> setSize = JdbcCollections.setSize(collection);
+        if (setSize.isPresent()) {
+            return OptionalInt.of(setSize.get());
+        }
         if (MethodCalls.isStaticCallOn(collection, "java.util.Collections")
-                && collection.getNameAsString().equals("singletonList") && collection.getArguments().size() == 1) {
+                && Set.of("singletonList", "singleton").contains(collection.getNameAsString())
+                && collection.getArguments().size() == 1) {
             return elementWidth(collection.getArgument(0));
         }
-        if (!JdbcBatchRows.collectionFactory(collection)) {
+        if (!JdbcBatchRows.collectionFactory(collection) && !JdbcCollections.setFactory(collection)) {
             return OptionalInt.empty();
         }
         if (collection.getArguments().size() == 1 && collection.getTypeArguments().isEmpty()

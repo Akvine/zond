@@ -11,6 +11,9 @@ import com.github.javaparser.ast.stmt.BlockStmt;
 import com.github.javaparser.ast.stmt.ExpressionStmt;
 import com.github.javaparser.ast.stmt.TryStmt;
 
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.function.BiConsumer;
@@ -35,6 +38,8 @@ public final class StatementBindings {
     private final BiConsumer<Node, String> report;
     private final QueryBindingPath reachable;
     private boolean complete = true;
+    private JdbcSetterFlow batchFlow;
+    private JdbcPositionCounter counter;
 
     public StatementBindings(QueryParameters parameters, boolean jdbc, BiConsumer<Node, String> report) {
         this(parameters, jdbc, report, QueryBindingPath.any());
@@ -81,9 +86,33 @@ public final class StatementBindings {
         }
     }
 
+    /** Сначала проверяем общие ошибки привязки, затем пропуски на конкретных строках пакета. */
+    public void checkSetter(JdbcBatchSetter setter, MethodCallExpr batch) {
+        batchFlow = new JdbcSetterFlow(setter);
+        inspectUses(setter.body(), setter.statement(), setter.statement().getNameAsString());
+        if (complete && supplied.containsAll(expected) && batchFlow != null) {
+            batchFlow.check(batch, expected, report);
+        } else {
+            execute(setter.site());
+        }
+    }
+
     public void inspectUses(Node scope, Node declaration, String name) {
-        for (NameExpr use : scope.findAll(NameExpr.class, reference -> reference.getNameAsString().equals(name))) {
-            if (LocalTypes.findDeclaration(use).orElse(null) != declaration || !reachable.test(use)) {
+        Set<Node> bindings = Collections.newSetFromMap(new IdentityHashMap<>());
+        Set<String> names = new HashSet<>();
+        bindings.add(declaration);
+        names.add(name);
+        for (NameExpr use : scope.findAll(NameExpr.class)) {
+            if (!names.contains(use.getNameAsString()) || !bindings.contains(LocalTypes.findDeclaration(use).orElse(null))
+                    || !reachable.test(use)) {
+                continue;
+            }
+            if (jdbc && use.getParentNode().orElse(null) instanceof VariableDeclarator alias
+                    && alias.getParentNode().orElse(null) instanceof VariableDeclarationExpr
+                    && alias.getInitializer().orElse(null) == use && !Nodes.isInNestedScope(alias, scope)
+                    && !ConstantValues.isReassigned(alias)) {
+                bindings.add(alias);
+                names.add(alias.getNameAsString());
                 continue;
             }
             // Запрос уходит в произвольный код, захватывается отложенным действием либо заменяется.
@@ -109,6 +138,7 @@ public final class StatementBindings {
                 && call.getScope().orElse(null) == current) {
             current = call;
             if (isExecution(call)) {
+                batchFlow = null;
                 execute(call);
                 break;
             }
@@ -117,6 +147,9 @@ public final class StatementBindings {
                 continue;
             }
             if (jdbc && "clearParameters".equals(name)) {
+                if (batchFlow != null) {
+                    batchFlow.reset(call);
+                }
                 // Условный сброс мог не выполниться, он не доказывает отсутствие значений.
                 if (scope != null && call.getParentNode().orElse(null) instanceof ExpressionStmt statement
                         && statement.getParentNode().orElse(null) == body(scope)) {
@@ -144,12 +177,22 @@ public final class StatementBindings {
     }
 
     public boolean isSetter(String name) {
-        return jdbc ? JDBC_PARAMETERS.contains(name) : DaoApi.jpaBinding(name);
+        return jdbc ? jdbcParameter(name) : DaoApi.jpaBinding(name);
+    }
+
+    public static boolean jdbcParameter(String name) {
+        return JDBC_PARAMETERS.contains(name);
     }
 
     public void bind(MethodCallExpr call) {
         Expression key = call.getArgument(0);
         Long number = reachable.position(key).orElse(null);
+        if (jdbc && number == null) {
+            if (counter == null) {
+                counter = new JdbcPositionCounter();
+            }
+            number = counter.position(key).orElse(null);
+        }
         String parameter = number != null ? "?" + number
                 : jdbc ? null : reachable.key(key).map(value -> ":" + value).orElse(null);
         if (parameter == null) {
@@ -164,6 +207,9 @@ public final class StatementBindings {
         } else {
             // Включаем и условные установки. Сообщаем только о заведомо отсутствующих значениях.
             supplied.add(parameter);
+            if (batchFlow != null) {
+                batchFlow.binding(call, parameter);
+            }
         }
     }
 

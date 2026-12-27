@@ -50,7 +50,12 @@ public final class Modules {
     public static Modules build(List<SourceFile> sources) {
         Modules modules = new Modules();
         for (SourceFile source : sources) {
-            boolean application = source.unit().getTypes().stream().anyMatch(Modules::isApplicationEntry);
+            // Тестовая конфигурация с @EnableAutoConfiguration не превращает библиотеку в приложение.
+            if (ExecutionSources.test(source)) {
+                continue;
+            }
+            boolean application = source.unit().getTypes().stream()
+                    .anyMatch(type -> isApplicationEntry(type) && !TestClasses.isTestClass(type));
             if (application) {
                 modules.moduleOf(source.path()).ifPresent(modules.applications::add);
             }

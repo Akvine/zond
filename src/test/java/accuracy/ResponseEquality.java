@@ -29,4 +29,16 @@ public final class ResponseEquality {
     public static class VariableAnswer extends Variable {
         private int count;
     }
+
+    public static final class ManualAnswer extends Variable {
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof ManualAnswer && super.equals(other);
+        }
+
+        @Override
+        public int hashCode() {
+            return super.hashCode();
+        }
+    }
 }

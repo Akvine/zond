@@ -18,6 +18,8 @@ import java.util.Set;
 final class HeapState {
     private static final int MAX_TARGETS = 12;
     static final int MAX_PROPERTIES = 64;
+    private static final String VIEW_SOURCE = "#view";
+    private static final int VIEW_DEPTH_LIMIT = 6;
 
     public static final class Ref {
         final String type;
@@ -398,14 +400,68 @@ final class HeapState {
         if (refs.isEmpty()) {
             return null;
         }
-        Sequence value = objects.getOrDefault(refs.iterator().next(), Data.EMPTY).sequence;
+        Sequence value = contents(refs.iterator().next(), 0);
         if (refs.size() == 1) {
             return value;
         }
         return value != null
-                        && refs.stream().allMatch(ref -> value.equals(objects.getOrDefault(ref, Data.EMPTY).sequence))
+                        && refs.stream().allMatch(ref -> value.equals(contents(ref, 0)))
                 ? value
                 : null;
+    }
+
+    // Представление и источник имеют разную идентичность. Повторное присваивание исходной
+    // переменной не должно переносить представление на другую коллекцию.
+    public void bindView(String name, String backing, int length) {
+        Set<Ref> targets = resolve(backing);
+        allocate(name, null, -1, null);
+        if (!targets.isEmpty()) {
+            Cell source = new Cell(FlowValue.number(length, length), null, targets);
+            put(resolve(name), VIEW_SOURCE, source, false);
+        }
+    }
+
+    private Sequence contents(Ref ref, int depth) {
+        Data data = objects.get(ref);
+        if (data == null || depth >= VIEW_DEPTH_LIMIT) {
+            return null;
+        }
+        if (data.sequence != null) {
+            return data.sequence;
+        }
+        Cell source = data.properties.get(VIEW_SOURCE);
+        if (source == null || source.targets.size() != 1 || !source.value.isConstant()) {
+            return null;
+        }
+        Ref backing = source.targets.iterator().next();
+        long length = source.value.min();
+        if (length < 0) {
+            return contents(backing, depth + 1);
+        }
+        if (length > Sequence.LIMIT) {
+            return null;
+        }
+        Data array = objects.getOrDefault(backing, Data.EMPTY);
+        List<FlowValue> items = new ArrayList<>((int) length);
+        for (int i = 0; i < length; i++) {
+            Cell element = array.properties.get("[" + i + "]");
+            if (element == null) {
+                return null;
+            }
+            items.add(element.value);
+        }
+        return new Sequence(Sequence.Kind.LIST, items);
+    }
+
+    /** set(index, value) у Arrays.asList(array) меняет сам массив. */
+    public boolean writeThroughView(String name, int index, FlowValue value) {
+        Cell source = read(name, VIEW_SOURCE);
+        if (source == null || source.targets.isEmpty() || !source.value.isConstant()
+                || index < 0 || index >= source.value.min()) {
+            return false;
+        }
+        put(source.targets, "[" + index + "]", new Cell(value, null, Set.of()), true);
+        return true;
     }
 
     private Cell read(String name, String property) {

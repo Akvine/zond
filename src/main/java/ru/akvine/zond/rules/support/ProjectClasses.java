@@ -53,7 +53,7 @@ public final class ProjectClasses {
 
     private final Map<String, List<ClassOrInterfaceDeclaration>> bySimpleName = new HashMap<>();
     // Простые имена записей (record), перечислений и аннотаций: класс с таким же именем уже не единственный
-    private final Set<String> otherTypeNames = new HashSet<>();
+    private final Map<String, List<TypeDeclaration<?>>> otherTypes = new HashMap<>();
     // Все типы проекта по полному имени вместе с файлом: в проекте из нескольких модулей одно и то же полное
     // имя может встретиться не раз, и запись Person одного модуля нельзя подменить классом Person другого
     private final Map<String, List<Declared>> byQualifiedName = new HashMap<>();
@@ -86,11 +86,11 @@ public final class ProjectClasses {
                 classes.register(type, sourceFile);
             }
             for (RecordDeclaration type : sourceFile.nodesOf(RecordDeclaration.class)) {
-                classes.otherTypeNames.add(type.getNameAsString());
+                classes.otherTypes.computeIfAbsent(type.getNameAsString(), name -> new ArrayList<>()).add(type);
                 classes.register(type, sourceFile);
             }
             for (EnumDeclaration type : sourceFile.nodesOf(EnumDeclaration.class)) {
-                classes.otherTypeNames.add(type.getNameAsString());
+                classes.otherTypes.computeIfAbsent(type.getNameAsString(), name -> new ArrayList<>()).add(type);
                 classes.register(type, sourceFile);
             }
         }
@@ -108,7 +108,7 @@ public final class ProjectClasses {
      */
     public Optional<ClassOrInterfaceDeclaration> find(String simpleName) {
         List<ClassOrInterfaceDeclaration> found = bySimpleName.getOrDefault(simpleName, List.of());
-        return found.size() == 1 && !otherTypeNames.contains(simpleName) ? Optional.of(found.get(0)) : Optional.empty();
+        return found.size() == 1 && !otherTypes.containsKey(simpleName) ? Optional.of(found.get(0)) : Optional.empty();
     }
 
     /**
@@ -119,11 +119,20 @@ public final class ProjectClasses {
      * @return пусто, если тип объявлен вне проекта либо понять, какой из классов имеется в виду, нельзя
      */
     public Optional<ClassOrInterfaceDeclaration> resolve(ClassOrInterfaceType usage) {
+        if (!bySimpleName.containsKey(usage.getNameAsString())) {
+            return Optional.empty();
+        }
+        return resolveType(usage).filter(TypeDeclaration::isClassOrInterfaceDeclaration)
+                .map(TypeDeclaration::asClassOrInterfaceDeclaration);
+    }
+
+    /** Применяет те же правила выбора модуля и импорта к классам, записям и перечислениям. */
+    public Optional<TypeDeclaration<?>> resolveType(ClassOrInterfaceType usage) {
         String simpleName = usage.getNameAsString();
-        List<ClassOrInterfaceDeclaration> candidates = bySimpleName.getOrDefault(simpleName, List.of());
+        List<? extends TypeDeclaration<?>> candidates = candidates(simpleName);
         Optional<CompilationUnit> unit = usage.findCompilationUnit();
         if (candidates.isEmpty() || unit.isEmpty()) {
-            return candidates.isEmpty() ? Optional.empty() : find(simpleName);
+            return only(candidates);
         }
 
         // Outer.Inner либо полное имя прямо в коде
@@ -151,7 +160,7 @@ public final class ProjectClasses {
             return declared(ownPackage + simpleName, unit.get());
         }
         // Вложенный класс из того же файла
-        Optional<ClassOrInterfaceDeclaration> nested = only(candidates.stream()
+        Optional<TypeDeclaration<?>> nested = only(candidates.stream()
                 .filter(candidate -> candidate.findCompilationUnit().filter(found -> found == unit.get()).isPresent())
                 .toList());
         if (nested.isPresent()) {
@@ -166,17 +175,25 @@ public final class ProjectClasses {
         return wildcards.size() == 1 ? declared(wildcards.get(0), unit.get()) : Optional.empty();
     }
 
-    /**
-     * Тип с таким полным именем, если это класс. Когда имя объявлено в проекте несколько раз (независимые модули
-     * с одинаковыми пакетами), берется объявление, которое лежит ближе всего к месту использования; запись
-     * (record) и перечисление классом не считаются
-     */
-    private Optional<ClassOrInterfaceDeclaration> declared(String qualifiedName, CompilationUnit usage) {
+    private List<? extends TypeDeclaration<?>> candidates(String name) {
+        List<ClassOrInterfaceDeclaration> classes = bySimpleName.getOrDefault(name, List.of());
+        List<TypeDeclaration<?>> others = otherTypes.getOrDefault(name, List.of());
+        if (classes.isEmpty()) {
+            return others;
+        }
+        if (others.isEmpty()) {
+            return classes;
+        }
+        List<TypeDeclaration<?>> combined = new ArrayList<>(classes);
+        combined.addAll(others);
+        return combined;
+    }
+
+    // При одинаковых именах в нескольких модулях выбираем ближайший к месту использования файл.
+    private Optional<TypeDeclaration<?>> declared(String qualifiedName, CompilationUnit usage) {
         List<Declared> found = byQualifiedName.getOrDefault(qualifiedName, List.of());
         Declared chosen = found.size() == 1 ? found.get(0) : nearest(found, usage);
-        return chosen != null && chosen.type() instanceof ClassOrInterfaceDeclaration type
-                ? Optional.of(type)
-                : Optional.empty();
+        return chosen == null ? Optional.empty() : Optional.of(chosen.type());
     }
 
     // Ближе тот, у кого с файлом использования длиннее общее начало пути; при равенстве ответа нет
@@ -210,11 +227,11 @@ public final class ProjectClasses {
         return length;
     }
 
-    private Optional<ClassOrInterfaceDeclaration> only(List<ClassOrInterfaceDeclaration> found) {
+    private Optional<TypeDeclaration<?>> only(List<? extends TypeDeclaration<?>> found) {
         return found.size() == 1 ? Optional.of(found.get(0)) : Optional.empty();
     }
 
-    private String qualifiedName(ClassOrInterfaceDeclaration type) {
+    private String qualifiedName(TypeDeclaration<?> type) {
         return type.getFullyQualifiedName().orElse(type.getNameAsString());
     }
 

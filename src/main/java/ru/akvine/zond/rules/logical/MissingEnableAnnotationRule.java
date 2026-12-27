@@ -158,13 +158,13 @@ public class MissingEnableAnnotationRule extends AbstractRule implements Project
      * стартера записана в spring.factories, третья версия Boot ее оттуда не читает, и аспект не создается
      */
     private List<Violation> checkResilience(ScanContext context) {
-        List<SpringVersions.Version> versions = SpringVersions.boot(context.textFiles());
+        List<SpringVersions.Version> versions = SpringVersions.module(context).stream().map(SpringVersions.Declared::version).toList();
         if (versions.isEmpty() || versions.stream().anyMatch(version -> version.major() < JAKARTA_BOOT)) {
             return List.of();
         }
         Set<String> starters = new HashSet<>();
         for (TextFile file : context.textFiles()) {
-            BuildFiles.dependencies(file, context.folderFiles()).stream()
+            BuildFiles.dependencies(file, context).stream()
                     .filter(dependency -> !dependency.managed() && !dependency.isTestOnly())
                     .filter(dependency -> RESILIENCE_GROUP.equals(dependency.group())
                             && dependency.artifact().startsWith(RESILIENCE_STARTER)

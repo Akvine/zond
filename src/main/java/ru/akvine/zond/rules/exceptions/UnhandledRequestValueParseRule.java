@@ -4,15 +4,14 @@ import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.BodyDeclaration;
 import com.github.javaparser.ast.body.EnumDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
-import com.github.javaparser.ast.expr.AnnotationExpr;
-import com.github.javaparser.ast.type.ClassOrInterfaceType;
-import com.github.javaparser.ast.expr.ClassExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
-import com.github.javaparser.ast.expr.NameExpr;
+import com.github.javaparser.ast.stmt.CatchClause;
+import com.github.javaparser.ast.stmt.ThrowStmt;
 import com.github.javaparser.ast.stmt.TryStmt;
 import com.github.javaparser.ast.type.Type;
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
@@ -24,9 +23,15 @@ import ru.akvine.zond.rules.support.CallGraph;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.PerSources;
 import ru.akvine.zond.rules.support.ProjectClasses;
 import ru.akvine.zond.rules.support.Taint;
+import ru.akvine.zond.rules.support.routes.RequestEnumGuards;
+import ru.akvine.zond.rules.support.routes.RequestExceptionHandlers;
+import ru.akvine.zond.rules.support.routes.RequestInputs;
+import ru.akvine.zond.rules.support.routes.RequestValueValidation;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -36,7 +41,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Stream;
 
 /**
  * Строку из запроса превращают в перечисление, UUID или дату и не ждут, что она окажется не той.
@@ -57,33 +61,27 @@ public class UnhandledRequestValueParseRule extends AbstractTaintRule {
     private static final String DATE_TIME_PARSE = "DateTimeParseException";
     private static final Set<String> ANY_HANDLERS = Set.of("RuntimeException", "Exception", "Throwable");
     private static final Set<String> TEMPORAL_HANDLERS = Set.of(DATE_TIME_PARSE, "DateTimeException");
-    private static final String EXCEPTION_HANDLER = "ExceptionHandler";
-    private static final String EXCEPTION_MAPPER = "ExceptionMapper";
 
-    // Значение проверили до разбора: EnumUtils.isValidEnum(...), перебор Status.values()
-    private static final String VALUES = "values";
-    private static final Set<String> ENUM_CHECKS = Set.of("isValidEnum", "getEnum", VALUES);
-
-    // Проверка значения до разбора: validator.validate(request), verifyRequest(request), Assert.isTrue(...)
-    private static final Pattern VALIDATION = Pattern.compile("(?i)^(valid|verif|check|assert|ensure|require).*");
-    private static final Pattern VALIDATOR = Pattern.compile("(?i).*(validator|verifier|checker)$");
+    private static final Set<String> WRAPPERS = Set.of("RuntimeException", "IllegalArgumentException",
+            "IllegalStateException", "DateTimeException", "DateTimeParseException");
     // @Pattern на поле запроса: значение проверено по шаблону еще до входа в обработчик
     private static final String PATTERN_ANNOTATION = "Pattern";
     private static final Pattern GETTER = Pattern.compile("^get([A-Z].*)$");
-    private static final Set<String> NULL_CHECKS = Set.of("requireNonNull", "checkNotNull", "requireNonNullElse");
     private static final int VALIDATION_DEPTH = 3;
+    private static final int MAX_CALLERS = 128;
 
-    // Перечисления проекта и исключения, которые общий обработчик ошибок уже превращает в понятный ответ
-    private Set<String> enums = Set.of();
-    private Set<String> answered = Set.of();
-    private CallGraph graph;
-    private ProjectClasses classes;
+    private static final Set<String> PARSERS = Set.of(VALUE_OF, FROM_STRING, PARSE);
+    private static final PerSources<Project> INDEX = new PerSources<>();
+
+    public record Project(Set<String> enums, RequestExceptionHandlers handlers, CallGraph graph,
+                          ProjectClasses classes) {
+    }
 
     /**
      * @param text      строка, которую разбирают
      * @param exception исключение, которое разбор бросает на неподходящей строке
      */
-    private record Parsing(Expression text, String exception) {
+    public record Parsing(Expression text, String exception) {
     }
 
     @Override
@@ -97,42 +95,78 @@ public class UnhandledRequestValueParseRule extends AbstractTaintRule {
     }
 
     @Override
-    public List<Violation> checkProject(List<SourceFile> sourceFiles) {
+    protected Taint.Sink sink() {
+        return Taint.Sink.PARSE;
+    }
+
+    private Project index(List<SourceFile> sourceFiles, Taint taint) {
         Set<String> declared = new HashSet<>();
-        Set<String> handled = new HashSet<>();
         for (SourceFile sourceFile : sourceFiles) {
             sourceFile.nodesOf(EnumDeclaration.class).forEach(found -> declared.add(found.getNameAsString()));
-            sourceFile.nodesOf(AnnotationExpr.class).stream()
-                    .filter(annotation -> EXCEPTION_HANDLER.equals(annotation.getName().getIdentifier()))
-                    .forEach(annotation -> handled.addAll(handledBy(annotation)));
-            // class DateParseMapper implements ExceptionMapper<DateTimeParseException> - обработчик JAX-RS
-            sourceFile.nodesOf(ClassOrInterfaceType.class).stream()
-                    .filter(type -> EXCEPTION_MAPPER.equals(type.getNameAsString()))
-                    .flatMap(type -> type.getTypeArguments().stream().flatMap(List::stream))
-                    .forEach(argument -> handled.add(LocalTypes.typeName(argument)));
         }
-        enums = declared;
-        answered = handled;
-        graph = CallGraph.of(sourceFiles);
-        classes = ProjectClasses.of(sourceFiles);
-        return super.checkProject(sourceFiles);
+        RequestExceptionHandlers handlers = new RequestExceptionHandlers(sourceFiles, taint.classes());
+        return new Project(Set.copyOf(declared), handlers, taint.graph(), taint.classes());
     }
 
     @Override
     protected List<Violation> check(SourceFile sourceFile, Taint taint) {
+        Project project = INDEX.get(taint.graph().sources(), sources -> index(sources, taint));
         List<Violation> violations = new ArrayList<>();
         for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
-            Optional<Parsing> parsing = parsingOf(call);
-            if (parsing.isEmpty() || parsing.get().text().isStringLiteralExpr() || isExpected(call, parsing.get())) {
+            Optional<Parsing> parsing = parsingOf(call, project.enums());
+            if (parsing.isEmpty() || parsing.get().text().isStringLiteralExpr()
+                    || isExpected(call, parsing.get(), project)) {
                 continue;
             }
-            taint.findSource(parsing.get().text()).ifPresent(source -> violations.add(violation(sourceFile, call,
-                    "'" + call + "' разбирает значение из данных клиента '" + source + "' без обработки ошибки:"
-                            + " на неподходящей строке метод бросит " + parsing.get().exception() + ", и клиент"
-                            + " получит ошибку сервера (500) вместо ошибки запроса (400); проверьте значение"
-                            + " заранее либо перехватите исключение и верните понятный ответ")));
+            taint.findSource(parsing.get().text()).ifPresent(source -> violations.add(
+                    finding(sourceFile, call, parsing.get(), source, taint)));
         }
         return violations;
+    }
+
+    private Violation finding(SourceFile file, MethodCallExpr call, Parsing parsing,
+                              Taint.Source source, Taint taint) {
+        String detail = message(call, parsing, source);
+        if (source.kind() == Taint.Kind.PROPERTY && !linkedToInput(source, call, taint.graph())) {
+            return violation(taint, file, call, detail + " Связь установлена по типу и имени поля."
+                    + " Убедитесь, что это тот же объект и его не проверили при заполнении.")
+                    .withConfidence(Confidence.SUSPICION);
+        }
+        return violation(taint, file, call, detail);
+    }
+
+    private boolean linkedToInput(Taint.Source source, MethodCallExpr call, CallGraph graph) {
+        Optional<MethodDeclaration> target = call.findAncestor(MethodDeclaration.class);
+        if (target.isEmpty()) {
+            return false;
+        }
+        Set<MethodDeclaration> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        ArrayDeque<MethodDeclaration> pending = new ArrayDeque<>();
+        pending.add(target.get());
+        while (!pending.isEmpty() && seen.size() < MAX_CALLERS) {
+            MethodDeclaration next = pending.remove();
+            if (next == source.callable()) {
+                return true;
+            }
+            if (seen.add(next)) {
+                graph.callsTo(next).forEach(edge -> pending.add(edge.caller()));
+            }
+        }
+        return false;
+    }
+
+    private String message(MethodCallExpr call, Parsing parsing, Taint.Source source) {
+        String problem = "'" + call + "' может выбросить " + parsing.exception() + " без обработки ошибки";
+        if (source.kind() == Taint.Kind.REQUEST) {
+            return problem + " при разборе данных клиента '" + source.text() + "'. Проверьте формат заранее"
+                    + " или верните клиенту ошибку запроса (400) вместо ошибки сервера (500).";
+        }
+        if (source.kind() == Taint.Kind.MESSAGE) {
+            return problem + ". Источник — " + source.describe()
+                    + ". Проверьте формат сообщения и предусмотрите обработку некорректного значения в потребителе.";
+        }
+        return problem + ". Источник — " + source.describe()
+                + ". Проверьте формат при получении значения или перехватите исключение при разборе.";
     }
 
     @Override
@@ -146,8 +180,8 @@ public class UnhandledRequestValueParseRule extends AbstractTaintRule {
     }
 
     // Status.valueOf(text), Enum.valueOf(Status.class, text), UUID.fromString(text), LocalDate.parse(text)
-    private Optional<Parsing> parsingOf(MethodCallExpr call) {
-        if (call.getScope().isEmpty() || call.getArguments().isEmpty()) {
+    private Optional<Parsing> parsingOf(MethodCallExpr call, Set<String> enums) {
+        if (!PARSERS.contains(call.getNameAsString()) || call.getScope().isEmpty() || call.getArguments().isEmpty()) {
             return Optional.empty();
         }
         String owner = MethodCalls.receiverName(call.getScope().get());
@@ -169,21 +203,21 @@ public class UnhandledRequestValueParseRule extends AbstractTaintRule {
 
     // Ошибку уже ждут: общий обработчик отвечает на это исключение, вызов стоит в try с подходящим catch
     // либо значение проверено до разбора
-    private boolean isExpected(MethodCallExpr call, Parsing parsing) {
+    private boolean isExpected(MethodCallExpr call, Parsing parsing, Project project) {
         Set<String> handlers = new HashSet<>(ANY_HANDLERS);
         if (DATE_TIME_PARSE.equals(parsing.exception())) {
             handlers.addAll(TEMPORAL_HANDLERS);
         } else {
             handlers.add(ILLEGAL_ARGUMENT);
         }
-        boolean answeredByAdvice = answered.stream()
-                .anyMatch(exception -> handlers.contains(exception) && !ANY_HANDLERS.contains(exception));
-        return answeredByAdvice || isCaught(call, handlers) || isCheckedBefore(call)
-                || isCheckedByPattern(parsing.text()) || isValidatedOnEveryPath(call, rootsOf(List.of(parsing.text())));
+        return RequestEnumGuards.checked(call, parsing.text())
+                || isCheckedByPattern(parsing.text(), project.classes())
+                || isValidatedOnEveryPath(call, RequestInputs.of(parsing.text(), project.graph()),
+                        project, handlers);
     }
 
     // request.getPhone(), где на поле phone класса запроса стоит @Pattern
-    private boolean isCheckedByPattern(Expression text) {
+    private boolean isCheckedByPattern(Expression text, ProjectClasses classes) {
         Expression value = Nodes.unwrap(text);
         if (!value.isMethodCallExpr() || value.asMethodCallExpr().getScope().isEmpty()) {
             return false;
@@ -203,95 +237,83 @@ public class UnhandledRequestValueParseRule extends AbstractTaintRule {
 
     // Значение проверено, если проверка стоит перед разбором на каждом пути к нему: в самом методе либо
     // в каждом из тех, кто его вызывает. Один непроверенный путь - и плохая строка дойдет до разбора
-    private boolean isValidatedOnEveryPath(MethodCallExpr call, Set<String> roots) {
+    private boolean isValidatedOnEveryPath(MethodCallExpr call, RequestInputs roots, Project project,
+                                          Set<String> exceptions) {
         Optional<MethodDeclaration> method = call.findAncestor(MethodDeclaration.class);
         Set<MethodDeclaration> visited = Collections.newSetFromMap(new IdentityHashMap<>());
-        return method.isPresent() && isValidatedBefore(call, roots, method.get(), VALIDATION_DEPTH, visited);
+        return method.isPresent() && isValidatedBefore(call, roots, method.get(), VALIDATION_DEPTH,
+                visited, project, exceptions);
     }
 
-    private boolean isValidatedBefore(
-            MethodCallExpr site, Set<String> roots, MethodDeclaration method, int depth, Set<MethodDeclaration> visited) {
-        boolean here = method.findAll(MethodCallExpr.class).stream()
-                .filter(other -> isBefore(other, site) && isValidation(other))
-                .anyMatch(other -> !Collections.disjoint(rootsOf(other.getArguments()), roots));
-        if (here) {
+    private boolean isValidatedBefore(MethodCallExpr site, RequestInputs roots, MethodDeclaration method,
+                                      int depth, Set<MethodDeclaration> visited, Project project,
+                                      Set<String> exceptions) {
+        Set<String> remaining = escaping(site, exceptions);
+        if (remaining.isEmpty() || project.handlers().covers(method, remaining)
+                || RequestValueValidation.checked(site, roots, project.graph())) {
             return true;
         }
-        List<CallGraph.Call> callers = graph.callsTo(method);
-        // Вызывающих нет - это вход в приложение: проверять значение раньше было некому
-        if (depth == 0 || callers.isEmpty() || !visited.add(method)) {
+        if (depth == 0 || !visited.add(method)) {
             return false;
         }
-        return callers.stream().allMatch(caller -> isValidatedBefore(
-                caller.site(), rootsOf(caller.site().getArguments()), caller.caller(), depth - 1, visited));
-    }
-
-    private boolean isValidation(MethodCallExpr call) {
-        // Проверка на null о содержимом строки ничего не говорит
-        if (NULL_CHECKS.contains(call.getNameAsString())) {
-            return false;
+        try {
+            List<CallGraph.Call> callers = project.graph().callsTo(method);
+            return !callers.isEmpty() && callers.stream().allMatch(caller ->
+                    isValidatedBefore(caller.site(), roots.caller(caller.site(), method, project.graph()),
+                            caller.caller(), depth - 1, visited, project, remaining));
+        } finally {
+            visited.remove(method);
         }
-        return VALIDATION.matcher(call.getNameAsString()).matches()
-                || call.getScope().filter(scope -> VALIDATOR.matcher(MethodCalls.receiverName(scope)).matches()).isPresent();
     }
 
-    // request.getGender() -> request: объект, о котором идет речь
-    private Set<String> rootsOf(List<? extends Expression> expressions) {
-        Set<String> roots = new HashSet<>();
-        for (Expression expression : expressions) {
-            expression.findAll(NameExpr.class).forEach(name -> roots.add(name.getNameAsString()));
-        }
-        return roots;
-    }
-
-    private boolean isBefore(Node node, Node other) {
-        return node.getEnd().isPresent() && other.getBegin().isPresent()
-                && node.getEnd().get().isBefore(other.getBegin().get());
-    }
-
-    private boolean isCaught(MethodCallExpr call, Set<String> handlers) {
+    // Пустой набор означает, что исключение обработано. При повторном throw проходим к внешнему try.
+    private Set<String> escaping(MethodCallExpr call, Set<String> exceptions) {
+        Set<String> escaping = exceptions;
         Node child = call;
         Node current = call.getParentNode().orElse(null);
         while (current != null && !(current instanceof BodyDeclaration<?>)) {
-            if (current instanceof TryStmt statement && statement.getTryBlock() == child && catches(statement, handlers)) {
-                return true;
+            if (current instanceof TryStmt statement && statement.getTryBlock() == child) {
+                for (CatchClause clause : statement.getCatchClauses()) {
+                    if (catches(clause, escaping)) {
+                        escaping = forwarded(clause, escaping);
+                        if (escaping.isEmpty()) {
+                            return Set.of();
+                        }
+                        break;
+                    }
+                }
             }
             child = current;
             current = current.getParentNode().orElse(null);
         }
-        return false;
+        return escaping;
     }
 
-    private boolean catches(TryStmt statement, Set<String> handlers) {
-        return statement.getCatchClauses().stream()
-                .map(clause -> clause.getParameter().getType())
-                .flatMap(type -> type.isUnionType()
-                        ? type.asUnionType().getElements().stream().map(element -> (Type) element)
-                        : Stream.of(type))
-                .map(LocalTypes::typeName)
-                .anyMatch(handlers::contains);
-    }
-
-    private boolean isCheckedBefore(MethodCallExpr call) {
-        Optional<Node> callable = Nodes.enclosingCallable(call);
-        return callable.isPresent() && callable.get().findAll(MethodCallExpr.class).stream()
-                .filter(other -> ENUM_CHECKS.contains(other.getNameAsString()))
-                // values() есть и у карты: проверкой считается только перебор значений перечисления
-                .anyMatch(other -> !VALUES.equals(other.getNameAsString())
-                        || other.getScope().filter(scope -> enums.contains(MethodCalls.receiverName(scope))).isPresent());
-    }
-
-    // @ExceptionHandler(IllegalArgumentException.class) либо @ExceptionHandler на методе с таким параметром
-    private Set<String> handledBy(AnnotationExpr annotation) {
-        Set<String> exceptions = new HashSet<>();
-        annotation.findAll(ClassExpr.class).forEach(type -> exceptions.add(LocalTypes.typeName(type.getType())));
-        if (exceptions.isEmpty()) {
-            annotation.getParentNode()
-                    .filter(parent -> parent instanceof MethodDeclaration)
-                    .map(parent -> (MethodDeclaration) parent)
-                    .ifPresent(method -> method.getParameters()
-                            .forEach(parameter -> exceptions.add(LocalTypes.typeName(parameter.getType()))));
+    private boolean catches(CatchClause clause, Set<String> exceptions) {
+        Type type = clause.getParameter().getType();
+        if (type.isUnionType()) {
+            return type.asUnionType().getElements().stream()
+                    .map(LocalTypes::typeName).anyMatch(exceptions::contains);
         }
-        return exceptions;
+        return exceptions.contains(LocalTypes.typeName(type));
+    }
+
+    private Set<String> forwarded(CatchClause clause, Set<String> exceptions) {
+        if (!(clause.getBody().getStatements().getLast().orElse(null) instanceof ThrowStmt thrown)) {
+            return Set.of();
+        }
+        Expression value = Nodes.unwrap(thrown.getExpression());
+        if (value.isNameExpr() && value.asNameExpr().getNameAsString().equals(clause.getParameter().getNameAsString())) {
+            return exceptions;
+        }
+        if (value.isObjectCreationExpr()) {
+            String type = value.asObjectCreationExpr().getType().getNameAsString();
+            if (WRAPPERS.contains(type)) {
+                Set<String> wrapped = new HashSet<>(ANY_HANDLERS);
+                wrapped.add(type);
+                return wrapped;
+            }
+        }
+        return Set.of();
     }
 }

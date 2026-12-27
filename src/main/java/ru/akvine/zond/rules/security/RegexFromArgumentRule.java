@@ -67,7 +67,7 @@ public class RegexFromArgumentRule extends AbstractTaintRule {
                 taint.takeConfidence();
                 continue;
             }
-            violations.add(violation(sourceFile, call,
+            violations.add(violation(taint, sourceFile, call,
                     "Шаблон регулярного выражения '" + regex + "' не задан в коде, а приходит с данными ("
                             + origin.get().text() + "). Его выполняет движок java.util.regex с возвратами: на"
                             + " выражении вроде (a+)+$ одна строка занимает поток на часы (ReDoS), и прервать поиск"

@@ -25,6 +25,21 @@ public final class EqualityContracts {
                 .findFirst();
     }
 
+    /** Lombok отказывается создавать пару при наличии equals с одним параметром или hashCode без параметров. */
+    public static boolean blocksGeneration(ClassOrInterfaceDeclaration type) {
+        for (MethodDeclaration method : type.getMethods()) {
+            if (Annotations.has(method, "Tolerate")) {
+                continue;
+            }
+            int arity = method.getParameters().size();
+            if (method.getNameAsString().equals("hashCode") && arity == 0
+                    || method.getNameAsString().equals("equals") && arity == 1) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static boolean objectPredicate(MethodDeclaration method) {
         if (method.isStatic() || method.isPrivate() || method.getParameters().size() != 1
                 || method.getBody().isEmpty() || !method.getType().asString().equals("boolean")
@@ -35,10 +50,19 @@ public final class EqualityContracts {
         return LibraryTypes.isType(type, "java.lang.Object");
     }
 
+    public static boolean testsOwnType(MethodDeclaration method, ClassOrInterfaceDeclaration type) {
+        return method.findFirst(InstanceOfExpr.class, test -> testsArgument(test, method, type)
+                && !Nodes.isInNestedScope(test, method)).isPresent();
+    }
+
+    public static boolean overridesCanEqual(ClassOrInterfaceDeclaration child) {
+        return child.getMethodsByName("canEqual").stream().anyMatch(method -> rejectsBase(method, child));
+    }
+
     public static boolean checksCanEqual(ClassOrInterfaceDeclaration parent, ClassOrInterfaceDeclaration child) {
         if (!parent.getMethodsByName("canEqual").stream().anyMatch(method ->
                 objectPredicate(method) && !method.isFinal() && (method.isPublic() || method.isProtected()))
-                || !child.getMethodsByName("canEqual").stream().anyMatch(method -> rejectsBase(method, child))) {
+                || !overridesCanEqual(child)) {
             return false;
         }
         return objectEquals(parent).filter(method -> requiresReciprocity(method, parent)).isPresent();

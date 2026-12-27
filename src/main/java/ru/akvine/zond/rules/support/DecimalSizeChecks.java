@@ -9,6 +9,7 @@ import com.github.javaparser.ast.expr.FieldAccessExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.stmt.BlockStmt;
+import com.github.javaparser.ast.stmt.ForEachStmt;
 
 import java.util.Set;
 import java.util.function.Predicate;
@@ -33,7 +34,44 @@ public final class DecimalSizeChecks {
 
     /** Проверяет целую строку либо конкретную колонку формата вида "код/количество". */
     public static boolean decimalText(Expression text, MethodCallExpr parse, long maximum) {
-        return constrained(Nodes.unwrap(text), parse, pattern -> fits(pattern, maximum), true);
+        Expression value = Nodes.unwrap(text);
+        return constrained(value, parse, pattern -> fits(pattern, maximum), true)
+                || allColumns(value, maximum);
+    }
+
+    private static boolean allColumns(Expression value, long maximum) {
+        Expression array;
+        if (value instanceof ArrayAccessExpr access) {
+            array = access.getName();
+        } else if (LocalTypes.findDeclaration(value).orElse(null) instanceof VariableDeclarator element
+                && element.getParentNode().flatMap(Node::getParentNode).orElse(null) instanceof ForEachStmt loop
+                && loop.getVariable().getVariable(0) == element && !ConstantValues.isReassigned(element)) {
+            array = loop.getIterable();
+        } else {
+            return false;
+        }
+        array = Nodes.unwrap(array);
+        if (array.isNameExpr()) {
+            VariableDeclarator parts = LocalTypes.stableLocal(array).orElse(null);
+            if (parts == null || !readOnly(parts) || parts.getInitializer().isEmpty()) {
+                return false;
+            }
+            array = Nodes.unwrap(parts.getInitializer().get());
+        }
+        if (!(array instanceof MethodCallExpr split) || !split.getNameAsString().equals("split")
+                || !RegexArguments.firstIsPattern(split) || split.getArguments().size() != 1) {
+            return false;
+        }
+        Character separator = FullMatchChecks.string(split.getArgument(0)).map(RegexArguments::separator).orElse(null);
+        Node input = split.getScope().flatMap(LocalTypes::findDeclaration).orElse(null);
+        if (separator == null || Character.isDigit(separator) || !InclusiveArrayBound.stable(input)
+                || LocalTypes.declaredType(input).filter("String"::equals).isEmpty()) {
+            return false;
+        }
+        int width = Long.toString(maximum).length() - 1;
+        return new FullMatchChecks(pattern -> RegexFacts.analyze(pattern, separator)
+                .filter(facts -> facts.length() > 0 && facts.fields().complete() && facts.runs().longest() <= width)
+                .isPresent(), true).proven(split, input);
     }
 
     private static boolean constrained(Expression text, MethodCallExpr parse, Predicate<String> test, boolean selectColumn) {
@@ -146,6 +184,9 @@ public final class DecimalSizeChecks {
                 continue;
             }
             Node parent = use.getParentNode().orElse(null);
+            if (parent instanceof ForEachStmt loop && loop.getIterable() == use) {
+                continue;
+            }
             if (parent instanceof ArrayAccessExpr access && access.getName() == use
                     && access.getParentNode().filter(node -> node instanceof MethodCallExpr).isPresent()) {
                 continue;

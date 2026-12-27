@@ -54,13 +54,13 @@ public class ResponseWriteWithoutEscapingRule extends AbstractTaintRule {
                     taint.takeConfidence();
                     continue;
                 }
-                violations.add(violation(sourceFile, call,
+                violations.add(violation(taint, sourceFile, call,
                         "В JSON-ответ вручную записываются данные '" + input.get()
                                 + "'. Проверьте экранирование строк при сериализации JSON.")
                         .withConfidence(Confidence.SUSPICION));
                 continue;
             }
-            violations.add(violation(sourceFile, call,
+            violations.add(violation(taint, sourceFile, call,
                     "В ответ выводятся данные '" + input.get() + "'. Если ответ обрабатывается как HTML,"
                             + " проверьте экранирование для соответствующего контекста страницы."));
         }

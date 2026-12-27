@@ -3,6 +3,7 @@ package ru.akvine.zond.rules.logical;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.FieldAccessExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
@@ -21,9 +22,11 @@ import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.ExecutionSources;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.QuantityMappings;
+import ru.akvine.zond.rules.support.money.DecimalInputs;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -80,10 +83,28 @@ public class MoneyInFloatingPointRule extends AbstractRule implements ProjectRul
         long moneyFiles = sourceFiles.stream().filter(sourceFile -> hasMoneyContext(sourceFile, false)).count();
         boolean moneyProject = moneyFiles >= Math.max(1, sourceFiles.size() * MONEY_PROJECT_SHARE);
         QuantityMappings quantities = new QuantityMappings(sourceFiles);
-        return sourceFiles.stream().flatMap(file -> check(file, moneyProject, quantities).stream()).toList();
+        Set<String> arithmetic = arithmeticInTests(sourceFiles);
+        return sourceFiles.stream().flatMap(file -> check(file, moneyProject, quantities, arithmetic).stream()).toList();
     }
 
-    private List<Violation> check(SourceFile sourceFile, boolean moneyProject, QuantityMappings quantities) {
+    private Set<String> arithmeticInTests(List<SourceFile> files) {
+        Set<String> names = new HashSet<>();
+        for (SourceFile file : files) {
+            if (!ExecutionSources.test(file)) {
+                continue;
+            }
+            for (SimpleName use : file.nodesOf(SimpleName.class)) {
+                if (use.getParentNode().orElse(null) instanceof Expression
+                        && use.findAncestor(BinaryExpr.class).isPresent()) {
+                    names.add(use.getIdentifier());
+                }
+            }
+        }
+        return names;
+    }
+
+    private List<Violation> check(SourceFile sourceFile, boolean moneyProject,
+                                  QuantityMappings quantities, Set<String> arithmetic) {
         List<Violation> violations = new ArrayList<>();
         for (FieldDeclaration field : sourceFile.nodesOf(FieldDeclaration.class)) {
             if (isApiDocumentation(field)) {
@@ -98,6 +119,10 @@ public class MoneyInFloatingPointRule extends AbstractRule implements ProjectRul
                         && (!AMBIGUOUS_NAME.matcher(name).matches() || moneyProject
                         || hasMoneyContext(sourceFile, true))) {
                     if (ExecutionSources.test(sourceFile)) {
+                        if (field.isStatic() && field.isFinal() && !arithmetic.contains(name)
+                                && variable.getInitializer().filter(DecimalInputs::exactLiteral).isPresent()) {
+                            continue;
+                        }
                         violations.add(violation(sourceFile, variable, "Тестовое поле '" + name + "' имеет тип " + type
                                 + ". Для проверки округления задайте ожидаемую сумму с точностью тестируемого контракта.")
                                 .withConfidence(Confidence.SUSPICION));

@@ -74,37 +74,4 @@ public class PersistenceFacts {
         });
         return result;
     }
-
-    public boolean unflushed(MethodCallExpr end, MethodDeclaration m) {
-        for (MethodCallExpr start : inside(m)
-                .filter(c -> entityManager(c)
-                        && before(c, end)
-                        && sameReceiver(end, c)
-                        && named(c, "find", "getReference", "persist", "merge", "remove"))
-                .toList()) {
-            if (inside(m).anyMatch(c -> named(c, "flush", "clear") && sameReceiver(c, end) && between(start, c, end))) {
-                continue;
-            }
-            boolean clearing = named(end, "clear");
-            if (clearing && named(start, "persist", "merge", "remove")) {
-                return true;
-            }
-            if (!clearing && end.getArguments().isEmpty()) {
-                continue;
-            }
-            Optional<VariableDeclarator> obj = assigned(start);
-            if (obj.isEmpty()
-                    || !clearing
-                            && LocalTypes.findDeclaration(end.getArgument(0)).orElse(null) != obj.get()) {
-                continue;
-            }
-            if (inside(m)
-                    .anyMatch(c -> setter(c)
-                            && between(start, c, end)
-                            && c.getScope().flatMap(LocalTypes::findDeclaration).orElse(null) == obj.get())) {
-                return true;
-            }
-        }
-        return false;
-    }
 }

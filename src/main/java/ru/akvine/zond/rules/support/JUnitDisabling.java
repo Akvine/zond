@@ -70,7 +70,6 @@ public final class JUnitDisabling {
             return annotation.getNameAsString().equals(expected);
         }
         return expected.endsWith("." + annotation.getNameAsString())
-                && annotation.findCompilationUnit().stream().flatMap(unit -> unit.getImports().stream())
-                .anyMatch(item -> !item.isStatic() && !item.isAsterisk() && item.getNameAsString().equals(expected));
+                && LibraryTypes.imported(annotation, expected, annotation.getNameAsString());
     }
 }

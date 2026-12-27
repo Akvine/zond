@@ -16,7 +16,9 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Annotations;
+import ru.akvine.zond.rules.support.ConstantValues;
 import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.Queries;
 import ru.akvine.zond.rules.support.Messaging;
 import ru.akvine.zond.rules.support.Nodes;
 
@@ -64,17 +66,16 @@ public class ManualAckMisuseRule extends AbstractRule {
     }
 
     private void check(SourceFile sourceFile, MethodDeclaration listener, Parameter parameter, List<Violation> violations) {
-        String name = parameter.getNameAsString();
         BlockStmt body = listener.getBody().get();
-        List<MethodCallExpr> confirms = callsOn(body, name, CONFIRM_METHODS);
+        List<MethodCallExpr> confirms = callsOn(body, parameter, CONFIRM_METHODS);
         List<MethodCallExpr> answers = new ArrayList<>(confirms);
-        answers.addAll(callsOn(body, name, REJECT_METHODS));
+        answers.addAll(callsOn(body, parameter, REJECT_METHODS));
 
         if (answers.isEmpty()) {
             // Объект отдан другому методу - подтвердить может он. Channel без ручного режима нужен не для этого
-            if (!isPassedOn(body, name) && confirmsManually(listener, parameter)) {
+            if (!isPassedOn(body, parameter) && confirmsManually(listener, parameter)) {
                 violations.add(violation(sourceFile, parameter,
-                        "Слушатель '" + listener.getNameAsString() + "' получает '" + name + "', но ни разу не"
+                        "Слушатель '" + listener.getNameAsString() + "' получает '" + parameter.getNameAsString() + "', но ни разу не"
                                 + " подтверждает сообщение: оно останется необработанным и придет снова после"
                                 + " перезапуска или перебалансировки; подтверждайте сообщение, когда работа сделана"));
             }
@@ -82,8 +83,10 @@ public class ManualAckMisuseRule extends AbstractRule {
         }
 
         Statement first = body.getStatements().isEmpty() ? null : body.getStatement(0);
-        boolean confirmedFirst = first != null && body.getStatements().size() > 1 && first.isExpressionStmt()
-                && confirms.stream().anyMatch(confirm -> first.asExpressionStmt().getExpression() == confirm);
+        boolean confirmedFirst = first != null && first.isExpressionStmt()
+                && confirms.stream().anyMatch(confirm -> first.asExpressionStmt().getExpression() == confirm)
+                && body.getStatements().stream().skip(1).anyMatch(statement -> !statement.isExpressionStmt()
+                || answers.stream().noneMatch(answer -> statement.asExpressionStmt().getExpression() == answer));
         if (confirmedFirst) {
             violations.add(violation(sourceFile, first,
                     "Сообщение подтверждается до обработки: если дальше случится ошибка или приложение остановится,"
@@ -93,7 +96,7 @@ public class ManualAckMisuseRule extends AbstractRule {
 
         for (Statement statement : body.getStatements()) {
             if (statement.isTryStmt()) {
-                checkBranches(sourceFile, statement.asTryStmt(), name, confirms, answers, violations);
+                checkBranches(sourceFile, statement.asTryStmt(), parameter, confirms, answers, violations);
             }
         }
     }
@@ -101,7 +104,7 @@ public class ManualAckMisuseRule extends AbstractRule {
     // Подтверждение стоит только в try: если ни catch, ни finally, ни код после try на сообщение не отвечают,
     // при ошибке оно остается без ответа
     private void checkBranches(
-            SourceFile sourceFile, TryStmt statement, String name, List<MethodCallExpr> confirms,
+            SourceFile sourceFile, TryStmt statement, Parameter parameter, List<MethodCallExpr> confirms,
             List<MethodCallExpr> answers, List<Violation> violations) {
         boolean confirmedInTry = confirms.stream().anyMatch(confirm -> Nodes.isInside(confirm, statement.getTryBlock()));
         boolean answeredAlways = statement.getFinallyBlock().filter(block -> containsAny(block, answers)).isPresent()
@@ -110,7 +113,7 @@ public class ManualAckMisuseRule extends AbstractRule {
             return;
         }
         for (CatchClause clause : statement.getCatchClauses()) {
-            boolean answered = containsAny(clause, answers) || Messaging.rethrows(clause) || isPassedOn(clause, name);
+            boolean answered = containsAny(clause, answers) || Messaging.rethrows(clause) || isPassedOn(clause, parameter);
             if (!answered) {
                 violations.add(violation(sourceFile, clause,
                         "При " + clause.getParameter().getType().asString() + " сообщение остается без ответа:"
@@ -128,21 +131,24 @@ public class ManualAckMisuseRule extends AbstractRule {
             return true;
         }
         return Annotations.find(listener, RABBIT_LISTENER)
-                .filter(annotation -> annotation.toString().contains(MANUAL))
+                .flatMap(annotation -> Queries.member(annotation, "ackMode"))
+                .flatMap(ConstantValues::evaluate)
+                .filter(MANUAL::equals)
                 .isPresent();
     }
 
-    private List<MethodCallExpr> callsOn(Node root, String name, Set<String> methods) {
+    private List<MethodCallExpr> callsOn(Node root, Parameter channel, Set<String> methods) {
         return root.findAll(MethodCallExpr.class).stream()
                 .filter(call -> methods.contains(call.getNameAsString()))
-                .filter(call -> call.getScope().filter(scope -> scope.toString().equals(name)).isPresent())
+                .filter(call -> !ConstantValues.isUnreachable(call, root))
+                .filter(call -> call.getScope().flatMap(LocalTypes::aliasRoot).orElse(null) == channel)
                 .toList();
     }
 
-    private boolean isPassedOn(Node root, String name) {
+    private boolean isPassedOn(Node root, Parameter channel) {
         return root.findAll(MethodCallExpr.class).stream()
                 .flatMap(call -> call.getArguments().stream())
-                .anyMatch(argument -> argument.isNameExpr() && argument.asNameExpr().getNameAsString().equals(name));
+                .anyMatch(argument -> LocalTypes.aliasRoot(argument).orElse(null) == channel);
     }
 
     private boolean containsAny(Node root, List<MethodCallExpr> calls) {

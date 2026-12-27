@@ -11,6 +11,7 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractContextRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.SpringConditions;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -41,7 +42,9 @@ public class OpenInViewRule extends AbstractContextRule {
         // Приложение на JdbcTemplate тоже задает spring.datasource.*, но сессии Hibernate у него нет
         boolean jpaInCode = context.sources().isEmpty() || context.sources().stream().anyMatch(this::usesJpa);
         List<Violation> violations = new ArrayList<>();
-        if (jpaInCode) {
+        boolean noServlet = SpringConditions.of(context).setting("spring.main.web-application-type")
+                .filter(type -> type.equalsIgnoreCase("none") || type.equalsIgnoreCase("reactive")).isPresent();
+        if (jpaInCode && !noServlet) {
             boolean hasBase = packagedConfiguration(context);
             context.configFiles().forEach(file -> violations.addAll(checkConfig(file, context, hasBase)));
         }

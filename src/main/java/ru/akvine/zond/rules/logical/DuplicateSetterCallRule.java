@@ -12,6 +12,7 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.TestClasses;
+import ru.akvine.zond.rules.support.jdbc.JdbcHandles;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -84,6 +85,12 @@ public class DuplicateSetterCallRule extends AbstractRule {
 
     private boolean overwrites(MethodCallExpr first, MethodCallExpr second) {
         String receiver = first.getScope().orElseThrow().toString();
+        // setAutoCommit(true) завершает транзакцию. Последующее переключение не отменяет этот эффект.
+        if (first.getNameAsString().equals("setAutoCommit")
+                && !first.getArgument(0).equals(second.getArgument(0))
+                && first.getScope().filter(JdbcHandles::connection).isPresent()) {
+            return false;
+        }
         return first.getNameAsString().equals(second.getNameAsString())
                 && receiver.equals(second.getScope().orElseThrow().toString())
                 // cell.setCellValue(""); cell.setCellValue(cell.getStringCellValue()): второе значение читает

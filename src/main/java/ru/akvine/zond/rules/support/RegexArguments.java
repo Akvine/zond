@@ -7,9 +7,20 @@ import java.util.Set;
 
 /** Различает шаблон String.split(regex) и текст для Pattern.split(input). */
 public final class RegexArguments {
+    private static final String METACHARACTERS = "\\.[](){}|+*?^$";
     private static final Set<String> STRING_METHODS = Set.of("matches", "replaceAll", "replaceFirst", "split");
 
     private RegexArguments() {
+    }
+
+    public static Character separator(String pattern) {
+        if (pattern.length() == 1 && METACHARACTERS.indexOf(pattern.charAt(0)) < 0) {
+            return pattern.charAt(0);
+        }
+        if (pattern.length() == 2 && pattern.charAt(0) == '\\' && METACHARACTERS.indexOf(pattern.charAt(1)) >= 0) {
+            return pattern.charAt(1);
+        }
+        return null;
     }
 
     public static boolean firstIsPattern(MethodCallExpr call) {

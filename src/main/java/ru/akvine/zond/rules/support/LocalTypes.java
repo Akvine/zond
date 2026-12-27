@@ -8,12 +8,14 @@ import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.InitializerDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
+import com.github.javaparser.ast.body.RecordDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.FieldAccessExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
+import com.github.javaparser.ast.expr.TypePatternExpr;
 import com.github.javaparser.ast.expr.VariableDeclarationExpr;
 import com.github.javaparser.ast.stmt.ExpressionStmt;
 import com.github.javaparser.ast.stmt.ReturnStmt;
@@ -142,7 +144,7 @@ public class LocalTypes {
             return findDeclaration(value, value.asNameExpr().getNameAsString()).flatMap(LocalTypes::declaredType);
         }
         if (value.isFieldAccessExpr() && value.asFieldAccessExpr().getScope().isThisExpr()) {
-            return findField(value, value.asFieldAccessExpr().getNameAsString()).flatMap(LocalTypes::declaredType);
+            return findDeclaration(value).flatMap(LocalTypes::declaredType);
         }
         return Optional.empty();
     }
@@ -156,9 +158,11 @@ public class LocalTypes {
 
     private Optional<Node> nearest(Node usage, List<Node> candidates) {
         return candidates.stream()
-                .filter(candidate -> scopeOf(candidate).filter(scope -> Nodes.isInside(usage, scope)).isPresent())
                 .filter(candidate -> candidate instanceof Parameter || candidate.getBegin().isEmpty()
                         || usage.getBegin().isEmpty() || !candidate.getBegin().get().isAfter(usage.getBegin().get()))
+                .filter(candidate -> candidate instanceof TypePatternExpr pattern
+                        ? PatternScopes.visible(pattern, usage)
+                        : scopeOf(candidate).filter(scope -> Nodes.isInside(usage, scope)).isPresent())
                 .max(Comparator.comparingInt(candidate -> depth(scopeOf(candidate).orElseThrow())));
     }
 
@@ -174,15 +178,18 @@ public class LocalTypes {
                 return callable.getData(DECLARATIONS);
             }
             Map<String, List<Node>> byName = new HashMap<>();
-            // Порядок прежний: сначала параметры, затем переменные - от него зависит выбор при равных областях
-            callable.findAll(Parameter.class, parameter -> Nodes.enclosingCallable(parameter).orElse(null) == callable)
-                    .forEach(parameter -> byName.computeIfAbsent(parameter.getNameAsString(), key -> new ArrayList<>())
-                            .add(parameter));
-            callable.findAll(VariableDeclarator.class, variable ->
-                            !(variable.getParentNode().orElse(null) instanceof FieldDeclaration)
-                                    && Nodes.enclosingCallable(variable).orElse(null) == callable)
-                    .forEach(variable -> byName.computeIfAbsent(variable.getNameAsString(), key -> new ArrayList<>())
-                            .add(variable));
+            // Имена принадлежат конкретному методу. Вложенные методы имеют собственные таблицы.
+            callable.walk(node -> {
+                if (node instanceof Parameter parameter && Nodes.localBindingScope(node).orElse(null) == callable) {
+                    byName.computeIfAbsent(parameter.getNameAsString(), key -> new ArrayList<>()).add(node);
+                } else if (node instanceof VariableDeclarator variable
+                        && !(node.getParentNode().orElse(null) instanceof FieldDeclaration)
+                        && Nodes.localBindingScope(node).orElse(null) == callable) {
+                    byName.computeIfAbsent(variable.getNameAsString(), key -> new ArrayList<>()).add(node);
+                } else if (node instanceof TypePatternExpr pattern && Nodes.localBindingScope(node).orElse(null) == callable) {
+                    byName.computeIfAbsent(pattern.getNameAsString(), key -> new ArrayList<>()).add(node);
+                }
+            });
             callable.setData(DECLARATIONS, byName);
             return byName;
         }
@@ -190,7 +197,7 @@ public class LocalTypes {
 
     // Параметр виден в своем методе или лямбде, локальная переменная - в блоке, цикле или try, где объявлена
     private Optional<Node> scopeOf(Node declaration) {
-        if (declaration instanceof Parameter) {
+        if (declaration instanceof Parameter || declaration instanceof TypePatternExpr) {
             return declaration.getParentNode();
         }
         return declaration.getParentNode()
@@ -211,7 +218,8 @@ public class LocalTypes {
      */
     public boolean isLocal(Node usage, String name) {
         return findDeclaration(usage, name)
-                .filter(declaration -> declaration.getParentNode().filter(FieldDeclaration.class::isInstance).isEmpty())
+                .filter(declaration -> declaration.getParentNode()
+                        .filter(owner -> owner instanceof FieldDeclaration || owner instanceof RecordDeclaration).isEmpty())
                 .isPresent();
     }
 
@@ -224,7 +232,7 @@ public class LocalTypes {
             return findDeclaration(value, value.asNameExpr().getNameAsString());
         }
         if (value.isFieldAccessExpr() && value.asFieldAccessExpr().getScope().isThisExpr()) {
-            return findField(value, value.asFieldAccessExpr().getNameAsString()).map(variable -> variable);
+            return lookup(value, value.asFieldAccessExpr().getNameAsString(), false);
         }
         return Optional.empty();
     }
@@ -258,20 +266,27 @@ public class LocalTypes {
         for (Node owner = from.getParentNode().orElse(null); owner != null;
                 child = owner, owner = owner.getParentNode().orElse(null)) {
             if (includeLocals && (owner instanceof MethodDeclaration || owner instanceof ConstructorDeclaration
-                    || owner instanceof InitializerDeclaration)) {
+                    || owner instanceof InitializerDeclaration || owner instanceof FieldDeclaration)) {
                 List<Node> candidates = declarationsOf(owner).get(name);
                 if (candidates != null) {
                     Optional<Node> local = nearest(from, candidates);
                     if (local.isPresent()) {
                         return local;
                     }
-                    if (fallback.isEmpty()) {
+                    if (fallback.isEmpty() && !(owner instanceof FieldDeclaration)) {
                         fallback = candidates;
                     }
                 }
             } else if (owner instanceof TypeDeclaration<?> type) {
                 if (qualifier != null && !qualifier.equals(type.getNameAsString())) {
                     continue;
+                }
+                if (type instanceof RecordDeclaration record) {
+                    for (Parameter component : record.getParameters()) {
+                        if (component.getNameAsString().equals(name)) {
+                            return Optional.of(component);
+                        }
+                    }
                 }
                 Optional<VariableDeclarator> field = DeclaredMembers.of(type).field(name);
                 if (field.isEmpty() && type.isClassOrInterfaceDeclaration()
@@ -292,7 +307,7 @@ public class LocalTypes {
         }
         // Для неполных фрагментов сохраняем подсказку о типе только при отсутствии
         // видимого объявления. Чужой параметр из соседнего callback сюда не попадёт.
-        if (!fallback.isEmpty()) {
+        if (!fallback.isEmpty() && fallback.stream().noneMatch(TypePatternExpr.class::isInstance)) {
             Set<Optional<String>> types = fallback.stream().map(LocalTypes::declaredType).collect(Collectors.toSet());
             if (types.size() == 1) {
                 return Optional.of(fallback.getFirst());
@@ -342,7 +357,38 @@ public class LocalTypes {
                 .filter(variable -> !ConstantValues.isReassigned(variable));
     }
 
+    /** Первое выражение, стоящее за цепочкой неизменяемых локальных ссылок. Не заходит в поля. */
+    public static Expression initialExpression(Expression source) {
+        Expression current = Nodes.unwrap(source);
+        for (int step = 0; step < 8; step++) {
+            Expression initial = stableLocal(current).flatMap(VariableDeclarator::getInitializer).orElse(null);
+            if (initial == null) {
+                break;
+            }
+            current = Nodes.unwrap(initial);
+        }
+        return current;
+    }
+
+    /** Следует только по локальным ссылкам без переприсваиваний. Вызов метода может вернуть копию. */
+    public Optional<Node> aliasRoot(Expression value) {
+        Expression current = value;
+        for (int step = 0; step < 8; step++) {
+            Expression initial = stableLocal(current)
+                    .flatMap(VariableDeclarator::getInitializer).map(Nodes::unwrap).orElse(null);
+            if (initial == null || !initial.isNameExpr()
+                    && !(initial.isFieldAccessExpr() && initial.asFieldAccessExpr().getScope().isThisExpr())) {
+                break;
+            }
+            current = initial;
+        }
+        return findDeclaration(current);
+    }
+
     public Optional<String> declaredType(Node declaration) {
+        if (declaration instanceof TypePatternExpr pattern) {
+            return Optional.of(typeName(pattern.getType()));
+        }
         if (declaration instanceof Parameter parameter) {
             // У параметра лямбды типа в коде нет: order -> order.isPaid(). Он виден по коллекции, которую перебирают
             return parameter.getType().isUnknownType()

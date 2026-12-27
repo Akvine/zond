@@ -11,6 +11,7 @@ import ru.akvine.zond.rules.support.AsyncFacts;
 import ru.akvine.zond.rules.support.CodeContexts;
 import ru.akvine.zond.rules.support.Messaging;
 import ru.akvine.zond.rules.support.Review;
+import ru.akvine.zond.rules.support.StageSuccess;
 
 import static ru.akvine.zond.rules.support.Evidence.*;
 
@@ -23,14 +24,14 @@ public class AckBeforeAsyncCompletionRule extends EnterpriseRule {
     }
 
     @Override
-    protected void inspect(Review scan) {
+    public void inspect(Review scan) {
         scan.methods().filter(Messaging::isListener).forEach(m -> Messaging.acknowledgment(m).ifPresent(ack ->
                 inside(m).filter(c -> named(c, "acknowledge", "basicAck") && receiver(c).equals(ack.getNameAsString())
                         && !CodeContexts.isDeferred(c) && c.findAncestor(LambdaExpr.class).isEmpty())
                         .forEach(c -> inside(m).filter(task -> before(task, c) && !CodeContexts.isDeferred(task)
                                 && task.getArguments().stream().anyMatch(a -> m.getParameters().stream()
                                 .anyMatch(p -> p != ack && uses(a, p.getNameAsString())))
-                                && AsyncFacts.asynchronous(scan, task) && !waited(task, c))
+                                && AsyncFacts.asynchronous(scan, task) && !StageSuccess.awaited(task, c))
                                 .findFirst().ifPresent(task -> scan.report(c, "Проверьте успешное завершение " + task.getNameAsString()
                                         + " перед подтверждением")))));
     }

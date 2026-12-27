@@ -1,6 +1,7 @@
 package ru.akvine.zond.rules.exceptions;
 
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.stmt.CatchClause;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
@@ -12,24 +13,16 @@ import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.CodeContexts;
 import ru.akvine.zond.rules.support.ExecutionSources;
-import ru.akvine.zond.rules.support.MethodCalls;
+import ru.akvine.zond.rules.support.ConstantValues;
+import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.TestClasses;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 @Component
 public class UnhandledNumberFormatRule extends AbstractRule implements ProjectRule {
-    private static final Map<String, String> PARSE_METHODS = Map.of(
-            "parseInt", "Integer",
-            "parseLong", "Long",
-            "parseDouble", "Double",
-            "parseFloat", "Float",
-            "parseShort", "Short",
-            "parseByte", "Byte");
-
     private static final Set<String> HANDLING_EXCEPTIONS = Set.of(
             "NumberFormatException", "IllegalArgumentException", "RuntimeException", "Exception", "Throwable");
 
@@ -54,16 +47,15 @@ public class UnhandledNumberFormatRule extends AbstractRule implements ProjectRu
                 if (call.getNameAsString().equals("addString") && !ExecutionSources.test(file)) {
                     hints.rememberParameter(call);
                 }
-                String type = PARSE_METHODS.get(call.getNameAsString());
-                if (type == null || call.getArguments().isEmpty() || call.getArguments().size() > 2
-                        || !MethodCalls.isStaticCallOn(call, "java.lang." + type)) {
+                if (!NumberParsers.matches(call) || TestClasses.isFixture(file, call)
+                        || Nodes.enclosingCallable(call).filter(owner -> ConstantValues.isUnreachable(call, owner)).isPresent()) {
                     continue;
                 }
-                if (handled(call)) {
-                    if (!TestClasses.isFixture(file, call)) {
-                        paths.remember(call);
-                    }
-                } else if (!TestClasses.isFixture(file, call)) {
+                CatchClause handler = CodeContexts.catchingClause(call, HANDLING_EXCEPTIONS)
+                        .filter(clause -> !CodeContexts.isDeferred(call, clause.getParentNode().orElse(null))).orElse(null);
+                if (handler != null) {
+                    paths.remember(call, NumericErrorResults.failure(handler));
+                } else {
                     candidates.add(new ParseSite(file, call));
                 }
             }
@@ -71,40 +63,48 @@ public class UnhandledNumberFormatRule extends AbstractRule implements ProjectRu
         List<Violation> violations = new ArrayList<>();
         for (ParseSite site : candidates) {
             MethodCallExpr call = site.call();
+            if (paths.handledByCallers(call, HANDLING_EXCEPTIONS)) {
+                continue;
+            }
             NumericText.Result result = NumericText.check(call);
             if (result == NumericText.Result.INVALID) {
                 violations.add(violation(site.file(), call, "Константа не соответствует формату или диапазону "
                         + call.getNameAsString() + ". При выполнении возникнет NumberFormatException.")
                         .withConfidence(Confidence.CONFIRMED));
             } else if (result != NumericText.Result.VALID && !CodeContexts.isStartup(call)
-                    && !CodeContexts.isDeclaredToFail(call) && !sources.safeOrIntended(call)) {
+                    && !CodeContexts.isDeclaredToFail(call) && !sources.safeOrIntended(call)
+                    && !NumericPredicates.validated(call)) {
+                NumericValidationPaths.Validation validation = paths.assess(call);
+                if (validation == NumericValidationPaths.Validation.PROVEN) {
+                    continue;
+                }
                 if (result == NumericText.Result.MAY_OVERFLOW) {
                     violations.add(violation(site.file(), call,
                             "Формат проверен, но число может превысить диапазон " + call.getNameAsString()
                                     + ". Даже строка из цифр может вызвать NumberFormatException."
-                                    + " Проверьте верхнюю границу " + NumericText.maximum(call) + ".")
+                                    + " Проверьте верхнюю границу " + NumberParsers.limit(call) + ".")
                             .withConfidence(Confidence.SUSPICION));
                 } else {
-                    violations.add(report(site, paths, hints));
+                    violations.add(report(site, validation, hints));
                 }
             }
         }
         return violations;
     }
 
-    private boolean handled(MethodCallExpr call) {
-        return CodeContexts.catchingClause(call, HANDLING_EXCEPTIONS)
-                .filter(clause -> !CodeContexts.isDeferred(call, clause.getParentNode().orElse(null))).isPresent();
-    }
-
-    private Violation report(ParseSite site, NumericValidationPaths paths, NumericConversionHints hints) {
+    private Violation report(ParseSite site, NumericValidationPaths.Validation validation, NumericConversionHints hints) {
         MethodCallExpr call = site.call();
         if (ExecutionSources.test(site.file())) {
             return violation(site.file(), call, "Вспомогательный код теста разбирает число через "
                     + call.getNameAsString() + ". Проверьте формат фикстуры, если исключение не ожидается.")
                     .withConfidence(Confidence.SUSPICION);
         }
-        String hint = paths.validated(call)
+        if (NumericPredicates.broaderFormat(call)) {
+            return violation(site.file(), call, "NumberUtils.isCreatable допускает дроби и экспоненциальную запись."
+                    + " Целочисленный разбор " + call.getNameAsString() + " отклонит, например, 1.5."
+                    + " Используйте тот же парсер при проверке и преобразовании.");
+        }
+        String hint = validation == NumericValidationPaths.Validation.POSSIBLE
                 ? "В другом методе есть разбор того же значения с обработкой исключения."
                 + " Проверьте, что он выполняется до преобразования на всех путях."
                 : hints.hint(call);

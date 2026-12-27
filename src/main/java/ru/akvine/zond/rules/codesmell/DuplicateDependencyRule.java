@@ -38,12 +38,12 @@ public class DuplicateDependencyRule extends AbstractContextRule {
             // Что и где объявлено в этом файле. В Gradle одна библиотека в разных конфигурациях
             // (implementation и annotationProcessor) - обычное дело, поэтому конфигурация входит в ключ
             Map<Key, BuildFiles.Dependency> declared = new HashMap<>();
-            for (BuildFiles.Dependency dependency : BuildFiles.dependencies(file, context.folderFiles())) {
-                if (dependency.managed()) {
+            for (BuildFiles.Dependency dependency : BuildFiles.dependencies(file, context)) {
+                if (dependency.managed() && TextFiles.isGradle(file)) {
                     continue;
                 }
                 Key key = new Key(dependency.coordinates(), dependency.variant(),
-                        TextFiles.isGradle(file) ? dependency.scope() : "");
+                        TextFiles.isGradle(file) ? dependency.scope() : dependency.managed() ? "management" : "direct");
                 BuildFiles.Dependency first = declared.putIfAbsent(key, dependency);
                 if (first != null) {
                     violations.add(violation(file.path(), dependency.line(),

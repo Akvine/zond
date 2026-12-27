@@ -56,7 +56,8 @@ public final class ResultSetReaders {
             return Optional.empty();
         }
         Expression scope = Nodes.unwrap(execute.getScope().get());
-        if (execute.getArguments().size() == 1 && LocalTypes.typeOf(scope).filter("Statement"::equals).isPresent()) {
+        if (execute.getArguments().size() == 1 && LocalTypes.typeOf(scope).filter("Statement"::equals).isPresent()
+                && JdbcReceivers.contract(scope, "Statement", "java.sql.Statement")) {
             return Optional.of(execute.getArgument(0));
         }
         if (!execute.getArguments().isEmpty()) {
@@ -232,7 +233,7 @@ public final class ResultSetReaders {
         return null;
     }
 
-    private static boolean getter(MethodCallExpr call) {
+    public static boolean getter(MethodCallExpr call) {
         return !call.getArguments().isEmpty() && call.getScope().isPresent() && GETTERS.contains(call.getNameAsString());
     }
 }

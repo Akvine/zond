@@ -7,12 +7,12 @@ import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.rules.EnterpriseRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Evidence;
-import ru.akvine.zond.rules.support.Messaging;
 import ru.akvine.zond.rules.support.Review;
 import ru.akvine.zond.rules.support.TransactionFacts;
 import ru.akvine.zond.rules.support.TransactionScopes;
-
-import static ru.akvine.zond.rules.support.Evidence.*;
+import ru.akvine.zond.rules.support.messaging.KafkaListeners;
+import ru.akvine.zond.rules.support.messaging.KafkaListeners.Listener;
+import ru.akvine.zond.rules.support.messaging.KafkaSettings;
 
 @Component
 public class ConsumerProcessingTimeoutRule extends EnterpriseRule {
@@ -23,33 +23,39 @@ public class ConsumerProcessingTimeoutRule extends EnterpriseRule {
     }
 
     @Override
-    protected void inspect(Review scan) {
-        long count = scan.setting("spring.kafka.consumer.max-poll-records").map(Evidence::positive).orElse(-1L);
-        long limit = scan.setting("spring.kafka.consumer.properties.max.poll.interval.ms").map(Evidence::millis).orElse(-1L);
-        if (limit < 1 || count < 1) {
-            return;
+    public void inspect(Review scan) {
+        for (Listener listener : KafkaListeners.of(scan)) {
+            if (listener.options().isEmpty() || TransactionScopes.isAsync(listener.method())) {
+                continue;
+            }
+            long time = TransactionFacts.sleepTime(listener.method());
+            if (time <= 0) {
+                continue;
+            }
+            for (KafkaSettings settings : listener.options()) {
+                long limit = Evidence.millis(settings.text("max.poll.interval.ms"));
+                long multiplier = multiplier(listener, settings);
+                if (multiplier > 0 && limit > 0 && time > limit / multiplier) {
+                    scan.report(listener.method(), multiplier + " × " + time + " мс при лимите " + limit + " мс");
+                    break;
+                }
+            }
         }
-        boolean batch = scan.setting("spring.kafka.listener.type").filter("batch"::equalsIgnoreCase).isPresent();
-        scan.methods()
-                .filter(Messaging::isKafkaListener)
-                .filter(m -> !TransactionScopes.isAsync(m))
-                .forEach(
-                        m -> {
-                            long time = TransactionFacts.sleepTime(m);
-                            long multiplier =
-                                    batch || "true".equals(annotation(m, "KafkaListener", "batch"))
-                                            ? 1
-                                            : count;
-                            if (time > limit / multiplier) {
-                                scan.report(
-                                        m,
-                                        multiplier
-                                                + " × "
-                                                + time
-                                                + " мс при лимите "
-                                                + limit
-                                                + " мс");
-                            }
-                        });
+    }
+
+    private long multiplier(Listener listener, KafkaSettings settings) {
+        if (settings.settings().containsKey("batch")) {
+            if (settings.is("batch", "true")) {
+                return 1;
+            }
+            if (!settings.is("batch", "false")) {
+                return -1;
+            }
+        } else if (settings.is("listener.type", "batch") || listener.customFactory()) {
+            return 1;
+        } else if (settings.settings().containsKey("listener.type") && !settings.is("listener.type", "single")) {
+            return -1;
+        }
+        return settings.number("max.poll.records");
     }
 }

@@ -5,6 +5,8 @@ import static ru.akvine.zond.rules.flow.Sequence.Kind.*;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.StringLiteralExpr;
+import ru.akvine.zond.rules.support.LibrarySymbols;
+import ru.akvine.zond.rules.support.Nodes;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -179,6 +181,37 @@ final class SequenceOps {
         return Result.items(optional ? OPTIONAL : MONO, value.isNull() ? List.of() : args);
     }
 
+    private static Result nullOrdering(List<FlowValue> items, Expression comparator) {
+        if (!(Nodes.unwrap(comparator) instanceof MethodCallExpr factory)
+                || !Set.of("nullsFirst", "nullsLast").contains(factory.getNameAsString())
+                || !LibrarySymbols.qualified(factory, "java.util.Comparator")) {
+            return null;
+        }
+        List<FlowValue> empty = new ArrayList<>();
+        FlowValue joined = null;
+        for (FlowValue item : items) {
+            if (item.isNull()) {
+                empty.add(item);
+            } else if (item.isNotNull()) {
+                joined = joined == null ? item : joined.join(item);
+            } else {
+                return null;
+            }
+        }
+        // Порядок остальных элементов определяет переданный компаратор.
+        List<FlowValue> sorted = new ArrayList<>();
+        if (factory.getNameAsString().equals("nullsFirst")) {
+            sorted.addAll(empty);
+        }
+        for (int position = empty.size(); position < items.size(); position++) {
+            sorted.add(joined);
+        }
+        if (factory.getNameAsString().equals("nullsLast")) {
+            sorted.addAll(empty);
+        }
+        return Result.items(STREAM, sorted);
+    }
+
     public static Result call(Sequence source, MethodCallExpr call, List<FlowValue> args, Mapper mapper) {
         if (source == null || source.kind() == STRINGS) {
             return null;
@@ -202,17 +235,31 @@ final class SequenceOps {
                 case "count" -> source.kind() == STREAM || source.kind() == UNORDERED_STREAM
                         ? Result.scalar(FlowValue.number(IntegralRange.constant(n, true)))
                         : null;
-                case "isEmpty" -> source.kind() == OPTIONAL || source.collection() ? Result.scalar(bool(n == 0)) : null;
-                case "isPresent" -> source.kind() == OPTIONAL ? Result.scalar(bool(n > 0)) : null;
+                case "isEmpty" -> source.optional() || source.collection() ? Result.scalar(bool(n == 0)) : null;
+                case "isPresent" -> source.optional() ? Result.scalar(bool(n > 0)) : null;
+                case "getLast" -> source.kind() == LIST && n > 0 ? Result.scalar(values.getLast()) : null;
+                case "getAsInt", "getAsDouble", "getAsLong" -> source.kind() == PRIMITIVE_OPTIONAL && n > 0
+                        ? Result.scalar(values.getFirst()) : null;
                 case "get", "getFirst", "orElseThrow", "join", "block", "blockFirst" -> n > 0 && source.kind() != SET
                         ? Result.scalar(values.getFirst())
                         : source.kind() == MONO || source.kind() == FLUX
                                 ? Result.scalar(FlowValue.nullValue("пустая последовательность", call))
                                 : null;
-                case "stream" -> Result.items(source.kind() == SET ? UNORDERED_STREAM : STREAM, values);
+                case "stream", "parallelStream" -> Result.items(source.unordered() ? UNORDERED_STREAM : STREAM, values);
+                case "unordered" -> source.stream() ? Result.items(UNORDERED_STREAM, values) : null;
+                case "sequential", "parallel" -> source.stream() ? Result.items(source.kind(), values) : null;
+                case "reversed" -> source.kind() == LIST && call.getParentNode().orElse(null) instanceof MethodCallExpr
+                        ? Result.items(LIST, values.reversed()) : null;
                 case "toList" -> Result.items(LIST, values);
+                case "findAny" -> source.stream() && n <= 1 ? Result.items(OPTIONAL, values) : null;
                 case "findFirst" -> Result.items(OPTIONAL, n == 0 ? List.of() : List.of(values.getFirst()));
-                case "next" -> Result.items(MONO, n == 0 ? List.of() : List.of(values.getFirst()));
+                case "iterator" -> source.collection() && (source.kind() == LIST || n <= 1)
+                        && call.getParentNode().orElse(null) instanceof MethodCallExpr use
+                        && use.getScope().orElse(null) == call && use.getNameAsString().equals("next")
+                        ? Result.items(source.kind(), values) : null;
+                case "next" -> source.collection()
+                        ? n == 0 ? null : Result.scalar(values.getFirst())
+                        : Result.items(MONO, n == 0 ? List.of() : List.of(values.getFirst()));
                 default -> null;
             };
         }
@@ -244,12 +291,30 @@ final class SequenceOps {
         if (method.equals("get") && source.kind() == LIST && arg.isConstant() && arg.min() >= 0 && arg.min() < n) {
             return Result.scalar(values.get((int) arg.min()));
         }
-        if (method.equals("orElse") && source.kind() == OPTIONAL) {
+        if (method.equals("orElse") && source.optional()) {
             return Result.scalar(n == 0 ? arg : values.getFirst());
         }
         if (Set.of("limit", "skip", "take").contains(method) && arg.isConstant() && arg.min() >= 0) {
             int k = (int) Math.min(n, arg.min());
             return Result.items(source.kind(), method.equals("skip") ? values.subList(k, n) : values.subList(0, k));
+        }
+        if (source.stream() && method.equals("sorted")) {
+            return nullOrdering(values, call.getArgument(0));
+        }
+        if (source.stream() && Set.of("allMatch", "anyMatch", "noneMatch").contains(method)
+                && call.getArgument(0).isMethodReferenceExpr()) {
+            boolean all = method.equals("allMatch");
+            boolean none = method.equals("noneMatch");
+            for (FlowValue element : values) {
+                Result test = mapper.apply(call.getArgument(0), element);
+                if (test == null || !test.scalar().isConstant()) {
+                    return null;
+                }
+                if (test.scalar().isConstant(all ? 0 : 1)) {
+                    return Result.scalar(bool(!all && !none));
+                }
+            }
+            return Result.scalar(bool(all || none));
         }
         if (!Set.of("map", "filter", "flatMap", "thenApply", "thenCompose").contains(method)) {
             return null;

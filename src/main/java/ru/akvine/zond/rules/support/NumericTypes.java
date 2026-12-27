@@ -83,6 +83,12 @@ public final class NumericTypes {
         return value != 0 && value != 1 && value != -1 && numerator.map(n -> n % value != 0).orElse(true);
     }
 
+    /** Аргумент int без усечения неподходящей длинной константы. */
+    public static Optional<Integer> intConstant(Expression value) {
+        return integerConstant(value).filter(number -> number >= Integer.MIN_VALUE && number <= Integer.MAX_VALUE)
+                .map(Long::intValue);
+    }
+
     public static Optional<Long> integerConstant(Expression value) {
         return ConstantValues.evaluate(value).filter(Long.class::isInstance).map(Long.class::cast);
     }

@@ -63,6 +63,11 @@ public class Repositories {
             "JdbcTemplate", "NamedParameterJdbcTemplate", "JdbcClient", "EntityManager", "Session", "SessionFactory",
             "DataSource", "Connection", "DSLContext", "MongoTemplate", "ReactiveMongoTemplate", "SqlSession",
             "SqlSessionTemplate", "R2dbcEntityTemplate", "DatabaseClient", "Jdbi", "Handle", "JPAQueryFactory");
+    // Spring Data допускает описание предмета до By, например findActiveProductBySku.
+    // Более широкий синтаксис используем только при подтверждённом типе репозитория.
+    private static final Pattern DERIVED_METHOD = Pattern.compile(
+            "(?:find|get|read|query|search|stream|count|exists|delete|remove)[A-Z][\\p{javaJavaIdentifierPart}]*By[A-Z].*");
+
     // findByEmail, countAllByStatus, deleteById, save: так называют методы запросов
     private final static Pattern QUERY_METHOD = Pattern.compile(
             "(find|get|read|query|search|stream|count|exists|delete|remove)(All|Distinct|First|Top\\d*)?By[A-Z].*"
@@ -132,7 +137,8 @@ public class Repositories {
         return call.getScope()
                 .filter(scope -> Types.annotations(scope).contains(REPOSITORY_ANNOTATION)
                         || Types.matches(scope, type -> REPOSITORY.matcher(type).matches()).orElse(false)
-                        || LocalTypes.typeOf(scope).filter(type -> REPOSITORY.matcher(type).matches()).isPresent())
+                        || LocalTypes.typeOf(scope).filter(type -> REPOSITORY.matcher(type).matches()).isPresent()
+                        || SpringDataTypes.receiver(scope))
                 .isPresent();
     }
 
@@ -146,8 +152,8 @@ public class Repositories {
         }
         // Тип поля говорит точнее, чем его имя: OrderRepository orders
         return LocalTypes.findDeclaration(reference, receiver)
-                .flatMap(LocalTypes::declaredType)
-                .map(type -> REPOSITORY.matcher(type).matches())
+                .map(declaration -> SpringDataTypes.declaration(declaration)
+                        || LocalTypes.declaredType(declaration).filter(type -> REPOSITORY.matcher(type).matches()).isPresent())
                 .orElseGet(() -> isRepository(receiver));
     }
 
@@ -155,6 +161,10 @@ public class Repositories {
     // Если тип неизвестен - по имени объекта
     private boolean isRepositoryObject(Expression scope, String method) {
         if (Types.annotations(scope).contains(REPOSITORY_ANNOTATION)) {
+            return true;
+        }
+        if ((QUERY_METHOD.matcher(method).matches() || DERIVED_METHOD.matcher(method).matches())
+                && SpringDataTypes.receiver(scope)) {
             return true;
         }
         boolean looksLikeRepository = Types.matches(scope, type -> REPOSITORY.matcher(type).matches())

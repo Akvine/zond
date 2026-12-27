@@ -3,9 +3,12 @@ package ru.akvine.zond.services;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
+import ru.akvine.zond.enums.Confidence;
+import ru.akvine.zond.models.FindingEvidence;
 import ru.akvine.zond.models.GeneratedSources;
 import ru.akvine.zond.models.ScanContext;
 import ru.akvine.zond.models.ScanOptions;
@@ -61,8 +64,38 @@ public final class FindingFilters {
                 visible.add(issue);
             }
         }
+        mergeAccesses(visible, RuleCodes.EMPTY_OPTIONAL_ACCESS_RULE_CODE, RuleCodes.OPTIONAL_MISUSE_RULE_CODE);
+        mergeAccesses(visible, RuleCodes.ALWAYS_NULL_DEREFERENCE_RULE_CODE, RuleCodes.NULLABLE_DEREFERENCE_RULE_CODE);
+        mergeAccesses(visible, RuleCodes.ALWAYS_NULL_DEREFERENCE_RULE_CODE, RuleCodes.NULL_UNBOXING_RULE_CODE);
+        mergeAccesses(visible, RuleCodes.INDEX_OUT_OF_BOUNDS_RULE_CODE, RuleCodes.UNCHECKED_SEARCH_INDEX_RULE_CODE);
+        preferAtSameSite(visible, RuleCodes.UNCHECKED_SEARCH_INDEX_RULE_CODE, RuleCodes.BINARY_SEARCH_SENTINEL_RULE_CODE, false);
+        preferAtSameSite(visible, RuleCodes.INDEX_OUT_OF_BOUNDS_RULE_CODE, RuleCodes.CHARACTER_TABLE_INDEX_RULE_CODE, false);
         visible.sort(BY_LOCATION);
         return new Result(visible, suppressed, lowConfidence);
+    }
+
+    // Сначала применяем настройки и подавления. Если точная диагностика выключена,
+    // общее предупреждение должно остаться в отчёте.
+    private static void mergeAccesses(List<Violation> visible, String confirmed, String possible) {
+        preferAtSameSite(visible, confirmed, possible, true);
+    }
+
+    private static void preferAtSameSite(List<Violation> visible, String primary, String secondary,
+                                         boolean requireFlowProof) {
+        Set<FindingAssessment.Site> proven = new HashSet<>();
+        for (Violation issue : visible) {
+            FindingEvidence evidence = issue.evidence();
+            if (primary.equals(issue.ruleCode())
+                    && (!requireFlowProof || issue.confidenceOrDefault() == Confidence.CONFIRMED
+                    && evidence.kind() == FindingEvidence.Kind.FLOW)
+                    && evidence.column() > 0 && evidence.endColumn() > 0) {
+                proven.add(FindingAssessment.Site.of(issue));
+            }
+        }
+        if (!proven.isEmpty()) {
+            visible.removeIf(issue -> secondary.equals(issue.ruleCode())
+                    && proven.contains(FindingAssessment.Site.of(issue)));
+        }
     }
 
     public boolean inScope(Violation issue, Path root, Set<Path> generated) {

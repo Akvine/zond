@@ -29,6 +29,8 @@ import ru.akvine.zond.rules.support.ProjectClasses;
 import ru.akvine.zond.rules.support.Repositories;
 import ru.akvine.zond.rules.support.TestClasses;
 import ru.akvine.zond.rules.support.TransactionalAnnotations;
+import ru.akvine.zond.rules.support.TransactionScopes;
+import ru.akvine.zond.rules.support.hibernate.JpaTransactions;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -101,8 +103,13 @@ public class EntityChangeWithoutSaveRule extends AbstractRule implements Project
                     continue;
                 }
                 for (VariableDeclarator variable : loaded) {
+                    if (variable.getInitializer().stream().flatMap(expression -> expression.findAll(MethodCallExpr.class).stream())
+                            .anyMatch(read -> isEntityManagerRead(read) && JpaTransactions.externalSession(read, method, graph))) {
+                        continue;
+                    }
                     firstChange(method, variable)
-                            .filter(change -> !isInTransactionWrapper(change) && !mayBeSavedElsewhere(method, variable))
+                            .filter(change -> !isInTransactionWrapper(change) && !TransactionScopes.isInTransaction(change, graph)
+                                    && !mayBeSavedElsewhere(method, variable))
                             .ifPresent(change -> violations.add(violation(sourceFile, change, message(method, variable, change))));
                 }
             }

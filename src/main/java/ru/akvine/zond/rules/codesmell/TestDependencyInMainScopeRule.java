@@ -65,7 +65,7 @@ public class TestDependencyInMainScopeRule extends AbstractContextRule {
         List<Violation> violations = new ArrayList<>();
         Map<Path, Set<String>> mainImports = null;
         for (TextFile file : context.textFiles()) {
-            for (BuildFiles.Dependency dependency : BuildFiles.dependencies(file, context.folderFiles())) {
+            for (BuildFiles.Dependency dependency : BuildFiles.dependencies(file, context)) {
                 if (isTestLibrary(dependency) && !dependency.isTestOnly() && !dependency.managed()) {
                     if (mainImports == null) {
                         mainImports = mainImportsByModule(context.sources());

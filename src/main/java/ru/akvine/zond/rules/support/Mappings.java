@@ -2,6 +2,7 @@ package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.expr.AnnotationExpr;
+import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MemberValuePair;
 import com.github.javaparser.ast.nodeTypes.NodeWithAnnotations;
@@ -9,6 +10,7 @@ import lombok.experimental.UtilityClass;
 import ru.akvine.zond.loaders.ProjectDeclarations;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -50,8 +52,9 @@ public class Mappings {
         return Optional.empty();
     }
 
-    private boolean isMapping(AnnotationExpr annotation) {
-        return REQUEST_MAPPING.equals(name(annotation)) || HTTP_METHODS.containsKey(name(annotation));
+    public boolean isMapping(AnnotationExpr annotation) {
+        return (REQUEST_MAPPING.equals(name(annotation)) || HTTP_METHODS.containsKey(name(annotation)))
+                && AnnotationOrigin.matches(annotation, "org.springframework.web.bind.annotation");
     }
 
     // Аннотация адреса, которую несет составная аннотация проекта: в ней записан HTTP-метод
@@ -66,6 +69,10 @@ public class Mappings {
         return declarations.metaAnnotations(annotation).stream().filter(Mappings::isMapping).findFirst();
     }
 
+    public boolean declaresRoute(AnnotationExpr annotation) {
+        return isMapping(annotation) || carried(annotation).isPresent();
+    }
+
     public boolean isRequestMapping(AnnotationExpr annotation) {
         return REQUEST_MAPPING.equals(name(annotation));
     }
@@ -74,16 +81,8 @@ public class Mappings {
      * @return GET, POST и т.д.; пустая строка, если у @RequestMapping метод не задан
      */
     public String httpMethod(AnnotationExpr annotation) {
-        String byAnnotation = HTTP_METHODS.get(name(annotation));
-        if (byAnnotation != null) {
-            return byAnnotation;
-        }
-        // method = RequestMethod.POST -> POST
-        return member(annotation, Set.of(METHOD))
-                .map(Expression::toString)
-                .map(text -> text.substring(text.lastIndexOf('.') + 1))
-                .or(() -> carried(annotation).map(Mappings::httpMethod))
-                .orElse("");
+        Set<String> alternatives = methods(annotation);
+        return alternatives.size() == 1 ? alternatives.iterator().next() : "";
     }
 
     /**
@@ -95,23 +94,24 @@ public class Mappings {
         value.ifPresent(expression -> {
             if (expression.isArrayInitializerExpr()) {
                 expression.asArrayInitializerExpr().getValues()
-                        .forEach(item -> StringLiterals.textOf(item).ifPresent(paths::add));
+                        .forEach(item -> literal(item, null).ifPresent(paths::add));
             } else {
-                StringLiterals.textOf(expression).ifPresent(paths::add);
+                literal(expression, null).ifPresent(paths::add);
             }
         });
         return paths.isEmpty() ? List.of("") : paths;
     }
 
     /**
-     * @return true, если адрес задан не строкой, а константой или выражением: каков он, по коду не узнать
-     */
-    /**
      * @return адреса для сравнения обработчиков между собой: известный текст, а вместо адреса из константы
      * (Constants.A2A.ADMIN_PATH, BASE + "/nodes") - само выражение в угловых скобках. Одна и та же константа
      * дает один и тот же адрес, а разные константы не сливаются в пустой адрес "/"
      */
     public List<String> pathKeys(AnnotationExpr annotation) {
+        return pathKeys(annotation, null);
+    }
+
+    public List<String> pathKeys(AnnotationExpr annotation, ProjectClasses classes) {
         Optional<Expression> value = pathValue(annotation);
         if (value.isEmpty()) {
             return List.of("");
@@ -120,7 +120,7 @@ public class Mappings {
                 ? value.get().asArrayInitializerExpr().getValues()
                 : List.of(value.get());
         List<String> keys = items.stream()
-                .map(Mappings::pathKey)
+                .map(item -> pathKey(item, classes))
                 .toList();
         return keys.isEmpty() ? List.of("") : keys;
     }
@@ -130,9 +130,8 @@ public class Mappings {
      * файле вычисляется. Константа, значения которой не видно, остается именем, и к имени без класса (PATH)
      * добавляется класс, где оно записано: у двух классов свои PATH - это два разных адреса
      */
-    private String pathKey(Expression item) {
-        Optional<String> text = StringLiterals.textOf(item)
-                .or(() -> ConstantValues.evaluate(item).filter(String.class::isInstance).map(String.class::cast));
+    private String pathKey(Expression item, ProjectClasses classes) {
+        Optional<String> text = literal(item, classes);
         if (text.isPresent()) {
             return text.get();
         }
@@ -144,17 +143,66 @@ public class Mappings {
         return "<" + owner + item + ">";
     }
 
+    public Optional<String> literal(Expression value, ProjectClasses classes) {
+        return literal(Nodes.unwrap(value), classes, 0);
+    }
+
+    private Optional<String> literal(Expression value, ProjectClasses classes, int depth) {
+        Optional<String> local = StringLiterals.textOf(value)
+                .or(() -> ConstantValues.evaluate(value).filter(String.class::isInstance).map(String.class::cast));
+        if (local.isPresent() || classes == null || depth >= 16) {
+            return local;
+        }
+        if (value.isBinaryExpr() && value.asBinaryExpr().getOperator() == BinaryExpr.Operator.PLUS) {
+            BinaryExpr sum = value.asBinaryExpr();
+            Optional<String> left = literal(Nodes.unwrap(sum.getLeft()), classes, depth + 1);
+            return left.flatMap(prefix -> literal(Nodes.unwrap(sum.getRight()), classes, depth + 1)
+                    .map(suffix -> prefix + suffix));
+        }
+        return AnnotationValues.text(value, classes);
+    }
+
     public boolean hasUnknownPath(AnnotationExpr annotation) {
-        Optional<Expression> value = pathValue(annotation);
-        return value.isPresent() && paths(annotation).equals(List.of(""));
+        return pathKeys(annotation).stream().anyMatch(Mappings::dynamic);
+    }
+
+    public boolean dynamic(String path) {
+        return path.contains("${") || path.contains("#{") || path.contains("<") && path.contains(">");
+    }
+
+    public Set<String> methods(AnnotationExpr annotation) {
+        String shortcut = HTTP_METHODS.get(name(annotation));
+        if (shortcut != null) {
+            return Set.of(shortcut);
+        }
+        Set<String> methods = new LinkedHashSet<>();
+        for (Expression item : attributes(annotation, METHOD)) {
+            String method = item.toString();
+            methods.add(method.substring(method.lastIndexOf('.') + 1));
+        }
+        return Set.copyOf(methods);
+    }
+
+    public List<Expression> attributes(AnnotationExpr annotation, String name) {
+        Optional<Expression> configured = member(annotation, Set.of(name));
+        if (configured.isEmpty()) {
+            return carried(annotation).map(parent -> attributes(parent, name)).orElse(List.of());
+        }
+        Expression value = configured.get();
+        return value.isArrayInitializerExpr() ? value.asArrayInitializerExpr().getValues() : List.of(value);
     }
 
     // Адрес записан на самой аннотации; у составной без адреса он может быть задан в ее объявлении
     private Optional<Expression> pathValue(AnnotationExpr annotation) {
         Optional<Expression> own = annotation.isSingleMemberAnnotationExpr()
                 ? Optional.of(annotation.asSingleMemberAnnotationExpr().getMemberValue())
-                : member(annotation, Set.of(VALUE, PATH));
+                : member(annotation, Set.of(VALUE)).filter(Mappings::configured)
+                .or(() -> member(annotation, Set.of(PATH)).filter(Mappings::configured));
         return own.isPresent() ? own : carried(annotation).flatMap(Mappings::pathValue);
+    }
+
+    private boolean configured(Expression value) {
+        return !value.isArrayInitializerExpr() || !value.asArrayInitializerExpr().getValues().isEmpty();
     }
 
     public boolean hasMember(AnnotationExpr annotation, Set<String> names) {

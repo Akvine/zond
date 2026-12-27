@@ -60,7 +60,7 @@ public class LibraryForAnotherBootGenerationRule extends AbstractContextRule {
     @Override
     public List<Violation> checkContext(ScanContext context) {
         // В хранилище из нескольких приложений поколения могут различаться: тогда неясно, к какому зависимость
-        Set<Integer> generations = SpringVersions.boot(context.textFiles()).stream()
+        Set<Integer> generations = SpringVersions.module(context).stream().map(SpringVersions.Declared::version)
                 .map(SpringVersions.Version::major)
                 .collect(Collectors.toSet());
         if (generations.size() != 1) {
@@ -69,7 +69,7 @@ public class LibraryForAnotherBootGenerationRule extends AbstractContextRule {
         int boot = generations.iterator().next();
         List<Violation> violations = new ArrayList<>();
         for (TextFile file : context.textFiles()) {
-            for (BuildFiles.Dependency dependency : BuildFiles.dependencies(file, context.folderFiles())) {
+            for (BuildFiles.Dependency dependency : BuildFiles.dependencies(file, context)) {
                 if (dependency.managed() || dependency.isTestOnly()) {
                     continue;
                 }

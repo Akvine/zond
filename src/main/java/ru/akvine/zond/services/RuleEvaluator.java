@@ -54,9 +54,9 @@ public final class RuleEvaluator {
             }
             if (result.evidence().kind() == FindingEvidence.Kind.RULE) {
                 if (result.confidence() != null) {
-                    result = result.withEvidence(new FindingEvidence(FindingEvidence.Kind.INDIVIDUAL, 0, ""));
+                    result = result.withEvidence(result.evidence().withKind(FindingEvidence.Kind.INDIVIDUAL));
                 } else if (rule instanceof SyntaxRule) {
-                    result = result.withEvidence(new FindingEvidence(FindingEvidence.Kind.SYNTAX, 0, ""));
+                    result = result.withEvidence(result.evidence().withKind(FindingEvidence.Kind.SYNTAX));
                 }
             }
             return result.confidence() == null ? result.withConfidence(confidence) : result;

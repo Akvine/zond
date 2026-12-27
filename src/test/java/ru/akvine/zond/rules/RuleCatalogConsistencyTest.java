@@ -2,9 +2,6 @@ package ru.akvine.zond.rules;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.config.BeanDefinition;
-import org.springframework.context.annotation.ClassPathScanningCandidateComponentProvider;
-import org.springframework.core.type.filter.AssignableTypeFilter;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.config.RuleSettings;
 import ru.akvine.zond.enums.ErrorType;
@@ -12,8 +9,6 @@ import ru.akvine.zond.models.RuleParameter;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
-import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -28,7 +23,6 @@ import static org.assertj.core.api.Assertions.assertThat;
  * пропущенный @Component) иначе легко не заметить.
  */
 class RuleCatalogConsistencyTest {
-    private static final String RULES_PACKAGE = "ru.akvine.zond.rules";
     private static final Pattern CODE = Pattern.compile("jr:[1-9]\\d*");
     private static final Pattern PARAMETER_NAME = Pattern.compile("[a-z]+(-[a-z]+)*");
 
@@ -39,16 +33,7 @@ class RuleCatalogConsistencyTest {
 
     @BeforeAll
     public static void findRules() throws ReflectiveOperationException {
-        // Все неабстрактные классы правил, а не только бины: так видно и правило, на котором забыли @Component
-        ClassPathScanningCandidateComponentProvider scanner = new ClassPathScanningCandidateComponentProvider(false);
-        scanner.addIncludeFilter(new AssignableTypeFilter(Rule.class));
-
-        rules = new ArrayList<>();
-        for (BeanDefinition definition : scanner.findCandidateComponents(RULES_PACKAGE)) {
-            Class<?> type = Class.forName(definition.getBeanClassName());
-            rules.add((Rule) type.getDeclaredConstructor().newInstance());
-        }
-        rules.sort(Comparator.comparing(Rule::name));
+        rules = TestRuleCatalog.load();
     }
 
     @Test

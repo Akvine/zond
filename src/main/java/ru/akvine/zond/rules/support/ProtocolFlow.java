@@ -399,13 +399,9 @@ public final class ProtocolFlow {
         Node id = scope == null ? null : identity(scope);
         if (kind == Kind.PREMATURE_SUBTASK_RESULT
                 && fact.phase == Phase.FORKED
-                && named(c, "get", "resultNow")
+                && named(c, "get", "resultNow", "exception")
                 && id instanceof VariableDeclarator sub
-                && sub.getInitializer().orElse(null) == fact.origin
-                && c.findAncestor(IfStmt.class, b -> b.getCondition()
-                                .findFirst(MethodCallExpr.class, t -> named(t, "state") && sameReceiver(c, t))
-                                .isPresent())
-                        .isEmpty()) {
+                && sub.getInitializer().orElse(null) == fact.origin) {
             issue(c, fact.origin, "Чтение " + receiver(c) + " достижимо до join() области задач");
         }
         if (aliases.contains(id)) {

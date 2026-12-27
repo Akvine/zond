@@ -22,6 +22,7 @@ import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.StreamChains;
 import ru.akvine.zond.rules.support.Types;
+import ru.akvine.zond.rules.support.text.TextValues;
 
 /** Контракт indexOf и lastIndexOf и проверки, исключающие неудачный поиск до использования индекса. */
 public final class SearchIndex {
@@ -128,7 +129,7 @@ public final class SearchIndex {
             // contains(".") ничего не гарантирует для indexOf('.', start).
             if (search.getArguments().size() != 1 || check.getArguments().size() != 1
                     || !CHECKS.contains(check.getNameAsString())
-                    || !check.getScope().map(Nodes::unwrap).filter(expectedReceiver::equals).isPresent()) {
+                    || check.getScope().filter(checked -> sameReceiver(checked, expectedReceiver)).isEmpty()) {
                 return false;
             }
             Expression checked = Nodes.unwrap(check.getArgument(0));
@@ -139,7 +140,7 @@ public final class SearchIndex {
                 return part != null && content != null && (content.equals(Pattern.quote(part))
                         || content.equals(part) && !REGEX_META.matcher(content).find());
             }
-            return checked.equals(needle) || part != null && content != null && content.contains(part);
+            return sameNeedle(checked) || part != null && content != null && content.contains(part);
         }
 
         // Для pos >= 0, -1 != pos и противоположной ветки pos == -1 подставляем результат неудачи.
@@ -169,16 +170,21 @@ public final class SearchIndex {
         }
 
         public boolean sameSearch(MethodCallExpr other) {
-            if (other == search || other.equals(search)) {
+            if (other == search) {
                 return true;
             }
+            if (other.equals(search) && other.getArguments().size() != 1) {
+                return sameReceiver(other.getScope().orElseThrow(), receiver)
+                        && java.util.stream.IntStream.range(0, search.getArguments().size())
+                        .allMatch(i -> unchanged(other.getArgument(i), search.getArgument(i)));
+            }
             if (search.getArguments().size() != 1 || other.getArguments().size() != 1
-                    || !appliesTo(other) || !receiver.equals(Nodes.unwrap(other.getScope().get()))) {
+                    || !appliesTo(other) || !sameReceiver(other.getScope().orElseThrow(), receiver)) {
                 return false;
             }
             Expression checked = Nodes.unwrap(other.getArgument(0));
             String value = literal(checked);
-            if (checked.equals(needle) || value != null && value.equals(literal(needle))) {
+            if (sameNeedle(checked) || value != null && value.equals(literal(needle))) {
                 return true;
             }
             // При повторном поиске в той же строке значение внешней константы может быть недоступно.
@@ -187,10 +193,32 @@ public final class SearchIndex {
                     && LocalTypes.findDeclaration(field).isEmpty();
         }
 
+        private boolean sameReceiver(Expression checked, Expression expected) {
+            // Отдельное дерево используется при подстановке параметра предиката.
+            if (expected.getParentNode().isEmpty()) {
+                return expected.equals(Nodes.unwrap(checked));
+            }
+            return unchanged(checked, expected) || TextValues.preserves(checked, expected, literal(needle));
+        }
+
+        private boolean sameNeedle(Expression checked) {
+            return unchanged(checked, needle);
+        }
+
+        private boolean unchanged(Expression checked, Expression expected) {
+            Expression left = Nodes.unwrap(checked);
+            Expression right = Nodes.unwrap(expected);
+            if (left instanceof NameExpr && right instanceof NameExpr
+                    && LocalTypes.findDeclaration(right).isPresent()) {
+                return TextValues.same(left, right);
+            }
+            return left.equals(right);
+        }
+
         // Учитываем локальный предикат с одним return и связываем его параметр с аргументом вызова.
         public boolean helperProves(MethodCallExpr call, boolean truth) {
             TypeDeclaration<?> owner = call.findAncestor(TypeDeclaration.class).orElse(null);
-            if (owner == null || call.getArguments().size() != 1 || !receiver.equals(Nodes.unwrap(call.getArgument(0)))) {
+            if (owner == null || call.getArguments().size() != 1 || !sameReceiver(call.getArgument(0), receiver)) {
                 return false;
             }
             for (MethodDeclaration method : owner.getMethodsByName(call.getNameAsString())) {

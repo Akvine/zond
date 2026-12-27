@@ -28,7 +28,7 @@ public class Queries {
     private static final int MAX_DEPTH = 5;
 
     public Optional<AnnotationExpr> find(MethodDeclaration method) {
-        return Annotations.find(method, QUERY_ANNOTATIONS);
+        return Annotations.find(method, QUERY_ANNOTATIONS).filter(query -> !QueryDialects.nonRelational(query));
     }
 
     /**

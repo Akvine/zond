@@ -14,8 +14,8 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.iteration.IterationView;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -33,13 +33,7 @@ public class CollectionModificationInForEachRule extends AbstractRule {
     private static final Set<String> MAP_VIEWS = Set.of("keySet", "values", "entrySet");
     private static final Set<String> MODIFYING_METHODS = Set.of(
             "add", "addAll", "addFirst", "addLast", "remove", "removeAll", "removeIf", "retainAll", "clear",
-            "push", "pop", "poll");
-    // Обход конкурентной коллекции не падает от ее изменения: итератор видит коллекцию на какой-то момент
-    private static final Set<String> CONCURRENT_TYPES = Set.of(
-            "ConcurrentMap", "ConcurrentHashMap", "ConcurrentNavigableMap", "ConcurrentSkipListMap",
-            "ConcurrentSkipListSet", "CopyOnWriteArrayList", "CopyOnWriteArraySet", "ConcurrentLinkedQueue",
-            "ConcurrentLinkedDeque", "BlockingQueue", "BlockingDeque", "LinkedBlockingQueue", "LinkedBlockingDeque",
-            "ArrayBlockingQueue", "PriorityBlockingQueue", "DelayQueue", "LinkedTransferQueue");
+            "push", "pop", "poll", "removeFirst", "removeLast", "offer", "offerFirst", "offerLast", "pollFirst", "pollLast");
     // Лямбда, которую вызовут потом, а не во время обхода: sendRequest(request, createCallback(() -> ...))
     private static final Pattern CALLBACK = Pattern.compile(".*([Cc]allback|[Ll]istener|Async).*|(then|when|on)[A-Z].*"
             + "|submit|execute|schedule|scheduleAtFixedRate|scheduleWithFixedDelay|subscribe");
@@ -85,31 +79,26 @@ public class CollectionModificationInForEachRule extends AbstractRule {
     }
 
     private void report(SourceFile sourceFile, Node body, Expression iterated, List<Violation> violations) {
-        String collection = name(iterated).orElseThrow();
-        if (isConcurrent(iterated)) {
+        List<MethodCallExpr> writes = body.findAll(MethodCallExpr.class,
+                call -> MODIFYING_METHODS.contains(call.getNameAsString()) && call.getScope().isPresent());
+        if (writes.isEmpty()) {
             return;
         }
-        for (MethodCallExpr call : body.findAll(MethodCallExpr.class)) {
-            boolean modifies = MODIFYING_METHODS.contains(call.getNameAsString())
-                    && call.getScope().filter(scope -> isSameCollection(scope, iterated)).isPresent();
-            if (modifies && !isFollowedByExit(call) && !isInCallback(call, body)) {
+        String collection = name(iterated).orElseThrow();
+        IterationView source = IterationView.of(iterated);
+        if (source.concurrent()) {
+            return;
+        }
+        for (MethodCallExpr call : writes) {
+            boolean modifies = source.same(IterationView.of(call.getScope().orElseThrow()));
+            if (modifies && !isFollowedByExit(call, body) && !isInCallback(call, body)) {
                 violations.add(violation(sourceFile, call,
                         "Коллекция '" + collection + "' изменяется методом " + call.getNameAsString()
-                                + " внутри обхода по ней же: будет ConcurrentModificationException"
+                                + " внутри обхода по ней же. Возможен пропуск элементов или ConcurrentModificationException"
                                 + (REMOVE.equals(call.getNameAsString()) && body instanceof Statement ? SILENT_SKIP : "")
                                 + "; используйте Iterator.remove(), removeIf() или копию коллекции"));
             }
         }
-    }
-
-    // Map<K, V> ipMap = new ConcurrentHashMap<>(): тип виден по объявлению либо по созданному объекту
-    private boolean isConcurrent(Expression collection) {
-        boolean declared = LocalTypes.typeOf(collection).filter(CONCURRENT_TYPES::contains).isPresent();
-        return declared || LocalTypes.findInitializer(collection)
-                .map(Nodes::unwrap)
-                .filter(Expression::isObjectCreationExpr)
-                .filter(creation -> CONCURRENT_TYPES.contains(creation.asObjectCreationExpr().getType().getNameAsString()))
-                .isPresent();
     }
 
     // Изменение внутри лямбды, отданной обработчиком на потом: к моменту ее вызова обход уже закончен
@@ -134,33 +123,21 @@ public class CollectionModificationInForEachRule extends AbstractRule {
         return name(value).isPresent() ? Optional.of(value) : Optional.empty();
     }
 
-    /**
-     * Та же коллекция, а не одноименная: в {@code for (String uuid : uuids) this.uuids.add(uuid);} обходят
-     * параметр, а пополняют поле
-     */
-    private boolean isSameCollection(Expression modified, Expression iterated) {
-        Optional<String> name = name(Nodes.unwrap(modified));
-        if (name.isEmpty() || !name.equals(name(iterated))) {
-            return false;
-        }
-        Optional<Node> modifiedDeclaration = LocalTypes.findDeclaration(modified);
-        Optional<Node> iteratedDeclaration = LocalTypes.findDeclaration(iterated);
-        return modifiedDeclaration.isEmpty() || iteratedDeclaration.isEmpty()
-                || modifiedDeclaration.get() == iteratedDeclaration.get();
-    }
-
     private Optional<String> name(Expression expression) {
         if (expression.isNameExpr()) {
             return Optional.of(expression.asNameExpr().getNameAsString());
         }
-        if (expression.isFieldAccessExpr() && expression.asFieldAccessExpr().getScope().isThisExpr()) {
+        if (expression.isFieldAccessExpr()) {
             return Optional.of(expression.asFieldAccessExpr().getNameAsString());
         }
         return Optional.empty();
     }
 
     // list.remove(item); break; - обход на этом заканчивается, исключения не будет
-    private boolean isFollowedByExit(MethodCallExpr call) {
+    private boolean isFollowedByExit(MethodCallExpr call, Node body) {
+        if (body instanceof LambdaExpr) {
+            return false;
+        }
         Node statement = call;
         while (statement != null && !(statement instanceof Statement)) {
             statement = statement.getParentNode().orElse(null);
@@ -171,6 +148,7 @@ public class CollectionModificationInForEachRule extends AbstractRule {
 
         int next = block.getStatements().indexOf(statement) + 1;
         return next < block.getStatements().size()
-                && (block.getStatement(next).isBreakStmt() || block.getStatement(next).isReturnStmt());
+                && (block.getStatement(next).isBreakStmt() || block.getStatement(next).isReturnStmt()
+                || block.getStatement(next).isThrowStmt());
     }
 }

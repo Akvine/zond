@@ -12,6 +12,7 @@ import java.util.Set;
 public enum JdbcParameterType {
     EXPLICIT, OTHER, UNKNOWN;
 
+    private static final Set<String> FACTORIES = Set.of("singleton", "singletonList", "emptyList", "emptySet");
     private static final Set<String> PRIMITIVES = Set.of(
             "boolean", "byte", "short", "int", "long", "float", "double", "char");
 
@@ -58,9 +59,11 @@ public enum JdbcParameterType {
             return false;
         }
         // В именованном запросе Spring разворачивает Iterable и группы Object[] в отдельные позиции.
-        if (named && value.isMethodCallExpr() && JdbcBatchRows.collectionFactory(value.asMethodCallExpr())) {
-            return value.asMethodCallExpr().getArguments().stream().anyMatch(item ->
-                    item.isArrayCreationExpr() || !definitelyNonNull(item));
+        if (named) {
+            Optional<Boolean> lookup = expandedParameter(value);
+            if (lookup.isPresent()) {
+                return lookup.get();
+            }
         }
         if (named && wrapper.isEmpty() && expression.getParentNode().orElse(null) instanceof MethodCallExpr factory
                 && (factory.getNameAsString().equals("of") || factory.getNameAsString().equals("entry"))
@@ -69,6 +72,31 @@ public enum JdbcParameterType {
             return false;
         }
         return !definitelyNonNull(value);
+    }
+
+    private static Optional<Boolean> expandedParameter(Expression value) {
+        Expression current = value;
+        for (int step = 0; step < 8; step++) {
+            if (current instanceof MethodCallExpr call) {
+                if (JdbcBatchRows.collectionFactory(call) || JdbcCollections.setFactory(call)
+                        || MethodCalls.isStaticCallOn(call, "java.util.Collections")
+                        && FACTORIES.contains(call.getNameAsString())) {
+                    return Optional.of(call.getArguments().stream().anyMatch(item ->
+                            JdbcBatchRows.initial(item).isArrayCreationExpr() || !definitelyNonNull(item)));
+                }
+                if (call.getNameAsString().equals("copyOf") && call.getArguments().size() == 1
+                        && MethodCalls.isStaticCallOn(call, "java.util.Set")) {
+                    current = Nodes.unwrap(call.getArgument(0));
+                    continue;
+                }
+            }
+            Optional<Expression> source = JdbcCollections.source(current);
+            if (source.isEmpty()) {
+                break;
+            }
+            current = Nodes.unwrap(source.get());
+        }
+        return Optional.empty();
     }
 
     public static boolean definitelyNonNull(Expression expression) {

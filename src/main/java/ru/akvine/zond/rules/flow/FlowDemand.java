@@ -17,6 +17,14 @@ record FlowDemand(Set<FlowAnalysis.Kind> kinds) {
             INDEX_OUT_OF_BOUNDS,
             USE_AFTER_CLOSE,
             EMPTY_OPTIONAL,
+            NULL_STREAM_ELEMENT,
+            QUEUE_NULL,
+            QUEUE_EMPTY,
+            STACK_EMPTY,
+            QUEUE_CAPACITY,
+            NULL_OPTIONAL_INPUT,
+            NULL_IMMUTABLE_INPUT,
+            NULL_COLLECTOR_INPUT,
             NULL_ARGUMENT,
             NON_FINITE_ARITHMETIC,
             NULL_DEREFERENCE,
@@ -66,13 +74,25 @@ record FlowDemand(Set<FlowAnalysis.Kind> kinds) {
                         || method.findFirst(UnaryExpr.class).isPresent())) {
             return true;
         }
-        if (kinds.contains(NULL_ARGUMENT)
+        if (kinds.contains(QUEUE_NULL) && method.findFirst(ObjectCreationExpr.class,
+                creation -> !creation.getArguments().isEmpty()).isPresent()) {
+            return true;
+        }
+        if ((kinds.contains(QUEUE_EMPTY) || kinds.contains(STACK_EMPTY))
+                && method.findFirst(MethodCallExpr.class, call -> QueueOperations.requiresElement(call.getNameAsString())
+                        && call.getArguments().isEmpty()).isPresent()) {
+            return true;
+        }
+        if ((kinds.contains(NULL_ARGUMENT) || kinds.contains(NULL_OPTIONAL_INPUT)
+                || kinds.contains(QUEUE_NULL) || kinds.contains(QUEUE_CAPACITY)
+                || kinds.contains(NULL_IMMUTABLE_INPUT) || kinds.contains(NULL_COLLECTOR_INPUT))
                 && method.findFirst(MethodCallExpr.class, c -> !c.getArguments().isEmpty())
                         .isPresent()) {
             return true;
         }
         if ((kinds.contains(NULL_DEREFERENCE) || kinds.contains(POSSIBLE_NULL_DEREFERENCE))
                 && (method.findFirst(MethodCallExpr.class).isPresent()
+                        || kinds.contains(NULL_DEREFERENCE) && method.findFirst(NullLiteralExpr.class).isPresent()
                         || method.findFirst(FieldAccessExpr.class).isPresent()
                         || method.findFirst(ArrayAccessExpr.class).isPresent()
                         || method.findFirst(MethodReferenceExpr.class).isPresent()
@@ -101,6 +121,9 @@ record FlowDemand(Set<FlowAnalysis.Kind> kinds) {
         return method.findFirst(
                         MethodCallExpr.class,
                         call -> kinds.contains(INDEX_OUT_OF_BOUNDS) && INDEX.contains(call.getNameAsString())
+                                || kinds.contains(NULL_STREAM_ELEMENT)
+                                        && (call.getNameAsString().equals("findFirst")
+                                        || call.getNameAsString().equals("findAny"))
                                 || kinds.contains(EMPTY_OPTIONAL)
                                         && FlowInterpreter.OPTIONAL_ACCESS.contains(call.getNameAsString()))
                 .isPresent();

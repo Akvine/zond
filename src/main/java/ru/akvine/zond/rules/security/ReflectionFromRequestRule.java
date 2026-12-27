@@ -36,7 +36,7 @@ public class ReflectionFromRequestRule extends AbstractTaintRule {
             if (!REFLECTION_METHODS.contains(call.getNameAsString()) || call.getArguments().isEmpty()) {
                 continue;
             }
-            taint.findSource(call.getArgument(0)).ifPresent(source -> violations.add(violation(sourceFile, call,
+            taint.findSource(call.getArgument(0)).ifPresent(source -> violations.add(violation(taint, sourceFile, call,
                     "Имя для '" + call.getNameAsString() + "' берется из данных клиента '" + source + "':"
                             + " клиент сможет создать любой класс или вызвать любой метод приложения;"
                             + " выбирайте из заранее заданного набора")));

@@ -32,6 +32,10 @@ public final class JdbcBatchValues {
             return Optional.empty();
         }
         Expression value = contents(input, batch);
+        Optional<Expression> wrapped = JdbcCollections.source(value);
+        if (wrapped.isPresent()) {
+            return rows(wrapped.get(), batch, remaining - 1);
+        }
         if (!(value instanceof MethodCallExpr call)) {
             return elements(value).or(() -> JdbcLocalBatch.collect(input, batch));
         }
@@ -89,6 +93,12 @@ public final class JdbcBatchValues {
         return Optional.empty();
     }
 
+    /** Значения строки на момент записи. Внешняя ссылка или запись по индексу лишает нас такого доказательства. */
+    public static Optional<List<Expression>> unchangedElements(Expression row, MethodCallExpr batch) {
+        return elements(contents(row, batch))
+                .or(() -> JdbcLocalBatch.unchangedArrayAt(row, batch).flatMap(JdbcBatchValues::elements));
+    }
+
     public static Optional<List<Expression>> elements(Expression value) {
         if (value instanceof ArrayInitializerExpr initializer) {
             return Optional.of(List.copyOf(initializer.getValues()));
@@ -125,7 +135,7 @@ public final class JdbcBatchValues {
 
     private static boolean exclusive(VariableDeclarator local, NameExpr argument, MethodCallExpr batch) {
         BlockStmt block = local.findAncestor(BlockStmt.class).orElse(null);
-        if (block == null || Nodes.isInNestedScope(argument, block) || !block.isAncestorOf(batch)) {
+        if (block == null || Nodes.isInNestedScope(argument, block) || !Nodes.isInside(batch, block)) {
             return false;
         }
         return block.findFirst(NameExpr.class, other -> other != argument

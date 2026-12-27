@@ -36,7 +36,8 @@ public class DuplicatePropertyKeyRule extends AbstractContextRule {
     public List<Violation> checkContext(ScanContext context) {
         List<Violation> violations = new ArrayList<>();
         for (TextFile file : context.textFiles()) {
-            if (TextFiles.isMessages(file) || file.type() == TextFileType.SPRING_PROPERTIES) {
+            if (TextFiles.isMessages(file) || file.type() == TextFileType.SPRING_PROPERTIES
+                    || file.type() == TextFileType.JUNIT_PROPERTIES) {
                 Map<String, Integer> firstLines = new HashMap<>();
                 for (TextFiles.Entry entry : TextFiles.properties(file.lines())) {
                     check(file.path(), entry.key(), entry.line(), firstLines, violations);

@@ -1,6 +1,5 @@
 package ru.akvine.zond.rules.datetime;
 
-import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
@@ -9,23 +8,16 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.support.LocalTypes;
-import ru.akvine.zond.rules.support.MethodCalls;
-import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.time.TemporalContracts;
 
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 
 @Component
 public class InstantUnsupportedUnitRule extends AbstractRule {
-    private static final String INSTANT = "Instant";
     private static final Set<String> ARITHMETIC_METHODS = Set.of("plus", "minus", "until", "truncatedTo");
-
-    // Instant - точка на временной оси без календаря: единицы длиннее суток он не поддерживает
-    private static final Set<String> UNSUPPORTED_UNITS =
-            Set.of("WEEKS", "MONTHS", "YEARS", "DECADES", "CENTURIES", "MILLENNIA", "ERAS", "FOREVER");
 
     @Override
     public String code() {
@@ -41,14 +33,15 @@ public class InstantUnsupportedUnitRule extends AbstractRule {
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
         for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
-            if (!ARITHMETIC_METHODS.contains(call.getNameAsString())
-                    || call.getScope().filter(this::isInstant).isEmpty()) {
+            if (!ARITHMETIC_METHODS.contains(call.getNameAsString())) {
                 continue;
             }
-            findUnsupportedUnit(call).ifPresent(unit -> violations.add(violation(sourceFile, call,
-                    "'" + call + "': Instant не поддерживает единицу " + unit + ", вызов закончится"
-                            + " UnsupportedTemporalTypeException; переведите момент в ZonedDateTime с нужным поясом"
-                            + " и считайте там")));
+            ChronoUnit unit = TemporalContracts.unsupportedInstant(call);
+            if (unit != null) {
+                violations.add(violation(sourceFile, call, "Instant не поддерживает единицу " + unit.name()
+                        + ". Вызов завершится UnsupportedTemporalTypeException. Для календарного расчёта"
+                        + " используйте ZonedDateTime в нужном часовом поясе"));
+            }
         }
         return violations;
     }
@@ -61,25 +54,5 @@ public class InstantUnsupportedUnitRule extends AbstractRule {
     @Override
     public ErrorType errorType() {
         return ErrorType.DATE_AND_TIME;
-    }
-
-    // Переменная типа Instant либо Instant.now()
-    private boolean isInstant(Expression scope) {
-        Expression value = Nodes.unwrap(scope);
-        if (value.isMethodCallExpr()) {
-            return value.asMethodCallExpr().getScope().filter(type -> MethodCalls.isType(type, INSTANT)).isPresent();
-        }
-        return LocalTypes.typeOf(value).filter(INSTANT::equals).isPresent();
-    }
-
-    // ChronoUnit.MONTHS либо MONTHS через статический импорт
-    private Optional<String> findUnsupportedUnit(MethodCallExpr call) {
-        return call.getArguments().stream()
-                .map(Nodes::unwrap)
-                .map(argument -> argument.isFieldAccessExpr()
-                        ? argument.asFieldAccessExpr().getNameAsString()
-                        : argument.toString())
-                .filter(UNSUPPORTED_UNITS::contains)
-                .findFirst();
     }
 }

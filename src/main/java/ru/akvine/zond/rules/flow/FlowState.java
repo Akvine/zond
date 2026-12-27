@@ -263,7 +263,7 @@ public final class FlowState {
 
     public FlowValue readCopy(String expression) {
         Fact copy = facts.get(expression + READ_COPY);
-        return copy == null ? null : values.get(copy.names().iterator().next());
+        return copy == null || copy.names().size() != 1 ? null : values.get(copy.names().iterator().next());
     }
 
     public void learn(String expression, FlowValue value, Set<String> names) {

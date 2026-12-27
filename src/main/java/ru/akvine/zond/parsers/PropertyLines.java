@@ -7,6 +7,7 @@ import java.io.StringReader;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -55,8 +56,9 @@ public final class PropertyLines {
             Properties decoded = new Properties();
             try {
                 decoded.load(new StringReader(line));
-                if (!decoded.isEmpty()) {
-                    String key = decoded.stringPropertyNames().iterator().next();
+                Set<String> names = decoded.stringPropertyNames();
+                if (!names.isEmpty()) {
+                    String key = names.iterator().next();
                     return new ConfigProperty(key, decoded.getProperty(key).trim(), number);
                 }
             } catch (IllegalArgumentException | IOException ignored) {

@@ -1,5 +1,8 @@
 package ru.akvine.zond.loaders;
 
+import ru.akvine.zond.parsers.GradleLibrary;
+import ru.akvine.zond.parsers.GradleScript;
+
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -16,6 +19,8 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
+
+import static ru.akvine.zond.parsers.GradleScript.substitute;
 
 /**
  * Зависимости проекта Gradle без запуска самого Gradle: координаты из build.gradle и build.gradle.kts, каталога
@@ -45,24 +50,13 @@ final class GradleBuildFiles {
     private static final Pattern PROJECT = Pattern.compile(
             "(?m)^\\s*" + CONFIGURATIONS + "\\s*\\(?\\s*project\\s*\\(?\\s*(?:path\\s*[:=]\\s*)?['\"]"
                     + "(:[\\w.-]+(?::[\\w.-]+)*)['\"]");
-    private static final Pattern STRING_NOTATION = Pattern.compile(
-            "(?m)^\\s*" + CONFIGURATIONS + "\\s*\\(?\\s*(?:platform\\(|enforcedPlatform\\()?\\s*['\"]"
-                    + "([^'\"\\s]+)['\"]");
-    private static final Pattern MAP_NOTATION = Pattern.compile(
-            "(?m)^\\s*" + CONFIGURATIONS + "\\s*\\(?\\s*group\\s*[:=]\\s*['\"]([^'\"]+)['\"]\\s*,\\s*name\\s*[:=]\\s*"
-                    + "['\"]([^'\"]+)['\"]");
-    private static final Pattern MAP_OPTION = Pattern.compile(
-            "\\s*,\\s*(\\w+)\\s*[:=]\\s*(?:['\"]([^'\"]*)['\"]|([^,\\s)]+))");
+    private static final Pattern CLASSPATH = Pattern.compile("^" + CONFIGURATIONS + "\\b");
     private static final Pattern CATALOG_NOTATION = Pattern.compile(
             "(?m)^\\s*" + CONFIGURATIONS + "\\s*\\(?\\s*(?:platform\\(|enforcedPlatform\\()?\\s*libs\\.([\\w.]+)");
     private static final Pattern PLATFORM = Pattern.compile(
             "(?:platform|enforcedPlatform|mavenBom)\\s*\\(?\\s*['\"]([^'\"\\s:]+):([^'\"\\s:]+):([^'\"\\s:]+)['\"]");
     private static final Pattern SPRING_BOOT_PLUGIN = Pattern.compile(
             "id\\s*\\(?\\s*['\"]org\\.springframework\\.boot['\"]\\s*\\)?\\s*version\\s*\\(?\\s*['\"]([^'\"]+)['\"]");
-    // ext.springVersion = '6.1.0', set("springVersion", "6.1.0"), val springVersion = "6.1.0"
-    private static final Pattern VARIABLE = Pattern.compile(
-            "(?m)^\\s*(?:ext\\.|val\\s+|def\\s+|set\\(\\s*['\"])?(\\w[\\w.]*)['\"]?\\s*[=,]\\s*['\"]([^'\"$]+)['\"]");
-    private static final Pattern PLACEHOLDER = Pattern.compile("\\$\\{?([\\w.]+)}?");
     private static final String SPRING_BOOT_GROUP = "org.springframework.boot";
     private static final String SPRING_BOOT_BOM = "spring-boot-dependencies";
 
@@ -110,11 +104,11 @@ final class GradleBuildFiles {
         GradleLayout layout = new GradleLayout(directory, find(directory));
         for (Map.Entry<Path, String> script : layout.scripts().entrySet()) {
             Path module = script.getKey();
-            String text = script.getValue();
+            String text = GradleScript.declarations(script.getValue());
             Path build = layout.root(module);
             Map<String, String> variables = new HashMap<>();
             readProperties(module.resolve(PROPERTIES_FILE), variables);
-            readVariables(text, variables);
+            readVariables(script.getValue(), variables);
             readProperties(build.resolve(PROPERTIES_FILE), variables);
             readVariables(layout.scripts().getOrDefault(build, ""), variables);
             Map<String, Coordinate> catalog = new HashMap<>();
@@ -131,7 +125,7 @@ final class GradleBuildFiles {
             Scripts scripts = separateTests(text);
             Declared declared = readDeclarations(scripts.production(), variables, catalog);
             List<Coordinate> platforms = new ArrayList<>(declared.platforms());
-            JmixBom.version(text, false)
+            JmixBom.version(script.getValue(), false)
                     .or(() -> JmixBom.version(layout.parentScript(module), true))
                     .filter(version -> !version.isEmpty())
                     .map(version -> new Coordinate("io.jmix.bom", "jmix-bom", substitute(version, variables)))
@@ -192,9 +186,8 @@ final class GradleBuildFiles {
     }
 
     public static void readVariables(String text, Map<String, String> variables) {
-        Matcher variable = VARIABLE.matcher(text);
-        while (variable.find()) {
-            variables.putIfAbsent(variable.group(1), variable.group(2));
+        for (GradleScript.Statement statement : GradleScript.read(text.lines()::iterator)) {
+            statement.readVariable(variables);
         }
     }
 
@@ -222,20 +215,18 @@ final class GradleBuildFiles {
     }
 
     public static Declared read(String text, Map<String, String> variables, Map<String, Coordinate> catalog) {
-        return readDeclarations(separateTests(text).production(), variables, catalog);
+        return readDeclarations(separateTests(GradleScript.declarations(text)).production(), variables, catalog);
     }
 
     private static Declared readDeclarations(String text, Map<String, String> variables, Map<String, Coordinate> catalog) {
         List<Coordinate> dependencies = new ArrayList<>();
         List<Coordinate> platforms = new ArrayList<>();
-        Matcher string = STRING_NOTATION.matcher(text);
-        while (string.find()) {
-            notation(substitute(string.group(1), variables)).ifPresent(dependencies::add);
-        }
-        Matcher map = MAP_NOTATION.matcher(text);
-        while (map.find()) {
-            dependencies.add(mapCoordinate(text, map, variables));
-        }
+        text.lines().filter(line -> CLASSPATH.matcher(line).find())
+                .map(line -> GradleLibrary.parse(line, variables))
+                .flatMap(Optional::stream)
+                .filter(library -> !library.platform())
+                .map(GradleBuildFiles::coordinate)
+                .forEach(dependencies::add);
         Matcher alias = CATALOG_NOTATION.matcher(text);
         while (alias.find()) {
             Coordinate coordinate = catalog.get(normalize(alias.group(1)));
@@ -258,31 +249,13 @@ final class GradleBuildFiles {
         return new Declared(dependencies, platforms);
     }
 
-    private static Optional<Coordinate> notation(String value) {
-        String[] parts = value.split("@", -1);
-        String[] module = parts[0].split(":", -1);
-        if (parts.length > 2 || module.length < 2 || module.length > 4 || module[0].isEmpty() || module[1].isEmpty()) {
-            return Optional.empty();
-        }
-        String version = module.length > 2 ? module[2] : "";
-        String classifier = module.length > 3 ? module[3] : "";
-        String extension = parts.length > 1 ? parts[1] : "";
-        return Optional.of(new Coordinate(module[0], module[1], version, classifier, extension));
+    private static Coordinate coordinate(GradleLibrary library) {
+        return new Coordinate(library.group(), library.artifact(), library.version(), library.classifier(),
+                library.extension());
     }
 
-    private static Coordinate mapCoordinate(String text, Matcher map, Map<String, String> variables) {
-        Matcher option = MAP_OPTION.matcher(text).region(map.end(), text.length());
-        Map<String, String> values = new HashMap<>();
-        while (option.lookingAt()) {
-            String value = option.group(2) == null
-                    ? variables.getOrDefault(option.group(3), "$" + option.group(3))
-                    : substitute(option.group(2), variables);
-            values.put(option.group(1), value);
-            option.region(option.end(), text.length());
-        }
-        return new Coordinate(substitute(map.group(1), variables), substitute(map.group(2), variables),
-                values.getOrDefault("version", ""), values.getOrDefault("classifier", ""),
-                values.getOrDefault("ext", values.getOrDefault("extension", "")));
+    private static Optional<Coordinate> notation(String value) {
+        return GradleLibrary.notation("", false, value).map(GradleBuildFiles::coordinate);
     }
 
     private static void collect(Matcher matcher, Map<String, String> variables, List<Coordinate> into) {
@@ -290,19 +263,6 @@ final class GradleBuildFiles {
             String version = matcher.group(3) == null ? "" : substitute(matcher.group(3), variables);
             into.add(new Coordinate(matcher.group(1), matcher.group(2), version));
         }
-    }
-
-    // $springVersion и ${springVersion} из gradle.properties и ext; что не нашлось, остается как есть
-    private static String substitute(String value, Map<String, String> variables) {
-        Matcher placeholder = PLACEHOLDER.matcher(value);
-        StringBuilder result = new StringBuilder();
-        while (placeholder.find()) {
-            String replacement = variables.get(placeholder.group(1));
-            placeholder.appendReplacement(result, Matcher.quoteReplacement(
-                    replacement == null ? placeholder.group() : replacement));
-        }
-        placeholder.appendTail(result);
-        return result.toString();
     }
 
     private static void readProperties(Path file, Map<String, String> variables) {

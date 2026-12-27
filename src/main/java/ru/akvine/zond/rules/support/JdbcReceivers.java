@@ -6,8 +6,6 @@ import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.NameExpr;
-import com.github.javaparser.ast.type.Type;
-import ru.akvine.zond.loaders.ProjectDeclarations;
 
 import java.util.Set;
 
@@ -43,18 +41,7 @@ public final class JdbcReceivers {
     }
 
     public static boolean contract(Expression scope, String name, String owner) {
-        Expression receiver = Nodes.unwrap(scope);
-        Type type = receiver.isObjectCreationExpr() ? receiver.asObjectCreationExpr().getType()
-                : receiver.isCastExpr() ? receiver.asCastExpr().getType() : LibraryTypes.declared(receiver).orElse(null);
-        if (type != null && type.isClassOrInterfaceType() && type.asClassOrInterfaceType().getScope().isPresent()) {
-            return owner.equals(type.asClassOrInterfaceType().getNameWithScope());
-        }
-        if (ProjectDeclarations.of(scope).find(name, scope).isPresent()) {
-            return false;
-        }
-        return scope.findCompilationUnit().stream().flatMap(unit -> unit.getImports().stream())
-                .noneMatch(item -> item.getNameAsString().endsWith("." + name)
-                        && !item.getNameAsString().equals(owner));
+        return LibraryTypes.compatible(scope, name, owner);
     }
 
     public static Node receiver(MethodCallExpr call, Node owner) {
@@ -62,32 +49,60 @@ public final class JdbcReceivers {
     }
 
     public static Node origin(Expression value, Node owner) {
-        Expression current = value;
-        for (int step = 0; step < MAX_ALIASES; step++) {
-            current = Nodes.unwrap(current);
-            if (current.isMethodCallExpr() || current.isObjectCreationExpr()) {
-                return current;
+        return new Scope(owner).origin(value);
+    }
+
+    /** На весь метод нужен максимум один расчёт достигающих определений. Неизменные ссылки разрешаются без него. */
+    public static final class Scope {
+        private final Node owner;
+        private ReachingDefinitions assignments;
+
+        public Scope(Node owner) {
+            this.owner = owner;
+        }
+
+        public Node receiver(MethodCallExpr call) {
+            return call.getScope().map(this::origin).orElse(null);
+        }
+
+        public Node origin(Expression value) {
+            Expression current = value;
+            for (int step = 0; step < MAX_ALIASES; step++) {
+                current = Nodes.unwrap(current);
+                if (current.isMethodCallExpr() || current.isObjectCreationExpr()) {
+                    return current;
+                }
+                if (current.isCastExpr()) {
+                    current = current.asCastExpr().getExpression();
+                    continue;
+                }
+                Node declared = LocalTypes.findDeclaration(current).orElse(null);
+                if (!(current instanceof NameExpr name)) {
+                    return declared;
+                }
+                Node origin = definition(name, declared);
+                Expression initial = valueOf(origin);
+                if (initial == null || !initial.isNameExpr() && !initial.isFieldAccessExpr() && !initial.isCastExpr()) {
+                    return origin;
+                }
+                current = initial;
             }
-            if (current.isCastExpr()) {
-                current = current.asCastExpr().getExpression();
-                continue;
-            }
-            Node declared = LocalTypes.findDeclaration(current).orElse(null);
-            if (!(current instanceof NameExpr name)) {
+            return null;
+        }
+
+        private Node definition(NameExpr name, Node declared) {
+            if (declared != null && !ConstantValues.isReassigned(declared)) {
                 return declared;
             }
-            Set<Node> definitions = ReachingDefinitions.of(owner).definitionsOf(name).orElse(Set.of());
-            if (definitions.size() > 1) {
+            if (assignments == null) {
+                assignments = ReachingDefinitions.of(owner);
+            }
+            Set<Node> values = assignments.definitionsOf(name).orElse(Set.of());
+            if (values.size() > 1) {
                 return null;
             }
-            Node origin = definitions.isEmpty() ? declared : definitions.iterator().next();
-            Expression initial = valueOf(origin);
-            if (initial == null || !initial.isNameExpr() && !initial.isFieldAccessExpr() && !initial.isCastExpr()) {
-                return origin;
-            }
-            current = initial;
+            return values.isEmpty() ? declared : values.iterator().next();
         }
-        return null;
     }
 
     public static Expression valueOf(Node origin) {

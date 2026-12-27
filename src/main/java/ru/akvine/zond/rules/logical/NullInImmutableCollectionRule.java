@@ -2,9 +2,7 @@ package ru.akvine.zond.rules.logical;
 
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.Parameter;
-import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
-import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import org.springframework.stereotype.Component;
@@ -12,13 +10,16 @@ import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
-import ru.akvine.zond.rules.AbstractRule;
+import ru.akvine.zond.rules.AbstractNullInputRule;
+import ru.akvine.zond.rules.flow.FlowAnalysis;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.Guards;
 import ru.akvine.zond.rules.support.LocalTypes;
-import ru.akvine.zond.rules.support.MethodCalls;
+import ru.akvine.zond.rules.support.ConstantValues;
+import ru.akvine.zond.rules.support.OptionalPresence;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.NullInputs;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -31,16 +32,16 @@ import java.util.Set;
  * при поиске, хотя у ArrayList тот же вызов просто вернул бы false.
  */
 @Component
-public class NullInImmutableCollectionRule extends AbstractRule {
-    private static final Set<String> FACTORY_TYPES = Set.of("List", "Set", "Map");
-    private static final Set<String> FACTORY_METHODS = Set.of("of", "ofEntries", "copyOf", "entry");
-    // Запросы, которым у таких коллекций нельзя передать null
-    private static final Set<String> LOOKUP_METHODS = Set.of(
-            "contains", "indexOf", "lastIndexOf", "containsKey", "containsValue", "get", "getOrDefault");
+public class NullInImmutableCollectionRule extends AbstractNullInputRule {
     private static final Set<String> NULLABLE_ANNOTATIONS = Set.of("Nullable", "CheckForNull");
     // @RequestParam(required = false) String type: параметра в запросе может не быть
     private static final String OPTIONAL_PARAMETER = "required = false";
     private static final String OR_ELSE = "orElse";
+
+    @Override
+    protected Set<FlowAnalysis.Kind> kinds() {
+        return Set.of(FlowAnalysis.Kind.NULL_IMMUTABLE_INPUT);
+    }
 
     @Override
     public String code() {
@@ -54,22 +55,30 @@ public class NullInImmutableCollectionRule extends AbstractRule {
     }
 
     @Override
-    public List<Violation> check(SourceFile sourceFile) {
+    protected List<Violation> inspectCalls(List<SourceFile> files) {
+        return files.stream().flatMap(file -> inspect(file).stream()).toList();
+    }
+
+    private List<Violation> inspect(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
         for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
-            if (isFactory(call) && call.getArguments().stream().map(Nodes::unwrap).anyMatch(Expression::isNullLiteralExpr)) {
+            boolean factory = NullInputs.immutableFactory(call);
+            if ((!factory && !NullInputs.lookup(call)) || handled(call)) {
+                continue;
+            }
+            if (factory && call.getArguments().stream()
+                    .map(Nodes::unwrap).anyMatch(Expression::isNullLiteralExpr)) {
                 violations.add(violation(sourceFile, call,
                         "null в '" + describe(call) + "': такие коллекции null не допускают, вызов закончится"
                                 + " NullPointerException; уберите null либо создайте обычную коллекцию -"
                                 + " new ArrayList<>(...), Arrays.asList(...), new HashMap<>()"));
                 continue;
             }
-            if (!LOOKUP_METHODS.contains(call.getNameAsString()) || call.getArguments().isEmpty()
-                    || call.getScope().isEmpty()) {
+            if (!NullInputs.lookup(call)) {
                 continue;
             }
             Expression argument = Nodes.unwrap(call.getArgument(0));
-            findSource(call.getScope().get())
+            Optional.ofNullable(NullInputs.immutableSource(call.getScope().orElseThrow())).map(this::describe)
                     .flatMap(source -> nullReason(argument).map(reason -> violation(sourceFile, call,
                             "'" + call + "' на коллекции из " + source + ": она не допускает null даже в запросе -"
                                     + " " + call.getNameAsString() + "(null) бросает NullPointerException, а не"
@@ -93,44 +102,8 @@ public class NullInImmutableCollectionRule extends AbstractRule {
         return ErrorType.LOGICAL;
     }
 
-    // List.of(...), Set.copyOf(...), Map.ofEntries(...), Map.entry(k, v)
-    private boolean isFactory(MethodCallExpr call) {
-        String name = call.getNameAsString();
-        return FACTORY_METHODS.contains(name)
-                && FACTORY_TYPES.stream().anyMatch(type -> MethodCalls.isCallOn(call, type, name));
-    }
-
     private String describe(MethodCallExpr factory) {
         return factory.getScope().map(scope -> scope + ".").orElse("") + factory.getNameAsString() + "(...)";
-    }
-
-    /**
-     * @return чем создана коллекция, если это List.of() и подобные: прямо в цепочке вызова либо в переменной,
-     * которой после объявления ничего другого не присваивали
-     */
-    private Optional<String> findSource(Expression scope) {
-        Expression value = Nodes.unwrap(scope);
-        if (value.isMethodCallExpr()) {
-            return Optional.of(value.asMethodCallExpr()).filter(this::isFactory).map(this::describe);
-        }
-        return LocalTypes.findInitializer(value)
-                .map(Nodes::unwrap)
-                .filter(Expression::isMethodCallExpr)
-                .map(Expression::asMethodCallExpr)
-                .filter(this::isFactory)
-                .filter(factory -> !isReassigned(value))
-                .map(this::describe);
-    }
-
-    private boolean isReassigned(Expression variable) {
-        String name = MethodCalls.receiverName(variable);
-        Node type = variable.getParentNode().orElse(null);
-        while (type != null && !(type instanceof TypeDeclaration<?>)) {
-            type = type.getParentNode().orElse(null);
-        }
-        return type != null && type.findAll(AssignExpr.class).stream()
-                .map(AssignExpr::getTarget)
-                .anyMatch(target -> MethodCalls.receiverName(target).equals(name));
     }
 
     /**
@@ -158,7 +131,7 @@ public class NullInImmutableCollectionRule extends AbstractRule {
             return nullable ? Optional.of("параметр '" + name + "' объявлен необязательным") : Optional.empty();
         }
         return declaration
-                .filter(found -> found instanceof VariableDeclarator)
+                .filter(found -> found instanceof VariableDeclarator && !ConstantValues.isReassigned(found))
                 .flatMap(found -> ((VariableDeclarator) found).getInitializer())
                 .map(Nodes::unwrap)
                 .filter(initializer -> initializer.isNullLiteralExpr() || endsWithOrElseNull(initializer))
@@ -169,6 +142,7 @@ public class NullInImmutableCollectionRule extends AbstractRule {
         return expression.isMethodCallExpr()
                 && OR_ELSE.equals(expression.asMethodCallExpr().getNameAsString())
                 && expression.asMethodCallExpr().getArguments().size() == 1
-                && Nodes.unwrap(expression.asMethodCallExpr().getArgument(0)).isNullLiteralExpr();
+                && Nodes.unwrap(expression.asMethodCallExpr().getArgument(0)).isNullLiteralExpr()
+                && expression.asMethodCallExpr().getScope().filter(new OptionalPresence()::alwaysPresent).isEmpty();
     }
 }

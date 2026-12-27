@@ -1,117 +1,122 @@
 package ru.akvine.zond.rules.logical;
 
-import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.AnnotationExpr;
+import com.github.javaparser.ast.expr.MethodCallExpr;
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
+import ru.akvine.zond.models.ScanContext;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
-import ru.akvine.zond.rules.AbstractRule;
-import ru.akvine.zond.rules.ProjectRule;
+import ru.akvine.zond.rules.EnterpriseRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.support.CacheAnnotations;
 import ru.akvine.zond.rules.support.CallGraph;
-import ru.akvine.zond.rules.support.Messaging;
-import ru.akvine.zond.rules.support.ProjectWords;
+import ru.akvine.zond.rules.support.CodeContexts;
+import ru.akvine.zond.rules.support.Review;
+import ru.akvine.zond.rules.support.TransactionFacts;
+import ru.akvine.zond.rules.support.TransactionScopes;
 import ru.akvine.zond.rules.support.TransactionalAnnotations;
+import ru.akvine.zond.rules.support.cache.CacheOperations;
+import ru.akvine.zond.rules.support.cache.CacheOperations.Operation;
 
-import java.util.ArrayList;
+import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 
-/**
- * Кеш сбрасывают до того, как транзакция с новыми данными закоммичена. В этот промежуток параллельный запрос
- * читает из базы старое значение и кладет его обратно в кеш - уже надолго.
- */
 @Component
-public class CacheEvictInTransactionRule extends AbstractRule implements ProjectRule {
-    // Менеджер кеша, который сам откладывает изменения до коммита
-    private static final Set<String> TRANSACTION_AWARE = Set.of(
-            "TransactionAwareCacheManagerProxy", "TransactionAwareCacheDecorator", "setTransactionAware",
-            "transactionAware");
-    private static final String FIX = "; сбрасывайте кеш после коммита (@TransactionalEventListener) либо сделайте"
-            + " менеджер кеша транзакционным (TransactionAwareCacheManagerProxy, transactionAware())";
+public class CacheEvictInTransactionRule extends EnterpriseRule {
+    private static final int CALL_DEPTH = 6;
 
-    @Override
-    public String code() {
-        return RuleCodes.CACHE_EVICT_IN_TRANSACTION_RULE_CODE;
+    public CacheEvictInTransactionRule() {
+        super(RuleCodes.CACHE_EVICT_IN_TRANSACTION_RULE_CODE,
+                "Изменение кеша может произойти до коммита транзакции",
+                ErrorLevel.MAJOR, ErrorType.LOGICAL, Confidence.PROBABLE);
     }
 
-    @Override
-    public String description() {
-        return "Сканирует код и ищет сброс кеша (@CacheEvict, @CachePut) внутри транзакции, до ее коммита";
-    }
-
-    @Override
-    public List<Violation> checkProject(List<SourceFile> sourceFiles) {
-        List<Violation> violations = new ArrayList<>();
-        if (ProjectWords.hasAny(sourceFiles, TRANSACTION_AWARE)) {
-            return violations;
+    public List<Violation> checkProject(List<SourceFile> sources) {
+        if (sources.isEmpty()) {
+            return List.of();
         }
-        CallGraph graph = CallGraph.of(sourceFiles);
-        Map<CompilationUnit, SourceFile> files = new IdentityHashMap<>();
-        sourceFiles.forEach(sourceFile -> files.put(sourceFile.unit(), sourceFile));
-        for (SourceFile sourceFile : sourceFiles) {
-            for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
-                List<AnnotationExpr> evictions = CacheAnnotations.find(method, CacheAnnotations.EVICTING);
-                if (evictions.isEmpty()) {
-                    continue;
-                }
-                String annotation = "@" + evictions.get(0).getNameAsString();
-                if (writesInTransaction(method)) {
-                    violations.add(violation(sourceFile, method,
-                            annotation + " и @Transactional на одном методе '" + method.getNameAsString()
-                                    + "': кеш меняется, когда метод вернул управление, а транзакция в этот момент"
-                                    + " может быть еще не закоммичена - параллельный запрос прочитает из базы"
-                                    + " старые данные и снова положит их в кеш" + FIX));
-                    continue;
-                }
-                reportCallers(method, annotation, graph, files, violations);
+        return checkContext(new ScanContext(sources.getFirst().path(), sources, List.of(), List.of()));
+    }
+
+    @Override
+    public void inspect(Review scan) {
+        Set<MethodDeclaration> reported = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Operation op : CacheOperations.of(scan).all()) {
+            if (op.kind().equals(CacheOperations.READ) || !op.active() || op.customResolver()
+                    || op.manager().ambiguous() || op.manager().deferred() && !op.early()) {
+                continue;
             }
-        }
-        return violations;
-    }
-
-    @Override
-    public ErrorLevel errorLevel() {
-        return ErrorLevel.MAJOR;
-    }
-
-    @Override
-    public ErrorType errorType() {
-        return ErrorType.LOGICAL;
-    }
-
-    // Метод сам без транзакции, но вызван из чужой: его кеш меняется посреди нее
-    private void reportCallers(
-            MethodDeclaration method, String annotation, CallGraph graph, Map<CompilationUnit, SourceFile> files,
-            List<Violation> violations) {
-        for (CallGraph.Call call : graph.callsTo(method)) {
-            // Вызов из своего же класса идет мимо прокси: аннотация кеша при нем не срабатывает вовсе
-            boolean sameClass = Messaging.ownerOf(call.caller())
-                    .filter(owner -> Messaging.ownerOf(method).filter(own -> own == owner).isPresent())
-                    .isPresent();
-            Optional<SourceFile> file = call.site().findCompilationUnit().map(files::get);
-            if (!sameClass && writesInTransaction(call.caller()) && file.isPresent()) {
-                violations.add(violation(file.get(), call.site(),
-                        "Метод '" + method.getNameAsString() + "' меняет кеш (" + annotation + "), а вызван внутри"
-                                + " транзакции метода '" + call.caller().getNameAsString() + "', до ее коммита:"
-                                + " параллельный запрос прочитает из базы старые данные и снова положит их в кеш"
-                                + FIX));
+            MethodDeclaration method = op.method();
+            if (!reported.add(method)) {
+                continue;
+            }
+            AnnotationExpr tx = TransactionalAnnotations.transactionOf(method).orElse(null);
+            if (tx != null && writing(tx)) {
+                scan.report(method, message(op, "в методе '" + method.getNameAsString() + "'"));
+            } else if (!TransactionScopes.isAsync(method) && !TransactionFacts.afterCommit(method)
+                    && !TransactionFacts.requiresNew(method)
+                    && TransactionalAnnotations.findEffective(method)
+                            .filter(TransactionalAnnotations::excludesTransaction).isEmpty()) {
+                inspectCallers(scan, op);
             }
         }
     }
 
-    // Транзакция только на чтение данных не меняет: расходиться кешу не с чем
-    private boolean writesInTransaction(MethodDeclaration method) {
-        return !method.isPrivate()
-                && TransactionalAnnotations.findEffective(method)
-                .filter(transaction -> !TransactionalAnnotations.isReadOnly(transaction))
-                .isPresent();
+    private void inspectCallers(Review scan, Operation op) {
+        for (CallGraph.Call call : scan.graph().callsTo(op.method())) {
+            if (!TransactionScopes.throughProxy(call.site(), op.method())) {
+                continue;
+            }
+            Set<MethodDeclaration> path = Collections.newSetFromMap(new IdentityHashMap<>());
+            if (writingCaller(scan.graph(), call, path, CALL_DEPTH)) {
+                scan.report(call.site(), message(op, "при вызове '" + op.method().getNameAsString()
+                        + "' из '" + call.caller().getNameAsString() + "'"));
+            }
+        }
+    }
+
+    private boolean writingCaller(CallGraph graph, CallGraph.Call call, Set<MethodDeclaration> path, int remaining) {
+        MethodDeclaration method = call.caller();
+        MethodCallExpr site = call.site();
+        if (remaining <= 0 || !path.add(method)) {
+            return false;
+        }
+        if (TransactionScopes.enclosingCallback(site).isPresent()) {
+            return graph.contexts().of(method).at(site).established();
+        }
+        if (CodeContexts.isDeferred(site) || TransactionFacts.afterCommit(method)) {
+            return false;
+        }
+        AnnotationExpr tx = TransactionalAnnotations.findEffective(method).orElse(null);
+        if (tx != null && !method.isPrivate() && !method.isStatic()
+                && !TransactionalAnnotations.supportsOnly(tx)) {
+            return !TransactionalAnnotations.excludesTransaction(tx) && writing(tx);
+        }
+        if (TransactionScopes.isAsync(method)) {
+            return false;
+        }
+        for (CallGraph.Call parent : graph.callsTo(method)) {
+            if (writingCaller(graph, parent, path, remaining - 1)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean writing(AnnotationExpr transaction) {
+        return !TransactionalAnnotations.isReadOnly(transaction) && !TransactionalAnnotations.supportsOnly(transaction);
+    }
+
+    private String message(Operation op, String location) {
+        String timing = op.early()
+                ? "beforeInvocation=true запрашивает немедленную очистку, даже у транзакционного кеша"
+                : "завершение метода ещё не гарантирует коммит внешней транзакции";
+        return "@" + op.kind() + " " + location + ". " + timing
+                + ". Проверьте порядок аспектов либо перенесите изменение кеша в AFTER_COMMIT.";
     }
 }

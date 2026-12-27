@@ -11,22 +11,20 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractContextRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.files.TextFiles;
+import ru.akvine.zond.rules.support.Modules;
 import ru.akvine.zond.rules.support.ScanRoots;
 import ru.akvine.zond.rules.support.TestClasses;
 import ru.akvine.zond.rules.support.ValuePlaceholders;
+import ru.akvine.zond.rules.support.binding.ExternalSettings;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Pattern;
 
 @Component
 public class MissingConfigPropertyRule extends AbstractContextRule {
     private static final Pattern CONDITIONAL = Pattern.compile("Profile|Conditional\\w*");
-    // instance-id -> INSTANCE_ID: все, кроме букв и цифр, в имени переменной окружения заменяется подчеркиванием
-    private static final Pattern NOT_VARIABLE_SYMBOL = Pattern.compile("[^A-Z0-9]");
     // java.io.tmpdir, user.home, os.name: системные свойства JVM задает сама
     private static final Set<String> SYSTEM_PROPERTY_PREFIXES = Set.of("java.", "user.", "os.", "file.", "sun.");
     private static final Set<String> SYSTEM_PROPERTIES = Set.of("line.separator", "path.separator");
@@ -50,6 +48,7 @@ public class MissingConfigPropertyRule extends AbstractContextRule {
         }
         // Бин из пакета, который не сканирует ни одно приложение проекта (клиент для другого продукта),
         // здесь не создается, и его свойства в настройках этого приложения не нужны
+        Modules modules = Modules.of(context.sources());
         ScanRoots roots = ScanRoots.of(context.sources());
         for (SourceFile sourceFile : context.sources()) {
             for (AnnotationExpr annotation : sourceFile.nodesOf(AnnotationExpr.class)) {
@@ -59,12 +58,14 @@ public class MissingConfigPropertyRule extends AbstractContextRule {
                 }
                 for (ValuePlaceholders.Placeholder placeholder : ValuePlaceholders.of(annotation)) {
                     String key = placeholder.key();
-                    boolean defined = context.configFiles().stream().anyMatch(file -> ValuePlaceholders.isDefinedIn(key, file));
+                    boolean defined = context.configFiles().stream()
+                            .filter(file -> !modules.areSeparate(sourceFile.path(), file.path()))
+                            .anyMatch(file -> ValuePlaceholders.isDefinedIn(key, file));
                     // Переменную окружения (DB_HOST) в файлах настроек и не задают
                     if (!placeholder.hasDefault() && !ValuePlaceholders.isEnvironmentVariable(key) && !defined
-                            && !isSystemProperty(key) && !isPassedFromOutside(key, context)) {
+                            && !isSystemProperty(key) && !ExternalSettings.supplied(key, context)) {
                         Violation violation = violation(sourceFile, annotation,
-                                "Свойства '" + key + "' нет ни в одном файле настроек, а значения по умолчанию"
+                                "Свойства '" + key + "' нет в доступных модулю файлах настроек, а значения по умолчанию"
                                         + " у @Value нет: если его не передают снаружи (переменная окружения,"
                                         + " аргумент запуска), приложение не запустится; добавьте свойство либо"
                                         + " значение по умолчанию - ${" + key + ":...}");
@@ -86,20 +87,6 @@ public class MissingConfigPropertyRule extends AbstractContextRule {
                 .filter(type -> type.getAnnotations().stream()
                         .anyMatch(annotation -> CONDITIONAL.matcher(annotation.getName().getIdentifier()).matches()))
                 .isPresent();
-    }
-
-    /**
-     * Свойство instance-id Spring возьмет и из переменной окружения INSTANCE_ID. Если она или само свойство
-     * названы в docker-compose, манифесте Kubernetes, Dockerfile или файле CI, значение приходит оттуда
-     */
-    private boolean isPassedFromOutside(String key, ScanContext context) {
-        String variable = NOT_VARIABLE_SYMBOL.matcher(key.toUpperCase(Locale.ROOT)).replaceAll("_");
-        Pattern mention = Pattern.compile(
-                "(?<![\\w.-])(" + Pattern.quote(variable) + "|" + Pattern.quote(key) + ")(?![\\w.-])");
-        return context.textFiles().stream()
-                .filter(file -> !TextFiles.isMigration(file))
-                .flatMap(file -> file.lines().stream())
-                .anyMatch(line -> mention.matcher(line).find());
     }
 
     private boolean isSystemProperty(String key) {

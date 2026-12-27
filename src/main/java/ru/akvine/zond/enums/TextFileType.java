@@ -2,6 +2,9 @@ package ru.akvine.zond.enums;
 
 import lombok.AllArgsConstructor;
 import lombok.Getter;
+import ru.akvine.zond.parsers.JsonHeader;
+import ru.akvine.zond.parsers.OpenApiFormat;
+import ru.akvine.zond.parsers.YamlParser;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -18,17 +21,23 @@ import java.util.regex.Pattern;
 @Getter
 public enum TextFileType {
     SQL(FileKind.SQL),
+    PROTOBUF(FileKind.PROTOBUF),
+    MONGODB(FileKind.NOSQL),
+    CQL(FileKind.NOSQL),
+    OPENAPI(FileKind.OPENAPI),
     LIQUIBASE_XML(FileKind.SQL),
     LIQUIBASE_YAML(FileKind.SQL),
     // Маппер MyBatis: тексты запросов в <select>, <update>, <insert>, <delete>
     MYBATIS_MAPPER(FileKind.SQL),
     POM(FileKind.BUILD_FILES),
     GRADLE(FileKind.BUILD_FILES),
+    LOMBOK_CONFIG(FileKind.BUILD_FILES),
     DOCKERFILE(FileKind.DOCKER),
     COMPOSE(FileKind.DOCKER),
     MESSAGES(FileKind.MESSAGES),
     JMIX_SCREEN(FileKind.CONFIG),
     SPRING_PROPERTIES(FileKind.CONFIG),
+    JUNIT_PROPERTIES(FileKind.CONFIG),
     LOGBACK(FileKind.LOGGING),
     LOG4J2(FileKind.LOGGING),
     KUBERNETES(FileKind.KUBERNETES),
@@ -37,6 +46,8 @@ public enum TextFileType {
     GITLAB_CI(FileKind.CI),
     GITHUB_WORKFLOW(FileKind.CI);
 
+    private static final String CQL_SUFFIX = ".cql";
+    private static final String PROTO_SUFFIX = ".proto";
     private static final Pattern SQL_NAME = Pattern.compile(".*\\.sql");
     private static final Pattern XML_NAME = Pattern.compile(".*\\.xml");
     private static final Pattern YAML_NAME = Pattern.compile(".*\\.ya?ml");
@@ -54,7 +65,9 @@ public enum TextFileType {
 
     // Настройки Spring читает и разбирает ConfigLoader
     private static final Pattern SPRING_CONFIG_NAME = Pattern.compile("(application|bootstrap).*\\.ya?ml");
+    private static final String TEST_SETTINGS = "junit-platform.properties";
     private static final String FRAMEWORK_PROPERTIES = "spring.properties";
+    private static final String LOMBOK_NAME = "lombok.config";
     private static final String POM_NAME = "pom.xml";
     private static final String GITHUB_DIRECTORY = ".github";
     private static final String WORKFLOWS_DIRECTORY = "workflows";
@@ -75,13 +88,18 @@ public enum TextFileType {
      */
     public static boolean isCandidate(Path path) {
         String name = lowerName(path);
-        return SQL_NAME.matcher(name).matches()
+        return name.endsWith(PROTO_SUFFIX)
+                || name.endsWith(CQL_SUFFIX) || mongoScript(path, name)
+                || name.endsWith(".json")
+                || SQL_NAME.matcher(name).matches()
                 || XML_NAME.matcher(name).matches()
                 || YAML_NAME.matcher(name).matches() && !SPRING_CONFIG_NAME.matcher(name).matches()
                 || GRADLE_NAME.matcher(name).matches()
                 || DOCKERFILE_NAME.matcher(name).matches()
                 || MESSAGES_NAME.matcher(name).matches()
-                || FRAMEWORK_PROPERTIES.equals(name);
+                || TEST_SETTINGS.equals(name)
+                || FRAMEWORK_PROPERTIES.equals(name)
+                || LOMBOK_NAME.equals(name);
     }
 
     /**
@@ -89,6 +107,18 @@ public enum TextFileType {
      */
     public static Optional<TextFileType> of(Path path, List<String> lines) {
         String name = lowerName(path);
+        if (name.endsWith(PROTO_SUFFIX)) {
+            return Optional.of(PROTOBUF);
+        }
+        if (name.endsWith(CQL_SUFFIX)) {
+            return Optional.of(CQL);
+        }
+        if (mongoScript(path, name)) {
+            return Optional.of(MONGODB);
+        }
+        if (name.endsWith(".json")) {
+            return JsonHeader.of(lines);
+        }
         if (XML_NAME.matcher(name).matches()) {
             return ofXml(name, lines);
         }
@@ -105,10 +135,33 @@ public enum TextFileType {
         if (DOCKERFILE_NAME.matcher(name).matches() && !name.endsWith(DOCKERIGNORE)) {
             return Optional.of(DOCKERFILE);
         }
+        if (LOMBOK_NAME.equals(name)) {
+            return Optional.of(LOMBOK_CONFIG);
+        }
+        if (TEST_SETTINGS.equals(name)) {
+            return Optional.of(JUNIT_PROPERTIES);
+        }
         if (FRAMEWORK_PROPERTIES.equals(name)) {
             return Optional.of(SPRING_PROPERTIES);
         }
         return MESSAGES_NAME.matcher(name).matches() ? Optional.of(MESSAGES) : Optional.empty();
+    }
+
+    private static boolean mongoScript(Path path, String name) {
+        if (name.endsWith(".mongosh") || name.endsWith(".mongodb") || name.endsWith(".mongo.js")
+                || name.endsWith(".mongosh.js") || name.endsWith(".mongodb.js")) {
+            return true;
+        }
+        if (!name.endsWith(".js")) {
+            return false;
+        }
+        Path parent = path.getParent();
+        if (parent == null || parent.getFileName() == null) {
+            return false;
+        }
+        String directory = lowerName(parent);
+        return directory.equals("docker-entrypoint-initdb.d") || directory.equals("mongosh")
+                || directory.equals("mongodb") || directory.equals("mongo-init");
     }
 
     private static Optional<TextFileType> ofXml(String name, List<String> lines) {
@@ -142,6 +195,9 @@ public enum TextFileType {
         if (isGithubWorkflow(path)) {
             return Optional.of(GITHUB_WORKFLOW);
         }
+        if (OpenApiFormat.yaml(lines)) {
+            return Optional.of(OPENAPI);
+        }
         if (lines.stream().anyMatch(line -> LIQUIBASE_YAML_ROOT.matcher(line).matches())) {
             return Optional.of(LIQUIBASE_YAML);
         }
@@ -150,7 +206,17 @@ public enum TextFileType {
         }
         boolean isManifest = lines.stream().anyMatch(line -> KUBERNETES_API_VERSION.matcher(line).matches())
                 && lines.stream().anyMatch(line -> KUBERNETES_KIND.matcher(line).matches());
-        return isManifest ? Optional.of(KUBERNETES) : Optional.empty();
+        if (isManifest) {
+            return Optional.of(KUBERNETES);
+        }
+        // Ключи в кавычках, общий отступ или компактный YAML вида {apiVersion: v1, kind: Pod, ...}.
+        if (lines.stream().anyMatch(line -> line.contains("apiVersion"))
+                && lines.stream().anyMatch(line -> line.contains("kind"))) {
+            return YamlParser.parse(lines).filter(documents -> documents.stream()
+                            .anyMatch(doc -> !doc.get("apiVersion").text().isBlank() && !doc.get("kind").text().isBlank()))
+                    .map(documents -> KUBERNETES);
+        }
+        return Optional.empty();
     }
 
     // Рядом с файлом либо каталогом выше лежит Chart.yaml: chart/values.yaml, chart/ci/values-test.yaml

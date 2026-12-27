@@ -2,7 +2,6 @@ package ru.akvine.zond.rules.logical;
 
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.expr.ArrayAccessExpr;
-import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.NameExpr;
@@ -16,6 +15,7 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.exceptions.NumericGuardFlow;
 import ru.akvine.zond.rules.exceptions.NumericValidationPaths;
 import ru.akvine.zond.rules.support.CodeContexts;
 import ru.akvine.zond.rules.support.ConstantOperations;
@@ -36,15 +36,13 @@ import java.util.Set;
 public class IndexWithoutLengthCheckRule extends AbstractRule implements ProjectRule {
     private static final String STRING = "String";
     private static final String SPLIT = "split";
-    private static final String FIRST_INDEX = "0";
-    private static final String SUBSTRING = "substring";
-    private static final Set<String> POSITION_METHODS = Set.of("charAt", SUBSTRING);
+    private static final Set<String> POSITION_METHODS = Set.of(
+            "charAt", "codePointAt", "codePointBefore", "substring", "subSequence");
     // Код вокруг уже ждет, что позиции в строке или части в массиве может не оказаться
     private static final Set<String> INDEX_FAILURES = Set.of(
             "Exception", "RuntimeException", "Throwable", "IndexOutOfBoundsException",
             "StringIndexOutOfBoundsException", "ArrayIndexOutOfBoundsException");
-    // Matcher.start(), Matcher.end(), MatchResult.start(group)
-    private static final Set<String> MATCH_POSITIONS = Set.of("start", "end");
+
     @Override
     public String code() {
         return RuleCodes.INDEX_WITHOUT_LENGTH_CHECK_RULE_CODE;
@@ -62,9 +60,9 @@ public class IndexWithoutLengthCheckRule extends AbstractRule implements Project
             for (ArrayAccessExpr access : source.nodesOf(ArrayAccessExpr.class)) {
                 if (access.getParentNode().orElse(null) instanceof MethodCallExpr call
                         && !TestClasses.isInside(call) && call.getNameAsString().startsWith("parse")
-                        && call.getArguments().size() == 1 && call.getArgument(0) == access
-                        && CodeContexts.isCaught(call, Set.of("NumberFormatException"))) {
-                    paths.remember(call);
+                        && call.getArguments().size() == 1 && call.getArgument(0) == access) {
+                    CodeContexts.catchingClause(call, Set.of("NumberFormatException")).ifPresent(handler ->
+                            paths.remember(call, NumericGuardFlow.rejects(handler)));
                 }
             }
         }
@@ -104,7 +102,7 @@ public class IndexWithoutLengthCheckRule extends AbstractRule implements Project
         // name.charAt(0) + name.substring(1) - одна и та же непроверенная строка: сообщаем о ней один раз на оператор
         Map<Node, Set<String>> reported = new IdentityHashMap<>();
         for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
-            if (call.getScope().isEmpty() || !isRiskyPosition(call) || isCutByMatch(call)
+            if (call.getScope().isEmpty() || !POSITION_METHODS.contains(call.getNameAsString())
                     || CodeContexts.isCaught(call, INDEX_FAILURES)) {
                 continue;
             }
@@ -141,10 +139,17 @@ public class IndexWithoutLengthCheckRule extends AbstractRule implements Project
             }
             String evidence = "";
             if (access.getParentNode().orElse(null) instanceof MethodCallExpr parse
-                    && parse.getNameAsString().startsWith("parse") && paths.validated(parse)) {
-                evidence = "В вызывающем коде ранее разбирают ту же часть строки."
-                        + " Проверьте остальные пути и неизменность ввода после валидации.";
-            } else if (SplitValidationBranches.validated(split, index)) {
+                    && parse.getNameAsString().startsWith("parse")) {
+                NumericValidationPaths.Validation validation = paths.assess(parse);
+                if (validation == NumericValidationPaths.Validation.PROVEN) {
+                    continue;
+                }
+                if (validation == NumericValidationPaths.Validation.POSSIBLE) {
+                    evidence = "В вызывающем коде ранее разбирают ту же часть строки."
+                            + " Проверьте остальные пути и неизменность ввода после валидации.";
+                }
+            }
+            if (evidence.isEmpty() && SplitValidationBranches.validated(split, index)) {
                 evidence = "Для выбранного формата в вызывающем коде есть проверка шаблона."
                         + " Проверьте, сохраняется ли формат при повторном чтении и преобразовании поля.";
             }
@@ -157,48 +162,6 @@ public class IndexWithoutLengthCheckRule extends AbstractRule implements Project
                     + " частей после split. При меньшем числе частей возникает ArrayIndexOutOfBoundsException."
                     + " Учтите, что split без ограничения отбрасывает пустые части в конце строки."));
         }
-    }
-
-    // Позиция, которой в короткой строке может не оказаться: charAt(0), substring(3), substring(0, 10),
-    // substring(0, text.length() - 1). Нулевое начало у substring есть в любой строке, поэтому
-    // substring(0, limit) и substring(0, Math.min(text.length(), 10)) сами по себе о длине ничего не требуют
-    private boolean isRiskyPosition(MethodCallExpr call) {
-        if (!POSITION_METHODS.contains(call.getNameAsString())) {
-            return false;
-        }
-        boolean substring = SUBSTRING.equals(call.getNameAsString());
-        boolean fromStart = substring && call.getArguments().size() == 2
-                && isFirstIndex(Nodes.unwrap(call.getArgument(0)));
-        return call.getArguments().stream()
-                .map(Nodes::unwrap)
-                .anyMatch(position -> isLiteralPosition(position, substring))
-                || fromStart && isLengthMinusLiteral(Nodes.unwrap(call.getArgument(1)));
-    }
-
-    private boolean isFirstIndex(Expression position) {
-        return position.isIntegerLiteralExpr() && FIRST_INDEX.equals(position.asIntegerLiteralExpr().getValue());
-    }
-
-    private boolean isLiteralPosition(Expression position, boolean substring) {
-        return position.isIntegerLiteralExpr() && !(substring && isFirstIndex(position));
-    }
-
-    // text.length() - 1: у пустой строки такая граница уходит в минус
-    private boolean isLengthMinusLiteral(Expression position) {
-        if (!position.isBinaryExpr() || position.asBinaryExpr().getOperator() != BinaryExpr.Operator.MINUS) {
-            return false;
-        }
-        Expression left = Nodes.unwrap(position.asBinaryExpr().getLeft());
-        return position.asBinaryExpr().getRight().isIntegerLiteralExpr() && left.isMethodCallExpr()
-                && "length".equals(left.asMethodCallExpr().getNameAsString());
-    }
-
-    // text.substring(0, matcher.start()): граница - место совпадения в этой же строке, оно всегда внутри нее
-    private boolean isCutByMatch(MethodCallExpr call) {
-        return call.getArguments().stream()
-                .flatMap(argument -> argument.findAll(MethodCallExpr.class).stream())
-                .anyMatch(position -> MATCH_POSITIONS.contains(position.getNameAsString())
-                        && position.getArguments().size() <= 1 && position.getScope().isPresent());
     }
 
     private Node statementOf(MethodCallExpr call) {

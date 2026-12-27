@@ -34,11 +34,17 @@ final class Containers {
         if (e.isBooleanLiteralExpr()) {
             return "boolean:" + e;
         }
-        if (e.isNullLiteralExpr()) {
+        if (e.isNullLiteralExpr() || value.isNull()) {
             return "null";
         }
         String s = SequenceOps.text(value);
         return s == null ? null : "string:" + s;
+    }
+
+    public static Sequence singleton(MethodCallExpr call, List<FlowValue> args, Sequence.Kind kind) {
+        String key = key(call.getArgument(0), args.getFirst());
+        List<String> keys = key == null ? List.of() : List.of(key);
+        return new Sequence(kind, List.of(args.getLast()), keys);
     }
 
     public static Sequence factory(MethodCallExpr call, List<FlowValue> args) {
@@ -65,7 +71,8 @@ final class Containers {
 
     public static Sequence construct(String type, Sequence original) {
         return switch (type) {
-            case "ArrayList", "LinkedList", "Vector" -> original.kind() == LIST ? original : null;
+            case "ArrayList", "LinkedList", "Vector" -> original.kind() == LIST
+                    ? new Sequence(LIST, original.values()) : null;
             case "HashMap", "LinkedHashMap" -> original.kind() == MAP ? original : null;
             case "HashSet", "LinkedHashSet" -> asSet(original);
             default -> null;
@@ -105,7 +112,7 @@ final class Containers {
         if (source.kind() == SET && other != null) {
             other = asSet(other);
         }
-        if (other == null || source.kind() != other.kind()) {
+        if (other == null || source.kind() == QUEUE || source.kind() != other.kind()) {
             return null;
         }
         int size = source.values().size();
@@ -115,7 +122,7 @@ final class Containers {
             }
             List<FlowValue> combined = new ArrayList<>(source.values());
             combined.addAll(other.values());
-            return new Result(number(combined.size() == size ? 0 : 1), new Sequence(LIST, combined), true);
+            return new Result(number(combined.size() == size ? 0 : 1), source.replacing(combined), true);
         }
         if (source.keys().size() != size || other.keys().size() != other.values().size()) {
             return null;
@@ -163,7 +170,7 @@ final class Containers {
             return switch (op) {
                 case "size" -> read(number(n));
                 case "isEmpty" -> read(number(n == 0 ? 1 : 0));
-                case "clear" -> new Result(FlowValue.unknown(), new Sequence(kind, List.of()), true);
+                case "clear" -> new Result(FlowValue.unknown(), source.replacing(List.of()), true);
                 default -> null;
             };
         }
@@ -172,13 +179,13 @@ final class Containers {
             if (op.equals("add") && args.size() == 1 && n < Sequence.LIMIT) {
                 ArrayList<FlowValue> values = new ArrayList<>(source.values());
                 values.add(first);
-                return new Result(number(1), new Sequence(LIST, values), true);
+                return new Result(number(1), source.replacing(values), true);
             }
             if (op.equals("add") && args.size() == 2 && n < Sequence.LIMIT
                     && first.isConstant() && !first.range().wide() && first.min() >= 0 && first.min() <= n) {
                 List<FlowValue> values = new ArrayList<>(source.values());
                 values.add((int) first.min(), args.getLast());
-                return new Result(FlowValue.unknown(), new Sequence(LIST, values), true);
+                return new Result(FlowValue.unknown(), source.replacing(values), true);
             }
             if (!first.isConstant()
                     || first.min() < 0
@@ -197,9 +204,9 @@ final class Containers {
             } else {
                 return null;
             }
-            return new Result(source.values().get(slot), new Sequence(LIST, values), true);
+            return new Result(source.values().get(slot), source.replacing(values), true);
         }
-        if (source.keys().size() != n) {
+        if (kind == QUEUE || source.keys().size() != n) {
             return null;
         }
         String key = key(call.getArgument(0), first);

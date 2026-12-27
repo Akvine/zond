@@ -78,7 +78,9 @@ public class ModifyingWithoutTransactionalRule extends AbstractRule implements P
         List<CallGraph.Call> calls = graph.callsTo(method).stream()
                 .filter(call -> !TestClasses.isInside(call.site()))
                 .toList();
-        String start = "@Modifying-запрос '" + method.getNameAsString() + "' без @Transactional";
+        boolean suspended = TransactionalAnnotations.findEffective(method)
+                .filter(TransactionalAnnotations::excludesTransaction).isPresent();
+        String start = "@Modifying-запрос '" + method.getNameAsString() + "' без гарантированной транзакции";
         String reason = ": свои методы репозитория Spring Data в транзакцию не оборачивает, при вызове вне"
                 + " транзакции будет TransactionRequiredException";
         if (calls.isEmpty()) {
@@ -87,7 +89,7 @@ public class ModifyingWithoutTransactionalRule extends AbstractRule implements P
                     .withConfidence(Confidence.SUSPICION));
         }
         return calls.stream()
-                .filter(call -> !TransactionScopes.isInTransaction(call.site(), graph))
+                .filter(call -> suspended || !TransactionScopes.isInTransaction(call.site(), graph))
                 .findFirst()
                 .map(call -> violation(sourceFile, method, start + " вызывается вне транзакции из '"
                         + describe(call.caller()) + "'" + reason + "; добавьте @Transactional на вызывающий метод"
@@ -103,10 +105,9 @@ public class ModifyingWithoutTransactionalRule extends AbstractRule implements P
 
     // Аннотация на методе либо на самом репозитории
     private boolean isTransactional(MethodDeclaration method) {
-        return TransactionalAnnotations.isPresent(method)
-                || method.getParentNode()
-                .filter(parent -> parent instanceof TypeDeclaration<?> type && TransactionalAnnotations.isPresent(type))
-                .isPresent();
+        return TransactionalAnnotations.findEffective(method)
+                .filter(annotation -> !TransactionalAnnotations.excludesTransaction(annotation)
+                        && !TransactionalAnnotations.supportsOnly(annotation)).isPresent();
     }
 
     // import org.springframework.data.jdbc.repository.query.Modifying: одноименная аннотация другого хранилища

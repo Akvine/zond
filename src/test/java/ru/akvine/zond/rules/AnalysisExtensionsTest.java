@@ -29,11 +29,12 @@ class AnalysisExtensionsTest {
                         x.divide(a);
                         new BigDecimal("1e999999999").setScale(1);
                         a.divide(BigDecimal.TEN,1,RoundingMode.UNNECESSARY);
+                        x.divide(BigDecimal.valueOf(7));
                     }
                 }
                 """;
         assertThat(lines(new ExactDecimalArithmeticRule(),code)).containsExactly(5,8,10,13);
-        assertThat(lines(new BigDecimalDivideRule(),code)).containsExactly(11);
+        assertThat(lines(new BigDecimalDivideRule(),code)).containsExactly(14);
     }
 
     @Test

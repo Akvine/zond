@@ -37,7 +37,7 @@ public class KubernetesUnpinnedImageRule extends AbstractContextRule {
             if (!TextFiles.isKubernetes(file)) {
                 continue;
             }
-            for (Kubernetes.Workload workload : Kubernetes.workloads(file)) {
+            for (Kubernetes.Workload workload : Kubernetes.of(context).workloads(file)) {
                 for (YamlNode container : workload.allContainers()) {
                     YamlNode image = container.get(IMAGE);
                     if (Images.isUnpinned(image.text())) {

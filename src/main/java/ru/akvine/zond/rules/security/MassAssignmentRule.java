@@ -30,8 +30,6 @@ public class MassAssignmentRule extends AbstractTaintRule {
     private static final String ENTITY = "Entity";
     private static final int COPY_ALL_ARGUMENTS = 2;
 
-    private ProjectClasses classes;
-
     @Override
     public String code() {
         return RuleCodes.MASS_ASSIGNMENT_RULE_CODE;
@@ -40,12 +38,6 @@ public class MassAssignmentRule extends AbstractTaintRule {
     @Override
     public String description() {
         return "Сканирует код и ищет копирование всех свойств объекта запроса в сущность: BeanUtils.copyProperties и подобные";
-    }
-
-    @Override
-    public List<Violation> checkProject(List<SourceFile> sourceFiles) {
-        classes = ProjectClasses.of(sourceFiles);
-        return super.checkProject(sourceFiles);
     }
 
     @Override
@@ -63,11 +55,11 @@ public class MassAssignmentRule extends AbstractTaintRule {
             }
             Expression source = call.getArgument(apache ? 1 : 0);
             Expression target = call.getArgument(apache ? 0 : 1);
-            Optional<String> entity = entityName(target);
+            Optional<String> entity = entityName(target, taint.classes());
             if (entity.isEmpty()) {
                 continue;
             }
-            taint.findSource(source).ifPresent(input -> violations.add(violation(sourceFile, call,
+            taint.findSource(source).ifPresent(input -> violations.add(violation(taint, sourceFile, call,
                     "В сущность '" + entity.get() + "' копируются все свойства объекта из данных '" + input + "':"
                             + " клиент может добавить в запрос поле, которого нет в форме (role, id, balance), и оно"
                             + " попадет в базу; переносите поля явно либо перечислите запрещенные в ignoreProperties")));
@@ -85,9 +77,9 @@ public class MassAssignmentRule extends AbstractTaintRule {
         return ErrorType.SECURITY;
     }
 
-    private Optional<String> entityName(Expression target) {
+    private Optional<String> entityName(Expression target, ProjectClasses classes) {
         return LocalTypes.typeOf(target)
-                .filter(type -> classes != null && classes.find(type)
+                .filter(type -> classes.find(type)
                         .filter(found -> isEntity(found))
                         .isPresent());
     }

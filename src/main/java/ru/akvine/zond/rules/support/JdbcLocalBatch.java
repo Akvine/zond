@@ -1,10 +1,13 @@
 package ru.akvine.zond.rules.support;
 
+import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
+import com.github.javaparser.ast.expr.VariableDeclarationExpr;
 import com.github.javaparser.ast.stmt.BlockStmt;
 import com.github.javaparser.ast.stmt.ExpressionStmt;
 import com.github.javaparser.ast.stmt.Statement;
@@ -58,6 +61,65 @@ public final class JdbcLocalBatch {
             }
         }
         return Optional.empty();
+    }
+
+    /** add сохраняет ссылку, имевшуюся на момент вызова. Последующее переприсваивание не меняет длину строки. */
+    public static Optional<Expression> arrayAt(Expression value) {
+        return resolveArray(value, null);
+    }
+
+    /** Для типа недостаточно знать длину. Содержимое исходного массива могло измениться после add. */
+    public static Optional<Expression> unchangedArrayAt(Expression value, MethodCallExpr batch) {
+        return resolveArray(value, batch);
+    }
+
+    private static Optional<Expression> resolveArray(Expression value, MethodCallExpr batch) {
+        if (!(value instanceof NameExpr name)
+                || !(LocalTypes.findDeclaration(name).orElse(null) instanceof VariableDeclarator variable)
+                || !variable.getType().isArrayType()
+                || !(variable.getParentNode().orElse(null) instanceof VariableDeclarationExpr)
+                || !(variable.findAncestor(ExpressionStmt.class).flatMap(Node::getParentNode).orElse(null)
+                instanceof BlockStmt block)
+                || name.findAncestor(BlockStmt.class).orElse(null) != block) {
+            return Optional.empty();
+        }
+        Expression current = variable.getInitializer().orElse(null);
+        boolean captured = false;
+        for (NameExpr read : block.findAll(NameExpr.class)) {
+            if (read == name) {
+                captured = true;
+                if (batch == null) {
+                    break;
+                }
+                continue;
+            }
+            if (!read.getNameAsString().equals(name.getNameAsString())
+                    || LocalTypes.findDeclaration(read).orElse(null) != variable) {
+                continue;
+            }
+            if (captured && Evidence.before(batch, read)) {
+                break;
+            }
+            if (read.getParentNode().orElse(null) instanceof AssignExpr assignment && assignment.getTarget() == read
+                    && assignment.getOperator() == AssignExpr.Operator.ASSIGN
+                    && assignment.getParentNode().orElse(null) instanceof ExpressionStmt change
+                    && change.getParentNode().orElse(null) == block) {
+                if (captured) {
+                    // Присваивание с чтением прежней ссылки справа может изменить прежние элементы.
+                    if (assignment.getValue().findFirst(NameExpr.class, reference ->
+                            reference.getNameAsString().equals(name.getNameAsString())).isPresent()) {
+                        return Optional.empty();
+                    }
+                    break;
+                }
+                current = assignment.getValue();
+            } else if (batch != null || read.getParentNode().orElse(null) instanceof AssignExpr write
+                    && write.getTarget() == read) {
+                current = null;
+            }
+        }
+        return captured ? Optional.ofNullable(current).map(Nodes::unwrap)
+                .filter(item -> item.isArrayCreationExpr() || item.isArrayInitializerExpr()) : Optional.empty();
     }
 
     private static boolean emptyList(Expression initializer) {

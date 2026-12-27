@@ -88,7 +88,7 @@ public class PathTraversalRule extends AbstractTaintRule {
             // Значение проверено в том методе, куда оно пришло: контроллер вызвал checkAllowDownload(name),
             // а файл открывает уже сервис
             if (input.isPresent() && !isSanitizedAt(input.get().callable())) {
-                violations.add(violation(sourceFile, expression,
+                violations.add(violation(taint, sourceFile, expression,
                         "Путь к файлу строится из данных запроса '" + input.get() + "' без проверки: значение"
                                 + " вида ../../etc/passwd выведет за пределы каталога; приведите путь через"
                                 + " normalize() и проверьте, что он начинается с разрешенного каталога"));

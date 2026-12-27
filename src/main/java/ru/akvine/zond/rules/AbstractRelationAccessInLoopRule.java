@@ -4,12 +4,14 @@ import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import ru.akvine.zond.loaders.ProjectDeclarations;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.support.Annotations;
+import ru.akvine.zond.rules.support.Evidence;
 import ru.akvine.zond.rules.support.JpaEntities;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Loops;
@@ -21,6 +23,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Обращение к коллекции-связи элемента цикла: for (Order order : orders) order.getItems().size().
@@ -54,11 +57,8 @@ public abstract class AbstractRelationAccessInLoopRule extends AbstractRule {
 
     @Override
     public List<Violation> check(SourceFile sourceFile) {
-        // Вне кода, работающего с БД, getItems().size() - обычный вызов, а не обращение к связи
-        if (!JpaEntities.isPersistenceCode(sourceFile.unit())) {
-            return List.of();
-        }
-
+        // Вызывающий код может быть в другом файле. Явная связь у сущности важнее его импортов.
+        boolean persistenceContext = JpaEntities.isPersistenceCode(sourceFile.unit());
         List<Violation> violations = new ArrayList<>();
         for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
             if (!collectionMethod().equals(call.getNameAsString())
@@ -68,7 +68,7 @@ public abstract class AbstractRelationAccessInLoopRule extends AbstractRule {
             }
 
             Optional<Node> iteration = Loops.enclosingIteration(call);
-            if (iteration.isPresent() && isGetterOnLoopElement(call.getScope().get(), iteration.get())) {
+            if (iteration.isPresent() && isGetterOnLoopElement(call.getScope().get(), iteration.get(), persistenceContext)) {
                 violations.add(violation(sourceFile, call, message(call.getScope().get() + "." + collectionMethod())));
             }
         }
@@ -77,7 +77,7 @@ public abstract class AbstractRelationAccessInLoopRule extends AbstractRule {
 
     // Объект, у которого берут связь, должен меняться от итерации к итерации: это переменная цикла
     // или параметр лямбды. Связь объекта, объявленного до цикла, загружается один раз
-    private boolean isGetterOnLoopElement(Expression scope, Node iteration) {
+    private boolean isGetterOnLoopElement(Expression scope, Node iteration, boolean persistenceContext) {
         Expression value = Nodes.unwrap(scope);
         if (!value.isMethodCallExpr()
                 || !GETTER.matcher(value.asMethodCallExpr().getNameAsString()).matches()
@@ -86,19 +86,15 @@ public abstract class AbstractRelationAccessInLoopRule extends AbstractRule {
             return false;
         }
 
-        // user.getUsername().contains(text) - это String.contains: у связи имя во множественном числе
-        if (!COLLECTION_GETTER.matcher(value.asMethodCallExpr().getNameAsString()).matches()) {
-            return false;
-        }
         return value.asMethodCallExpr().getScope()
                 .filter(Expression::isNameExpr)
-                .filter(element -> isRelation(element, value.asMethodCallExpr()))
+                .filter(element -> isRelation(element, value.asMethodCallExpr(), persistenceContext))
                 .flatMap(LocalTypes::findDeclaration)
                 .filter(declaration -> !Loops.isDeclaredOutside(iteration, declaration))
                 .isPresent();
     }
 
-    private boolean isRelation(Expression element, MethodCallExpr getter) {
+    private boolean isRelation(Expression element, MethodCallExpr getter, boolean persistenceContext) {
         ProjectDeclarations declarations = ProjectDeclarations.of(element);
         Optional<ClassOrInterfaceDeclaration> owner = LocalTypes.typeOf(element)
                 .flatMap(name -> declarations.find(name, element))
@@ -119,7 +115,8 @@ public abstract class AbstractRelationAccessInLoopRule extends AbstractRule {
                 }
             }
         }
-        return !isTransportObject(element);
+        return persistenceContext && COLLECTION_GETTER.matcher(getter.getNameAsString()).matches()
+                && !isTransportObject(element);
     }
 
     private Optional<Boolean> mapping(ClassOrInterfaceDeclaration type, String getter) {
@@ -127,9 +124,21 @@ public abstract class AbstractRelationAccessInLoopRule extends AbstractRule {
         FieldDeclaration field = type.getFieldByName(property).orElse(null);
         MethodDeclaration accessor = type.getMethodsByName(getter).stream()
                 .filter(method -> method.getParameters().isEmpty()).findFirst().orElse(null);
-        if (accessor != null && Annotations.hasAny(accessor, JpaEntities.RELATION_ANNOTATIONS)
-                || field != null && Annotations.hasAny(field, JpaEntities.RELATION_ANNOTATIONS)) {
-            return Optional.of(true);
+        Stream<AnnotationExpr> onGetter = accessor == null ? Stream.empty() : accessor.getAnnotations().stream();
+        Stream<AnnotationExpr> onField = field == null ? Stream.empty() : field.getAnnotations().stream();
+        AnnotationExpr relation = Stream.concat(onGetter, onField)
+                .filter(annotation -> JpaEntities.RELATION_ANNOTATIONS.contains(annotation.getName().getIdentifier()))
+                .findFirst().orElse(null);
+        if (relation != null) {
+            String fetch = Evidence.member(relation, "fetch");
+            return Optional.of(JpaEntities.persistenceAnnotation(relation)
+                    && !fetch.equals("EAGER") && !fetch.endsWith(".EAGER")
+                    && !Set.of("OneToOne", "ManyToOne").contains(relation.getName().getIdentifier()));
+        }
+        if (field != null && field.getVariables().stream().anyMatch(variable ->
+                variable.getNameAsString().equals(property) && LocalTypes.typeName(variable.getType()).equals("String"))
+                || accessor != null && LocalTypes.typeName(accessor.getType()).equals("String")) {
+            return Optional.of(false);
         }
         Set<String> scalar = Set.of("Convert", "Column", "Transient", "Basic");
         if (accessor != null && Annotations.hasAny(accessor, scalar)

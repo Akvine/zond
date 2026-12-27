@@ -19,6 +19,7 @@ import ru.akvine.zond.rules.support.EntityMapping;
 import ru.akvine.zond.rules.support.JpaProperties;
 import ru.akvine.zond.rules.support.ProjectClasses;
 import ru.akvine.zond.rules.support.Queries;
+import ru.akvine.zond.rules.support.QueryDialects;
 import ru.akvine.zond.rules.support.QueryTexts;
 import ru.akvine.zond.rules.support.SqlLexer;
 import ru.akvine.zond.rules.support.RepositoryEntities;
@@ -85,7 +86,10 @@ public class NullableColumnInQueryRule extends AbstractContextRule {
             "^\\s*select\\s+(sum|max|min|avg)\\s*\\(", Pattern.CASE_INSENSITIVE);
     private static final Pattern GROUP_BY = Pattern.compile("\\bgroup\\s+by\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern FROM = Pattern.compile("^\\s*(?:as\\s+\\w+\\s+)?from\\b", Pattern.CASE_INSENSITIVE);
-    private static final Set<String> NULL_SAFE_RESULTS = Set.of("Optional", "OptionalLong", "OptionalInt", "OptionalDouble");
+    private static final Set<String> RESULT_CONTAINERS = Set.of("Optional", "OptionalLong", "OptionalInt",
+            "OptionalDouble", "List", "Set", "Collection", "Iterable", "Iterator", "Stream", "Streamable",
+            "Slice", "Page", "Window", "Flux", "Mono", "Publisher", "Future", "CompletableFuture",
+            "CompletionStage", "ListenableFuture", "Maybe", "Flowable", "Observable");
 
     // Имя метода Spring Data: findByStatusNot, countByTypeNotIn
     private static final Pattern DERIVED = Pattern.compile(
@@ -163,6 +167,9 @@ public class NullableColumnInQueryRule extends AbstractContextRule {
         List<Violation> violations = new ArrayList<>();
         for (SourceFile sourceFile : context.sources()) {
             for (ClassOrInterfaceDeclaration type : sourceFile.nodesOf(ClassOrInterfaceDeclaration.class)) {
+                if (QueryDialects.nonRelationalRepository(type)) {
+                    continue;
+                }
                 Optional<ClassOrInterfaceDeclaration> entity = Queries.isSpringDataRepository(type, project.classes())
                         ? RepositoryEntities.entityOf(type, project.classes())
                         : Optional.empty();
@@ -266,7 +273,8 @@ public class NullableColumnInQueryRule extends AbstractContextRule {
         String result = method.getType().isClassOrInterfaceType()
                 ? method.getType().asClassOrInterfaceType().getNameAsString()
                 : method.getTypeAsString();
-        if (!FROM.matcher(rest).find() || NULL_SAFE_RESULTS.contains(result) || method.getType().isVoidType()) {
+        if (!FROM.matcher(rest).find() || RESULT_CONTAINERS.contains(result)
+                || method.getType().isArrayType() || method.getType().isVoidType()) {
             return;
         }
         String function = aggregate.group(1).toUpperCase(Locale.ROOT);
@@ -277,8 +285,8 @@ public class NullableColumnInQueryRule extends AbstractContextRule {
                         ? ", а метод объявлен с примитивом " + result + " - вернуть null он не может, и вызов"
                         + " закончится исключением AopInvocationException (Null return value ... does not match"
                         + " primitive return type)"
-                        : ": метод вернет null, и первое же вычисление с результатом закончится NullPointerException")
-                        + "; оберните значение - COALESCE(" + function + "(...), 0) - либо возвращайте Optional")
+                        : ". Если метод вернет null, разыменование результата без проверки приведёт к NullPointerException")
+                        + ". Проверьте COALESCE(" + function + "(...), 0) - либо возвращайте Optional")
                 .withLevel(primitive ? ErrorLevel.MAJOR : ErrorLevel.MINOR));
     }
 

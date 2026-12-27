@@ -12,10 +12,12 @@ import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.ast.expr.UnaryExpr;
 import ru.akvine.zond.models.SourceFile;
+import ru.akvine.zond.rules.support.concurrent.PoolFactories;
 
 import java.util.ArrayDeque;
 import java.util.Collections;
 import java.util.Deque;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
@@ -34,6 +36,7 @@ public final class SerialTaskWriters {
     private final ClassOrInterfaceDeclaration owner;
     private final Deque<MethodDeclaration> pending = new ArrayDeque<>();
     private final Set<MethodDeclaration> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Set<String> submissions = new HashSet<>();
     private VariableDeclarator executor;
 
     private SerialTaskWriters(SourceFile file, ClassOrInterfaceDeclaration owner) {
@@ -41,7 +44,7 @@ public final class SerialTaskWriters {
         this.owner = owner;
     }
 
-    public static Execution execution(SourceFile file, VariableDeclarator variable) {
+    public static Execution execution(SourceFile file, VariableDeclarator variable, PoolFactories factories) {
         if (!(variable.getParentNode().orElse(null) instanceof FieldDeclaration field)
                 || !field.isPrivate() || field.isStatic() || Annotations.has(field, "Setter")
                 || !(field.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration type)
@@ -52,7 +55,7 @@ public final class SerialTaskWriters {
         if (!analysis.collectWriters(variable) || !analysis.traceCallers() || analysis.executor == null) {
             return Execution.UNKNOWN;
         }
-        return analysis.executorKind();
+        return analysis.executorKind(factories);
     }
 
     private boolean collectWriters(VariableDeclarator field) {
@@ -125,13 +128,14 @@ public final class SerialTaskWriters {
                 || field.getParentNode().orElse(null) != owner || Annotations.has(field, "Setter")) {
             return false;
         }
+        submissions.add(submit.getNameAsString());
         if (executor == null) {
             executor = pool;
         }
         return executor == pool;
     }
 
-    private Execution executorKind() {
+    private Execution executorKind(PoolFactories factories) {
         Expression initializer = executor.getInitializer().orElse(null);
         for (AssignExpr write : file.nodesOf(AssignExpr.class)) {
             if (!refersTo(write.getTarget(), executor)) {
@@ -157,6 +161,9 @@ public final class SerialTaskWriters {
                         && (item.getNameAsString().equals("java.util.concurrent.Executors." + method)
                         || item.isAsterisk() && item.getNameAsString().equals("java.util.concurrent.Executors")))
                 && owner.getMethodsByName(method).isEmpty()) {
+            return Execution.SINGLE_WORKER;
+        }
+        if (factories.singleWorker(factory, submissions)) {
             return Execution.SINGLE_WORKER;
         }
         // Название сторонней фабрики само по себе не доказывает размер пула.

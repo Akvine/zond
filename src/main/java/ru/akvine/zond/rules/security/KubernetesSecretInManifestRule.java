@@ -43,7 +43,7 @@ public class KubernetesSecretInManifestRule extends AbstractContextRule {
             if (!TextFiles.isKubernetes(file)) {
                 continue;
             }
-            for (Kubernetes.Workload workload : Kubernetes.workloads(file)) {
+            for (Kubernetes.Workload workload : Kubernetes.of(context).workloads(file)) {
                 for (YamlNode container : workload.allContainers()) {
                     for (YamlNode variable : container.get("env").items()) {
                         // valueFrom.secretKeyRef - правильный способ: значения в манифесте нет
@@ -51,7 +51,7 @@ public class KubernetesSecretInManifestRule extends AbstractContextRule {
                     }
                 }
             }
-            for (YamlNode document : Kubernetes.documents(file)) {
+            for (YamlNode document : Kubernetes.of(context).documents(file)) {
                 checkData(file, document, violations);
             }
         }

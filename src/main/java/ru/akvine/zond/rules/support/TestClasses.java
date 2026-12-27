@@ -17,7 +17,7 @@ import java.util.Set;
 @UtilityClass
 public class TestClasses {
     private final static Set<String> TEST_CLASS_ANNOTATIONS = Set.of("ExtendWith", "RunWith");
-    private final static Set<String> TEST_METHOD_ANNOTATIONS = Set.of("Test", "ParameterizedTest", "RepeatedTest");
+    private final static Set<String> TEST_METHOD_ANNOTATIONS = Set.of("Test", "ParameterizedTest", "RepeatedTest", "TestTemplate", "TestFactory");
     private final static String TEST_SUFFIX = "Test";
 
     /**

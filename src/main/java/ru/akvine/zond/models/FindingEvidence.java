@@ -30,6 +30,10 @@ public record FindingEvidence(Kind kind, int column, int endLine, int endColumn,
 
     public static final FindingEvidence DEFAULT = new FindingEvidence(Kind.RULE, 0, "");
 
+    public FindingEvidence withKind(Kind basis) {
+        return new FindingEvidence(basis, column, endLine, endColumn, explanation, origins);
+    }
+
     public FindingEvidence withReason(Kind basis, String reason) {
         return new FindingEvidence(basis, column, endLine, endColumn,
                 explanation.isEmpty() ? reason : explanation + " " + reason, origins);

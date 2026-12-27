@@ -10,7 +10,6 @@ import com.github.javaparser.ast.Node;
 import com.github.javaparser.resolution.TypeSolver;
 import com.github.javaparser.symbolsolver.JavaSymbolSolver;
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -26,7 +25,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
-import java.util.stream.Stream;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.models.JavaParseDiagnostic;
@@ -43,7 +41,6 @@ public class FileSystemSourceLoader implements SourceLoader {
      */
     public static final DataKey<TypeSolver> TYPE_SOLVER = new DataKey<>() {};
 
-    private static final String JAVA_EXTENSION = ".java";
     private final IncrementalJava cache = new IncrementalJava();
 
     @Value("${zond.scan.incremental:true}")
@@ -262,16 +259,6 @@ public class FileSystemSourceLoader implements SourceLoader {
     }
 
     public List<Path> findJavaFiles(Path root, Predicate<Path> included) {
-        // У обхода уже есть атрибуты файла. Отдельная проверка нужна только для ссылки.
-        try (Stream<Path> paths = Files.find(
-                root,
-                Integer.MAX_VALUE,
-                (path, attributes) ->
-                        (attributes.isRegularFile() || attributes.isSymbolicLink() && Files.isRegularFile(path))
-                                && path.getFileName().toString().endsWith(JAVA_EXTENSION))) {
-            return paths.filter(included).sorted().toList();
-        } catch (IOException exception) {
-            throw new UncheckedIOException("Не удалось прочитать: " + root, exception);
-        }
+        return JavaSourceFiles.find(root, included);
     }
 }

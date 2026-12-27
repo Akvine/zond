@@ -15,9 +15,12 @@ import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
+import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.ProjectClasses;
 import ru.akvine.zond.rules.support.SerialTaskWriters;
+import ru.akvine.zond.rules.support.concurrent.PoolFactories;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -27,7 +30,7 @@ import java.util.Map;
 import java.util.Optional;
 
 @Component
-public class VolatileNonAtomicRule extends AbstractRule {
+public class VolatileNonAtomicRule extends AbstractRule implements ProjectRule {
 
     @Override
     public String code() {
@@ -41,6 +44,16 @@ public class VolatileNonAtomicRule extends AbstractRule {
 
     @Override
     public List<Violation> check(SourceFile sourceFile) {
+        return checkProject(List.of(sourceFile));
+    }
+
+    @Override
+    public List<Violation> checkProject(List<SourceFile> sourceFiles) {
+        PoolFactories factories = new PoolFactories(ProjectClasses.of(sourceFiles));
+        return sourceFiles.stream().flatMap(file -> check(file, factories).stream()).toList();
+    }
+
+    private List<Violation> check(SourceFile sourceFile, PoolFactories factories) {
         List<Violation> violations = new ArrayList<>();
         Map<VariableDeclarator, SerialTaskWriters.Execution> executions = new IdentityHashMap<>();
 
@@ -48,7 +61,7 @@ public class VolatileNonAtomicRule extends AbstractRule {
             boolean changes = unary.getOperator().name().endsWith("INCREMENT")
                     || unary.getOperator().name().endsWith("DECREMENT");
             if (changes) {
-                checkUpdate(sourceFile, unary.getExpression(), unary, executions).ifPresent(violations::add);
+                checkUpdate(sourceFile, unary.getExpression(), unary, executions, factories).ifPresent(violations::add);
             }
         }
 
@@ -56,7 +69,7 @@ public class VolatileNonAtomicRule extends AbstractRule {
             // x += 1 либо x = x + 1: новое значение зависит от старого
             boolean readsItself = assign.getOperator() != AssignExpr.Operator.ASSIGN || readsField(assign);
             if (readsItself) {
-                checkUpdate(sourceFile, assign.getTarget(), assign, executions).ifPresent(violations::add);
+                checkUpdate(sourceFile, assign.getTarget(), assign, executions, factories).ifPresent(violations::add);
             }
         }
 
@@ -75,13 +88,15 @@ public class VolatileNonAtomicRule extends AbstractRule {
     }
 
     private Optional<Violation> checkUpdate(SourceFile file, Expression target, Expression operation,
-                                            Map<VariableDeclarator, SerialTaskWriters.Execution> executions) {
+                                            Map<VariableDeclarator, SerialTaskWriters.Execution> executions,
+                                            PoolFactories factories) {
         if (!(LocalTypes.findDeclaration(target).orElse(null) instanceof VariableDeclarator variable)
                 || !(variable.getParentNode().orElse(null) instanceof FieldDeclaration field)
                 || !field.isVolatile() || isSynchronized(operation)) {
             return Optional.empty();
         }
-        SerialTaskWriters.Execution execution = executions.computeIfAbsent(variable, key -> SerialTaskWriters.execution(file, key));
+        SerialTaskWriters.Execution execution = executions.computeIfAbsent(variable, key ->
+                SerialTaskWriters.execution(file, key, factories));
         if (execution == SerialTaskWriters.Execution.SINGLE_WORKER) {
             return Optional.empty();
         }

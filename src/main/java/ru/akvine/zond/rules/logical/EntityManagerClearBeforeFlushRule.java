@@ -6,11 +6,9 @@ import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.rules.EnterpriseRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.support.Evidence;
-import ru.akvine.zond.rules.support.PersistenceFacts;
+import ru.akvine.zond.rules.support.PersistenceFlow;
 import ru.akvine.zond.rules.support.Review;
 
-import static ru.akvine.zond.rules.support.Evidence.*;
 
 @Component
 public class EntityManagerClearBeforeFlushRule extends EnterpriseRule {
@@ -22,8 +20,6 @@ public class EntityManagerClearBeforeFlushRule extends EnterpriseRule {
 
     @Override
     protected void inspect(Review scan) {
-        scan.calls("clear").filter(Evidence::entityManager)
-                .filter(c -> method(c).filter(m -> PersistenceFacts.unflushed(c, m)).isPresent())
-                .forEach(c -> scan.report(c, "Проверьте, нужно ли вызвать flush() перед clear"));
+        PersistenceFlow.inspect(scan, PersistenceFlow.Kind.CLEAR_BEFORE_FLUSH);
     }
 }

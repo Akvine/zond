@@ -3,6 +3,7 @@ package ru.akvine.zond.rules.support;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.BodyDeclaration;
 import com.github.javaparser.ast.body.ConstructorDeclaration;
+import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.InitializerDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.Expression;
@@ -57,11 +58,21 @@ public class Nodes {
      * @return метод, конструктор или блок инициализации, в котором находится узел
      */
     public Optional<Node> enclosingCallable(Node node) {
+        return scope(node, false);
+    }
+
+    /** В инициализаторе поля тоже могут быть лямбды с параметрами и локальными переменными. */
+    public static Optional<Node> localBindingScope(Node node) {
+        return scope(node, true);
+    }
+
+    private static Optional<Node> scope(Node node, boolean includeFields) {
         Node current = node.getParentNode().orElse(null);
         while (current != null) {
             if (current instanceof MethodDeclaration
                     || current instanceof ConstructorDeclaration
-                    || current instanceof InitializerDeclaration) {
+                    || current instanceof InitializerDeclaration
+                    || includeFields && current instanceof FieldDeclaration) {
                 return Optional.of(current);
             }
             current = current.getParentNode().orElse(null);

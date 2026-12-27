@@ -18,10 +18,13 @@ import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Loops;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.RandomSampleLoop;
 import ru.akvine.zond.rules.support.TestClasses;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -57,7 +60,7 @@ public class RandomPickWithRetryRule extends AbstractRule {
     @Override
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
-        Set<Node> reported = new HashSet<>();
+        Set<Node> reported = Collections.newSetFromMap(new IdentityHashMap<>());
         List<Expression> candidates = new ArrayList<>(sourceFile.findAll(MethodCallExpr.class));
         candidates.addAll(sourceFile.findAll(ArrayAccessExpr.class));
         for (Expression candidate : candidates) {
@@ -69,6 +72,15 @@ public class RandomPickWithRetryRule extends AbstractRule {
     }
 
     private Optional<Violation> check(SourceFile sourceFile, Expression candidate, Set<Node> reported) {
+        if (candidate instanceof MethodCallExpr add) {
+            Optional<Node> retry = RandomSampleLoop.retrying(add);
+            if (retry.isPresent() && reported.add(retry.get())) {
+                return Optional.of(violation(sourceFile, add,
+                        "Цикл ждёт нужного размера множества, но " + Nodes.text(add)
+                                + " не увеличивает его при повторе. Если разных значений недостаточно, "
+                                + "цикл может не завершиться. Проверьте границы и выбирайте без возвращения."));
+            }
+        }
         return Loops.enclosingIteration(candidate)
                 .filter(loop -> !(loop instanceof LambdaExpr) && !reported.contains(loop))
                 .flatMap(loop -> pickedNames(candidate)

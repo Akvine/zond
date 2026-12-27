@@ -6,10 +6,10 @@ import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.rules.EnterpriseRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.ConstantValues;
 import ru.akvine.zond.rules.support.FinanceFacts;
+import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.Review;
-
-import static ru.akvine.zond.rules.support.Evidence.*;
 
 @Component
 public class MoneyCurrencyMismatchRule extends EnterpriseRule {
@@ -20,26 +20,21 @@ public class MoneyCurrencyMismatchRule extends EnterpriseRule {
     }
 
     @Override
-    protected void inspect(Review scan) {
-        scan.calls("add", "subtract", "compareTo")
-                .filter(c -> c.getArguments().size() == 1 && c.getScope().isPresent())
-                .forEach(
-                        c -> {
-                            String left = FinanceFacts.currency(c.getScope().orElseThrow());
-                            if (left.isEmpty()) {
-                                return;
-                            }
-                            String right = FinanceFacts.currency(c.getArgument(0));
-                            if (!right.isEmpty() && !left.equals(right)) {
-                                scan.report(
-                                        c,
-                                        "Перед "
-                                                + c.getNameAsString()
-                                                + " согласуйте валюты "
-                                                + left
-                                                + " и "
-                                                + right);
-                            }
-                        });
+    public void inspect(Review scan) {
+        // Moneta compareTo упорядочивает сначала по коду валюты, а эти операции требуют одинаковых валют.
+        scan.calls("add", "subtract", "isGreaterThan", "isGreaterThanOrEqualTo", "isLessThan",
+                        "isLessThanOrEqualTo", "isEqualTo")
+                .filter(call -> call.getArguments().size() == 1 && call.getScope().isPresent())
+                .forEach(call -> {
+                    String left = FinanceFacts.currency(call.getScope().orElseThrow());
+                    if (left.isEmpty()) {
+                        return;
+                    }
+                    String right = FinanceFacts.currency(call.getArgument(0));
+                    if (!right.isEmpty() && !left.equals(right) && Nodes.enclosingCallable(call)
+                            .filter(owner -> ConstantValues.isUnreachable(call, owner)).isEmpty()) {
+                        scan.report(call, "Перед " + call.getNameAsString() + " согласуйте валюты " + left + " и " + right);
+                    }
+                });
     }
 }

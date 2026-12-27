@@ -1,5 +1,6 @@
 package ru.akvine.zond.rules.logical;
 
+import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.expr.AnnotationExpr;
 import org.springframework.stereotype.Component;
@@ -9,9 +10,15 @@ import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
+import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Annotations;
+import ru.akvine.zond.rules.support.Mappings;
+import ru.akvine.zond.rules.support.ProjectClasses;
 import ru.akvine.zond.rules.support.Queries;
+import ru.akvine.zond.rules.support.routes.MappedRoutes;
+import ru.akvine.zond.rules.support.routes.RouteParameter;
+import ru.akvine.zond.rules.support.routes.RoutePath;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -24,13 +31,11 @@ import java.util.Set;
  * Для остальных примитивов AbstractNamedValueMethodArgumentResolver.handleNullValue выбрасывает исключение.
  */
 @Component
-public class OptionalPrimitiveParameterRule extends AbstractRule {
+public class OptionalPrimitiveParameterRule extends AbstractRule implements ProjectRule {
     private static final Set<String> REQUEST_VALUES = Set.of(
             "RequestParam", "RequestHeader", "CookieValue", "PathVariable", "MatrixVariable", "RequestAttribute",
             "SessionAttribute");
-    private static final String REQUIRED = "required";
     private static final String DEFAULT_VALUE = "defaultValue";
-    private static final String FALSE = "false";
     private static final Map<String, String> WRAPPERS = Map.of(
             "int", "Integer", "long", "Long", "double", "Double", "float", "Float",
             "short", "Short", "byte", "Byte", "char", "Character");
@@ -52,21 +57,49 @@ public class OptionalPrimitiveParameterRule extends AbstractRule {
     }
 
     @Override
-    public List<Violation> check(SourceFile sourceFile) {
+    public List<Violation> checkProject(List<SourceFile> sourceFiles) {
         List<Violation> violations = new ArrayList<>();
-        for (Parameter parameter : sourceFile.nodesOf(Parameter.class)) {
-            String type = parameter.getType().asString();
-            Optional<AnnotationExpr> source = Annotations.find(parameter, REQUEST_VALUES);
-            if (!WRAPPERS.containsKey(type) || source.isEmpty() || !isOptionalWithoutDefault(source.get())) {
-                continue;
-            }
-            violations.add(violation(sourceFile, parameter,
-                    "Параметр '" + parameter.getNameAsString() + "' объявлен необязательным (required = false),"
-                            + " но имеет тип " + type + ": если клиент его не передаст, Spring не сможет положить"
-                            + " null в примитив и ответит ошибкой; задайте defaultValue либо смените тип на "
-                            + WRAPPERS.get(type)));
+        ProjectClasses classes = ProjectClasses.of(sourceFiles);
+        for (SourceFile sourceFile : sourceFiles) {
+            checkParameters(sourceFile, classes, violations);
         }
         return violations;
+    }
+
+    private void checkParameters(SourceFile sourceFile, ProjectClasses classes, List<Violation> violations) {
+        for (Parameter parameter : sourceFile.nodesOf(Parameter.class)) {
+            String type = parameter.getType().asString();
+            if (!WRAPPERS.containsKey(type)) {
+                continue;
+            }
+            AnnotationExpr source = Annotations.find(parameter, REQUEST_VALUES)
+                    .filter(RouteParameter::spring).orElse(null);
+            if (source == null || Queries.member(source, DEFAULT_VALUE).isPresent()
+                    || !RouteParameter.optional(parameter, source)) {
+                continue;
+            }
+            String details = "";
+            if (source.getName().getIdentifier().equals("PathVariable")) {
+                Optional<RoutePath> missing = missingAlternative(parameter, source, classes);
+                if (missing.isEmpty()) {
+                    continue;
+                }
+                details = " в адресе '" + (missing.get().path().isEmpty() ? "/" : missing.get().path()) + "'";
+            }
+            violations.add(violation(sourceFile, parameter, "Значение параметра '" + parameter.getNameAsString()
+                    + "' может отсутствовать" + details + ". Spring не сможет передать null в примитив " + type
+                    + ". Используйте " + WRAPPERS.get(type) + " или гарантируйте наличие значения"));
+        }
+    }
+
+    private Optional<RoutePath> missingAlternative(Parameter parameter, AnnotationExpr annotation,
+                                                   ProjectClasses classes) {
+        MethodDeclaration method = parameter.findAncestor(MethodDeclaration.class).orElse(null);
+        if (method == null) {
+            return Optional.empty();
+        }
+        return Mappings.find(method).flatMap(mapping -> RouteParameter.name(parameter, annotation, classes)
+                .flatMap(name -> MappedRoutes.missing(MappedRoutes.paths(method, mapping, classes), name)));
     }
 
     @Override
@@ -77,13 +110,5 @@ public class OptionalPrimitiveParameterRule extends AbstractRule {
     @Override
     public ErrorType errorType() {
         return ErrorType.LOGICAL;
-    }
-
-    // С defaultValue параметр всегда получает значение: null в него не попадет
-    private boolean isOptionalWithoutDefault(AnnotationExpr annotation) {
-        boolean optional = Queries.member(annotation, REQUIRED)
-                .filter(value -> FALSE.equals(value.toString()))
-                .isPresent();
-        return optional && Queries.member(annotation, DEFAULT_VALUE).isEmpty();
     }
 }

@@ -101,4 +101,46 @@ public class JUnitIntentPrecisionTest {
         assertThat(results.getFirst().message()).contains("часы");
         assertThat(results.getLast().message()).contains("завершения");
     }
+
+    @Test
+    public void successfulConstructorRequiresAStatedCreationExpectation() {
+        String code = """
+                class ParserTest {
+                    @Test public void nullArgumentPassedToCtorIsOk() { new Parser(null); }
+                    @Test public void emptyParserCanBeCreated() { new Parser(""); }
+                    @Test public void tokenCount() { new Parser("text"); }
+                    @Test public void nullArgumentPassedToCtorIsOkButEmpty() {}
+                    @Test public void duplicateCanBeCreated() { save(); new Parser("text"); }
+                }
+                """;
+        assertThat(RuleTests.lines(new TestWithoutAssertionRule(), code)).containsExactly(4, 5, 6);
+    }
+
+    @Test
+    public void pairedInheritedOperationsRequireTheSameReceiverAndAVoidContract() {
+        String code = """
+                class Parent {
+                    public void build() {}
+                    public void validateInput(Object[] input) {}
+                }
+                class Child extends Parent {}
+                class QueryTest {
+                    private final Child operation = new Child();
+                    private final Child another = new Child();
+                    @Test public void buildTwice() { operation.build(); operation.build(); }
+                    @Test public void buildOnce() { operation.build(); }
+                    @Test public void validateProvided() { operation.validateInput(new Object[]{1}); }
+                    @Test public void buildOtherTwice() { another.build(); another.build(); }
+                    @Test public void reject() {
+                        assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(operation::build);
+                        assertThatExceptionOfType(IllegalArgumentException.class)
+                            .isThrownBy(() -> operation.validateInput(null));
+                    }
+                }
+                """;
+        TestWithoutAssertionRule rule = new TestWithoutAssertionRule();
+        assertThat(RuleTests.lines(rule, code)).containsExactly(10, 12);
+        String predicate = code.replace("void build() {}", "boolean build() { return false; }");
+        assertThat(RuleTests.lines(rule, predicate)).containsExactly(9, 10, 12);
+    }
 }

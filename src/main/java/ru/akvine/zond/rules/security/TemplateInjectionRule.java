@@ -99,7 +99,7 @@ public class TemplateInjectionRule extends AbstractTaintRule {
 
     private void report(SourceFile sourceFile, Node place, Optional<Expression> template,
                         Taint taint, List<Violation> violations) {
-        template.flatMap(taint::findSource).ifPresent(source -> violations.add(violation(sourceFile, place,
+        template.flatMap(taint::findSource).ifPresent(source -> violations.add(violation(taint, sourceFile, place,
                 "Шаблон собирается из данных клиента '" + source + "': в шаблоне можно вызывать методы Java, и"
                         + " клиент выполнит на сервере свой код; передавайте данные в модель шаблона, а сам шаблон"
                         + " берите из своих файлов")));

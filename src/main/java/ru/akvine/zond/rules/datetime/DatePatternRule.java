@@ -13,6 +13,7 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.time.TemporalTypes;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -67,12 +68,18 @@ public class DatePatternRule extends AbstractRule {
     private boolean isDatePattern(StringLiteralExpr literal) {
         Node parent = literal.getParentNode().orElse(null);
         if (parent instanceof MethodCallExpr call) {
-            return OF_PATTERN.equals(call.getNameAsString());
+            return OF_PATTERN.equals(call.getNameAsString()) && !call.getArguments().isEmpty()
+                    && call.getArgument(0) == literal && TemporalTypes.on(call, "java.time.format.DateTimeFormatter");
         }
         if (parent instanceof ObjectCreationExpr creation) {
-            return SIMPLE_DATE_FORMAT.equals(creation.getType().getNameAsString());
+            return SIMPLE_DATE_FORMAT.equals(creation.getType().getNameAsString())
+                    && !creation.getArguments().isEmpty() && creation.getArgument(0) == literal
+                    && TemporalTypes.is(creation, "java.text.SimpleDateFormat");
         }
         if (parent instanceof MemberValuePair pair) {
+            if (!pair.getNameAsString().equals("pattern")) {
+                return false;
+            }
             parent = pair.getParentNode().orElse(null);
         }
         return parent instanceof AnnotationExpr annotation
@@ -80,17 +87,19 @@ public class DatePatternRule extends AbstractRule {
     }
 
     private Optional<String> describeProblem(String pattern) {
-        if (pattern.contains("YYYY") && !pattern.contains("w")) {
-            return Optional.of("YYYY - это год по номеру недели, в последних числах декабря и первых числах января"
-                    + " он отличается от календарного; используйте yyyy");
+        List<String> problems = new ArrayList<>();
+        if (pattern.contains("Y") && (pattern.contains("M") || pattern.contains("L") || pattern.contains("d"))
+                && (!pattern.contains("w") || pattern.contains("d") && pattern.contains("M"))) {
+            problems.add("Y в YYYY задаёт недельный год, который на границе лет может отличаться от календарного. "
+                    + "Для календарной даты используйте yyyy или uuuu в java.time");
         }
-        if (pattern.contains("DD") && pattern.contains("M")) {
-            return Optional.of("DD - это номер дня в году (1-366), а не в месяце; используйте dd");
+        if (pattern.contains("D") && (pattern.contains("M") || pattern.contains("L")) && !pattern.contains("d")) {
+            problems.add("D задаёт день года. Для дня месяца используйте dd");
         }
-        if (pattern.contains("hh") && !pattern.contains("a")) {
-            return Optional.of("hh - это часы в 12-часовом формате, без признака AM/PM (a) 15:00 и 03:00"
-                    + " неразличимы; используйте HH");
+        if ((pattern.contains("h") || pattern.contains("K")) && !pattern.contains("a") && !pattern.contains("B")
+                && !pattern.contains("H") && !pattern.contains("k")) {
+            problems.add("В 12-часовом формате без AM/PM время 15:00 и 03:00 неразличимо. Используйте HH или добавьте a");
         }
-        return Optional.empty();
+        return problems.isEmpty() ? Optional.empty() : Optional.of(String.join(". ", problems));
     }
 }

@@ -6,6 +6,7 @@ import com.github.javaparser.ast.body.BodyDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.NameExpr;
+import com.github.javaparser.ast.modules.ModuleRequiresDirective;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import ru.akvine.zond.models.ConfigFile;
 import ru.akvine.zond.models.ScanContext;
@@ -188,11 +189,14 @@ final class ProjectParts {
      * пользуется классом своего пакета, который лежит в другом модуле
      */
     private void linkByCode(Map<Path, List<SourceFile>> sources) {
+        Map<String, Set<Path>> descriptors = new HashMap<>();
         Map<String, Set<Path>> typeModules = new HashMap<>();
         Map<String, Set<Path>> packageModules = new HashMap<>();
         sources.forEach((module, files) -> {
             for (SourceFile file : files) {
                 CompilationUnit unit = file.unit();
+                unit.getModule().ifPresent(declaration -> descriptors
+                        .computeIfAbsent(declaration.getName().asString(), name -> new HashSet<>()).add(module));
                 packageModules.computeIfAbsent(packageOf(unit), name -> new HashSet<>()).add(module);
                 for (TypeDeclaration<?> type : unit.getTypes()) {
                     collectTypes(type, module, typeModules);
@@ -203,6 +207,11 @@ final class ProjectParts {
         sources.forEach((module, files) -> {
             for (SourceFile file : files) {
                 CompilationUnit unit = file.unit();
+                if (unit.getModule().isPresent()) {
+                    for (ModuleRequiresDirective edge : file.nodesOf(ModuleRequiresDirective.class)) {
+                        link(module, descriptors.get(edge.getName().asString()));
+                    }
+                }
                 for (ImportDeclaration declaration : unit.getImports()) {
                     linkImport(module, declaration, typeModules, packageModules);
                 }

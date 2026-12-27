@@ -29,9 +29,11 @@ import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.CallGraph;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.MethodCalls;
+import ru.akvine.zond.rules.support.Queries;
 import ru.akvine.zond.rules.support.Repositories;
 import ru.akvine.zond.rules.support.TestClasses;
 import ru.akvine.zond.rules.support.TransactionalAnnotations;
+import ru.akvine.zond.rules.support.hibernate.JpaLocks;
 import ru.akvine.zond.rules.support.Types;
 
 import java.util.ArrayList;
@@ -231,7 +233,8 @@ public class MissingReadOnlyTransactionRule extends AbstractRule implements Proj
         Optional<Expression> scope = call.getScope();
         if (scope.isPresent() && isDataAccessObject(call, scope.get())) {
             boolean read = isReadAccess(call, scope.get())
-                    && graph.targetsOf(call).stream().noneMatch(target -> Annotations.hasAny(target, WRITING_QUERY_ANNOTATIONS));
+                    && graph.declarationOf(call).filter(this::requiresWrite).isEmpty()
+                    && graph.targetsOf(call).stream().noneMatch(this::requiresWrite);
             if (!read) {
                 reads.unsafe = true;
                 return;
@@ -308,6 +311,11 @@ public class MissingReadOnlyTransactionRule extends AbstractRule implements Proj
                 || isMyBatisMapper(scope)
                 || ENTITY_MANAGER.matcher(receiver).matches()
                 || JDBC_TEMPLATE.matcher(receiver).matches();
+    }
+
+    private boolean requiresWrite(MethodDeclaration target) {
+        return Annotations.hasAny(target, WRITING_QUERY_ANNOTATIONS) && JpaLocks.mode(target).filter("NONE"::equals).isEmpty()
+                || Queries.find(target).flatMap(Queries::text).filter(this::hasWriteOrLock).isPresent();
     }
 
     private boolean isReadAccess(MethodCallExpr call, Expression scope) {

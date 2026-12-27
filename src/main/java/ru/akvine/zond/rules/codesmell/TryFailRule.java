@@ -39,7 +39,7 @@ public class TryFailRule extends AbstractRule implements ContextRule {
     @Override
     public List<Violation> checkContext(ScanContext context) {
         List<String> versions = context.textFiles().stream()
-                .flatMap(file -> BuildFiles.dependencies(file, context.folderFiles()).stream())
+                .flatMap(file -> BuildFiles.dependencies(file, context).stream())
                 .filter(dependency -> dependency.coordinates().equals("junit:junit") && !dependency.managed())
                 .map(BuildFiles.Dependency::version).distinct().toList();
         boolean legacy = versions.size() == 1 && OLD_JUNIT.matcher(versions.getFirst()).matches();

@@ -57,6 +57,14 @@ public final class Review {
         return index().steps.step(node, action, task);
     }
 
+    /** Сохраняет точный диапазон для сопоставления нескольких диагностик одного выражения. */
+    public void reportAt(Node node, String detail) {
+        index().steps.file(node).ifPresent(path ->
+                results.add(new Violation(rule.errorLevel(), rule.errorType(), rule.code(), rule.name(), path,
+                        node.getBegin().map(p -> p.line).orElse(1), rule.description() + ". " + detail,
+                        rule.confidence(), List.of(), FindingEvidence.at(node, FindingEvidence.Kind.RULE, List.of()))));
+    }
+
     public void report(Node node, String detail, List<Violation.Step> steps) {
         index().steps.file(node).ifPresent(path ->
                 results.add(new Violation(rule.errorLevel(), rule.errorType(), rule.code(), rule.name(), path,

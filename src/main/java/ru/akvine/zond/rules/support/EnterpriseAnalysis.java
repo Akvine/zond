@@ -11,7 +11,6 @@ import java.util.*;
 /** Один проход по методам для связанных проверок. Кэш ограничен набором исходных файлов. */
 public final class EnterpriseAnalysis {
     public enum Kind {
-        EXACT_DECIMAL_ARITHMETIC,
         REVERSED_TIME_INTERVAL,
         MISSING_REACTOR_CONTEXT,
         EARLY_MESSAGE_ACKNOWLEDGEMENT,
@@ -20,9 +19,9 @@ public final class EnterpriseAnalysis {
         REDELIVERY_AFTER_WRITE
     }
 
-    private record Issue(Kind kind, Node site, String message) {}
+    public record Issue(Kind kind, Node site, String message) {}
 
-    private record Publication(String event, MethodCallExpr site) {}
+    public record Publication(String event, MethodCallExpr site) {}
 
     private static final PerSources<List<Issue>> CACHE = new PerSources<>();
     private static final Set<String> LISTENERS = Set.of("KafkaListener", "RabbitListener", "KafkaHandler", "RabbitHandler");
@@ -65,18 +64,6 @@ public final class EnterpriseAnalysis {
         List<MethodCallExpr> calls = inside(m).toList();
         for (MethodCallExpr c : calls) {
             switch (c.getNameAsString()) {
-                case "divide", "setScale" -> {
-                    ConstantOperations.Exact result = ConstantOperations.exact(c);
-                    if (result == ConstantOperations.Exact.ZERO_DIVISOR
-                            || result == ConstantOperations.Exact.ROUNDING) {
-                        issues.add(new Issue(
-                                Kind.EXACT_DECIMAL_ARITHMETIC,
-                                c,
-                                result == ConstantOperations.Exact.ZERO_DIVISOR
-                                        ? "Делитель BigDecimal равен нулю"
-                                        : "Для результата требуется округление, но операция его запрещает"));
-                    }
-                }
                 case "datesUntil", "between" -> {
                     if (ConstantOperations.reversed(c)) {
                         issues.add(new Issue(Kind.REVERSED_TIME_INTERVAL, c, "Конец интервала предшествует началу"));

@@ -63,7 +63,7 @@ public final class SchemaContracts {
         for (TextFile migration : migrations) {
             FlywayVersion.of(migration).ifPresent(version -> versions.put(migration.path(), version));
         }
-        DbSchema.replayScripts(schema.scripts(), this::migration);
+        schema.replayChanges((file, cursor, statement, state, changes) -> migration(file, statement, state, changes));
         for (SqlSources.Query query : queries) {
             DbSchema visible = query.node().map(schema::visibleFrom).orElse(schema);
             check(query, visible, false);

@@ -10,14 +10,28 @@ import java.util.function.BiConsumer;
  * Отсутствующий узел - тоже узел, только пустой: цепочку get("spec").get("template") можно писать без проверок.
  */
 public final class YamlNode {
-    private static final YamlNode MISSING = new YamlNode(0, null, Map.of(), List.of());
+    public enum ScalarType {
+        STRING, NUMBER, BOOLEAN, NULL, UNKNOWN
+    }
 
+    public enum Shape {
+        MISSING, SCALAR, MAP, LIST
+    }
+
+    private static final YamlNode MISSING = new YamlNode(0, null, Map.of(), List.of(),
+            ScalarType.UNKNOWN, Shape.MISSING);
+
+    private final Shape shape;
     private final int line;
     private final String text;
+    private final ScalarType scalarType;
     private final Map<String, YamlNode> entries;
     private final List<YamlNode> items;
 
-    private YamlNode(int line, String text, Map<String, YamlNode> entries, List<YamlNode> items) {
+    private YamlNode(int line, String text, Map<String, YamlNode> entries, List<YamlNode> items,
+                     ScalarType scalarType, Shape shape) {
+        this.shape = shape;
+        this.scalarType = scalarType;
         this.line = line;
         this.text = text;
         this.entries = entries;
@@ -25,15 +39,23 @@ public final class YamlNode {
     }
 
     public static YamlNode scalar(int line, String text) {
-        return new YamlNode(line, text, Map.of(), List.of());
+        return scalar(line, text, ScalarType.STRING);
+    }
+
+    public static YamlNode scalar(int line, String text, ScalarType type) {
+        return new YamlNode(line, text, Map.of(), List.of(), type, Shape.SCALAR);
+    }
+
+    public ScalarType scalarType() {
+        return scalarType;
     }
 
     public static YamlNode map(int line, Map<String, YamlNode> entries) {
-        return new YamlNode(line, null, new LinkedHashMap<>(entries), List.of());
+        return new YamlNode(line, null, new LinkedHashMap<>(entries), List.of(), ScalarType.UNKNOWN, Shape.MAP);
     }
 
     public static YamlNode list(int line, List<YamlNode> items) {
-        return new YamlNode(line, null, Map.of(), List.copyOf(items));
+        return new YamlNode(line, null, Map.of(), List.copyOf(items), ScalarType.UNKNOWN, Shape.LIST);
     }
 
     public static YamlNode missing() {
@@ -52,15 +74,15 @@ public final class YamlNode {
     }
 
     public boolean isScalar() {
-        return text != null;
+        return shape == Shape.SCALAR;
     }
 
     public boolean isMap() {
-        return !entries.isEmpty();
+        return shape == Shape.MAP;
     }
 
     public boolean isList() {
-        return !items.isEmpty();
+        return shape == Shape.LIST;
     }
 
     /**

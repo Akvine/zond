@@ -67,7 +67,7 @@ public class CommandInjectionRule extends AbstractTaintRule {
                     && call.getScope().filter(this::isProcessBuilder).isPresent();
             if ((isRuntimeExec || isCommand) && isDangerous(call.getArguments(), taint)) {
                 String sink = isRuntimeExec ? "Runtime.exec(...)" : "ProcessBuilder.command(...)";
-                violations.add(report(sourceFile, call, sink + describeOrigin(call.getArguments(), taint)));
+                violations.add(report(taint, sourceFile, call, sink + describeOrigin(call.getArguments(), taint)));
             }
         }
 
@@ -75,7 +75,7 @@ public class CommandInjectionRule extends AbstractTaintRule {
         for (ObjectCreationExpr creation : sourceFile.nodesOf(ObjectCreationExpr.class)) {
             if (PROCESS_BUILDER.equals(creation.getType().getNameAsString())
                     && isDangerous(creation.getArguments(), taint)) {
-                violations.add(report(sourceFile, creation,
+                violations.add(report(taint, sourceFile, creation,
                         "new ProcessBuilder(...)" + describeOrigin(creation.getArguments(), taint)));
             }
         }
@@ -110,8 +110,8 @@ public class CommandInjectionRule extends AbstractTaintRule {
                 .orElse("");
     }
 
-    private Violation report(SourceFile sourceFile, Node node, String source) {
-        return violation(sourceFile, node,
+    private Violation report(Taint taint, SourceFile sourceFile, Node node, String source) {
+        return violation(taint, sourceFile, node,
                 source + " со строкой команды, собранной из переменных: если в значение попадет ';' или '&&',"
                         + " выполнится чужая команда; передавайте программу и каждый аргумент отдельными"
                         + " элементами и не запускайте через оболочку");

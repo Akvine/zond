@@ -51,7 +51,7 @@ public class XPathInjectionRule extends AbstractTaintRule {
             }
             // Выражение всегда идет первым аргументом; остальные - документ и тип результата
             Optional<Taint.Source> source = taint.findSource(call.getArgument(0));
-            source.ifPresent(input -> violations.add(violation(sourceFile, call,
+            source.ifPresent(input -> violations.add(violation(taint, sourceFile, call,
                     "Выражение XPath строится из данных '" + input + "': значение вида ' or '1'='1 изменит условие"
                             + " и вернет чужие узлы документа; подставляйте значения через переменные XPath"
                             + " (setXPathVariableResolver) либо проверяйте их по списку допустимых")));

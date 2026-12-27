@@ -10,13 +10,17 @@ import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.stmt.ReturnStmt;
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.ConstantValues;
+import ru.akvine.zond.rules.support.Evidence;
 import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
 
 import java.util.ArrayList;
@@ -33,7 +37,6 @@ import java.util.Set;
  */
 @Component
 public class CollectionViewRule extends AbstractRule {
-    private static final String COLLECTIONS = "Collections";
     private static final Set<String> UNMODIFIABLE_VIEWS = Set.of(
             "unmodifiableList", "unmodifiableSet", "unmodifiableMap", "unmodifiableCollection", "unmodifiableSortedSet",
             "unmodifiableSortedMap");
@@ -110,25 +113,34 @@ public class CollectionViewRule extends AbstractRule {
     // List<Order> head = orders.subList(0, 10); orders.add(order); head.size() -> исключение
     private void checkChangesUnderView(SourceFile sourceFile, List<Violation> violations) {
         for (VariableDeclarator variable : sourceFile.nodesOf(VariableDeclarator.class)) {
-            Optional<MethodCallExpr> view = variable.getInitializer().map(Nodes::unwrap)
-                    .filter(Expression::isMethodCallExpr)
-                    .map(Expression::asMethodCallExpr)
-                    .filter(this::isSubList);
-            if (view.isEmpty() || variable.getParentNode().filter(parent -> parent instanceof FieldDeclaration).isPresent()) {
+            MethodCallExpr view = variable.getInitializer().map(Nodes::unwrap)
+                    .filter(Expression::isMethodCallExpr).map(Expression::asMethodCallExpr).orElse(null);
+            if (view == null || variable.getParentNode().filter(FieldDeclaration.class::isInstance).isPresent()) {
                 continue;
             }
-            String list = view.get().getScope().map(Nodes::text).orElse("");
-            changeBeforeUse(variable, list).ifPresent(change -> violations.add(violation(sourceFile, change,
-                    "'" + Nodes.text(change) + "' меняет размер списка '" + list + "', пока жив его subList '"
+            boolean slice = isSubList(view);
+            if ((!slice && !isUnmodifiableView(view)) || ConstantValues.isReassigned(variable)) {
+                continue;
+            }
+            Expression source = slice ? view.getScope().orElseThrow() : view.getArgument(0);
+            changeBeforeUse(variable, source, slice).ifPresent(change -> {
+                if (slice) {
+                    violations.add(violation(sourceFile, change, "'" + Nodes.text(change)
+                            + "' меняет размер списка '" + Nodes.text(source) + "', пока жив его subList '"
                             + variable.getNameAsString() + "' (строка "
-                            + variable.getBegin().map(position -> position.line).orElse(0) + "): subList - окно в"
-                            + " исходный список, и после такого изменения любое обращение к '"
-                            + variable.getNameAsString() + "' бросит ConcurrentModificationException; возьмите копию"
-                            + " (new ArrayList<>(" + list + ".subList(...))) либо меняйте список через само окно")));
+                            + variable.getBegin().map(position -> position.line).orElse(0)
+                            + "). Следующее обращение к представлению может привести к ConcurrentModificationException."
+                            + " Возьмите копию либо меняйте список через само окно."));
+                } else {
+                    violations.add(violation(sourceFile, change, "Очистка '" + Nodes.text(source)
+                            + "' очищает и представление '" + variable.getNameAsString()
+                            + "'. Если нужна копия до очистки, используйте List.copyOf, Set.copyOf или Map.copyOf.")
+                            .withConfidence(Confidence.PROBABLE));
+                }
+            });
         }
     }
 
-    // Строже всех находок - изменение списка при живом subList: это исключение при выполнении
     @Override
     public ErrorLevel errorLevel() {
         return ErrorLevel.MAJOR;
@@ -142,33 +154,27 @@ public class CollectionViewRule extends AbstractRule {
     /**
      * @return изменение размера исходного списка, после которого окном еще пользуются
      */
-    private Optional<MethodCallExpr> changeBeforeUse(VariableDeclarator view, String list) {
-        Optional<Node> callable = Nodes.enclosingCallable(view);
-        if (callable.isEmpty()) {
+    private Optional<MethodCallExpr> changeBeforeUse(VariableDeclarator view, Expression collection, boolean slice) {
+        Node callable = Nodes.enclosingCallable(view).orElse(null);
+        Node original = LocalTypes.aliasRoot(collection).orElse(null);
+        if (callable == null || original == null || ConstantValues.isReassigned(original)) {
             return Optional.empty();
         }
-        String name = view.getNameAsString();
-        // Последнее обращение к окну: опасно только изменение списка, которое случилось раньше него
-        Optional<NameExpr> lastUse = callable.get().findAll(NameExpr.class).stream()
-                .filter(use -> use.getNameAsString().equals(name))
-                .reduce((first, second) -> second);
-        return callable.get().findAll(MethodCallExpr.class).stream()
-                .filter(call -> STRUCTURAL_CHANGES.contains(call.getNameAsString()))
-                .filter(call -> call.getScope().filter(scope -> Nodes.text(Nodes.unwrap(scope)).equals(list)).isPresent())
-                .filter(call -> isAfter(call, view))
-                .filter(call -> lastUse.filter(use -> isAfter(use, call)).isPresent())
-                .findFirst();
+        List<NameExpr> uses = callable.findAll(NameExpr.class, use ->
+                use.getNameAsString().equals(view.getNameAsString())
+                        && LocalTypes.findDeclaration(use).orElse(null) == view
+                        && !Nodes.isInNestedScope(use, callable));
+        return callable.findFirst(MethodCallExpr.class, change ->
+                (slice ? STRUCTURAL_CHANGES.contains(change.getNameAsString())
+                        : change.getNameAsString().equals("clear") && change.getArguments().isEmpty())
+                        && !Nodes.isInNestedScope(change, callable) && Evidence.before(view, change)
+                        && change.getScope().flatMap(LocalTypes::aliasRoot).orElse(null) == original
+                        && uses.stream().anyMatch(use -> Evidence.before(change, use) && Evidence.before(view, use)));
     }
 
-    private boolean isAfter(Node later, Node earlier) {
-        return later.getBegin().isPresent() && earlier.getEnd().isPresent()
-                && later.getBegin().get().isAfter(earlier.getEnd().get());
-    }
-
-    // Collections.unmodifiableList(x)
     private boolean isUnmodifiableView(MethodCallExpr call) {
         return UNMODIFIABLE_VIEWS.contains(call.getNameAsString()) && call.getArguments().size() == 1
-                && call.getScope().filter(scope -> COLLECTIONS.equals(scope.toString())).isPresent();
+                && MethodCalls.isStaticCallOn(call, "java.util.Collections");
     }
 
     private boolean isSubList(MethodCallExpr call) {

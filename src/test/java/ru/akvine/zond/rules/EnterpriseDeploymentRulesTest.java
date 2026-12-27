@@ -171,11 +171,15 @@ class EnterpriseDeploymentRulesTest {
     public void retryBudgetExceeded() {
         verify(new RetryBudgetExceededRule(), """
                 @@application.properties
+                resilience4j.retry.retry-aspect-order=20
+                resilience4j.timelimiter.time-limiter-aspect-order=10
                 resilience4j.retry.instances.orders.max-attempts=3
                 resilience4j.retry.instances.orders.wait-duration=2s
                 resilience4j.timelimiter.instances.orders.timeout-duration=3s
                 """, """
                 @@application.properties
+                resilience4j.retry.retry-aspect-order=20
+                resilience4j.timelimiter.time-limiter-aspect-order=10
                 resilience4j.retry.instances.orders.max-attempts=3
                 resilience4j.retry.instances.orders.wait-duration=2s
                 resilience4j.timelimiter.instances.orders.timeout-duration=5s

@@ -57,10 +57,11 @@ public class DefaultCharsetRule extends AbstractRule implements ContextRule {
      */
     @Override
     public List<Violation> checkContext(ScanContext context) {
-        if (JavaVersions.lowest(context.textFiles()).orElse(0) >= UTF8_BY_DEFAULT_SINCE) {
-            return List.of();
-        }
-        return context.sources().stream().flatMap(sourceFile -> check(sourceFile).stream()).toList();
+        JavaVersions versions = JavaVersions.of(context);
+        return context.sources().stream()
+                .filter(file -> versions.forSource(file.path()).runtime() < UTF8_BY_DEFAULT_SINCE)
+                .flatMap(file -> check(file).stream())
+                .toList();
     }
 
     @Override

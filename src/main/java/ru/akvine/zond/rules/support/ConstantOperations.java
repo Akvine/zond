@@ -3,19 +3,15 @@ package ru.akvine.zond.rules.support;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.*;
 import com.github.javaparser.ast.stmt.BlockStmt;
-import java.math.BigDecimal;
-import java.math.RoundingMode;
+import ru.akvine.zond.rules.support.money.DecimalArithmetic;
 import java.time.*;
 import java.time.temporal.Temporal;
 import java.util.Optional;
-import java.util.Set;
 import java.util.regex.Pattern;
 
 /** Интерпретируются только известные операции над константами, без вызова кода проекта. */
 public final class ConstantOperations {
-    private static final Pattern DECIMAL = Pattern.compile("[+-]?[0-9]{1,32}(\\.[0-9]{1,24})?");
     private static final Pattern NUMBER = Pattern.compile("-?[0-9]{1,15}[lL]?");
-    private static final Set<String> TYPES = Set.of("BigDecimal", "java.math.BigDecimal");
 
     private ConstantOperations() {}
 
@@ -26,50 +22,8 @@ public final class ConstantOperations {
         ROUNDING
     }
 
-    public static Exact exact(MethodCallExpr c) {
-        try {
-            BigDecimal a = decimal(c.getScope().orElse(null), 6);
-            if (a == null) {
-                return Exact.UNKNOWN;
-            }
-            int n = c.getArguments().size();
-            boolean exact =
-                    n > 0 && c.getArgument(n - 1).toString().matches("(java\\.math\\.)?RoundingMode\\.UNNECESSARY");
-            if (c.getNameAsString().equals("setScale") && (n == 1 || n == 2 && exact)) {
-                Integer scale = scale(c.getArgument(0));
-                if (scale == null) {
-                    return Exact.UNKNOWN;
-                }
-                a.setScale(scale, RoundingMode.UNNECESSARY);
-            } else if (c.getNameAsString().equals("divide") && n >= 1 && n <= 3) {
-                BigDecimal b = decimal(c.getArgument(0), 6);
-                if (b == null) {
-                    return Exact.UNKNOWN;
-                }
-                if (b.signum() == 0) {
-                    return Exact.ZERO_DIVISOR;
-                }
-                if (n == 1) {
-                    a.divide(b);
-                } else if (n == 2 && exact) {
-                    a.divide(b, RoundingMode.UNNECESSARY);
-                } else if (n == 3 && exact && scale(c.getArgument(1)) != null) {
-                    a.divide(b, scale(c.getArgument(1)), RoundingMode.UNNECESSARY);
-                } else {
-                    return Exact.UNKNOWN;
-                }
-            } else {
-                return Exact.UNKNOWN;
-            }
-            return Exact.SAFE;
-        } catch (ArithmeticException ex) {
-            return Exact.ROUNDING;
-        }
-    }
-
-    private static Integer scale(Expression e) {
-        Long n = integer(e);
-        return n != null && n >= -32 && n <= 32 ? n.intValue() : null;
+    public static Exact exact(MethodCallExpr call) {
+        return DecimalArithmetic.exact(call);
     }
 
     private static Long integer(Expression e) {
@@ -108,52 +62,6 @@ public final class ConstantOperations {
             return null;
         }
         return ConstantValues.evaluate(expression).filter(Long.class::isInstance).map(Long.class::cast).orElse(null);
-    }
-
-    private static BigDecimal decimal(Expression e, int depth) {
-        if (e == null || depth == 0) {
-            return null;
-        }
-        if (e instanceof FieldAccessExpr f && TYPES.contains(f.getScope().toString())) {
-            return switch (f.getNameAsString()) {
-                case "ONE" -> BigDecimal.ONE;
-                case "TEN" -> BigDecimal.TEN;
-                case "ZERO" -> BigDecimal.ZERO;
-                default -> null;
-            };
-        }
-        if (e instanceof ObjectCreationExpr o
-                && TYPES.contains(o.getTypeAsString())
-                && o.getArguments().size() == 1) {
-            if (o.getArgument(0) instanceof StringLiteralExpr s) {
-                return DECIMAL.matcher(s.asString()).matches() ? new BigDecimal(s.asString()) : null;
-            }
-            Long n = integer(o.getArgument(0));
-            return n == null ? null : BigDecimal.valueOf(n);
-        }
-        if (e instanceof MethodCallExpr call) {
-            if (TYPES.contains(Evidence.receiver(call))
-                    && Evidence.named(call, "valueOf")
-                    && call.getArguments().size() == 1
-                    && integer(call.getArgument(0)) != null) {
-                return BigDecimal.valueOf(integer(call.getArgument(0)));
-            }
-            if (!Evidence.named(call, "add", "subtract", "multiply")
-                    || call.getArguments().size() != 1) {
-                return null;
-            }
-            BigDecimal a = decimal(call.getScope().orElse(null), depth - 1);
-            BigDecimal b = decimal(call.getArgument(0), depth - 1);
-            if (a == null || b == null || a.precision() + b.precision() > 96) {
-                return null;
-            }
-            return switch (call.getNameAsString()) {
-                case "add" -> a.add(b);
-                case "subtract" -> a.subtract(b);
-                default -> a.multiply(b);
-            };
-        }
-        return decimal(stable(e), depth - 1);
     }
 
     public static boolean reversed(MethodCallExpr c) {

@@ -15,7 +15,6 @@ import com.github.javaparser.ast.stmt.SwitchEntry;
 import com.github.javaparser.ast.stmt.ThrowStmt;
 import com.github.javaparser.ast.stmt.TryStmt;
 import com.github.javaparser.ast.stmt.YieldStmt;
-import lombok.experimental.UtilityClass;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -25,8 +24,10 @@ import java.util.Optional;
 /**
  * Ветки выполнения: могут ли два места в коде сработать за один вызов метода
  */
-@UtilityClass
-public class Branches {
+public final class Branches {
+    private Branches() {
+    }
+
 
     /**
      * Два места исключают друг друга, когда лежат в разных ветках if / else, тернарного оператора или switch
@@ -38,7 +39,7 @@ public class Branches {
      *
      * @return true, если за один вызов метода выполнится не больше одного из двух узлов
      */
-    public boolean areExclusive(Node first, Node second) {
+    public static boolean areExclusive(Node first, Node second) {
         Node firstCallable = Nodes.enclosingCallable(first).orElse(null);
         if (first == second || firstCallable != Nodes.enclosingCallable(second).orElse(null)) {
             return false;
@@ -73,13 +74,13 @@ public class Branches {
         return exitsAfter(earlierPath.subList(common, earlierPath.size()));
     }
 
-    private boolean isPair(Node then, Node otherwise, Node firstChild, Node secondChild) {
+    private static boolean isPair(Node then, Node otherwise, Node firstChild, Node secondChild) {
         return otherwise != null
                 && (firstChild == then && secondChild == otherwise || firstChild == otherwise && secondChild == then);
     }
 
     // case A: save(); case B: ... - без break выполнение переходит в следующую ветку; у "case A ->" перехода нет
-    private boolean fallsThrough(SwitchEntry entry) {
+    private static boolean fallsThrough(SwitchEntry entry) {
         if (entry.getType() != SwitchEntry.Type.STATEMENT_GROUP) {
             return false;
         }
@@ -92,7 +93,7 @@ public class Branches {
      * @return true, если после узла выполнение обязательно покидает метод: узел стоит в самом return / throw
      * либо в блоке, который ими заканчивается
      */
-    private boolean exitsAfter(List<Node> path) {
+    private static boolean exitsAfter(List<Node> path) {
         for (Node node : path) {
             if (node instanceof ReturnStmt || node instanceof ThrowStmt) {
                 return true;
@@ -105,17 +106,17 @@ public class Branches {
         return false;
     }
 
-    private boolean isExit(Statement statement) {
+    private static boolean isExit(Statement statement) {
         return statement instanceof ReturnStmt || statement instanceof ThrowStmt;
     }
 
-    private boolean isJump(Statement statement) {
+    private static boolean isJump(Statement statement) {
         return isExit(statement) || statement instanceof BreakStmt || statement instanceof ContinueStmt
                 || statement instanceof YieldStmt;
     }
 
     // case A: { save(); break; }
-    private Statement unwrap(Statement statement) {
+    private static Statement unwrap(Statement statement) {
         Statement current = statement;
         while (current instanceof BlockStmt block && block.getStatements().getLast().isPresent()) {
             current = block.getStatements().getLast().get();
@@ -123,27 +124,32 @@ public class Branches {
         return current;
     }
 
-    private boolean isBefore(Node left, Node right) {
+    private static boolean isBefore(Node left, Node right) {
         return left.getBegin().isPresent() && right.getBegin().isPresent()
                 && left.getBegin().get().isBefore(right.getBegin().get());
     }
 
     /** После проверки порядка и взаимоисключения определяет, можно ли дойти до site в обход event. */
-    public boolean isConditionalBefore(Node event, Node site) {
+    public static boolean isConditionalBefore(Node event, Node site) {
         return conditional(event, site, null, true);
     }
 
+    /** Проверки обычного пути до site, когда исключительные выходы учитывает сам вызывающий код. */
+    public static boolean guardedBeforeOnNormalPath(Node event, Node site) {
+        return conditional(event, site, null, false);
+    }
+
     /** Проверяет только путь от участка к границе метода, включая явные ветвления. */
-    public boolean isConditionalWithin(Node event, Node boundary) {
+    public static boolean isConditionalWithin(Node event, Node boundary) {
         return conditional(event, null, boundary, true);
     }
 
     /** Проверяет явные развилки. Вход в тело try на обычном пути не зависит от условия. */
-    public boolean isGuardedOnNormalPath(Node event, Node boundary) {
+    public static boolean isGuardedOnNormalPath(Node event, Node boundary) {
         return conditional(event, null, boundary, false);
     }
 
-    private boolean conditional(Node event, Node site, Node boundary, boolean exceptionalPath) {
+    private static boolean conditional(Node event, Node site, Node boundary, boolean exceptionalPath) {
         Node child = event;
         Node parent = event.getParentNode().orElse(null);
         while (parent != null && parent != boundary && (site == null || !Nodes.isInside(site, parent))) {
@@ -161,12 +167,12 @@ public class Branches {
         return false;
     }
 
-    private boolean shortCircuited(BinaryExpr binary, Node child) {
+    private static boolean shortCircuited(BinaryExpr binary, Node child) {
         return binary.getRight() == child
                 && (binary.getOperator() == BinaryExpr.Operator.AND || binary.getOperator() == BinaryExpr.Operator.OR);
     }
 
-    private List<Node> pathFromRoot(Node node) {
+    private static List<Node> pathFromRoot(Node node) {
         List<Node> path = new ArrayList<>();
         for (Node current = node; current != null; current = current.getParentNode().orElse(null)) {
             path.add(current);

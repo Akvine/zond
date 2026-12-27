@@ -206,6 +206,20 @@ class ProjectPartsTest {
         assertThat(ProjectParts.split(context(root))).hasSize(1);
     }
 
+    @Test
+    public void requiresLinksBuildModulesEvenWithoutImports(@TempDir Path root) throws IOException {
+        write(root, "shop/pom.xml", POM.formatted("shop", ""));
+        write(root, "shop/src/main/java/module-info.java", "module orders { requires transitive invoicing; }");
+        write(root, "payment/pom.xml", POM.formatted("payment", ""));
+        write(root, "payment/src/main/java/module-info.java", "module invoicing { requires static orders; }");
+        write(root, "other/pom.xml", POM.formatted("other", ""));
+        write(root, "other/src/main/java/module-info.java", "module inventory {}");
+
+        List<ScanContext> parts = ProjectParts.split(context(root));
+
+        assertThat(parts).extracting(part -> part.sources().size()).containsExactlyInAnyOrder(1, 2);
+    }
+
     private ScanContext context(Path root) {
         return new ScanContext(root, sources(root), List.of(), List.of());
     }

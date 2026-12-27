@@ -34,7 +34,7 @@ public final class JdbcBatchEnvironment {
     public JdbcBatchEnvironment(ScanContext context) {
         modules = Modules.of(context.sources());
         settings = new SpringJdbcMetadataSettings(context, modules);
-        boot = SpringVersions.declarations(context.textFiles());
+        boot = SpringVersions.module(context);
         for (JdbcDatabases.Url url : JdbcDatabases.urls(context)) {
             urls.add(new Fact<>(url.file(), url.kind()));
         }
@@ -42,7 +42,7 @@ public final class JdbcBatchEnvironment {
             if (TestPaths.isTest(file.path()) || !TextFiles.isPom(file) && !TextFiles.isGradle(file)) {
                 continue;
             }
-            for (BuildFiles.Dependency library : BuildFiles.dependencies(file, context.folderFiles())) {
+            for (BuildFiles.Dependency library : BuildFiles.dependencies(file, context)) {
                 if (library.isTestOnly() || library.managed()) {
                     continue;
                 }

@@ -27,6 +27,7 @@ public record TypeImports(String packageName, Set<String> explicit, Set<String> 
     /** Индекс создаётся до запуска правил и принадлежит только текущему дереву. */
     public static void install(CompilationUnit unit) {
         unit.setData(KEY, read(unit));
+        StaticMemberImports.install(unit);
     }
 
     public static TypeImports of(CompilationUnit unit) {

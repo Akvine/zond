@@ -43,7 +43,7 @@ public class ComposeDatabasePortExposedRule extends AbstractContextRule {
     public List<Violation> checkContext(ScanContext context) {
         List<Violation> violations = new ArrayList<>();
         for (TextFile file : context.textFiles()) {
-            ComposeFiles.services(file).forEach((name, service) -> {
+            ComposeFiles.services(file, context).forEach((name, service) -> {
                 for (YamlNode port : service.get("ports").items()) {
                     String containerPort = exposedContainerPort(port);
                     if (INTERNAL_PORTS.containsKey(containerPort)) {

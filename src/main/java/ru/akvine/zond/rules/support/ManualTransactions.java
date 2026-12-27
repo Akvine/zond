@@ -1,10 +1,15 @@
 package ru.akvine.zond.rules.support;
 
+import com.github.javaparser.Position;
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import ru.akvine.zond.rules.support.hibernate.OrmCalls;
+import ru.akvine.zond.rules.support.hibernate.QuerySession;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -25,7 +30,11 @@ public final class ManualTransactions {
         ACTIVE, POSSIBLE, INACTIVE
     }
 
-    public record Boundary(MethodCallExpr site, String receiver, boolean start) {}
+    public record Boundary(MethodCallExpr site, String receiver, boolean start, Node persistenceContext) {
+        public Boundary(MethodCallExpr site, String receiver, boolean start) {
+            this(site, receiver, start, null);
+        }
+    }
 
     private ManualTransactions() {
     }
@@ -47,14 +56,50 @@ public final class ManualTransactions {
                 continue;
             }
             Expression scope = Nodes.unwrap(call.getScope().get());
-            String receiver = scope.toString().replaceFirst("^this\\.", "");
             boolean start = starts(call, scope);
-            if (start || started && ends(call)) {
-                boundaries.add(new Boundary(call, receiver, start));
+            if (start || (started || scope.isMethodCallExpr()) && ends(call)) {
+                Expression receiver = receiver(scope);
+                Node context = receiver instanceof MethodCallExpr factory
+                        ? OrmCalls.session(factory) : OrmCalls.session(call);
+                String key = context != null ? context.getBegin().map(Object::toString).orElse(receiver.toString())
+                        : receiver.toString().replaceFirst("^this\\.", "");
+                boundaries.add(new Boundary(call, key, start, context));
                 started |= start;
             }
         }
+        if (!started && !test) {
+            return List.of();
+        }
+        // В s.beginTransaction().commit() внешний вызов появляется в AST первым, выполняется последним.
+        boundaries.sort(Comparator.comparing(event -> event.site().getEnd().orElse(Position.HOME)));
         return List.copyOf(boundaries);
+    }
+
+    private static Expression receiver(Expression value) {
+        Expression current = value;
+        for (int step = 0; step < 8; step++) {
+            Expression initial = LocalTypes.stableLocal(current)
+                    .flatMap(VariableDeclarator::getInitializer).map(Nodes::unwrap).orElse(null);
+            if (initial == null || !initial.isNameExpr() && !initial.isFieldAccessExpr()
+                    && !(initial instanceof MethodCallExpr call && transactionFactory(call))) {
+                break;
+            }
+            current = initial;
+        }
+        return current;
+    }
+
+    private static boolean transactionFactory(MethodCallExpr call) {
+        String name = call.getNameAsString();
+        return call.getArguments().isEmpty() && (name.equals("getTransaction") || name.equals("beginTransaction"));
+    }
+
+    private static Node contextOf(Node operation) {
+        if (!(operation instanceof MethodCallExpr call)) {
+            return null;
+        }
+        MethodCallExpr source = DaoApi.jpaExecution(call.getNameAsString()) ? QuerySession.factory(call).orElse(call) : call;
+        return OrmCalls.session(source);
     }
 
     public static State at(Node operation, List<Boundary> boundaries) {
@@ -65,11 +110,16 @@ public final class ManualTransactions {
         if (boundaries.isEmpty() || operation.getBegin().isEmpty()) {
             return test ? State.ACTIVE : State.INACTIVE;
         }
+        Node context = boundaries.stream().anyMatch(event -> event.persistenceContext() != null)
+                ? contextOf(operation) : null;
         Map<String, State> states = new HashMap<>();
         if (test) {
             states.put(TEST_TRANSACTION, State.ACTIVE);
         }
         for (Boundary boundary : boundaries) {
+            if (context != null && boundary.persistenceContext() != null && boundary.persistenceContext() != context) {
+                continue;
+            }
             MethodCallExpr event = boundary.site();
             if (event.getEnd().isEmpty() || !event.getEnd().get().isBefore(operation.getBegin().get())
                     || Branches.areExclusive(event, operation)) {
@@ -97,7 +147,8 @@ public final class ManualTransactions {
             case "beginTransaction", "createTransaction" -> true;
             case "getTransaction" -> !call.getArguments().isEmpty()
                     && LocalTypes.isAnyOf(scope, MANAGERS, () -> MethodCalls.receiverName(scope).endsWith("Manager"));
-            case "begin" -> LocalTypes.isAnyOf(scope, TRANSACTIONS, () -> {
+            case "begin" -> scope instanceof MethodCallExpr factory && transactionFactory(factory)
+                    || LocalTypes.isAnyOf(scope, TRANSACTIONS, () -> {
                 String name = MethodCalls.receiverName(scope);
                 return name.equalsIgnoreCase("tx") || name.endsWith("Transaction") || name.equals("transaction");
             });

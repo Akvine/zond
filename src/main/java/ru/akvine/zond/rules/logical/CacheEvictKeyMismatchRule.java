@@ -8,6 +8,8 @@ import ru.akvine.zond.rules.EnterpriseRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.CacheFacts;
 import ru.akvine.zond.rules.support.Review;
+import ru.akvine.zond.rules.support.cache.CacheKey;
+import ru.akvine.zond.rules.support.cache.CacheOperations;
 
 import java.util.List;
 import java.util.Map;
@@ -22,23 +24,18 @@ public class CacheEvictKeyMismatchRule extends EnterpriseRule {
     }
 
     @Override
-    protected void inspect(Review scan) {
-        Map<String, List<CacheFacts.Entry>> readers = CacheFacts.entries(scan, "Cacheable").stream()
-                .collect(Collectors.groupingBy(CacheFacts.Entry::region));
-        for (CacheFacts.Entry evict : CacheFacts.entries(scan, "CacheEvict")) {
-            if (evict.key().isEmpty()) {
+    public void inspect(Review scan) {
+        Map<CacheOperations.Region, List<CacheFacts.Entry>> readers = CacheFacts.entries(scan, CacheOperations.READ)
+                .stream().collect(Collectors.groupingBy(CacheFacts.Entry::region));
+        for (CacheFacts.Entry evict : CacheFacts.entries(scan, CacheOperations.EVICT)) {
+            if (!evict.unconditional()) {
                 continue;
             }
             List<CacheFacts.Entry> matches = readers.getOrDefault(evict.region(), List.of());
-            if (matches.size() == 1
-                    && !matches.getFirst().key().isEmpty()
-                    && !matches.getFirst().key().equals(evict.key())) {
-                scan.report(
-                        evict.annotation(),
-                        "Проверьте ключ для "
-                                + evict.region()
-                                + " в "
-                                + matches.getFirst().method().getNameAsString());
+            if (!matches.isEmpty() && matches.stream().allMatch(reader -> reader.unconditional()
+                    && reader.key().compare(evict.key()) == CacheKey.Match.DIFFERENT)) {
+                scan.report(evict.annotation(), "Проверьте ключ для " + evict.region().name()
+                        + " в " + matches.getFirst().method().getNameAsString());
             }
         }
     }

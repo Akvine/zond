@@ -16,14 +16,13 @@ import com.github.javaparser.ast.expr.SimpleName;
 import com.github.javaparser.ast.expr.StringLiteralExpr;
 import com.github.javaparser.ast.expr.TextBlockLiteralExpr;
 import com.github.javaparser.ast.expr.ThisExpr;
-import com.github.javaparser.ast.modules.ModuleProvidesDirective;
-import com.github.javaparser.ast.modules.ModuleUsesDirective;
 import com.github.javaparser.ast.nodeTypes.NodeWithAnnotations;
 import com.github.javaparser.ast.nodeTypes.NodeWithExtends;
 import com.github.javaparser.ast.nodeTypes.NodeWithImplements;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.TestPaths;
+import ru.akvine.zond.rules.support.jpms.NamedModules;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -139,6 +138,7 @@ public final class ProjectUsages {
     private final Set<String> modulesWithEntry = new HashSet<>();
     private final Set<CompilationUnit> sampleUnits = identitySet();
     // Классы из META-INF/services и из файлов настроек: их создает ServiceLoader или фреймворк, а не код проекта
+    private final NamedModules javaModules;
     private final Set<String> serviceClasses = new HashSet<>();
     // В проекте нет ни main, ни @SpringBootApplication: это библиотека
     private final boolean library;
@@ -196,6 +196,7 @@ public final class ProjectUsages {
 
     private ProjectUsages(List<SourceFile> sources) {
         ApplicationEntrypoints.install(sources);
+        javaModules = NamedModules.of(sources);
         classes = ProjectClasses.of(sources);
         resolver = new UsageReferences(classes);
         CallGraph graph = CallGraph.of(sources);
@@ -390,12 +391,7 @@ public final class ProjectUsages {
     }
 
     private void index(Node node) {
-        if (node instanceof ModuleProvidesDirective provider) {
-            serviceClasses.add(provider.getName().getIdentifier());
-            provider.getWith().forEach(name -> serviceClasses.add(name.getIdentifier()));
-        } else if (node instanceof ModuleUsesDirective service) {
-            serviceClasses.add(service.getName().getIdentifier());
-        } else if (node instanceof TypeDeclaration<?> type) {
+        if (node instanceof TypeDeclaration<?> type) {
             types.add(type);
             typesByName.computeIfAbsent(type.getNameAsString(), name -> new ArrayList<>()).add(type);
         } else if (node instanceof MethodDeclaration method) {
@@ -748,6 +744,8 @@ public final class ProjectUsages {
     private boolean isEntryType(TypeDeclaration<?> type) {
         return type instanceof AnnotationDeclaration
                 || type.getMethods().stream().anyMatch(ApplicationEntrypoints::registered)
+                || javaModules.service(type)
+                || javaModules.exported(type) && isPublicApi(type)
                 || serviceClasses.contains(type.getNameAsString())
                 || isInTests(type)
                 || isFrameworkEntry(type)
@@ -777,7 +775,10 @@ public final class ProjectUsages {
                 || isFxmlHandler(method)
                 || isStaplerWebMethod(method)
                 || (productionOnly ? productionWords : stringWords).contains(name)
-                || library && (method.isPublic() || method.isProtected()) && isPublicApi(owner)
+                || javaModules.factory(owner) && name.equals("provider") && method.isStatic()
+                        && method.isPublic() && method.getParameters().isEmpty() && !method.getType().isVoidType()
+                || (library || javaModules.exported(owner))
+                        && (method.isPublic() || method.isProtected()) && isPublicApi(owner)
                 || mayOverride(method, owner, new HashSet<>());
     }
 

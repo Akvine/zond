@@ -10,9 +10,10 @@ import com.github.javaparser.ast.stmt.CatchClause;
 import com.github.javaparser.ast.stmt.ReturnStmt;
 import com.github.javaparser.ast.stmt.Statement;
 import com.github.javaparser.ast.stmt.ThrowStmt;
+import com.github.javaparser.ast.stmt.TryStmt;
 import com.github.javaparser.ast.type.Type;
-import lombok.experimental.UtilityClass;
 import ru.akvine.zond.models.SourceFile;
+import ru.akvine.zond.rules.support.messaging.KafkaPublishing;
 
 import java.util.List;
 import java.util.Optional;
@@ -23,8 +24,10 @@ import java.util.regex.Pattern;
  * Обмен сообщениями через брокер: кто слушает очередь или топик и кто в них отправляет.
  * Общие признаки для правил о потере, повторе и порядке сообщений.
  */
-@UtilityClass
-public class Messaging {
+public final class Messaging {
+    private Messaging() {
+    }
+
     private static final Set<String> RABBIT_LISTENERS = Set.of("RabbitListener", "RabbitHandler");
     private static final Set<String> KAFKA_LISTENERS = Set.of("KafkaListener", "KafkaHandler");
     private static final Set<String> OTHER_LISTENERS = Set.of("JmsListener", "SqsListener", "StreamListener");
@@ -55,26 +58,28 @@ public class Messaging {
     /**
      * @return методы, которые получают сообщения из очереди или топика
      */
-    public List<MethodDeclaration> listeners(SourceFile sourceFile) {
+    public static List<MethodDeclaration> listeners(SourceFile sourceFile) {
         return sourceFile.nodesOf(MethodDeclaration.class).stream().filter(Messaging::isListener).toList();
     }
 
-    public boolean isListener(MethodDeclaration method) {
+    public static boolean isListener(MethodDeclaration method) {
         return isRabbitListener(method) || isKafkaListener(method) || Annotations.hasAny(method, OTHER_LISTENERS);
     }
 
-    public boolean isRabbitListener(MethodDeclaration method) {
+    public static boolean isRabbitListener(MethodDeclaration method) {
         return Annotations.hasAny(method, RABBIT_LISTENERS);
     }
 
-    public boolean isKafkaListener(MethodDeclaration method) {
-        return Annotations.hasAny(method, KAFKA_LISTENERS);
+    public static boolean isKafkaListener(MethodDeclaration method) {
+        return KAFKA_LISTENERS.stream().anyMatch(name -> Annotations.find(method, name)
+                .filter(annotation -> AnnotationOrigin.matches(annotation, "org.springframework.kafka.annotation"))
+                .isPresent());
     }
 
     /**
      * @return параметр, через который слушатель подтверждает сообщение сам: Acknowledgment у Kafka, Channel у RabbitMQ
      */
-    public Optional<Parameter> acknowledgment(MethodDeclaration listener) {
+    public static Optional<Parameter> acknowledgment(MethodDeclaration listener) {
         return listener.getParameters().stream()
                 .filter(parameter -> ACKNOWLEDGMENT_TYPES.contains(typeName(parameter.getType())))
                 .findFirst();
@@ -83,14 +88,14 @@ public class Messaging {
     /**
      * @return описание отправки (kafkaTemplate.send), если вызов отдает сообщение брокеру
      */
-    public Optional<String> describeSend(MethodCallExpr call) {
+    public static Optional<String> describeSend(MethodCallExpr call) {
         if (call.getScope().isEmpty() || !SEND_METHODS.contains(call.getNameAsString())) {
             return Optional.empty();
         }
         Expression scope = call.getScope().get();
         String receiver = MethodCalls.receiverName(scope);
         boolean isTemplate = isAnyOf(scope, RABBIT_TEMPLATES, receiver)
-                || isAnyOf(scope, KAFKA_TEMPLATES, receiver)
+                || isKafkaSend(call)
                 || isAnyOf(scope, OTHER_TEMPLATES, receiver);
         return isTemplate ? Optional.of(receiver + "." + call.getNameAsString()) : Optional.empty();
     }
@@ -98,19 +103,20 @@ public class Messaging {
     /**
      * @return true для kafkaTemplate.send(...): отправка в Kafka не ждет ответа брокера
      */
-    public boolean isKafkaSend(MethodCallExpr call) {
+    public static boolean isKafkaSend(MethodCallExpr call) {
         if (call.getScope().isEmpty() || !KAFKA_SEND_METHODS.contains(call.getNameAsString())) {
             return false;
         }
         Expression scope = call.getScope().get();
-        return LocalTypes.isAnyOf(scope, KAFKA_TEMPLATES,
-                () -> KAFKA_NAME.matcher(MethodCalls.receiverName(scope)).matches());
+        return (LocalTypes.isAnyOf(scope, KAFKA_TEMPLATES,
+                () -> KAFKA_NAME.matcher(MethodCalls.receiverName(scope)).matches()) || KafkaPublishing.producer(scope))
+                && KafkaPublishing.compatible(scope);
     }
 
     /**
      * @return true, если catch ловит все подряд: Exception, RuntimeException или Throwable
      */
-    public boolean catchesEverything(CatchClause clause) {
+    public static boolean catchesEverything(CatchClause clause) {
         Type type = clause.getParameter().getType();
         if (type.isUnionType()) {
             return type.asUnionType().getElements().stream().anyMatch(element -> BROAD_EXCEPTIONS.contains(typeName(element)));
@@ -122,7 +128,7 @@ public class Messaging {
      * @return true, если из catch исключение уходит дальше: throw в самом catch либо вызов своего метода,
      * который всегда бросает исключение, - handleDataIntegrityIssues(command, dve) с throw в конце
      */
-    public boolean rethrows(CatchClause clause) {
+    public static boolean rethrows(CatchClause clause) {
         return !clause.getBody().findAll(ThrowStmt.class).isEmpty()
                 || clause.getBody().getStatements().stream()
                 .filter(statement -> statement.isExpressionStmt()
@@ -132,7 +138,7 @@ public class Messaging {
     }
 
     // Объявление вызванного метода проекта; вызов своего метода без объекта находится и без решателя типов
-    private Optional<MethodDeclaration> declarationOf(MethodCallExpr call) {
+    private static Optional<MethodDeclaration> declarationOf(MethodCallExpr call) {
         Optional<MethodDeclaration> solved = Types.declaration(call);
         if (solved.isPresent() || call.getScope().filter(scope -> !scope.isThisExpr()).isPresent()) {
             return solved;
@@ -148,7 +154,7 @@ public class Messaging {
     }
 
     // Последняя команда метода - throw, и выйти из него через return нельзя
-    private boolean alwaysThrows(MethodDeclaration method) {
+    private static boolean alwaysThrows(MethodDeclaration method) {
         return method.getBody()
                 .filter(body -> body.getStatements().getLast().filter(Statement::isThrowStmt).isPresent())
                 .filter(body -> body.findAll(ReturnStmt.class).stream().allMatch(exit -> Nodes.isInNestedScope(exit, body)))
@@ -159,26 +165,62 @@ public class Messaging {
      * @return true, если слушатель сам глушит любое исключение: весь его код стоит в try с catch (Exception),
      * из которого ничего не бросается. До брокера ошибка у такого слушателя не доходит
      */
-    public boolean swallowsEverything(MethodDeclaration listener) {
-        return listener.getBody().stream()
-                .flatMap(body -> body.getStatements().stream())
-                .filter(statement -> statement.isTryStmt())
-                .flatMap(statement -> statement.asTryStmt().getCatchClauses().stream())
-                .anyMatch(clause -> catchesEverything(clause) && !rethrows(clause));
+    public static boolean swallowsEverything(MethodDeclaration listener) {
+        if (listener.getBody().isEmpty()) {
+            return false;
+        }
+        TryStmt guarded = null;
+        for (Statement statement : listener.getBody().get().getStatements()) {
+            if (statement.isEmptyStmt() || localBinding(statement) || logOnly(statement)) {
+                continue;
+            }
+            if (guarded != null || !statement.isTryStmt()) {
+                return false;
+            }
+            guarded = statement.asTryStmt();
+        }
+        return guarded != null && guarded.getCatchClauses().stream().anyMatch(Messaging::catchesEverything)
+                && guarded.getCatchClauses().stream().noneMatch(Messaging::rethrows)
+                && guarded.getFinallyBlock().filter(block -> block.findFirst(ThrowStmt.class).isPresent()
+                || block.findFirst(MethodCallExpr.class).isPresent()).isEmpty();
+    }
+
+    private static boolean logOnly(Statement statement) {
+        if (!statement.isExpressionStmt() || !(statement.asExpressionStmt().getExpression() instanceof MethodCallExpr call)
+                || !Evidence.named(call, "trace", "debug", "info", "warn", "error")) {
+            return false;
+        }
+        String owner = call.getScope().map(Object::toString).orElse("");
+        if (!owner.equalsIgnoreCase("log") && !owner.equalsIgnoreCase("logger")) {
+            return false;
+        }
+        return call.getArguments().stream().allMatch(argument ->
+                argument.findAll(MethodCallExpr.class).stream().allMatch(read -> read.getArguments().isEmpty()
+                        && (read.getNameAsString().startsWith("get") || read.getNameAsString().startsWith("is")
+                        || Evidence.named(read, "name", "toString", "size"))));
+    }
+
+    private static boolean localBinding(Statement statement) {
+        if (!statement.isExpressionStmt() || !statement.asExpressionStmt().getExpression().isVariableDeclarationExpr()) {
+            return false;
+        }
+        return statement.asExpressionStmt().getExpression().asVariableDeclarationExpr().getVariables().stream()
+                .allMatch(variable -> variable.getInitializer().map(Nodes::unwrap)
+                        .map(value -> value.isLiteralExpr() || value.isNameExpr()).orElse(true));
     }
 
     /**
      * @return класс, в котором объявлен метод
      */
-    public Optional<ClassOrInterfaceDeclaration> ownerOf(Node node) {
+    public static Optional<ClassOrInterfaceDeclaration> ownerOf(Node node) {
         return node.findAncestor(ClassOrInterfaceDeclaration.class);
     }
 
-    private boolean isAnyOf(Expression scope, Set<String> types, String receiver) {
+    private static boolean isAnyOf(Expression scope, Set<String> types, String receiver) {
         return LocalTypes.isAnyOf(scope, types, () -> TEMPLATE_NAME.matcher(receiver).matches());
     }
 
-    private String typeName(Type type) {
+    private static String typeName(Type type) {
         return LocalTypes.typeName(type);
     }
 }

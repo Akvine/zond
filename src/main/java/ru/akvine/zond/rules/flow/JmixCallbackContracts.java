@@ -317,6 +317,36 @@ public final class JmixCallbackContracts {
         }
     }
 
+    public static boolean actionHandler(MethodDeclaration method) {
+        return method.getParameters().size() == 1
+                && exact(method.getParameter(0).getType(), "io.jmix.ui.action.Action.ActionPerformedEvent")
+                && componentBinding(method, "Subscribe") && ControllerUses.of(method).noDirectCalls(method);
+    }
+
+    public static boolean componentBinding(MethodDeclaration method, String name) {
+        AnnotationExpr binding = annotation(method, SCREEN + name).orElse(null);
+        if (binding == null || !binding.isNormalAnnotationExpr()) {
+            return binding != null;
+        }
+        for (MemberValuePair pair : binding.asNormalAnnotationExpr().getPairs()) {
+            Expression value = pair.getValue();
+            if (pair.getNameAsString().equals("target")) {
+                if (!(value instanceof FieldAccessExpr target) || !target.getNameAsString().equals("COMPONENT")
+                        || !(target.getScope() instanceof NameExpr owner)
+                        || Types.resolveTypeName(owner).filter(type -> exact(type, SCREEN + "Target")).isEmpty()) {
+                    return false;
+                }
+            } else if (pair.getNameAsString().equals("required")) {
+                if (!value.isBooleanLiteralExpr() || !value.asBooleanLiteralExpr().getValue()) {
+                    return false;
+                }
+            } else if (pair.getNameAsString().equals("type")) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static Optional<AnnotationExpr> annotation(NodeWithAnnotations<?> node, String name) {
         return Annotations.find(node, name.substring(name.lastIndexOf('.') + 1))
                 .filter(annotation -> annotation.findCompilationUnit()

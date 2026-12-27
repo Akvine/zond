@@ -230,4 +230,36 @@ public class IndexBoundPrecisionTest {
                     source.replace("builder.append(url).append(\"?\");", change))).containsExactly(7);
         }
     }
+
+    @Test
+    public void protectsOnlyTheSecondSplitWhenValidationCannotBeSkipped() {
+        String source = """
+                class Importer {
+                    public void accept(String row) {
+                        verify(row);
+                        save(row);
+                    }
+                    private void verify(String input) {
+                        if (!input.contains(",")) { throw new IllegalArgumentException(); }
+                        String[] columns = input.trim().split(",");
+                        try { Double.parseDouble(columns[1]); }
+                        catch (NumberFormatException exception) { throw new IllegalArgumentException(exception); }
+                    }
+                    private void save(String data) {
+                        Double.parseDouble(data.trim().split(",")[1]);
+                    }
+                }
+                """;
+        IndexWithoutLengthCheckRule rule = new IndexWithoutLengthCheckRule();
+        assertThat("item,".split(",")).hasSize(1);
+        assertThat(RuleTests.lines(rule, source)).containsExactly(9);
+        assertThat(RuleTests.lines(rule, source.replace("verify(row);", "if (enabled()) { verify(row); }")))
+                .containsExactly(9, 13);
+        assertThat(RuleTests.lines(rule, source.replace("verify(row);", "verify(row); row = next();")))
+                .containsExactly(9, 13);
+        assertThat(RuleTests.lines(rule, source.replace("data.trim()", "data"))).containsExactly(9, 13);
+        assertThat(RuleTests.lines(rule, source.replace("NumberFormatException", "RuntimeException")
+                .replace("throw new IllegalArgumentException(exception);", "errors.add(exception);")))
+                .containsExactly(13);
+    }
 }

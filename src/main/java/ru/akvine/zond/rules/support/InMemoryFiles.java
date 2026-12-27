@@ -18,6 +18,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 /**
@@ -108,9 +109,15 @@ public class InMemoryFiles {
      * @param writers имена буфера и его оберток, см. {@link #writers}
      */
     public Optional<MethodCallExpr> repeatedWrite(Node callable, VariableDeclarator buffer, Set<String> writers) {
+        return repeatedWrite(callable, buffer, writers, call -> true);
+    }
+
+    public Optional<MethodCallExpr> repeatedWrite(Node callable, VariableDeclarator buffer, Set<String> writers,
+            Predicate<MethodCallExpr> reachesSnapshot) {
         List<MethodCallExpr> writes = callable.findAll(MethodCallExpr.class).stream()
                 .filter(call -> writesTo(call, buffer.getNameAsString(), writers))
                 .filter(call -> isAccumulating(call, buffer))
+                .filter(reachesSnapshot)
                 .toList();
         // zip.setLevel(...) в цикле тоже вызов на обертке, но показать лучше саму запись: zip.write(...)
         return writes.stream()

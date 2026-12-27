@@ -12,7 +12,7 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractContextRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.CodeContexts;
-import ru.akvine.zond.rules.support.MethodCalls;
+import ru.akvine.zond.rules.support.NullInputs;
 
 import java.util.List;
 import java.util.Locale;
@@ -23,7 +23,6 @@ import java.util.regex.Pattern;
 
 @Component
 public class ToMapWithoutMergeRule extends AbstractContextRule {
-    private static final String COLLECTORS = "Collectors";
     private static final Set<String> TO_MAP_METHODS = Set.of("toMap", "toConcurrentMap", "toUnmodifiableMap");
 
     // toMap(keyMapper, valueMapper): третьим аргументом идет функция слияния
@@ -60,7 +59,7 @@ public class ToMapWithoutMergeRule extends AbstractContextRule {
         return sourceFile.nodesOf(MethodCallExpr.class).stream()
                 .filter(call -> TO_MAP_METHODS.contains(call.getNameAsString()))
                 .filter(call -> call.getArguments().size() == ARGUMENTS_WITHOUT_MERGE)
-                .filter(call -> call.getScope().map(scope -> MethodCalls.isType(scope, COLLECTORS)).orElse(true))
+                .filter(NullInputs::collector)
                 // При запуске повтор ключа - ошибка настройки (два обработчика одного типа, два значения
                 // перечисления с одним кодом): падение сразу и есть нужное поведение
                 .filter(call -> !CodeContexts.isStartup(call))
@@ -72,6 +71,9 @@ public class ToMapWithoutMergeRule extends AbstractContextRule {
     }
 
     private boolean uniqueKey(MethodCallExpr collector, DatabaseStreamKeys keys) {
+        if (StreamCardinality.unique(collector)) {
+            return true;
+        }
         Expression key = collector.getArgument(0);
         return StreamKeySource.of(collector)
                 .filter(input -> input.uniqueByConstruction(key)

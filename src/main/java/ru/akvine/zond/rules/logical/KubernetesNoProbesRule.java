@@ -38,20 +38,19 @@ public class KubernetesNoProbesRule extends AbstractContextRule {
             if (!TextFiles.isKubernetes(file)) {
                 continue;
             }
-            for (Kubernetes.Workload workload : Kubernetes.workloads(file)) {
+            for (Kubernetes.Workload workload : Kubernetes.of(context).workloads(file)) {
                 // Задачам (Job, CronJob) проверки не нужны: они отработали и завершились
                 if (!workload.isLongRunning()) {
                     continue;
                 }
                 for (YamlNode container : workload.containers()) {
-                    boolean hasReadiness = container.get(READINESS).exists();
-                    boolean hasLiveness = container.get(LIVENESS).exists();
+                    boolean hasReadiness = configured(container.get(READINESS));
+                    boolean hasLiveness = configured(container.get(LIVENESS));
                     if (!hasReadiness || !hasLiveness) {
                         violations.add(violation(file.path(), container.line(),
                                 "У контейнера '" + container.get(NAME).text() + "' (" + workload.kind() + " "
                                         + workload.name() + ") нет " + missing(hasReadiness, hasLiveness)
-                                        + ": запросы пойдут на под, который еще не запустился, а зависший"
-                                        + " контейнер никто не перезапустит"));
+                                        + ". Проверьте условия допуска трафика и перезапуска контейнера"));
                     }
                 }
             }
@@ -67,6 +66,10 @@ public class KubernetesNoProbesRule extends AbstractContextRule {
     @Override
     public ErrorType errorType() {
         return ErrorType.LOGICAL;
+    }
+
+    private boolean configured(YamlNode probe) {
+        return probe.exists() && probe.scalarType() != YamlNode.ScalarType.NULL;
     }
 
     private String missing(boolean hasReadiness, boolean hasLiveness) {

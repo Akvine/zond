@@ -17,6 +17,7 @@ import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Loggers;
+import ru.akvine.zond.rules.support.concurrent.PoolActivity;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -65,7 +66,8 @@ public class IgnoredSubmitResultRule extends AbstractRule {
                     && !call.getArguments().isEmpty()
                     && call.getArguments().size() <= SUBMIT_MAX_ARGUMENTS;
 
-            if (isSubmit && call.getScope().filter(this::isExecutor).isPresent() && !catchesOwnErrors(call.getArgument(0))) {
+            if (isSubmit && call.getScope().filter(this::isExecutor).isPresent() && !PoolActivity.unreachableSubmission(call)
+                    && !catchesOwnErrors(call.getArgument(0))) {
                 violations.add(violation(sourceFile, call,
                         "Future из '" + call.getScope().get() + ".submit(...)' не используется: исключение"
                                 + " задачи останется внутри Future и нигде не появится; сохраните Future"

@@ -84,7 +84,7 @@ public class SqlConcatenationRule extends AbstractTaintRule {
             }
             if (!clientData.isEmpty()) {
                 reported.add(concatenation);
-                violations.add(violation(sourceFile, concatenation,
+                violations.add(violation(taint, sourceFile, concatenation,
                         "В SQL-запрос конкатенацией попадает " + String.join(", ", clientData) + "." + RECOMMENDATION));
             }
         }
@@ -109,7 +109,7 @@ public class SqlConcatenationRule extends AbstractTaintRule {
                 }
             }
             if (!inputs.isEmpty()) {
-                Violation finding = violation(sourceFile, query,
+                Violation finding = violation(taint, sourceFile, query,
                         "В текст запроса могут попасть внешние данные (" + String.join(", ", inputs) + ")." + RECOMMENDATION);
                 // На пути из другого метода могли проверять отдельные поля переданного объекта.
                 violations.add(!localSource && finding.confidence() == Confidence.CONFIRMED

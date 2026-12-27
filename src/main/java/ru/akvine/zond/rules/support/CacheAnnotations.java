@@ -15,6 +15,7 @@ import java.util.Set;
  */
 @UtilityClass
 public class CacheAnnotations {
+    private static final String PACKAGE = "org.springframework.cache.annotation";
     public static final String CACHEABLE = "Cacheable";
     public static final String CACHE_CONFIG = "CacheConfig";
     // @CachePut заменяет запись свежей - устаревшей она после этого не останется
@@ -27,8 +28,11 @@ public class CacheAnnotations {
      */
     public List<AnnotationExpr> find(NodeWithAnnotations<?> node, Set<String> names) {
         return node.getAnnotations().stream()
-                .flatMap(annotation -> annotation.findAll(AnnotationExpr.class).stream())
+                .filter(annotation -> AnnotationOrigin.matches(annotation, PACKAGE))
+                .flatMap(annotation -> annotation.getName().getIdentifier().equals("Caching")
+                        ? annotation.findAll(AnnotationExpr.class).stream() : java.util.stream.Stream.of(annotation))
                 .filter(annotation -> names.contains(annotation.getName().getIdentifier()))
+                .filter(annotation -> AnnotationOrigin.matches(annotation, PACKAGE))
                 .toList();
     }
 
@@ -36,28 +40,21 @@ public class CacheAnnotations {
         return !find(node, names).isEmpty();
     }
 
-    /**
-     * @return имена кешей из аннотации. Имя, заданное константой, берется как есть: CacheNames.USERS -> USERS.
-     * Пусто, если имя в аннотации не указано - тогда действует @CacheConfig класса
-     */
-    public Set<String> names(AnnotationExpr annotation) {
-        Optional<Expression> value = annotation.isSingleMemberAnnotationExpr()
-                ? Optional.of(annotation.asSingleMemberAnnotationExpr().getMemberValue())
-                : Queries.member(annotation, VALUE).or(() -> Queries.member(annotation, CACHE_NAMES));
-        Set<String> names = new LinkedHashSet<>();
-        value.ifPresent(expression -> {
-            List<Expression> items = expression.isArrayInitializerExpr()
-                    ? List.copyOf(expression.asArrayInitializerExpr().getValues())
-                    : List.of(expression);
-            items.forEach(item -> names.add(nameOf(item)));
-        });
-        return names;
+    /** Имена областей разрешаем в классе объявления. Неизвестные имена не объединяем по имени поля. */
+    public Set<String> names(AnnotationExpr annotation, ProjectClasses classes) {
+        Set<String> result = new LinkedHashSet<>();
+        for (Expression item : AnnotationValues.expressions(annotation, Set.of(VALUE, CACHE_NAMES))) {
+            AnnotationValues.text(item, classes).filter(name -> !name.isBlank()).ifPresent(result::add);
+        }
+        return result;
     }
 
-    private String nameOf(Expression item) {
-        return StringLiterals.textOf(item).orElseGet(() -> {
-            String text = item.toString();
-            return text.substring(text.lastIndexOf('.') + 1);
-        });
+    public Optional<String> option(AnnotationExpr annotation, String name, ProjectClasses classes) {
+        return Queries.member(annotation, name).flatMap(expression -> AnnotationValues.text(expression, classes))
+                .map(String::trim).filter(value -> !value.isEmpty());
+    }
+
+    public boolean flag(AnnotationExpr annotation, String name) {
+        return Queries.member(annotation, name).flatMap(ConstantValues::condition).orElse(false);
     }
 }

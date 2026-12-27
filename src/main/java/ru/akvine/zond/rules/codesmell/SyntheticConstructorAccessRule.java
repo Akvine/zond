@@ -9,6 +9,7 @@ import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
+import ru.akvine.zond.enums.TextFileType;
 import ru.akvine.zond.models.RuleParameter;
 import ru.akvine.zond.models.ScanContext;
 import ru.akvine.zond.models.SourceFile;
@@ -16,7 +17,7 @@ import ru.akvine.zond.models.TextFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractContextRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.files.TextFiles;
+import ru.akvine.zond.rules.files.JavaVersions;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -25,24 +26,11 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 @Component
 public class SyntheticConstructorAccessRule extends AbstractContextRule {
     private static final RuleParameter TARGET_RELEASE = new RuleParameter("target-release", 0,
             "Целевая версия байткода. При 0 требуется явно заданный target или release в сборке");
-    private static final String VERSION = "(?:1[._])?(\\d{1,2})";
-    private static final Pattern MAVEN_SETTING = Pattern.compile("<(?:maven\\.compiler\\.)?(?:release|target)>");
-    private static final Pattern GRADLE_SETTING = Pattern.compile(
-            "\\b(?:targetCompatibility|options\\.release)\\s*(?:=|\\.set\\(|\\(|['\"]|\\d|JavaVersion\\.)");
-    private static final Pattern MAVEN = Pattern.compile(
-            "<(?:maven\\.compiler\\.)?(?:release|target)>\\s*" + VERSION + "\\s*<");
-    private static final Pattern GRADLE = Pattern.compile(
-            "\\b(?:targetCompatibility|options\\.release)\\s*(?:=|\\.set\\(|\\()?\\s*['\"]?"
-                    + "(?:JavaVersion\\.VERSION_)?" + VERSION + "\\b");
-    private static final Pattern XML_COMMENTS = Pattern.compile("(?s)<!--.*?-->");
-    private static final Pattern GRADLE_COMMENTS = Pattern.compile("(?s)/\\*.*?\\*/|//[^\\n]*");
 
     @Override
     public List<RuleParameter> parameters() {
@@ -80,13 +68,10 @@ public class SyntheticConstructorAccessRule extends AbstractContextRule {
         if (configured < 0 || configured >= 11) {
             return List.of();
         }
-        Map<Path, Integer> releases = configured == 0 ? moduleReleases(context.textFiles()) : Map.of();
-        if (configured == 0 && releases.isEmpty()) {
-            return List.of();
-        }
+        JavaVersions versions = JavaVersions.of(context);
         List<Violation> violations = new ArrayList<>();
         for (SourceFile source : context.sources()) {
-            int target = configured == 0 ? findRelease(source.path(), releases) : configured;
+            int target = configured == 0 ? versions.forSource(source.path()).explicitTarget() : configured;
             if (target > 0 && target < 11) {
                 violations.addAll(checkLegacyTarget(source, target));
             }
@@ -95,41 +80,13 @@ public class SyntheticConstructorAccessRule extends AbstractContextRule {
     }
 
     public Map<Path, Integer> moduleReleases(List<TextFile> files) {
-        Map<Path, Integer> releases = new HashMap<>();
-        for (TextFile file : files) {
-            if (!TextFiles.isPom(file) && !TextFiles.isGradle(file)) {
-                continue;
-            }
-            Path root = file.path().toAbsolutePath().normalize().getParent();
-            boolean maven = TextFiles.isPom(file);
-            Pattern comments = maven ? XML_COMMENTS : GRADLE_COMMENTS;
-            String build = comments.matcher(String.join("\n", file.lines())).replaceAll("");
-            if (!maven && !Set.of("build.gradle", "build.gradle.kts").contains(file.path().getFileName().toString())) {
-                continue;
-            }
-            // Каталог самостоятельного модуля ограничивает поиск, даже если локальная версия
-            // вычисляется выражением. В таком случае target корневой сборки не доказан.
-            int target = explicitTarget(build, maven);
-            releases.merge(root, target, (first, next) -> first.equals(next) ? first : 0);
-        }
-        return releases;
+        return new JavaVersions(files).explicitTargets();
     }
 
     public int explicitTarget(String build, boolean maven) {
-        Matcher settings = (maven ? MAVEN_SETTING : GRADLE_SETTING).matcher(build);
-        Matcher value = (maven ? MAVEN : GRADLE).matcher(build);
-        int target = 0;
-        while (settings.find()) {
-            if (!value.region(settings.start(), build.length()).lookingAt()) {
-                return 0;
-            }
-            int next = Integer.parseInt(value.group(1));
-            if (next == 0 || target != 0 && target != next) {
-                return 0;
-            }
-            target = next;
-        }
-        return target;
+        TextFile file = new TextFile(Path.of(maven ? "pom.xml" : "build.gradle"), build.lines().toList(),
+                maven ? TextFileType.POM : TextFileType.GRADLE);
+        return new JavaVersions(List.of(file)).build(file).explicitTarget();
     }
 
     public int findRelease(Path source, Map<Path, Integer> releases) {

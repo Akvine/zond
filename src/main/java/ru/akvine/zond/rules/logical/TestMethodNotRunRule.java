@@ -13,6 +13,7 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.TestClasses;
+import ru.akvine.zond.rules.support.testing.JUnitEngine;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -50,11 +51,9 @@ public class TestMethodNotRunRule extends AbstractRule {
             boolean hasTests = type.getMethods().stream().anyMatch(this::isAnnotatedTest);
             for (MethodDeclaration method : type.getMethods()) {
                 if (isAnnotatedTest(method)) {
-                    if (method.isPrivate() || method.isStatic()) {
-                        violations.add(violation(sourceFile, method,
-                                "Тест '" + method.getNameAsString() + "' объявлен как "
-                                        + (method.isPrivate() ? "private" : "static") + ": JUnit такие методы не"
-                                        + " запускает, и тест молча пропускается; уберите модификатор")
+                    String issue = JUnitEngine.test(method).invalidTest(method, type);
+                    if (issue != null) {
+                        violations.add(violation(sourceFile, method, "Тест '" + method.getNameAsString() + "' " + issue)
                                 .withConfidence(Confidence.CONFIRMED));
                     }
                     continue;

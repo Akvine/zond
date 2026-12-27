@@ -11,47 +11,26 @@ import ru.akvine.zond.models.TextFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractContextRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.files.BuildFiles;
 import ru.akvine.zond.rules.files.ConfigKeys;
 import ru.akvine.zond.rules.files.TextFiles;
+import ru.akvine.zond.rules.support.binding.BootModules;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.util.Set;
 
 @Component
 public class GracefulShutdownMissingRule extends AbstractContextRule {
     private static final String SHUTDOWN = "server.shutdown";
-    private static final String GRACEFUL = "graceful";
-    private static final String IMMEDIATE = "immediate";
-    private static final String WEB_STARTER = "spring-boot-starter-web";
-    private static final String APPLICATION = "application";
-    private static final String CONSEQUENCE = " при выкладке и перезапуске запросы, которые выполняются в этот момент,"
-            + " обрываются, и клиенты получают ошибки;";
-
-    // <artifactId>spring-boot-starter-parent</artifactId> ... <version>3.2.1</version>
-    private static final Pattern PARENT = Pattern.compile("spring-boot-starter-parent");
-    private static final Pattern MAVEN_VERSION = Pattern.compile("<version>\\s*(\\d+)\\.(\\d+)[^<]*</version>");
-    // id 'org.springframework.boot' version '3.2.1'
-    private static final Pattern GRADLE_PLUGIN = Pattern.compile(
-            "org\\.springframework\\.boot['\")]*\\s+version\\s+['\"](\\d+)\\.(\\d+)");
-    private static final int VERSION_SEARCH_LINES = 4;
-
-    // С версии 3.4 плавная остановка включена по умолчанию
-    private static final int GRACEFUL_BY_DEFAULT_MAJOR = 3;
-    private static final int GRACEFUL_BY_DEFAULT_MINOR = 4;
-
-    /**
-     * Где в файле сборки объявлена версия Spring Boot
-     */
-    private record BootVersion(TextFile file, int line, int major, int minor) {
-
-        public boolean isGracefulByDefault() {
-            return major > GRACEFUL_BY_DEFAULT_MAJOR
-                    || major == GRACEFUL_BY_DEFAULT_MAJOR && minor >= GRACEFUL_BY_DEFAULT_MINOR;
-        }
-    }
+    private static final String CONSEQUENCE =
+            "При перезапуске могут прерваться запросы, которые приложение уже выполняет.";
+    private static final Set<String> WEB_STARTERS = Set.of("spring-boot-starter-web",
+            "spring-boot-starter-webmvc", "spring-boot-starter-webflux");
 
     @Override
     public String code() {
@@ -66,37 +45,75 @@ public class GracefulShutdownMissingRule extends AbstractContextRule {
     @Override
     public List<Violation> checkContext(ScanContext context) {
         List<Violation> violations = new ArrayList<>();
-        boolean graceful = false;
+        Map<Path, TextFile> builds = new LinkedHashMap<>();
+        for (TextFile file : context.textFiles()) {
+            if (TextFiles.isPom(file) || TextFiles.isGradle(file)) {
+                builds.putIfAbsent(file.path().toAbsolutePath().normalize().getParent(), file);
+            }
+        }
+        Map<Path, List<ConfigFile>> groups = new LinkedHashMap<>();
         for (ConfigFile file : context.configFiles()) {
-            Optional<ConfigProperty> shutdown = file.find(SHUTDOWN);
-            if (shutdown.isEmpty() || file.isNonProduction()) {
+            if (file.isNonProduction() || !ConfigKeys.baseName(file.path()).equals("application")) {
                 continue;
             }
-            graceful |= GRACEFUL.equalsIgnoreCase(shutdown.get().value().trim());
-            if (IMMEDIATE.equalsIgnoreCase(shutdown.get().value().trim())) {
-                violations.add(violation(file.path(), shutdown.get().line(),
-                        "Плавная остановка отключена (" + SHUTDOWN + "=immediate):" + CONSEQUENCE
-                                + " задайте " + SHUTDOWN + "=graceful").withConfidence(Confidence.CONFIRMED));
+            Path directory = file.path().toAbsolutePath().normalize().getParent();
+            while (directory != null && !builds.containsKey(directory)) {
+                directory = directory.getParent();
+            }
+            groups.computeIfAbsent(directory, ignored -> new ArrayList<>()).add(file);
+        }
+        for (Map.Entry<Path, TextFile> build : builds.entrySet()) {
+            TextFile file = build.getValue();
+            if (webStarter(file, context)) {
+                inspect(context, file, groups.getOrDefault(build.getKey(), List.of()), violations);
             }
         }
-        if (graceful || !violations.isEmpty() || !isWebApplication(context)) {
-            return violations;
+        if (builds.isEmpty()) {
+            explicit(groups.getOrDefault(null, List.of()), violations);
         }
-
-        // Без версии неизвестно, какое значение действует по умолчанию: молчим
-        Optional<BootVersion> version = findVersion(context).filter(found -> !found.isGracefulByDefault());
-        version.ifPresent(found -> {
-            Optional<ConfigFile> main = context.configFiles().stream()
-                    .filter(file -> APPLICATION.equals(ConfigKeys.baseName(file.path()))
-                            && ConfigKeys.profile(file.path()).isEmpty() && !file.isNonProduction())
-                    .findFirst();
-            String message = "Веб-приложение на Spring Boot " + found.major() + "." + found.minor()
-                    + " без плавной остановки: по умолчанию действует immediate," + CONSEQUENCE
-                    + " задайте " + SHUTDOWN + "=graceful и spring.lifecycle.timeout-per-shutdown-phase";
-            violations.add(main.map(file -> violation(file.path(), message))
-                    .orElseGet(() -> violation(found.file().path(), found.line(), message)));
-        });
         return violations;
+    }
+
+    private boolean webStarter(TextFile file, ScanContext context) {
+        return BuildFiles.dependencies(file, context).stream().anyMatch(dep -> !dep.managed() && !dep.isTestOnly()
+                && dep.group().equals("org.springframework.boot") && WEB_STARTERS.contains(dep.artifact()));
+    }
+
+    private void inspect(ScanContext context, TextFile build, List<ConfigFile> configs, List<Violation> violations) {
+        if (configs.stream().anyMatch(this::webDisabled) || explicit(configs, violations)) {
+            return;
+        }
+        BootModules.of(context).declaration(build.path()).filter(found -> found.version().isAtLeast(2, 3, 0)
+                && !found.version().isAtLeast(3, 4, 0)).ifPresent(found -> {
+            String message = "Веб-приложение на Spring Boot " + found.version().major() + "." + found.version().minor()
+                    + " использует immediate по умолчанию. " + CONSEQUENCE
+                    + " Проверьте server.shutdown=graceful и spring.lifecycle.timeout-per-shutdown-phase";
+            Optional<ConfigFile> main = configs.stream().filter(file -> ConfigKeys.profile(file.path()).isEmpty())
+                    .findFirst();
+            violations.add(main.map(file -> violation(file.path(), message))
+                    .orElseGet(() -> violation(build.path(), found.file().path().equals(build.path()) ? found.line() : 1,
+                            message)));
+        });
+    }
+
+    private boolean webDisabled(ConfigFile file) {
+        return ConfigKeys.profile(file.path()).isEmpty() && file.productionValues("spring.main.web-application-type")
+                .stream().anyMatch(setting -> "none".equalsIgnoreCase(setting.value().trim()));
+    }
+
+    private boolean explicit(List<ConfigFile> configs, List<Violation> violations) {
+        boolean declared = false;
+        for (ConfigFile file : configs) {
+            for (ConfigProperty mode : file.productionValues(SHUTDOWN)) {
+                declared = true;
+                if ("immediate".equalsIgnoreCase(mode.value().trim())) {
+                    violations.add(violation(file.path(), mode.line(),
+                            "Плавная остановка отключена (server.shutdown=immediate). " + CONSEQUENCE
+                                    + " Задайте server.shutdown=graceful").withConfidence(Confidence.CONFIRMED));
+                }
+            }
+        }
+        return declared;
     }
 
     @Override
@@ -107,43 +124,5 @@ public class GracefulShutdownMissingRule extends AbstractContextRule {
     @Override
     public ErrorType errorType() {
         return ErrorType.RESOURCE;
-    }
-
-    private boolean isWebApplication(ScanContext context) {
-        return context.textFiles().stream()
-                .filter(file -> TextFiles.isPom(file) || TextFiles.isGradle(file))
-                .flatMap(file -> file.lines().stream())
-                .anyMatch(line -> line.contains(WEB_STARTER));
-    }
-
-    private Optional<BootVersion> findVersion(ScanContext context) {
-        for (TextFile file : context.textFiles()) {
-            boolean pom = TextFiles.isPom(file);
-            if (!pom && !TextFiles.isGradle(file)) {
-                continue;
-            }
-            for (int index = 0; index < file.lines().size(); index++) {
-                String line = file.lines().get(index);
-                Matcher plugin = GRADLE_PLUGIN.matcher(line);
-                if (!pom && plugin.find()) {
-                    return Optional.of(version(file, index, plugin));
-                }
-                if (!pom || !PARENT.matcher(line).find()) {
-                    continue;
-                }
-                // Версия родителя стоит в той же строке либо в нескольких следующих
-                for (int next = index; next < Math.min(file.lines().size(), index + VERSION_SEARCH_LINES); next++) {
-                    Matcher version = MAVEN_VERSION.matcher(file.lines().get(next));
-                    if (version.find()) {
-                        return Optional.of(version(file, next, version));
-                    }
-                }
-            }
-        }
-        return Optional.empty();
-    }
-
-    private BootVersion version(TextFile file, int index, Matcher matcher) {
-        return new BootVersion(file, index + 1, Integer.parseInt(matcher.group(1)), Integer.parseInt(matcher.group(2)));
     }
 }

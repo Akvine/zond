@@ -93,13 +93,23 @@ public final class CallGraph {
 
     public static Incoming incoming(List<SourceFile> sources) {
         CallGraph graph = CACHE.get(sources, CallGraph::new);
-        return target -> graph.uniqueCallsTo(sources, target);
+        return target -> graph.uniqueCallsTo(sources, target, false);
+    }
+
+    /** Для универсальной проверки одного неоднозначного ребра достаточно, чтобы отказаться от вывода. */
+    public static Incoming unambiguousIncoming(List<SourceFile> sources) {
+        CallGraph graph = CACHE.get(sources, CallGraph::new);
+        return target -> graph.uniqueCallsTo(sources, target, true);
     }
 
     public static CallGraph of(List<SourceFile> sources) {
         CallGraph graph = CACHE.get(sources, CallGraph::new);
         graph.complete(sources);
         return graph;
+    }
+
+    public List<SourceFile> sources() {
+        return sources;
     }
 
     public OperationIndex operations() {
@@ -124,7 +134,8 @@ public final class CallGraph {
     }
 
     // Частичный граф не передаём другим правилам. Они получают полный граф после достройки под тем же монитором.
-    private synchronized List<Call> uniqueCallsTo(List<SourceFile> sources, MethodDeclaration target) {
+    private synchronized List<Call> uniqueCallsTo(List<SourceFile> sources, MethodDeclaration target,
+                                                  boolean requireAll) {
         if (!complete) {
             if (pending == null) {
                 pending = new PendingCalls();
@@ -132,8 +143,10 @@ public final class CallGraph {
             }
             pending.resolve(target.getNameAsString(), this::link);
         }
-        return callsTo(target).stream().filter(call -> targetsOf(call.site()).size() == 1
+        List<Call> calls = callsTo(target);
+        List<Call> unique = calls.stream().filter(call -> targetsOf(call.site()).size() == 1
                 && targetsOf(call.site()).getFirst() == target).toList();
+        return requireAll && unique.size() != calls.size() ? List.of() : unique;
     }
 
     private void complete(List<SourceFile> sources) {

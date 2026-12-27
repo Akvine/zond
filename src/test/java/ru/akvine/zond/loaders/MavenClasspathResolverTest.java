@@ -154,8 +154,18 @@ class MavenClasspathResolverTest {
     }
 
     @Test
-    public void notMavenProjectHasNoLibraries() throws IOException {
+    public void resolvesInlineGradleDependencyWithoutMavenProject() throws IOException {
         Files.writeString(project.resolve("build.gradle"), "dependencies { implementation 'org.demo:lib-b:3.0' }");
+
+        MavenClasspathResolver.Resolved resolved = new MavenClasspathResolver(repository).resolve(project);
+
+        assertThat(names(resolved.jars())).containsExactly("lib-b-3.0.jar");
+        assertThat(resolved.missing()).isEmpty();
+    }
+
+    @Test
+    public void notMavenProjectHasNoLibraries() throws IOException {
+        Files.writeString(project.resolve("build.gradle"), "dependencies { /* implementation 'org.demo:lib-b:3.0' */ }");
 
         MavenClasspathResolver.Resolved resolved = new MavenClasspathResolver(repository).resolve(project);
 
@@ -178,5 +188,38 @@ class MavenClasspathResolverTest {
 
     private List<String> names(List<Path> jars) {
         return jars.stream().map(jar -> jar.getFileName().toString()).toList();
+    }
+
+    @Test
+    public void usesActiveByDefaultPropertiesAndDependenciesWithoutRunningTheBuild() throws IOException {
+        Files.writeString(project.resolve("pom.xml"), """
+                <project>
+                  <modelVersion>4.0.0</modelVersion>
+                  <groupId>org.demo</groupId><artifactId>app</artifactId><version>1.0</version>
+                  <properties><lib.version>9.9</lib.version></properties>
+                  <dependencies>
+                    <dependency><groupId>org.demo</groupId><artifactId>lib-b</artifactId>
+                      <version>${lib.version}</version></dependency>
+                  </dependencies>
+                  <profiles>
+                    <profile>
+                      <id>default</id>
+                      <activation><activeByDefault>true</activeByDefault></activation>
+                      <properties><lib.version>3.0</lib.version></properties>
+                      <dependencies>
+                        <dependency><groupId>org.demo</groupId><artifactId>lib-c</artifactId>
+                          <version>1.5</version></dependency>
+                      </dependencies>
+                    </profile>
+                    <profile>
+                      <id>special</id>
+                      <properties><lib.version>0.1</lib.version></properties>
+                    </profile>
+                  </profiles>
+                </project>
+                """);
+        MavenClasspathResolver.Resolved resolved = new MavenClasspathResolver(repository).resolve(project);
+        assertThat(names(resolved.jars())).containsExactlyInAnyOrder("lib-b-3.0.jar", "lib-c-1.5.jar");
+        assertThat(resolved.missing()).isEmpty();
     }
 }

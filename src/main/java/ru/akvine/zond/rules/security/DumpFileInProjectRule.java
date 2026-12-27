@@ -4,36 +4,25 @@ import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
-import ru.akvine.zond.models.ScanContext;
 import ru.akvine.zond.models.Violation;
-import ru.akvine.zond.rules.AbstractContextRule;
+import ru.akvine.zond.rules.AbstractFolderRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.files.GitIgnore;
 
-import java.io.IOException;
-import java.io.UncheckedIOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
-import java.util.Set;
 import java.util.regex.Pattern;
-import java.util.stream.Stream;
 
 /**
  * Дамп памяти, файл базы или лог в папке проекта, не закрытый .gitignore. В дампе памяти лежит все, что было
  * в памяти процесса: пароли, токены, данные клиентов. Один git add . - и файл уходит в репозиторий насовсем.
  */
 @Component
-public class DumpFileInProjectRule extends AbstractContextRule {
-    // Каталоги сборки и служебные: их содержимое в репозиторий не попадает
-    private static final Set<String> SKIPPED_DIRECTORIES = Set.of(
-            "build", "target", "out", "node_modules", ".git", ".gradle", ".idea", ".mvn", ".settings");
+public class DumpFileInProjectRule extends AbstractFolderRule {
     private static final int MAX_DEPTH = 6;
-    private static final int MAX_FILES = 50_000;
 
     private enum Kind {
         HEAP_DUMP(Pattern.compile(".*\\.hprof(\\.gz)?"), ErrorLevel.MAJOR,
@@ -77,15 +66,14 @@ public class DumpFileInProjectRule extends AbstractContextRule {
     }
 
     @Override
-    public List<Violation> checkContext(ScanContext context) {
-        Path root = context.root().toAbsolutePath().normalize();
-        if (!Files.isDirectory(root)) {
-            return List.of();
-        }
+    protected int depth() {
+        return MAX_DEPTH;
+    }
+
+    @Override
+    protected List<Violation> checkFolder(Path root, List<Path> files) {
         GitIgnore ignore = GitIgnore.of(root);
         boolean repository = ignore.isRepository();
-        List<Path> files = new ArrayList<>();
-        findFiles(root, files);
         List<Violation> violations = new ArrayList<>();
         for (Path file : files) {
             Optional<Kind> kind = Kind.of(file);
@@ -117,26 +105,5 @@ public class DumpFileInProjectRule extends AbstractContextRule {
     @Override
     public Confidence confidence() {
         return Confidence.PROBABLE;
-    }
-
-    private void findFiles(Path root, List<Path> found) {
-        try (Stream<Path> files = Files.walk(root, MAX_DEPTH)) {
-            files.limit(MAX_FILES)
-                    .filter(file -> !isInSkippedDirectory(root.relativize(file)))
-                    .filter(Files::isRegularFile)
-                    .sorted(Comparator.naturalOrder())
-                    .forEach(found::add);
-        } catch (IOException | UncheckedIOException exception) {
-            // Папка не прочиталась целиком - сообщаем о том, что успели найти
-        }
-    }
-
-    private boolean isInSkippedDirectory(Path relative) {
-        for (Path part : relative) {
-            if (SKIPPED_DIRECTORIES.contains(part.toString())) {
-                return true;
-            }
-        }
-        return false;
     }
 }

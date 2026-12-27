@@ -8,8 +8,7 @@ import com.github.javaparser.ast.body.*;
 import com.github.javaparser.ast.expr.*;
 import com.github.javaparser.ast.stmt.*;
 import java.util.*;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import ru.akvine.zond.rules.support.cache.CacheRollbacks;
 
 public final class ServiceBoundaries {
     public enum Kind {
@@ -26,7 +25,6 @@ public final class ServiceBoundaries {
 
     private static final Set<String> INJECTION =
             Set.of("Autowired", "Inject", "Resource", "Value", "PersistenceContext");
-    private static final Pattern REFERENCE = Pattern.compile("\\$\\{([\\w.\\-]+)}");
     private static final Set<String> RUNTIME = Set.of(
             "RuntimeException",
             "IllegalArgumentException",
@@ -48,15 +46,13 @@ public final class ServiceBoundaries {
         switch (kind) {
             case BEAN_DEPENDENCY_BEFORE_INJECTION -> flow.injection();
             case RETRY_ADVICE_INSIDE_TRANSACTION -> flow.order();
-            case CIRCULAR_PROPERTY_REFERENCE -> flow.properties();
+            case CIRCULAR_PROPERTY_REFERENCE -> PropertyCycles.inspect(scan);
             case REMOTE_EFFECT_AFTER_ROLLBACK -> scan.methods()
                     .filter(m -> m.getBody().isPresent() && TransactionScopes.isTransactional(m))
                     .forEach(flow::external);
             case KAFKA_OFFSET_BEFORE_PROCESSING -> scan.calls("commitSync", "commitAsync")
                     .forEach(flow::offset);
-            case CACHE_PUT_ON_ROLLBACK -> scan.methods()
-                    .filter(m -> Annotations.has(m, "CachePut") && TransactionScopes.isTransactional(m))
-                    .forEach(flow::cache);
+            case CACHE_PUT_ON_ROLLBACK -> CacheRollbacks.inspect(scan, flow::transactionSurroundsCache);
             case REST_CLIENT_CONTRACT_MISMATCH -> HttpContracts.inspect(scan);
             case INVALID_MAPPING_PATH -> scan.classes().all().stream()
                     .filter(c -> Annotations.findEffective(c, Set.of("Mapper"))
@@ -252,33 +248,6 @@ public final class ServiceBoundaries {
                                 + ". Ошибка предыдущей попытки может оставить общую транзакцию в rollback-only"));
     }
 
-    private void properties() {
-        if (scan.context().configFiles().isEmpty()) {
-            return;
-        }
-        for (ClassOrInterfaceDeclaration type : scan.classes().all()) {
-            if (!SpringBeans.isBean(type) || conditions.match(type) == SpringConditions.Match.NO) {
-                continue;
-            }
-            for (FieldDeclaration field : type.getFields()) {
-                String text = annotation(field, "Value", "value");
-                LinkedHashSet<String> visited = new LinkedHashSet<String>();
-                for (int i = 0; i < 32; i++) {
-                    Matcher match = REFERENCE.matcher(text);
-                    if (!match.matches()) {
-                        break;
-                    }
-                    String key = match.group(1);
-                    if (!visited.add(key)) {
-                        scan.report(field, "Цепочка обязательных свойств " + String.join(" → ", visited) + " → " + key);
-                        break;
-                    }
-                    text = scan.setting(key).orElse("");
-                }
-            }
-        }
-    }
-
     private boolean remote(MethodCallExpr call) {
         if (Set.of("RestTemplate", "RestOperations").contains(receiverType(call))
                 && named(call, "postForEntity", "postForObject", "put", "delete", "patchForObject")) {
@@ -397,29 +366,10 @@ public final class ServiceBoundaries {
         }
     }
 
-    private void cache(MethodDeclaration m) {
-        if (m.getType().isVoidType()
-                || !annotation(m, "CachePut", "unless").isBlank()
-                || !annotation(m, "CachePut", "condition").isBlank()) {
-            return;
-        }
-        for (MethodCallExpr call : inside(m)
-                .filter(c -> named(c, "setRollbackOnly") && !CodeContexts.isDeferred(c))
-                .toList()) {
-            if (!(call.getScope().orElse(null) instanceof MethodCallExpr scope)
-                    || !named(scope, "currentTransactionStatus")
-                    || !receiver(scope).endsWith("TransactionAspectSupport")) {
-                continue;
-            }
-            BlockStmt block = call.findAncestor(BlockStmt.class).orElse(null);
-            if (block != null
-                    && block.getStatements().stream().anyMatch(s -> s instanceof ReturnStmt ret && before(call, ret))) {
-                issue(
-                        m,
-                        call,
-                        "Нормальный возврат из @CachePut после setRollbackOnly. Проверьте синхронизацию кеша с коммитом");
-            }
-        }
+    private boolean transactionSurroundsCache() {
+        Optional<Integer> tx = advice("EnableTransactionManagement");
+        Optional<Integer> cache = advice("EnableCaching");
+        return tx.isPresent() && cache.isPresent() && tx.get() < cache.get();
     }
 
     public void mapping(MethodDeclaration method) {

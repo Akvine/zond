@@ -3,9 +3,13 @@ package ru.akvine.zond.rules.support;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.NameExpr;
+import com.github.javaparser.ast.stmt.BlockStmt;
+import com.github.javaparser.ast.stmt.Statement;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -30,9 +34,42 @@ public final class ReactiveExecution {
                 return null;
             }
         } else if (ConstantValues.isReassigned(variable)) {
-            return null;
+            return assignedBefore(variable, reference);
         }
         return variable.getInitializer().map(Nodes::unwrap).orElse(null);
+    }
+
+    /** Только безусловное присваивание в том же блоке. Разные пути не склеиваются в одну цепочку. */
+    private static Expression assignedBefore(VariableDeclarator variable, Expression reference) {
+        BlockStmt block = variable.findAncestor(BlockStmt.class).orElse(null);
+        if (block == null || reference.findAncestor(BlockStmt.class).orElse(null) != block) {
+            return null;
+        }
+        Expression current = variable.getInitializer().orElse(null);
+        for (Statement statement : block.getStatements()) {
+            if (Nodes.isInside(reference, statement)) {
+                if (writes(statement, variable)) {
+                    return null;
+                }
+                return current == null ? null : Nodes.unwrap(current);
+            }
+            if (statement.isExpressionStmt() && statement.asExpressionStmt().getExpression() instanceof AssignExpr write
+                    && writesTo(write, variable) && write.getOperator() == AssignExpr.Operator.ASSIGN) {
+                current = write.getValue();
+            } else if (writes(statement, variable)) {
+                current = null;
+            }
+        }
+        return null;
+    }
+
+    private static boolean writes(Statement statement, VariableDeclarator variable) {
+        return statement.findFirst(AssignExpr.class, write -> writesTo(write, variable)).isPresent();
+    }
+
+    private static boolean writesTo(AssignExpr write, VariableDeclarator variable) {
+        return write.getTarget() instanceof NameExpr name && name.getNameAsString().equals(variable.getNameAsString())
+                && LocalTypes.findDeclaration(name).orElse(null) == variable;
     }
 
     public static List<MethodCallExpr> upstream(Expression expression) {

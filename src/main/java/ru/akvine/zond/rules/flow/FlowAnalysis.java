@@ -75,6 +75,14 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
         NON_FINITE_ARITHMETIC,
         INDEX_OUT_OF_BOUNDS,
         EMPTY_OPTIONAL,
+        NULL_STREAM_ELEMENT,
+        QUEUE_NULL,
+        QUEUE_EMPTY,
+        STACK_EMPTY,
+        QUEUE_CAPACITY,
+        NULL_OPTIONAL_INPUT,
+        NULL_IMMUTABLE_INPUT,
+        NULL_COLLECTOR_INPUT,
         USE_AFTER_CLOSE
     }
 
@@ -544,8 +552,10 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
     // Константное условие внутри вызова часто означает нормальный выбор ветки по аргументу.
     private boolean isCallError(Finding finding) {
         return switch (finding.kind()) {
-            case DIVISION_BY_ZERO, NON_FINITE_ARITHMETIC, NULL_DEREFERENCE, EMPTY_OPTIONAL -> true;
-            case NULL_ARGUMENT, INDEX_OUT_OF_BOUNDS -> finding.confidence() == Confidence.CONFIRMED;
+            case DIVISION_BY_ZERO, NON_FINITE_ARITHMETIC, NULL_DEREFERENCE, EMPTY_OPTIONAL, NULL_STREAM_ELEMENT,
+                    QUEUE_NULL, QUEUE_EMPTY, STACK_EMPTY, QUEUE_CAPACITY -> true;
+            case NULL_ARGUMENT, INDEX_OUT_OF_BOUNDS, NULL_IMMUTABLE_INPUT, NULL_COLLECTOR_INPUT, NULL_OPTIONAL_INPUT ->
+                    finding.confidence() == Confidence.CONFIRMED;
             default -> false;
         };
     }

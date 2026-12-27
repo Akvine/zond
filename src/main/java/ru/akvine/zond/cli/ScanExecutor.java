@@ -17,6 +17,8 @@ import ru.akvine.zond.models.ScanResult;
 import ru.akvine.zond.printers.PrinterFactory;
 import ru.akvine.zond.printers.StatisticReportPrinter;
 import ru.akvine.zond.rules.files.MigrationBaseline;
+import ru.akvine.zond.rules.support.openapi.OpenApiBaseline;
+import ru.akvine.zond.rules.support.protobuf.ProtoBaseline;
 import ru.akvine.zond.services.Failures;
 import ru.akvine.zond.services.Scanner;
 
@@ -128,8 +130,11 @@ public class ScanExecutor {
             Path input = singleFile ? root.resolve(target.getFileName()) : root;
             // Снимок ветки не должен использовать содержимое target из рабочего дерева.
             ScanOptions branchOptions = optionsOf(input, settings, null).withChangedFiles(included);
-            ScanResult scan = scanner.scanSnapshot(input, branchOptions,
-                    context -> MigrationBaseline.attach(context, directory, selection, branchOptions));
+            ScanResult scan = scanner.scanSnapshot(input, branchOptions, context -> {
+                MigrationBaseline.attach(context, directory, selection, branchOptions);
+                ProtoBaseline.attach(context, directory, selection, branchOptions);
+                OpenApiBaseline.attach(context, directory, selection, branchOptions);
+            });
             return new BranchReport(root, directory).restore(scan, target, selection.description());
         }
     }

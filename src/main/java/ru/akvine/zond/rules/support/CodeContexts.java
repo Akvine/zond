@@ -290,6 +290,21 @@ public class CodeContexts {
         return catchingClause(node, exceptions).isPresent();
     }
 
+    /** Исключение перехвачено в том же вычислении. Внешний try не охватывает отложенный вызов лямбды. */
+    public static boolean handlesRuntimeFailure(Node site, String failure) {
+        Set<String> names = Set.of(failure, "RuntimeException", "Exception", "Throwable");
+        CatchClause clause = catchingClause(site, names).orElse(null);
+        if (clause == null || clause.getBody().findFirst(ThrowStmt.class,
+                statement -> !Nodes.isInNestedScope(statement, clause)).isPresent()) {
+            return false;
+        }
+        Node attempt = clause.getParentNode().orElse(null);
+        if (attempt == null || Nodes.isInNestedScope(site, attempt)) {
+            return false;
+        }
+        return catchesAny(clause, Set.of(failure)) || !clause.getBody().getStatements().isEmpty();
+    }
+
     /** Первая подходящая ветка catch. Инициализация ресурса тоже защищена этим try. */
     public Optional<CatchClause> catchingClause(Node node, Set<String> exceptions) {
         Node child = node;

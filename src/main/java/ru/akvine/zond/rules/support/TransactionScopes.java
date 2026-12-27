@@ -103,6 +103,10 @@ public class TransactionScopes {
      * @return true, если код в этом месте выполняется в транзакции - своей либо открытой выше по цепочке вызовов
      */
     public boolean isInTransaction(Node node, CallGraph graph) {
+        return isInTransaction(node, graph, CALLER_DEPTH);
+    }
+
+    public static boolean isInTransaction(Node node, CallGraph graph, int callerDepth) {
         return Nodes.enclosingCallable(node)
                 .filter(MethodDeclaration.class::isInstance)
                 .map(MethodDeclaration.class::cast)
@@ -110,7 +114,7 @@ public class TransactionScopes {
                 .filter(method -> opensTransaction(node, method, graph)
                         || !CodeContexts.isDeferred(node) && enclosingCallback(node).isEmpty()
                                 && isAlwaysInTransaction(
-                                method, graph, CALLER_DEPTH, Collections.newSetFromMap(new IdentityHashMap<>())))
+                                method, graph, Math.max(0, callerDepth), Collections.newSetFromMap(new IdentityHashMap<>())))
                 .isPresent();
     }
 
@@ -286,7 +290,13 @@ public class TransactionScopes {
                     && !graph.templateCallbacks().coversReferences(method, graph)) {
                 return false;
             }
+            boolean ownTransaction = graph.contexts().of(method).entry() == SpringContexts.Scope.DECLARATIVE;
             return callers.stream().allMatch(call -> {
+                // Каждый вход проверяется отдельно. Внешний вызов создаёт свою границу,
+                // а вызов через this должен унаследовать транзакцию конкретного вызывающего.
+                if (ownTransaction && throughProxy(call.site(), method)) {
+                    return true;
+                }
                 if (leavesTransaction(call.site(), method)) {
                     return false;
                 }

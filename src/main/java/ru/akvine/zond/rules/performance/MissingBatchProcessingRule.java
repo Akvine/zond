@@ -12,6 +12,9 @@ import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.DatabaseExecution;
 import ru.akvine.zond.rules.support.DatabasePartitions;
+import ru.akvine.zond.rules.support.JdbcBatches;
+import ru.akvine.zond.rules.support.JdbcReceivers;
+import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Loops;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Repositories;
@@ -27,13 +30,9 @@ public class MissingBatchProcessingRule extends AbstractRule {
     private static final String UPDATE = "update";
     private static final String EXECUTE_UPDATE = "executeUpdate";
 
-    // JdbcTemplate, Statement и EntityManager узнаем по типу, а если тип определить не удалось - по имени объекта
-    private static final Set<String> JDBC_TEMPLATE_TYPES = Set.of(
-            "JdbcTemplate", "JdbcOperations", "NamedParameterJdbcTemplate", "NamedParameterJdbcOperations");
-    private static final Set<String> STATEMENT_TYPES = Set.of("Statement", "Query");
+    private static final Set<String> QUERY_TYPES = Set.of("Query", "TypedQuery", "MutationQuery", "NativeQuery");
     private static final Set<String> ENTITY_MANAGER_TYPES = Set.of("EntityManager", "Session");
 
-    private static final Pattern JDBC_TEMPLATE = Pattern.compile(".*jdbctemplate.*", Pattern.CASE_INSENSITIVE);
     private static final Pattern ENTITY_MANAGER =
             Pattern.compile("^(em|session)$|.*entitymanager.*", Pattern.CASE_INSENSITIVE);
     private static final Set<String> ENTITY_MANAGER_WRITES = Set.of("persist", "merge");
@@ -93,18 +92,42 @@ public class MissingBatchProcessingRule extends AbstractRule {
         Expression scope = call.getScope().get();
         String receiver = MethodCalls.receiverName(scope);
         String method = call.getNameAsString();
-        if (UPDATE.equals(method) && Types.isKindOf(scope, JDBC_TEMPLATE_TYPES)
-                .orElseGet(() -> JDBC_TEMPLATE.matcher(receiver).matches())) {
+        if (UPDATE.equals(method) && JdbcBatches.isJdbcTemplate(scope)) {
             return Optional.of("используйте batchUpdate(...)");
         }
-        if (EXECUTE_UPDATE.equals(method) && Types.isKindOf(scope, STATEMENT_TYPES)
-                .orElseGet(() -> !Repositories.isRepository(receiver))) {
+        if (EXECUTE_UPDATE.equals(method) && isUpdateStatement(scope, receiver)) {
             return Optional.of("используйте addBatch() и executeBatch()");
         }
-        if (ENTITY_MANAGER_WRITES.contains(method) && Types.isKindOf(scope, ENTITY_MANAGER_TYPES)
-                .orElseGet(() -> ENTITY_MANAGER.matcher(receiver).matches())) {
+        if (ENTITY_MANAGER_WRITES.contains(method) && isManager(scope, receiver)) {
             return Optional.of("включите hibernate.jdbc.batch_size и делайте flush() / clear() пачками");
         }
         return Optional.empty();
+    }
+
+    private boolean isUpdateStatement(Expression scope, String receiver) {
+        String type = LocalTypes.typeOf(scope).orElse("");
+        if (QUERY_TYPES.contains(type)) {
+            return persistenceContract(scope, type) || JdbcReceivers.contract(scope, type, "org.hibernate.query." + type);
+        }
+        if (JdbcReceivers.statement(scope)) {
+            return true;
+        }
+        return Types.isKindOf(scope, QUERY_TYPES).orElseGet(() -> type.isEmpty() && !Repositories.isRepository(receiver));
+    }
+
+    private boolean isManager(Expression scope, String receiver) {
+        String type = LocalTypes.typeOf(scope).orElse("");
+        if (type.equals("EntityManager")) {
+            return persistenceContract(scope, type);
+        }
+        if (type.equals("Session")) {
+            return JdbcReceivers.contract(scope, type, "org.hibernate.Session");
+        }
+        return LocalTypes.isAnyOf(scope, ENTITY_MANAGER_TYPES, () -> ENTITY_MANAGER.matcher(receiver).matches());
+    }
+
+    private boolean persistenceContract(Expression scope, String type) {
+        return JdbcReceivers.contract(scope, type, "jakarta.persistence." + type)
+                || JdbcReceivers.contract(scope, type, "javax.persistence." + type);
     }
 }

@@ -107,7 +107,7 @@ public class SsrfRule extends AbstractTaintRule {
         taint.findSource(address)
                 .filter(source -> source.kind() != Taint.Kind.EXTERNAL && !EXTERNAL_ORIGIN.matcher(source.text()).find())
                 .ifPresent(source -> {
-                    Violation violation = violation(sourceFile, node,
+                    Violation violation = violation(taint, sourceFile, node,
                             "Адрес запроса берется из данных клиента '" + source + "': так можно заставить сервер"
                                     + " обратиться к внутренним адресам (SSRF); сверяйте узел со списком разрешенных");
                     // base + key: начало адреса задано не клиентом, и подменить узел можно, только если оно

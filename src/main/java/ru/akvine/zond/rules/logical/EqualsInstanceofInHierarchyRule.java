@@ -4,21 +4,26 @@ import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.AnnotationExpr;
-import com.github.javaparser.ast.expr.InstanceOfExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
+import ru.akvine.zond.models.RuleParameter;
+import ru.akvine.zond.models.ScanContext;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
+import ru.akvine.zond.rules.ContextRule;
 import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.files.LombokEqualitySettings;
+import ru.akvine.zond.rules.files.LombokEqualitySettings.Mode;
 import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.EqualityComparisons;
 import ru.akvine.zond.rules.support.EqualityContracts;
 import ru.akvine.zond.rules.support.EqualityState;
+import ru.akvine.zond.rules.support.LombokAccessors;
 import ru.akvine.zond.rules.support.ProjectClasses;
 
 import java.util.ArrayList;
@@ -26,6 +31,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * Наследник класса-значения с новым полем. Расширить класс, у которого есть equals, и добавить поле, не нарушив
@@ -33,7 +39,10 @@ import java.util.Set;
  * Поэтому классы-значения объявляют final, а новые данные добавляют композицией.
  */
 @Component
-public class EqualsInstanceofInHierarchyRule extends AbstractRule implements ProjectRule {
+public class EqualsInstanceofInHierarchyRule extends AbstractRule implements ProjectRule, ContextRule {
+    private static final RuleParameter INCLUDE_TRACE = new RuleParameter("include-trace-metadata", 0,
+            "1 включает замечания о сгенерированных идентификаторах трассировки без найденных сравнений");
+
     private static final String GET_CLASS = "getClass";
     private static final String CALL_SUPER = "callSuper";
 
@@ -59,6 +68,11 @@ public class EqualsInstanceofInHierarchyRule extends AbstractRule implements Pro
     }
 
     @Override
+    public List<RuleParameter> parameters() {
+        return List.of(INCLUDE_TRACE);
+    }
+
+    @Override
     public String code() {
         return RuleCodes.EQUALS_INSTANCEOF_IN_HIERARCHY_RULE_CODE;
     }
@@ -70,7 +84,23 @@ public class EqualsInstanceofInHierarchyRule extends AbstractRule implements Pro
     }
 
     @Override
+    public List<Violation> check(SourceFile sourceFile) {
+        return checkProject(List.of(sourceFile));
+    }
+
+    @Override
+    public List<Violation> checkContext(ScanContext context) {
+        LombokEqualitySettings settings = new LombokEqualitySettings(context);
+        return checkProject(context.sources(), file -> settings.forSource(file.path()));
+    }
+
+    @Override
     public List<Violation> checkProject(List<SourceFile> sourceFiles) {
+        return checkProject(sourceFiles, file -> Mode.WARN);
+    }
+
+    private List<Violation> checkProject(List<SourceFile> sourceFiles, Function<SourceFile, Mode> settings) {
+        boolean includeTrace = value(INCLUDE_TRACE) > 0;
         ProjectClasses classes = ProjectClasses.of(sourceFiles);
         Set<String> candidates = new HashSet<>();
         List<Pending> pending = new ArrayList<>();
@@ -82,10 +112,12 @@ public class EqualsInstanceofInHierarchyRule extends AbstractRule implements Pro
                         || Annotations.hasAny(type, STORED) || Annotations.hasAny(parent.get(), STORED)) {
                     continue;
                 }
-                Optional<Problem> problem = describe(type, parent.get());
+                Optional<Problem> problem = describe(type, parent.get(), settings.apply(sourceFile));
                 if (problem.isPresent()) {
                     candidates.add(type.getNameAsString());
-                    pending.add(new Pending(sourceFile, type, problem.get()));
+                    boolean traceOnly = !includeTrace && problem.get().generated() && kindOf(type) == Kind.LOMBOK
+                            && kindOf(parent.get()) == Kind.LOMBOK && EqualityState.onlyGeneratedTrace(parent.get(), type);
+                    pending.add(new Pending(sourceFile, type, problem.get(), traceOnly));
                 }
             }
         }
@@ -95,7 +127,10 @@ public class EqualsInstanceofInHierarchyRule extends AbstractRule implements Pro
         for (Pending finding : pending) {
             ClassOrInterfaceDeclaration type = finding.type();
             Node place = EqualityContracts.objectEquals(type).map(method -> (Node) method).orElse(type.getName());
-            violations.add(report(finding.source(), place, finding.problem(), compared.firstUse(type)));
+            Violation.Step use = compared.firstUse(type);
+            if (use != null || !finding.traceOnly()) {
+                violations.add(report(finding.source(), place, finding.problem(), use));
+            }
         }
         return violations;
     }
@@ -116,7 +151,7 @@ public class EqualsInstanceofInHierarchyRule extends AbstractRule implements Pro
     public record Problem(String text, Confidence confidence, boolean generated) {
     }
 
-    public record Pending(SourceFile source, ClassOrInterfaceDeclaration type, Problem problem) {
+    public record Pending(SourceFile source, ClassOrInterfaceDeclaration type, Problem problem, boolean traceOnly) {
     }
 
     /**
@@ -139,7 +174,7 @@ public class EqualsInstanceofInHierarchyRule extends AbstractRule implements Pro
                 .withConfidence(confidence).withLevel(ErrorLevel.INFO);
     }
 
-    private Optional<Problem> describe(ClassOrInterfaceDeclaration type, ClassOrInterfaceDeclaration parent) {
+    private Optional<Problem> describe(ClassOrInterfaceDeclaration type, ClassOrInterfaceDeclaration parent, Mode mode) {
         Kind inherited = kindOf(parent);
         Kind own = kindOf(type);
         String child = type.getNameAsString();
@@ -155,11 +190,19 @@ public class EqualsInstanceofInHierarchyRule extends AbstractRule implements Pro
             if (added.isEmpty() || EqualityContracts.objectEquals(type).isPresent()) {
                 return Optional.empty();
             }
-            return Optional.of(new Problem(
-                    "Класс '" + child + "' наследует класс-значение '" + ancestor
-                    + "' и добавляет поле '" + added.get() + "', а equals и hashCode остаются от предка: новое поле в"
-                    + " сравнении не участвует, и два объекта с разным '" + added.get() + "' считаются равными - в"
-                    + " HashSet и в ключах Map один из них пропадет", Confidence.PROBABLE, true));
+            String methods = type.getMethodsByName("hashCode").stream().anyMatch(method -> method.getParameters().isEmpty())
+                    ? "equals" : "equals и hashCode";
+            return Optional.of(new Problem("Класс '" + child + "' наследует класс-значение '" + ancestor
+                    + "' и добавляет поле '" + added.get() + "'. Методы сравнения (" + methods
+                    + ") остаются от предка. Новое поле не участвует в сравнении. "
+                    + "При одинаковых остальных данных коллекция может считать объекты равными",
+                    Confidence.PROBABLE, true));
+        }
+        if (inherited == Kind.LOMBOK && (own == Kind.INSTANCEOF || own == Kind.GET_CLASS)
+                && !EqualityContracts.overridesCanEqual(type)) {
+            return Optional.of(new Problem("Класс '" + child + "' сужает сравнение по типу, а у '"
+                    + ancestor + "' Lombok проверяет canEqual. Если поля родителя совпадут, объекты могут"
+                    + " сравниваться несимметрично. Проверьте canEqual в наследнике", Confidence.PROBABLE, false));
         }
         if (inherited == Kind.INSTANCEOF) {
             if (EqualityContracts.checksCanEqual(parent, type)) {
@@ -170,19 +213,25 @@ public class EqualsInstanceofInHierarchyRule extends AbstractRule implements Pro
                     + " а наследник сравнивает еще и свои поля"
                     : "equals у предка '" + ancestor + "' сверяет тип через instanceof и принимает наследника,"
                     + " а equals у '" + child + "' предка не принимает";
-            return Optional.of(new Problem(how + ": предок.equals(наследник) вернет true, а"
-                    + " наследник.equals(предок) - false. Сравнение перестает быть симметричным, и коллекции с"
-                    + " такими объектами ведут себя непредсказуемо", Confidence.CONFIRMED, false));
+            return Optional.of(new Problem(how + ". Возможен случай, когда предок.equals(наследник) вернет true,"
+                    + " а наследник.equals(предок) вернет false. Сравнение перестает быть симметричным",
+                    Confidence.PROBABLE, false));
         }
-        if (own == Kind.LOMBOK && !decidesOnSuper(type, "EqualsAndHashCode")
+        if (own == Kind.LOMBOK && mode != Mode.CALL && !decidesOnSuper(type, "EqualsAndHashCode")
                 && !(inherited == Kind.LOMBOK && EqualityState.fixedLombokParent(parent, type))) {
+            if (mode == Mode.UNKNOWN) {
+                return Optional.of(new Problem("Не удалось определить параметр callSuper в lombok.config для '"
+                        + child + "'. Без вызова super.equals не учитываются поля предка '" + ancestor + "'",
+                        Confidence.SUSPICION, true));
+            }
             String explanation = decidesOnSuper(type, "ToString")
                     ? " Параметр callSuper у @ToString влияет только на текстовое представление." : "";
-            return Optional.of(new Problem("Lombok пишет equals и hashCode у '" + child + "' только по его"
-                    + " собственным полям: поля предка '" + ancestor + "' в сравнении не участвуют, и объекты,"
-                    + " которые различаются только ими, считаются равными." + explanation + " Если различие существенно,"
-                    + " рассмотрите"
-                    + " @EqualsAndHashCode(callSuper = true)", Confidence.CONFIRMED, true));
+            String difference = EqualityState.firstDifference(parent)
+                    .map(field -> " Например, может различаться '" + field + "'.").orElse("");
+            return Optional.of(new Problem("В equals и hashCode класса '" + child
+                    + "' не учитываются поля предка '" + ancestor + "'." + difference + explanation
+                    + " Если различие существенно, рассмотрите @EqualsAndHashCode(callSuper = true)",
+                    Confidence.CONFIRMED, true));
         }
         return Optional.empty();
     }
@@ -190,7 +239,9 @@ public class EqualsInstanceofInHierarchyRule extends AbstractRule implements Pro
     private Kind kindOf(ClassOrInterfaceDeclaration type) {
         Optional<MethodDeclaration> explicit = EqualityContracts.objectEquals(type);
         if (explicit.isEmpty()) {
-            return Annotations.hasAny(type, LOMBOK_EQUALS) ? Kind.LOMBOK : Kind.NONE;
+            boolean generated = LOMBOK_EQUALS.stream().anyMatch(name -> LombokAccessors.has(type, name))
+                    && !EqualityContracts.blocksGeneration(type);
+            return generated ? Kind.LOMBOK : Kind.NONE;
         }
         boolean byClass = explicit.get().findAll(MethodCallExpr.class).stream()
                 .anyMatch(call -> GET_CLASS.equals(call.getNameAsString()));
@@ -198,12 +249,12 @@ public class EqualsInstanceofInHierarchyRule extends AbstractRule implements Pro
             return Kind.GET_CLASS;
         }
         // equals, который только передает сравнение дальше, сам тип не сверяет: судить о нем нельзя
-        return explicit.get().findAll(InstanceOfExpr.class).isEmpty() ? Kind.NONE : Kind.INSTANCEOF;
+        return EqualityContracts.testsOwnType(explicit.get(), type) ? Kind.INSTANCEOF : Kind.NONE;
     }
 
     // @EqualsAndHashCode(callSuper = ...): участвуют ли поля предка, решено явно - и true, и false здесь осознанный выбор
     private boolean decidesOnSuper(ClassOrInterfaceDeclaration type, String annotationName) {
-        return type.getAnnotations().stream()
+        return LombokAccessors.has(type, annotationName) && type.getAnnotations().stream()
                 .filter(annotation -> annotation.getName().getIdentifier().equals(annotationName))
                 .filter(AnnotationExpr::isNormalAnnotationExpr)
                 .flatMap(annotation -> annotation.asNormalAnnotationExpr().getPairs().stream())

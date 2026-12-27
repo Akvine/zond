@@ -35,7 +35,8 @@ public class SortedFindFirstRule extends AbstractRule {
                 .filter(call -> call.getScope()
                         .map(Nodes::unwrap)
                         .filter(scope -> scope.isMethodCallExpr()
-                                && SORTED.equals(scope.asMethodCallExpr().getNameAsString()))
+                                && SORTED.equals(scope.asMethodCallExpr().getNameAsString())
+                                && !StreamCardinality.atMostOne(scope))
                         .isPresent())
                 .map(call -> violation(sourceFile, call,
                         "sorted(...).findFirst(): ради одного элемента сортируется весь стрим, O(N log N) вместо O(N);"

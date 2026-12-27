@@ -9,18 +9,22 @@ import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.nodeTypes.NodeWithAnnotations;
+import ru.akvine.zond.loaders.ProjectDeclarations;
+import ru.akvine.zond.rules.support.routes.RouteParameter;
+
 import java.beans.Introspector;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
-import ru.akvine.zond.loaders.ProjectDeclarations;
 
 /** Сравниваем только явно обязательные входные свойства известных JSON-моделей. */
 public final class HttpPayloads {
     private static final Set<String> CUSTOM = Set.of("JsonAnyGetter", "JsonUnwrapped", "JsonSerialize",
             "JsonDeserialize", "JsonNaming", "JsonValue", "JsonTypeInfo", "JsonCreator", "JsonAutoDetect", "JsonView");
+    private static final Set<String> NON_BODY = Set.of("RequestParam", "RequestHeader", "PathVariable",
+            "MatrixVariable", "RequestAttribute", "SpringQueryMap", "QueryMap");
     private static final Set<String> NON_NULL = Set.of("NotNull", "NotEmpty", "NotBlank");
 
     public record Member(String name, NodeWithAnnotations<?> declaration) {
@@ -36,9 +40,10 @@ public final class HttpPayloads {
         }
         Parameter sent = body(client.method());
         if (sent == null) {
-            if (client.method().getParameters().isEmpty() && !expected.getTypeAsString().startsWith("Optional")
-                    && !"false".equals(Evidence.annotation(expected, "RequestBody", "required"))) {
-                return Optional.of("ожидает обязательное тело запроса, у клиента нет аргументов");
+            boolean required = Annotations.find(expected, "RequestBody").filter(RouteParameter::spring)
+                    .filter(annotation -> RouteParameter.required(expected, annotation)).isPresent();
+            if (required && client.method().getParameters().stream().allMatch(p -> Annotations.hasAny(p, NON_BODY))) {
+                return Optional.of("ожидает обязательное тело запроса, у клиента нет аргумента для тела");
             }
             return Optional.empty();
         }

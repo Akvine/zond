@@ -14,12 +14,16 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractContextRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.support.CacheAnnotations;
+import ru.akvine.zond.rules.support.ConstantValues;
 import ru.akvine.zond.rules.support.CallGraph;
 import ru.akvine.zond.rules.support.Nodes;
-import ru.akvine.zond.rules.support.ProjectWords;
+import ru.akvine.zond.rules.support.Evidence;
+import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.Review;
+import ru.akvine.zond.rules.support.cache.CacheOperations;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -39,12 +43,6 @@ public class CachedValueModifiedRule extends AbstractContextRule {
     private static final String COLLECTIONS = "Collections";
     private static final Set<String> COLLECTIONS_MUTATORS = Set.of("sort", "reverse", "shuffle", "swap", "fill", "addAll");
 
-    // Кеш вне памяти приложения хранит сериализованную копию и каждый раз отдает новый объект
-    private static final Set<String> SERIALIZING_CACHE = Set.of(
-            "RedisCacheManager", "RedisCacheConfiguration", "HazelcastCacheManager", "CouchbaseCacheManager");
-    private static final String CACHE_TYPE = "spring.cache.type";
-    private static final Set<String> REMOTE_TYPES = Set.of("redis", "hazelcast", "couchbase", "infinispan");
-
     @Override
     public String code() {
         return RuleCodes.CACHED_VALUE_MODIFIED_RULE_CODE;
@@ -58,25 +56,31 @@ public class CachedValueModifiedRule extends AbstractContextRule {
     @Override
     public List<Violation> checkContext(ScanContext context) {
         List<Violation> violations = new ArrayList<>();
-        boolean remote = context.configFiles().stream()
-                .anyMatch(file -> file.find(CACHE_TYPE)
-                        .filter(type -> REMOTE_TYPES.contains(type.value().trim().toLowerCase()))
-                        .isPresent());
-        if (remote || ProjectWords.hasAny(context.sources(), SERIALIZING_CACHE)) {
+        CacheOperations model = CacheOperations.of(new Review(context, this));
+        Set<String> names = new HashSet<>();
+        for (CacheOperations.Operation op : model.all()) {
+            if (shared(op)) {
+                names.add(op.method().getNameAsString());
+            }
+        }
+        if (names.isEmpty()) {
             return violations;
         }
         CallGraph graph = CallGraph.of(context.sources());
         for (SourceFile sourceFile : context.sources()) {
             for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
-                Optional<MethodDeclaration> cached = graph.targetsOf(call).stream()
-                        .filter(target -> CacheAnnotations.has(target, Set.of(CacheAnnotations.CACHEABLE)))
-                        .findFirst();
-                if (cached.isEmpty()) {
+                if (!names.contains(call.getNameAsString())
+                        || call.getScope().map(Expression::isThisExpr).orElse(true)) {
                     continue;
                 }
+                List<MethodDeclaration> targets = graph.targetsOf(call);
+                if (targets.size() != 1 || model.of(targets.getFirst()).stream().noneMatch(this::shared)) {
+                    continue;
+                }
+                MethodDeclaration cached = targets.getFirst();
                 for (MethodCallExpr change : changesOf(call)) {
                     violations.add(violation(sourceFile, change,
-                            "Объект из кеша ('" + cached.get().getNameAsString() + "' помечен @Cacheable) меняется"
+                            "Объект из кеша ('" + cached.getNameAsString() + "' помечен @Cacheable) меняется"
                                     + " вызовом '" + change.getNameAsString() + "': кеш в памяти отдает всем один"
                                     + " и тот же объект, поэтому изменение увидят и остальные, кто получит его"
                                     + " из кеша; работайте с копией либо возвращайте из кешируемого метода"
@@ -85,6 +89,11 @@ public class CachedValueModifiedRule extends AbstractContextRule {
             }
         }
         return violations;
+    }
+
+    private boolean shared(CacheOperations.Operation op) {
+        return op.active() && op.kind().equals(CacheOperations.READ) && op.manager().byReference()
+                && !op.customResolver() && !op.conditional();
     }
 
     @Override
@@ -112,42 +121,29 @@ public class CachedValueModifiedRule extends AbstractContextRule {
         if (callable.isEmpty()) {
             return List.of();
         }
-        String name = variable.getNameAsString();
-        // Переменной позже присвоили другое значение (копию): дальше меняют уже не объект из кеша
-        boolean reassigned = callable.get().findAll(AssignExpr.class).stream()
-                .anyMatch(assignment -> assignment.getTarget().toString().equals(name));
-        if (reassigned) {
-            return List.of();
-        }
-        return callable.get().findAll(MethodCallExpr.class).stream()
-                .filter(call -> isAfter(call, variable))
-                .filter(call -> changes(call, name))
+        Node owner = callable.get();
+        List<AssignExpr> assignments = owner.findAll(AssignExpr.class, assignment ->
+                LocalTypes.findDeclaration(assignment.getTarget()).orElse(null) == variable);
+        return owner.findAll(MethodCallExpr.class).stream()
+                .filter(call -> Evidence.before(variable, call) && !ConstantValues.isUnreachable(call, owner))
+                .filter(call -> changes(call, variable))
+                .filter(call -> assignments.stream().noneMatch(update -> Evidence.between(variable, update, call)))
                 .toList();
     }
 
-    private boolean changes(MethodCallExpr call, String name) {
-        boolean onVariable = call.getScope().filter(scope -> scope.toString().equals(name)).isPresent();
-        if (onVariable) {
+    private boolean changes(MethodCallExpr call, VariableDeclarator variable) {
+        if (call.getScope().flatMap(LocalTypes::aliasRoot).orElse(null) == variable) {
             return isMutator(call);
         }
         return COLLECTIONS_MUTATORS.contains(call.getNameAsString())
                 && call.getScope().filter(scope -> scope.toString().equals(COLLECTIONS)).isPresent()
                 && !call.getArguments().isEmpty()
-                && isName(call.getArgument(0), name);
+                && LocalTypes.aliasRoot(call.getArgument(0)).orElse(null) == variable;
     }
 
     private boolean isMutator(MethodCallExpr call) {
         return MUTATORS.contains(call.getNameAsString()) && !call.getArguments().isEmpty()
                 || "clear".equals(call.getNameAsString())
                 || SETTER.matcher(call.getNameAsString()).matches() && call.getArguments().size() == 1;
-    }
-
-    private boolean isName(Expression expression, String name) {
-        return expression.isNameExpr() && expression.asNameExpr().getNameAsString().equals(name);
-    }
-
-    private boolean isAfter(Node node, Node other) {
-        return node.getBegin().isPresent() && other.getEnd().isPresent()
-                && node.getBegin().get().isAfter(other.getEnd().get());
     }
 }

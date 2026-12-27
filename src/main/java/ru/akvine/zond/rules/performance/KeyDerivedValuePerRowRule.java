@@ -18,7 +18,9 @@ import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.CallGraph;
 import ru.akvine.zond.rules.support.CodeContexts;
+import ru.akvine.zond.rules.support.ConstantValues;
 import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.Loops;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
 
@@ -51,7 +53,6 @@ public class KeyDerivedValuePerRowRule extends AbstractRule implements ProjectRu
     // DigestUtils.sha256Hex(...), Hashing.sha256().hashString(...), messageDigest.digest(...), mac.doFinal(...)
     private static final Set<String> DIGEST_TYPES = Set.of(
             "DigestUtils", "HmacUtils", "Hashing", "MessageDigest", "DigestUtil", "SecureUtil", "Md5Crypt", "Mac", "Cipher");
-    private static final Set<String> DIGEST_METHODS = Set.of("nameUUIDFromBytes");
     private static final Pattern DIGEST_NAME =
             Pattern.compile("(messageDigest|digest|md5|sha\\d*|hmac|mac|cipher)", Pattern.CASE_INSENSITIVE);
     private static final Set<String> DIGEST_OPERATIONS = Set.of("digest", "doFinal");
@@ -64,7 +65,7 @@ public class KeyDerivedValuePerRowRule extends AbstractRule implements ProjectRu
      * @param variable параметр лямбды или переменная цикла
      * @param viaEntry true, если переменная - запись карты и ключ берется через getKey()
      */
-    private record KeyIteration(Node node, Node body, String variable, boolean viaEntry) {
+    public record KeyIteration(Node node, Node body, String variable, boolean viaEntry) {
     }
 
     @Override
@@ -90,12 +91,17 @@ public class KeyDerivedValuePerRowRule extends AbstractRule implements ProjectRu
             List<Violation> found = new ArrayList<>();
             for (KeyIteration iteration : findIterations(sourceFile)) {
                 // Сам обход карты повторяется для каждой строки данных
-                if (!CodeContexts.isRepeatedOverData(iteration.node()) || CodeContexts.isStartup(iteration.node())) {
+                if (CodeContexts.isStartup(iteration.node())) {
+                    continue;
+                }
+                if (!CodeContexts.isRepeatedOverData(iteration.node())) {
+                    repeatedWithinGroup(sourceFile, iteration, found, reported);
                     continue;
                 }
                 for (MethodCallExpr call : iteration.body().findAll(MethodCallExpr.class)) {
                     // Вложенный вызов уже показан вместе с внешним
-                    if (call.findAncestor(MethodCallExpr.class).filter(reported::contains).isPresent()
+                    if (memoized(call, iteration.body())
+                            || call.findAncestor(MethodCallExpr.class).filter(reported::contains).isPresent()
                             || !dependsOnlyOnKey(call, iteration)) {
                         continue;
                     }
@@ -124,6 +130,61 @@ public class KeyDerivedValuePerRowRule extends AbstractRule implements ProjectRu
     @Override
     public ErrorType errorType() {
         return ErrorType.PERFORMANCE;
+    }
+
+    /** В обратном порядке обхода ключ уже известен до входа в цикл по элементам группы. */
+    private void repeatedWithinGroup(SourceFile source, KeyIteration group,
+            List<Violation> found, Set<Node> reported) {
+        for (MethodCallExpr call : group.body().findAll(MethodCallExpr.class,
+                method -> method.getNameAsString().equals("nameUUIDFromBytes"))) {
+            if (reported.contains(call) || call.getArguments().size() != 1
+                    || !MethodCalls.isStaticCallOn(call, "java.util.UUID") || memoized(call, group.body())) {
+                continue;
+            }
+            Node inner = Loops.enclosingIteration(call).orElse(null);
+            if (inner == null || !Nodes.isInside(inner, group.body()) || Nodes.isInNestedScope(call, inner)) {
+                continue;
+            }
+            Expression bytes = Nodes.unwrap(call.getArgument(0));
+            if (!(bytes instanceof MethodCallExpr conversion) || !conversion.getNameAsString().equals("getBytes")
+                    || conversion.getScope().isEmpty() || !stableEncoding(conversion)) {
+                continue;
+            }
+            Expression key = Nodes.unwrap(conversion.getScope().get());
+            if (!key.isNameExpr() || !key.asNameExpr().getNameAsString().equals(group.variable())
+                    || LocalTypes.findDeclaration(key).filter(ConstantValues::isReassigned).isPresent()
+                    || LocalTypes.typeOf(key).filter(type -> !type.equals("String")).isPresent()) {
+                continue;
+            }
+            reported.add(call);
+            found.add(violation(source, call, "Один и тот же идентификатор для ключа '" + group.variable()
+                    + "' создаётся заново для каждой строки группы. Вычислите его один раз перед внутренним циклом."));
+        }
+    }
+
+    private boolean memoized(Node call, Node body) {
+        Node node = call;
+        while (node != null && node != body) {
+            if (node instanceof LambdaExpr lambda && lambda.getParentNode().orElse(null) instanceof MethodCallExpr parent
+                    && parent.getNameAsString().equals("computeIfAbsent")
+                    && parent.getArguments().size() == 2 && parent.getArgument(1) == lambda) {
+                return true;
+            }
+            node = node.getParentNode().orElse(null);
+        }
+        return false;
+    }
+
+    private boolean stableEncoding(MethodCallExpr conversion) {
+        if (conversion.getArguments().isEmpty()) {
+            return true;
+        }
+        if (conversion.getArguments().size() != 1) {
+            return false;
+        }
+        Expression encoding = Nodes.unwrap(conversion.getArgument(0));
+        return encoding.isStringLiteralExpr() || encoding.isFieldAccessExpr()
+                && encoding.asFieldAccessExpr().getScope().toString().equals("StandardCharsets");
     }
 
     private List<KeyIteration> findIterations(SourceFile sourceFile) {
@@ -245,7 +306,8 @@ public class KeyDerivedValuePerRowRule extends AbstractRule implements ProjectRu
         boolean onDigestType = scope.isNameExpr() && DIGEST_TYPES.contains(receiver) && !"getInstance".equals(method);
         boolean isDigestOperation = DIGEST_OPERATIONS.contains(method)
                 && LocalTypes.isAnyOf(scope, DIGEST_TYPES, () -> DIGEST_NAME.matcher(receiver).matches());
-        return onDigestType || isDigestOperation || DIGEST_METHODS.contains(method)
+        boolean uuid = method.equals("nameUUIDFromBytes") && MethodCalls.isStaticCallOn(call, "java.util.UUID");
+        return onDigestType || isDigestOperation || uuid
                 ? Optional.of(receiver + "." + method)
                 : Optional.empty();
     }

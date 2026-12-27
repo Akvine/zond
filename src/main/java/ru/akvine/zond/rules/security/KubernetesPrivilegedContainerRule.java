@@ -41,7 +41,7 @@ public class KubernetesPrivilegedContainerRule extends AbstractContextRule {
             if (!TextFiles.isKubernetes(file)) {
                 continue;
             }
-            for (Kubernetes.Workload workload : Kubernetes.workloads(file)) {
+            for (Kubernetes.Workload workload : Kubernetes.of(context).workloads(file)) {
                 check(file, workload, violations);
             }
         }

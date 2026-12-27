@@ -36,21 +36,33 @@ public final class NumericText {
 
     public static Result check(MethodCallExpr parse) {
         Expression argument = Nodes.unwrap(parse.getArgument(0));
-        Long radix = parse.getArguments().size() == 1 ? Long.valueOf(10)
-                : ConstantOperations.number(parse.getArgument(1));
+        int count = parse.getArguments().size();
+        String kind = NumberParsers.kind(parse);
+        Long radix = count == 1 ? Long.valueOf(10) : ConstantOperations.number(parse.getArgument(count - 1));
         if (radix == null) {
             return Result.UNKNOWN;
         }
+        if (count == 4) {
+            String slice = NumericStrings.slice(parse);
+            return slice == null ? Result.UNKNOWN : parseConstant(kind, slice, radix.intValue());
+        }
+        if (radix < Character.MIN_RADIX || radix > Character.MAX_RADIX) {
+            return Result.INVALID;
+        }
         Optional<String> text = literal(argument);
         if (text.isPresent()) {
-            return parseConstant(parse.getNameAsString(), text.get(), radix.intValue());
+            return parseConstant(kind, text.get(), radix.intValue());
+        }
+        if (kind.startsWith("decode")) {
+            // Ведущий ноль выбирает восьмеричную систему, поэтому проверки десятичных цифр недостаточно.
+            return Result.UNKNOWN;
         }
         Expression value = initial(argument);
         boolean integral = safeDigits(parse) != Integer.MAX_VALUE;
         if (integral) {
             Optional<String> padded = NumericPadding.constant(value);
             if (padded.isPresent()) {
-                return parseConstant(parse.getNameAsString(), padded.get(), radix.intValue());
+                return parseConstant(kind, padded.get(), radix.intValue());
             }
             if (NumericPadding.safe(parse, value, radix)) {
                 return Result.VALID;
@@ -60,6 +72,7 @@ public final class NumericText {
             return Result.UNKNOWN;
         }
         if (digitSlice(value, safeDigits(parse)) || NumericFormatting.safe(value, parse)
+                || kind.equals("parseUnsignedLong") && unsignedWidth(argument, parse)
                 || DecimalSizeChecks.decimalText(argument, parse, maximum(parse))) {
             return Result.VALID;
         }
@@ -74,10 +87,11 @@ public final class NumericText {
     }
 
     public static long maximum(MethodCallExpr parse) {
-        return switch (parse.getNameAsString()) {
+        return switch (NumberParsers.kind(parse)) {
             case "parseByte" -> Byte.MAX_VALUE;
             case "parseShort" -> Short.MAX_VALUE;
             case "parseInt" -> Integer.MAX_VALUE;
+            case "parseUnsignedInt" -> Integer.toUnsignedLong(-1);
             default -> Long.MAX_VALUE;
         };
     }
@@ -114,10 +128,11 @@ public final class NumericText {
     }
 
     public static int safeDigits(MethodCallExpr parse) {
-        return switch (parse.getNameAsString()) {
+        return switch (NumberParsers.kind(parse)) {
             case "parseByte" -> 2;
             case "parseShort" -> 4;
-            case "parseInt" -> 9;
+            case "parseInt", "parseUnsignedInt" -> 9;
+            case "parseUnsignedLong" -> 19;
             case "parseLong" -> 18;
             default -> Integer.MAX_VALUE;
         };
@@ -132,6 +147,12 @@ public final class NumericText {
                 case "parseLong" -> Long.parseLong(text, radix);
                 case "parseFloat" -> Float.parseFloat(text);
                 case "parseDouble" -> Double.parseDouble(text);
+                case "parseUnsignedInt" -> Integer.parseUnsignedInt(text, radix);
+                case "parseUnsignedLong" -> Long.parseUnsignedLong(text, radix);
+                case "decodeByte" -> Byte.decode(text);
+                case "decodeShort" -> Short.decode(text);
+                case "decodeInt" -> Integer.decode(text);
+                case "decodeLong" -> Long.decode(text);
                 default -> {
                     return Result.UNKNOWN;
                 }
@@ -148,15 +169,7 @@ public final class NumericText {
     }
 
     public static Optional<String> literal(Expression argument) {
-        Expression value = Nodes.unwrap(argument);
-        if (value.isStringLiteralExpr()) {
-            return Optional.of(value.asStringLiteralExpr().asString());
-        }
-        if (value.isNameExpr() || value.isFieldAccessExpr()) {
-            return Optional.ofNullable(ConstantOperations.stable(value))
-                    .flatMap(ConstantValues::evaluate).filter(String.class::isInstance).map(String.class::cast);
-        }
-        return Optional.empty();
+        return NumericStrings.value(argument);
     }
 
     // Короткий срез строки из цифр. Ошибку границ substring проверяет другое правило.
@@ -177,6 +190,18 @@ public final class NumericText {
                 .filter("String"::equals).isPresent()
                 && literal(remove.getArgument(0)).filter(NON_DIGITS::contains).isPresent()
                 && literal(remove.getArgument(1)).filter(String::isEmpty).isPresent();
+    }
+
+    private static boolean unsignedWidth(Expression argument, MethodCallExpr parse) {
+        Node declared = LocalTypes.findDeclaration(argument).orElse(null);
+        if (declared == null || ConstantValues.isReassigned(declared)) {
+            return false;
+        }
+        return Guards.guardedByBranch(parse, (check, truth) -> truth && check instanceof MethodCallExpr call
+                && call.getScope().filter(scope -> same(scope, declared)).isPresent()
+                && call.getNameAsString().equals("matches") && call.getArguments().size() == 1
+                && literal(call.getArgument(0)).flatMap(pattern -> RegexFacts.analyze(pattern, '\0'))
+                .filter(facts -> facts.digits() && facts.length() > 0 && facts.runs().longest() <= 19).isPresent());
     }
 
     private static boolean validated(Expression argument, MethodCallExpr parse, boolean integral) {

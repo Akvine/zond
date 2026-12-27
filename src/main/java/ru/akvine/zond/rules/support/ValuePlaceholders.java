@@ -10,7 +10,6 @@ import ru.akvine.zond.rules.files.ConfigKeys;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -23,9 +22,6 @@ public class ValuePlaceholders {
     private static final String VALUE = "Value";
     private static final String VALUE_MEMBER = "value";
 
-    // ${app.name} и ${app.name:значение по умолчанию}
-    private static final Pattern PLACEHOLDER = Pattern.compile("\\$\\{([^:}]+)(:[^}]*)?}");
-
     // DB_HOST, JAVA_HOME: переменная окружения, а не свойство из файла
     private static final Pattern ENVIRONMENT_VARIABLE = Pattern.compile("^[A-Z][A-Z0-9_]*$");
 
@@ -37,7 +33,8 @@ public class ValuePlaceholders {
     }
 
     public boolean isValue(AnnotationExpr annotation) {
-        return VALUE.equals(annotation.getName().getIdentifier());
+        return VALUE.equals(annotation.getName().getIdentifier())
+                && AnnotationOrigin.matches(annotation, "org.springframework.beans.factory.annotation");
     }
 
     /**
@@ -58,12 +55,43 @@ public class ValuePlaceholders {
      * @return все подстановки ${...} из аннотации, в порядке следования
      */
     public List<Placeholder> of(AnnotationExpr annotation) {
-        List<Placeholder> placeholders = new ArrayList<>();
-        Matcher matcher = PLACEHOLDER.matcher(textOf(annotation));
-        while (matcher.find()) {
-            placeholders.add(new Placeholder(matcher.group(1).trim(), matcher.group(2) != null));
+        return of(textOf(annotation));
+    }
+
+    /** Вложенный fallback разбирается только при выборе значения по умолчанию. */
+    public List<Placeholder> of(String text) {
+        if (text == null || !text.contains("${")) {
+            return List.of();
         }
-        return placeholders;
+        List<Placeholder> values = new ArrayList<>();
+        int cursor = 0;
+        while (cursor < text.length()) {
+            int open = text.indexOf("${", cursor);
+            if (open < 0) {
+                break;
+            }
+            int depth = 1;
+            int separator = -1;
+            cursor = open + 2;
+            while (cursor < text.length() && depth > 0) {
+                char next = text.charAt(cursor++);
+                if (next == '{') {
+                    depth++;
+                } else if (next == '}') {
+                    depth--;
+                } else if (next == ':' && depth == 1 && separator < 0) {
+                    separator = cursor - 1;
+                }
+            }
+            if (depth != 0 || open > 0 && text.charAt(open - 1) == '\\') {
+                continue;
+            }
+            String key = text.substring(open + 2, separator >= 0 ? separator : cursor - 1).trim();
+            if (!key.isEmpty() && !key.contains("{")) {
+                values.add(new Placeholder(key, separator >= 0));
+            }
+        }
+        return values;
     }
 
     public boolean isEnvironmentVariable(String key) {

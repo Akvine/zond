@@ -73,7 +73,7 @@ public final class YamlParser {
                 throw new IllegalArgumentException("Слишком большое дерево YAML после раскрытия ссылок");
             }
             if (node instanceof ScalarNode scalar) {
-                return YamlNode.scalar(line, scalar.getValue());
+                return YamlNode.scalar(line, scalar.getValue(), scalarType(scalar));
             }
             active.add(node);
             try {
@@ -92,6 +92,25 @@ public final class YamlParser {
             } finally {
                 active.remove(node);
             }
+        }
+
+        private YamlNode.ScalarType scalarType(ScalarNode scalar) {
+            Tag tag = scalar.getTag();
+            if (Tag.INT.equals(tag) || Tag.FLOAT.equals(tag)) {
+                return YamlNode.ScalarType.NUMBER;
+            }
+            if (Tag.BOOL.equals(tag)) {
+                // YAML 1.1 также считает yes/no и on/off логическими. В OpenAPI они могут быть строками.
+                String text = scalar.getValue();
+                if (text.equalsIgnoreCase("true") || text.equalsIgnoreCase("false")) {
+                    return YamlNode.ScalarType.BOOLEAN;
+                }
+                return YamlNode.ScalarType.UNKNOWN;
+            }
+            if (Tag.NULL.equals(tag)) {
+                return YamlNode.ScalarType.NULL;
+            }
+            return Tag.STR.equals(tag) ? YamlNode.ScalarType.STRING : YamlNode.ScalarType.UNKNOWN;
         }
 
         private YamlNode mapping(MappingNode mapping, int line, int depth, String path) {

@@ -7,7 +7,7 @@ import java.util.List;
 
 /**
  * Файл проекта помимо Java-кода и настроек Spring: SQL-миграция, журнал Liquibase, pom.xml, build.gradle,
- * Dockerfile, docker-compose, настройки логирования, манифест Kubernetes, файл CI, messages*.properties
+ * Dockerfile, docker-compose, настройки логирования, манифест Kubernetes, файл CI, messages*.properties, схемы Protocol Buffers
  *
  * @param lines строки файла по порядку; номер строки в находке - индекс плюс один
  * @param type  что это за файл

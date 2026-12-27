@@ -24,6 +24,7 @@ import ru.akvine.zond.rules.support.LazyPipeline;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.PublisherTypes;
 import ru.akvine.zond.rules.support.ReactiveExecution;
 import ru.akvine.zond.rules.support.Repositories;
 import ru.akvine.zond.rules.support.TestClasses;
@@ -42,7 +43,6 @@ import java.util.regex.Pattern;
  */
 @Component
 public class BlockingCallInReactiveRule extends AbstractRule {
-    private static final String REACTOR_PACKAGE = "reactor.core.publisher";
     private static final Set<String> PUBLISHERS = Set.of("Mono", "Flux");
 
     // Ожидание результата Mono / Flux на месте
@@ -105,9 +105,7 @@ public class BlockingCallInReactiveRule extends AbstractRule {
     @Override
     public List<Violation> check(SourceFile sourceFile) {
         // Без Reactor реактивного кода нет: block() у WebClient в приложении на Spring MVC - обычный вызов
-        boolean usesReactor = sourceFile.unit().getImports().stream()
-                .anyMatch(declaration -> declaration.getNameAsString().startsWith(REACTOR_PACKAGE));
-        if (!usesReactor) {
+        if (!PublisherTypes.present(sourceFile, true)) {
             return List.of();
         }
 
@@ -120,8 +118,8 @@ public class BlockingCallInReactiveRule extends AbstractRule {
             Optional<String> context = reactiveContext(call);
             if (context.isPresent()) {
                 violations.add(violation(sourceFile, call,
-                        "Блокирующий вызов '" + blocking.get() + "' " + context.get() + ": код выполняется в потоке"
-                                + " event loop, а их столько, сколько ядер, - пока поток ждет, запросы остальных"
+                        "Блокирующий вызов '" + blocking.get() + "' " + context.get() + ": операция может выполняться в потоке"
+                                + " event loop. Пока поток ждёт, запросы остальных"
                                 + " клиентов стоят; используйте неблокирующий вариант (WebClient, R2DBC, реактивный"
                                 + " репозиторий) либо Mono.fromCallable(...).subscribeOn(Schedulers.boundedElastic())"));
             }
@@ -142,7 +140,8 @@ public class BlockingCallInReactiveRule extends AbstractRule {
     private Optional<String> describeBlocking(MethodCallExpr call) {
         String name = call.getNameAsString();
         Optional<Expression> scope = call.getScope();
-        if (REACTOR_WAITS.contains(name) && call.getArguments().size() <= 1) {
+        if (REACTOR_WAITS.contains(name) && call.getArguments().size() <= 1
+                && scope.filter(PublisherTypes::knownNonPublisher).isEmpty()) {
             return Optional.of(name + "()");
         }
         if (SLEEPS.contains(name) && scope.filter(owner -> SLEEP_OWNERS.contains(rootName(owner))).isPresent()) {
@@ -172,7 +171,7 @@ public class BlockingCallInReactiveRule extends AbstractRule {
      */
     private boolean yieldsPublisher(MethodCallExpr call) {
         boolean declaredAsPublisher = Types.declaration(call)
-                .filter(method -> PUBLISHERS.contains(LocalTypes.typeName(method.getType())))
+                .filter(method -> PublisherTypes.reactor(method.getType()))
                 .isPresent();
         if (declaredAsPublisher) {
             return true;
@@ -192,11 +191,11 @@ public class BlockingCallInReactiveRule extends AbstractRule {
         if (parent instanceof ReturnStmt) {
             return Nodes.enclosingCallable(outermost)
                     .filter(callable -> callable instanceof MethodDeclaration method
-                            && PUBLISHERS.contains(LocalTypes.typeName(method.getType())))
+                            && PublisherTypes.reactor(method.getType()))
                     .isPresent();
         }
         if (parent instanceof VariableDeclarator variable) {
-            return PUBLISHERS.contains(LocalTypes.typeName(variable.getType()));
+            return PublisherTypes.reactor(variable.getType());
         }
         if (parent instanceof AssignExpr assignment && assignment.getValue() == outermost) {
             return LocalTypes.typeOf(assignment.getTarget()).filter(PUBLISHERS::contains).isPresent();
@@ -250,7 +249,7 @@ public class BlockingCallInReactiveRule extends AbstractRule {
         return Nodes.enclosingCallable(call)
                 .filter(callable -> callable instanceof MethodDeclaration)
                 .map(callable -> (MethodDeclaration) callable)
-                .filter(method -> PUBLISHERS.contains(LocalTypes.typeName(method.getType())))
+                .filter(method -> PublisherTypes.reactor(method.getType()))
                 .map(method -> "в методе '" + method.getNameAsString() + "', который возвращает "
                         + LocalTypes.typeName(method.getType()));
     }
@@ -270,7 +269,7 @@ public class BlockingCallInReactiveRule extends AbstractRule {
         MethodCallExpr outermost = outermost(operator);
         return outermost.getParentNode().filter(parent -> parent instanceof ReturnStmt).isPresent()
                 && outermost.findAncestor(MethodDeclaration.class)
-                .filter(method -> PUBLISHERS.contains(LocalTypes.typeName(method.getType())))
+                .filter(method -> PublisherTypes.reactor(method.getType()))
                 .isPresent();
     }
 

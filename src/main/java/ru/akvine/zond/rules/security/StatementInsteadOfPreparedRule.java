@@ -47,7 +47,7 @@ public class StatementInsteadOfPreparedRule extends AbstractTaintRule {
             // Statement сам по себе не уязвимость: запрос из константы, из настроек или собранный в коде
             // нарушителю недоступен. Опасен только текст, в который попадают данные клиента
             Optional<Taint.Source> source = taint.findSource(call.getArgument(0));
-            source.ifPresent(found -> violations.add(violation(sourceFile, call,
+            source.ifPresent(found -> violations.add(violation(taint, sourceFile, call,
                     "'" + call.getScope().get() + "." + call.getNameAsString() + "(...)' выполняет через Statement"
                             + " запрос, в текст которого попадают данные извне (" + found.describe() + "): тот, кто ими"
                             + " управляет, может дописать к запросу свой SQL; используйте PreparedStatement"

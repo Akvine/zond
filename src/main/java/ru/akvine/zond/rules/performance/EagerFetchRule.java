@@ -41,7 +41,7 @@ public class EagerFetchRule extends AbstractRule {
         List<Violation> violations = new ArrayList<>();
         for (AnnotationExpr annotation : sourceFile.nodesOf(AnnotationExpr.class)) {
             String name = annotation.getName().getIdentifier();
-            if (!JpaEntities.RELATION_ANNOTATIONS.contains(name)) {
+            if (!JpaEntities.RELATION_ANNOTATIONS.contains(name) || !JpaEntities.persistenceAnnotation(annotation)) {
                 continue;
             }
 

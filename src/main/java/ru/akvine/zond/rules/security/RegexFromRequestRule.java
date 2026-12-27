@@ -34,7 +34,7 @@ public class RegexFromRequestRule extends AbstractTaintRule {
                 continue;
             }
             // Pattern.quote(value) превращает значение в обычный текст - данные клиента через него не проходят
-            taint.findSource(call.getArgument(0)).ifPresent(source -> violations.add(violation(sourceFile, call,
+            taint.findSource(call.getArgument(0)).ifPresent(source -> violations.add(violation(taint, sourceFile, call,
                     "Шаблон регулярного выражения берется из данных клиента '" + source + "': выражением вроде"
                             + " (a+)+$ можно надолго занять поток (ReDoS); экранируйте значение через"
                             + " Pattern.quote(...) или не принимайте шаблон от клиента")));

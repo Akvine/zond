@@ -52,6 +52,16 @@ tasks.named('test') {
 	useJUnitPlatform()
 }
 
+tasks.register('ruleExamplesReport', JavaExec) {
+	group = 'documentation'
+	description = 'Собирает локальный справочник правил с парами примеров из регрессионных тестов.'
+	classpath = sourceSets.test.runtimeClasspath
+	mainClass = 'ru.akvine.zond.rules.RuleExamplesReport'
+	def report = layout.buildDirectory.file('reports/rule-examples/index.html')
+	outputs.file(report)
+	args report.get().asFile.absolutePath
+}
+
 tasks.register('reduceExample', JavaExec) {
 	group = 'verification'
 	description = 'Сокращает отдельный Java-пример с сохранением результата выбранного правила.'

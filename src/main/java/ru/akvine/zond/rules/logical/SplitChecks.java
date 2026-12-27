@@ -2,6 +2,7 @@ package ru.akvine.zond.rules.logical;
 
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import ru.akvine.zond.rules.support.ConstantOperations;
@@ -13,13 +14,13 @@ import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.RegexArguments;
 import ru.akvine.zond.rules.support.RegexFacts;
+import ru.akvine.zond.rules.support.text.TextSearch;
 
 import java.util.Optional;
 import java.util.Set;
 
 public record SplitChecks(char delimiter, long index, boolean keepTail, boolean required) {
     private static final Set<String> CONTAINS = Set.of("contains", "startsWith", "endsWith");
-    private static final String METACHARACTERS = "\\.[](){}|+*?^$";
 
     public static boolean proven(MethodCallExpr split, long index) {
         if (!RegexArguments.firstIsPattern(split) || index < 0 || split.getScope().isEmpty()) {
@@ -52,10 +53,16 @@ public record SplitChecks(char delimiter, long index, boolean keepTail, boolean 
         if (!InclusiveArrayBound.stable(declared)) {
             return false;
         }
-        boolean contains = Guards.isProven(split, (condition, truth) -> truth && condition instanceof MethodCallExpr call
+        boolean contains = Guards.isProven(split, (condition, truth) -> {
+            if (condition instanceof BinaryExpr comparison) {
+                TextSearch found = TextSearch.successful(comparison, truth);
+                return found != null && found.contains(text, separator);
+            }
+            return truth && condition instanceof MethodCallExpr call
                 && CONTAINS.contains(call.getNameAsString()) && call.getArguments().size() == 1
                 && call.getScope().flatMap(LocalTypes::findDeclaration).orElse(null) == declared
-                && string(call.getArgument(0)).filter(value -> value.indexOf(separator) >= 0).isPresent(), call -> false);
+                && string(call.getArgument(0)).filter(value -> value.indexOf(separator) >= 0).isPresent();
+        }, call -> false);
         if (contains && limit != 0 && index == 1) {
             return true;
         }
@@ -92,12 +99,6 @@ public record SplitChecks(char delimiter, long index, boolean keepTail, boolean 
     }
 
     public static Character separator(String pattern) {
-        if (pattern.length() == 1 && METACHARACTERS.indexOf(pattern.charAt(0)) < 0) {
-            return pattern.charAt(0);
-        }
-        if (pattern.length() == 2 && pattern.charAt(0) == '\\' && METACHARACTERS.indexOf(pattern.charAt(1)) >= 0) {
-            return pattern.charAt(1);
-        }
-        return null;
+        return RegexArguments.separator(pattern);
     }
 }

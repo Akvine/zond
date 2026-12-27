@@ -105,6 +105,22 @@ public final class LibraryTypes {
         }).orElse(false);
     }
 
+    /** Проверяем отсутствие конфликтующих типов. Для фрагмента с неполными импортами возможна лишь оценка. */
+    public static boolean compatible(Expression scope, String name, String owner) {
+        Expression receiver = Nodes.unwrap(scope);
+        Type type = receiver.isObjectCreationExpr() ? receiver.asObjectCreationExpr().getType()
+                : receiver.isCastExpr() ? receiver.asCastExpr().getType() : declared(receiver).orElse(null);
+        if (type != null && type.isClassOrInterfaceType() && type.asClassOrInterfaceType().getScope().isPresent()) {
+            return owner.equals(type.asClassOrInterfaceType().getNameWithScope());
+        }
+        if (ProjectDeclarations.of(scope).find(name, scope).isPresent()) {
+            return false;
+        }
+        return scope.findCompilationUnit().stream().flatMap(unit -> unit.getImports().stream())
+                .noneMatch(item -> item.getNameAsString().endsWith("." + name)
+                        && !item.getNameAsString().equals(owner));
+    }
+
     public static boolean isLibrary(String qualifiedName) {
         return qualifiedName.startsWith("java.") || qualifiedName.startsWith("com.google.common.");
     }

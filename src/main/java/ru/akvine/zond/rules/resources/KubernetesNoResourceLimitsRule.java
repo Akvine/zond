@@ -29,7 +29,7 @@ public class KubernetesNoResourceLimitsRule extends AbstractContextRule {
 
     @Override
     public String description() {
-        return "Сканирует манифесты Kubernetes и ищет контейнеры без запросов и лимитов памяти и процессора";
+        return "Сканирует манифесты Kubernetes и ищет контейнеры без лимитов CPU и памяти";
     }
 
     @Override
@@ -39,19 +39,20 @@ public class KubernetesNoResourceLimitsRule extends AbstractContextRule {
             if (!TextFiles.isKubernetes(file)) {
                 continue;
             }
-            for (Kubernetes.Workload workload : Kubernetes.workloads(file)) {
+            for (Kubernetes.Workload workload : Kubernetes.of(context).workloads(file)) {
                 for (YamlNode container : workload.containers()) {
+                    YamlNode budget = workload.podSpec().get(RESOURCES);
                     YamlNode resources = container.get(RESOURCES);
-                    boolean hasRequests = resources.get(REQUESTS).isMap();
-                    boolean hasLimits = resources.get(LIMITS).isMap();
-                    if (!hasRequests || !hasLimits) {
-                        violations.add(violation(file.path(), container.line(),
-                                "У контейнера '" + container.get(NAME).text() + "' (" + workload.kind() + " "
-                                        + workload.name() + ") не заданы " + missing(hasRequests, hasLimits)
-                                        + ": без запросов планировщик размещает под вслепую, без лимитов один"
-                                        + " контейнер может занять память всего узла; задайте resources.requests"
-                                        + " и resources.limits"));
+                    if (declared(resources.get(LIMITS)) || declared(budget.get(LIMITS))) {
+                        // При отсутствии явного запроса Kubernetes обычно копирует соответствующий лимит.
+                        continue;
                     }
+                    boolean hasRequests = declared(resources.get(REQUESTS)) || declared(budget.get(REQUESTS));
+                    String missing = hasRequests ? "лимиты" : "запросы и лимиты";
+                    violations.add(violation(file.path(), container.line(),
+                            "У контейнера '" + container.get(NAME).text() + "' (" + workload.kind() + " "
+                                    + workload.name() + ") в манифесте не заданы " + missing
+                                    + " CPU и памяти. Проверьте resources и значения по умолчанию в LimitRange"));
                 }
             }
         }
@@ -68,10 +69,11 @@ public class KubernetesNoResourceLimitsRule extends AbstractContextRule {
         return ErrorType.RESOURCE;
     }
 
-    private String missing(boolean hasRequests, boolean hasLimits) {
-        if (!hasRequests && !hasLimits) {
-            return "ни запросы, ни лимиты ресурсов";
-        }
-        return hasRequests ? "лимиты ресурсов" : "запросы ресурсов";
+    private boolean declared(YamlNode resources) {
+        return specified(resources.get("cpu")) || specified(resources.get("memory"));
+    }
+
+    private boolean specified(YamlNode resource) {
+        return resource.exists() && resource.scalarType() != YamlNode.ScalarType.NULL;
     }
 }

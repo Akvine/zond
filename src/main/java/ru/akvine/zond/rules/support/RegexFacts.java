@@ -10,7 +10,7 @@ public final class RegexFacts {
     private static final int MAX_PATTERN = 2048;
     private static final int MAX_NESTING = 24;
     private static final int LIMIT = 1_000_000;
-    private static final Facts EMPTY = new Facts(0, 0, 0, false, false, true, -1, DigitRuns.EMPTY);
+    private static final Facts EMPTY = new Facts(0, 0, 0, false, false, true, -1, DigitRuns.EMPTY, DecimalFields.TEXT);
     private final String pattern;
     private final char delimiter;
     private int cursor;
@@ -80,12 +80,52 @@ public final class RegexFacts {
         }
     }
 
+    /** Проверяет, что между двумя разделителями нельзя получить пустое поле или текст с посторонними символами. */
+    public record DecimalFields(boolean supported, boolean startsWithSeparator, boolean endsWithSeparator) {
+        private static final DecimalFields TEXT = new DecimalFields(true, false, false);
+        private static final DecimalFields SEPARATOR = new DecimalFields(true, true, true);
+        private static final DecimalFields INVALID = new DecimalFields(false, false, false);
+
+        private DecimalFields then(DecimalFields next, boolean nullable, boolean nextNullable) {
+            if (!supported || !next.supported || endsWithSeparator && next.startsWithSeparator) {
+                return INVALID;
+            }
+            return edges(startsWithSeparator || nullable && next.startsWithSeparator,
+                    next.endsWithSeparator || nextNullable && endsWithSeparator);
+        }
+
+        private DecimalFields either(DecimalFields other) {
+            if (!supported || !other.supported) {
+                return INVALID;
+            }
+            return edges(startsWithSeparator || other.startsWithSeparator, endsWithSeparator || other.endsWithSeparator);
+        }
+
+        private DecimalFields repeat(int times) {
+            if (times == 0) {
+                return TEXT;
+            }
+            return times > 1 && startsWithSeparator && endsWithSeparator ? INVALID : this;
+        }
+
+        private static DecimalFields edges(boolean first, boolean last) {
+            if (first == last) {
+                return first ? SEPARATOR : TEXT;
+            }
+            return new DecimalFields(true, first, last);
+        }
+
+        public boolean complete() {
+            return supported && !startsWithSeparator && !endsWithSeparator;
+        }
+    }
+
     public record Count(int minimum, int maximum) {
     }
 
     /** retained — минимальное число разделителей, после которых гарантированно останется текст. */
     public record Facts(int length, int separators, int retained, boolean hasText, boolean canSeparate,
-                        boolean digits, long firstGroupMaximum, DigitRuns runs) {
+                        boolean digits, long firstGroupMaximum, DigitRuns runs, DecimalFields fields) {
         public boolean numericFirstGroup() {
             return firstGroupMaximum >= 0;
         }
@@ -94,7 +134,8 @@ public final class RegexFacts {
             int kept = next.hasText ? capped((long) separators + next.retained) : retained;
             return new Facts(capped((long) length + next.length), capped((long) separators + next.separators),
                     kept, hasText || next.hasText, canSeparate || next.canSeparate, digits && next.digits,
-                    Math.max(firstGroupMaximum, next.firstGroupMaximum), runs.then(next.runs));
+                    Math.max(firstGroupMaximum, next.firstGroupMaximum), runs.then(next.runs),
+                    fields.then(next.fields, length == 0, next.length == 0));
         }
 
         public Facts either(Facts other) {
@@ -103,18 +144,18 @@ public final class RegexFacts {
                     canSeparate || other.canSeparate, digits && other.digits,
                     numericFirstGroup() && other.numericFirstGroup()
                             ? Math.max(firstGroupMaximum, other.firstGroupMaximum) : -1,
-                    runs.either(other.runs));
+                    runs.either(other.runs), fields.either(other.fields));
         }
 
         public Facts repeat(Count count) {
             int minimum = count.minimum();
             DigitRuns repeated = runs.repeat(minimum, count.maximum());
             if (minimum == 0) {
-                return new Facts(0, 0, 0, false, canSeparate, digits, -1, repeated);
+                return new Facts(0, 0, 0, false, canSeparate, digits, -1, repeated, fields.repeat(count.maximum()));
             }
             return new Facts(capped((long) length * minimum), capped((long) separators * minimum),
                     hasText ? capped((long) separators * (minimum - 1) + retained) : 0,
-                    hasText, canSeparate, digits, firstGroupMaximum, repeated);
+                    hasText, canSeparate, digits, firstGroupMaximum, repeated, fields.repeat(count.maximum()));
         }
     }
 
@@ -169,7 +210,7 @@ public final class RegexFacts {
             }
             if (first && content.digits && content.length > 0) {
                 return new Facts(content.length, content.separators, content.retained, content.hasText,
-                        content.canSeparate, true, content.runs.maximum(), content.runs);
+                        content.canSeparate, true, content.runs.maximum(), content.runs, content.fields);
             }
             return content;
         }
@@ -190,7 +231,7 @@ public final class RegexFacts {
         char current = pattern.charAt(cursor++);
         return switch (current) {
             case '^', '$' -> EMPTY;
-            case '.' -> new Facts(1, 0, 0, false, true, false, -1, DigitRuns.DIGIT);
+            case '.' -> new Facts(1, 0, 0, false, true, false, -1, DigitRuns.DIGIT, DecimalFields.INVALID);
             case '*', '+', '?', '{', '}', ']' -> null;
             default -> literal(current);
         };
@@ -226,7 +267,8 @@ public final class RegexFacts {
     }
 
     private Facts character(boolean separator, boolean possible, boolean digit, DigitRuns run) {
-        return new Facts(1, separator ? 1 : 0, 0, !possible, possible, digit, -1, run);
+        return new Facts(1, separator ? 1 : 0, 0, !possible, possible, digit, -1, run,
+                separator ? DecimalFields.SEPARATOR : digit ? DecimalFields.TEXT : DecimalFields.INVALID);
     }
 
     private Count repetitions() {

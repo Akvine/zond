@@ -45,7 +45,7 @@ public class ExpressionInjectionRule extends AbstractTaintRule {
             if (expression.isEmpty()) {
                 continue;
             }
-            taint.findSource(expression.get()).ifPresent(source -> violations.add(violation(sourceFile, call,
+            taint.findSource(expression.get()).ifPresent(source -> violations.add(violation(taint, sourceFile, call,
                     "Выражение для '" + call.getNameAsString() + "' собирается из данных клиента '" + source + "':"
                             + " клиент сможет выполнить свой код или получить чужие данные; передавайте значения"
                             + " параметрами выражения, а не частью его текста")));

@@ -100,7 +100,7 @@ public class ExecutorTasksLostOnShutdownRule extends AbstractContextRule {
 
     // Версия Spring Boot из файлов сборки; если ее там нет (свой родительский pom) - по пакетам javax в коде
     private boolean stopsAbruptly(ScanContext context) {
-        List<SpringVersions.Version> versions = SpringVersions.boot(context.folderFiles());
+        List<SpringVersions.Version> versions = SpringVersions.folder(context).stream().map(SpringVersions.Declared::version).toList();
         if (!versions.isEmpty()) {
             return versions.stream().noneMatch(version -> version.isAtLeast(GRACEFUL_MAJOR, GRACEFUL_MINOR, 0));
         }

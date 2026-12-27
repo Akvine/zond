@@ -16,6 +16,7 @@ import java.util.regex.Pattern;
 /** Версия SQL-миграции Flyway. V01_02_0 и V1.2 обозначают одну и ту же версию. */
 public record FlywayVersion(List<String> parts) implements Comparable<FlywayVersion> {
     private static final Pattern VERSIONED = Pattern.compile("^V([0-9._]+?)__.*\\.sql$");
+    private static final Pattern CQL_VERSION = Pattern.compile("(?i)^V([0-9._]+?)__.*\\.cql$");
     private static final Pattern SEPARATOR = Pattern.compile("[._]");
     private static final Pattern LEADING_ZEROS = Pattern.compile("^0+(?=[0-9])");
     private static final Pattern MIGRATIONS = Pattern.compile("(?i)flyway|migrations?");
@@ -29,7 +30,10 @@ public record FlywayVersion(List<String> parts) implements Comparable<FlywayVers
         if (file.type() != TextFileType.SQL) {
             return Optional.empty();
         }
-        Matcher version = VERSIONED.matcher(file.name());
+        return number(VERSIONED.matcher(file.name()));
+    }
+
+    private static Optional<FlywayVersion> number(Matcher version) {
         if (!version.matches()) {
             return Optional.empty();
         }
@@ -68,7 +72,8 @@ public record FlywayVersion(List<String> parts) implements Comparable<FlywayVers
         Map<Path, List<Migration>> directories = new HashMap<>();
         for (int position = 0; position < migrations.size(); position++) {
             TextFile file = migrations.get(position);
-            Optional<FlywayVersion> version = of(file);
+            Optional<FlywayVersion> version = file.type() == TextFileType.CQL
+                    ? number(CQL_VERSION.matcher(file.name())) : of(file);
             boolean repeatable = file.type() == TextFileType.SQL && file.name().startsWith("R__");
             if (version.isPresent() || repeatable) {
                 directories.computeIfAbsent(file.path().getParent(), ignored -> new ArrayList<>())

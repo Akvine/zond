@@ -10,10 +10,14 @@ import com.github.javaparser.ast.expr.FieldAccessExpr;
 import com.github.javaparser.ast.expr.NameExpr;
 import ru.akvine.zond.loaders.ProjectDeclarations;
 
+import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 
 /** Поля, значения которых могут различаться у двух экземпляров одного типа. */
 public final class EqualityState {
+    private static final Set<String> TRACE_FIELDS = Set.of("requestid", "traceid", "spanid", "correlationid");
+
     private EqualityState() {
     }
 
@@ -45,6 +49,48 @@ public final class EqualityState {
         return parent.getFields().stream().filter(field -> !field.isStatic())
                 .flatMap(field -> field.getVariables().stream())
                 .noneMatch(variable -> hasCustomAccessor(child, variable));
+    }
+
+    /** Идентификатор трассировки создаётся вместе с ответом и обычно не входит в его содержимое. */
+    public static boolean onlyGeneratedTrace(ClassOrInterfaceDeclaration parent, ClassOrInterfaceDeclaration child) {
+        if (!parent.getExtendedTypes().isEmpty() || LombokAccessors.has(parent, "EqualsAndHashCode")
+                || LombokAccessors.has(child, "EqualsAndHashCode")) {
+            return false;
+        }
+        boolean generated = false;
+        for (FieldDeclaration field : parent.getFields()) {
+            if (field.isStatic() || field.isTransient()) {
+                continue;
+            }
+            for (VariableDeclarator variable : field.getVariables()) {
+                if (!field.isFinal() || hasCustomAccessor(parent, variable) || hasCustomAccessor(child, variable)) {
+                    return false;
+                }
+                if (!fixed(variable)) {
+                    if (!generatedTrace(variable)) {
+                        return false;
+                    }
+                    generated = true;
+                }
+            }
+        }
+        return generated;
+    }
+
+    private static boolean generatedTrace(VariableDeclarator variable) {
+        if (!TRACE_FIELDS.contains(variable.getNameAsString().toLowerCase(Locale.ROOT))
+                || !Set.of("UUID", "String").contains(LocalTypes.typeName(variable.getType()))) {
+            return false;
+        }
+        Expression current = variable.getInitializer().map(Nodes::unwrap).orElse(null);
+        while (current != null && current.isMethodCallExpr() && current.asMethodCallExpr().getArguments().isEmpty()) {
+            String name = current.asMethodCallExpr().getNameAsString().toLowerCase(Locale.ROOT);
+            if (name.contains("uuid") || name.startsWith("generate") || name.startsWith("newid")) {
+                return true;
+            }
+            current = current.asMethodCallExpr().getScope().orElse(null);
+        }
+        return false;
     }
 
     private static boolean fixed(VariableDeclarator variable) {

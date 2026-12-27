@@ -63,7 +63,7 @@ public class LdapInjectionRule extends AbstractTaintRule {
                     .map(taint::findSource)
                     .flatMap(Optional::stream)
                     .findFirst()
-                    .ifPresent(input -> violations.add(violation(sourceFile, call,
+                    .ifPresent(input -> violations.add(violation(taint, sourceFile, call,
                             "Запрос к LDAP строится из данных '" + input + "' без экранирования: значение вида"
                                     + " *)(uid=*) изменит условие поиска и вернет чужие записи либо обойдет"
                                     + " проверку пароля; экранируйте значение (LdapEncoder.filterEncode) либо"

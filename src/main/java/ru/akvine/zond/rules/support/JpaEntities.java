@@ -27,6 +27,11 @@ public class JpaEntities {
 
     // OrderRepository, OrderDao, EntityManager
     private final static Pattern PERSISTENCE_TYPE = Pattern.compile(".*(Repository|Dao|DAO)$|^EntityManager$|^Session$");
+    public boolean persistenceAnnotation(AnnotationExpr annotation) {
+        return AnnotationOrigin.matches(annotation, "jakarta.persistence")
+                || AnnotationOrigin.matches(annotation, "javax.persistence");
+    }
+
     public final static Set<String> RELATION_ANNOTATIONS =
             Set.of("OneToMany", "ManyToOne", "OneToOne", "ManyToMany", "ElementCollection");
 

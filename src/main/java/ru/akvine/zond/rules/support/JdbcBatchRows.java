@@ -81,6 +81,12 @@ public final class JdbcBatchRows {
             return UNKNOWN;
         }
         Expression value = initial(expression);
+        if (value.isMethodCallExpr() || value == expression) {
+            Optional<Expression> wrapped = JdbcCollections.source(value);
+            if (wrapped.isPresent()) {
+                return size(wrapped.get(), remaining - 1);
+            }
+        }
         if (value.isArrayCreationExpr() || value.isArrayInitializerExpr()) {
             return IterationBounds.upperBound(value, remaining);
         }
@@ -108,6 +114,9 @@ public final class JdbcBatchRows {
                 case "nCopies" -> call.getArguments().size() == 2 ? IterationBounds.nonNegative(call.getArgument(0)) : UNKNOWN;
                 default -> UNKNOWN;
             };
+        }
+        if (JdbcCollections.setFactory(call) && call.getArguments().isEmpty()) {
+            return 0;
         }
         if (!collectionFactory(call)) {
             return UNKNOWN;

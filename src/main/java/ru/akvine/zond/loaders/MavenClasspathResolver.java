@@ -4,6 +4,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.config.ZondSettings;
 import ru.akvine.zond.models.ModuleClasspath;
+import ru.akvine.zond.parsers.MavenExpressions;
 import ru.akvine.zond.parsers.XmlElement;
 import ru.akvine.zond.parsers.XmlParser;
 
@@ -45,7 +46,6 @@ public class MavenClasspathResolver {
     private static final String LOCAL_REPOSITORY = "localRepository";
     private static final String GRADLE_USER_HOME = "GRADLE_USER_HOME";
     private static final Path GRADLE_FILES = Path.of("caches", "modules-2", "files-2.1");
-    private static final Pattern PLACEHOLDER = Pattern.compile("\\$\\{([^}]+)}");
     private static final Pattern COORDINATE = Pattern.compile("[\\w.+-]+");
     private static final Pattern NUMBER = Pattern.compile("\\d+");
 
@@ -59,7 +59,6 @@ public class MavenClasspathResolver {
 
     // Защита от pom-файлов, ссылающихся друг на друга, и от слишком длинных цепочек
     private static final int MAX_PARENTS = 20;
-    private static final int MAX_SUBSTITUTIONS = 10;
 
     /**
      * @param jars       найденные jar-файлы
@@ -466,8 +465,9 @@ public class MavenClasspathResolver {
         String artifact = project.childText("artifactId");
 
         Map<String, String> properties = new HashMap<>(parent.map(Model::properties).orElse(Map.of()));
-        project.child("properties").ifPresent(block ->
-                block.children().forEach(property -> properties.put(property.name(), property.text())));
+        MavenExpressions.addProperties(project, properties);
+        List<XmlElement> profiles = MavenExpressions.activeDefaults(project);
+        profiles.forEach(profile -> MavenExpressions.addProperties(profile, properties));
         for (String prefix : List.of("project.", "pom.", "")) {
             properties.put(prefix + "version", version);
             properties.put(prefix + "groupId", group);
@@ -479,7 +479,11 @@ public class MavenClasspathResolver {
         // Порядок важности: свои записи, затем подключенные BOM, затем родитель
         Map<String, String> managed = new LinkedHashMap<>();
         List<Dependency> imports = new ArrayList<>();
-        for (Dependency entry : dependenciesOf(project.child("dependencyManagement").orElse(null), properties)) {
+        List<Dependency> declarations = new ArrayList<>(dependenciesOf(
+                project.child("dependencyManagement").orElse(null), properties));
+        profiles.forEach(profile -> declarations.addAll(dependenciesOf(
+                profile.child("dependencyManagement").orElse(null), properties)));
+        for (Dependency entry : declarations) {
             if (POM_TYPE.equals(entry.type()) && IMPORT_SCOPE.equals(entry.scope())) {
                 imports.add(entry);
             } else {
@@ -500,8 +504,9 @@ public class MavenClasspathResolver {
         parent.ifPresent(inherited -> inherited.managed().forEach(managed::putIfAbsent));
 
         List<Dependency> dependencies = new ArrayList<>(dependenciesOf(project, properties));
+        profiles.forEach(profile -> dependencies.addAll(dependenciesOf(profile, properties)));
         parent.ifPresent(inherited -> dependencies.addAll(inherited.dependencies()));
-        return Optional.of(new Model(substitute(group, properties), artifact, substitute(version, properties),
+        return Optional.of(new Model(MavenExpressions.resolve(group, properties), artifact, MavenExpressions.resolve(version, properties),
                 project.childText("packaging"), properties, managed, dependencies));
     }
 
@@ -542,8 +547,8 @@ public class MavenClasspathResolver {
         }
         for (XmlElement block : owner.children("dependencies")) {
             for (XmlElement dependency : block.children("dependency")) {
-                String type = substitute(dependency.childText("type"), properties);
-                String classifier = substitute(dependency.childText("classifier"), properties);
+                String type = MavenExpressions.resolve(dependency.childText("type"), properties);
+                String classifier = MavenExpressions.resolve(dependency.childText("classifier"), properties);
                 if ("test-jar".equals(type)) {
                     type = JAR_TYPE;
                     if (classifier.isEmpty()) {
@@ -553,15 +558,15 @@ public class MavenClasspathResolver {
                 Set<String> exclusions = new HashSet<>();
                 for (XmlElement excluded : dependency.children("exclusions")) {
                     for (XmlElement item : excluded.children("exclusion")) {
-                        exclusions.add(substitute(item.childText("groupId"), properties) + ":"
-                                + substitute(item.childText("artifactId"), properties));
+                        exclusions.add(MavenExpressions.resolve(item.childText("groupId"), properties) + ":"
+                                + MavenExpressions.resolve(item.childText("artifactId"), properties));
                     }
                 }
                 dependencies.add(new Dependency(
-                        substitute(dependency.childText("groupId"), properties),
-                        substitute(dependency.childText("artifactId"), properties),
-                        substitute(dependency.childText("version"), properties),
-                        substitute(dependency.childText("scope"), properties),
+                        MavenExpressions.resolve(dependency.childText("groupId"), properties),
+                        MavenExpressions.resolve(dependency.childText("artifactId"), properties),
+                        MavenExpressions.resolve(dependency.childText("version"), properties),
+                        MavenExpressions.resolve(dependency.childText("scope"), properties),
                         type.isEmpty() ? JAR_TYPE : type,
                         Boolean.parseBoolean(dependency.childText("optional")), Set.copyOf(exclusions), classifier, false));
             }
@@ -569,27 +574,6 @@ public class MavenClasspathResolver {
         return dependencies;
     }
 
-    // Значение свойства само может ссылаться на другое свойство
-    private String substitute(String value, Map<String, String> properties) {
-        String resolved = value;
-        for (int attempt = 0; attempt < MAX_SUBSTITUTIONS && resolved.contains("${"); attempt++) {
-            Matcher placeholder = PLACEHOLDER.matcher(resolved);
-            StringBuilder result = new StringBuilder();
-            boolean changed = false;
-            while (placeholder.find()) {
-                String replacement = properties.get(placeholder.group(1));
-                changed |= replacement != null;
-                placeholder.appendReplacement(result,
-                        Matcher.quoteReplacement(replacement == null ? placeholder.group() : replacement));
-            }
-            placeholder.appendTail(result);
-            resolved = result.toString();
-            if (!changed) {
-                break;
-            }
-        }
-        return resolved;
-    }
 
     private List<Path> findPoms(Path root) {
         Path directory = Files.isDirectory(root) ? root : root.toAbsolutePath().getParent();

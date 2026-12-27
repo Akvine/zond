@@ -4,64 +4,90 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import com.github.javaparser.ast.type.Type;
-import lombok.experimental.UtilityClass;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
-/**
- * Связь репозитория Spring Data с сущностью, которую он хранит: orderRepository -> OrderRepository -> Order
- */
-@UtilityClass
-public class RepositoryEntities {
-    // interface OrderRepository extends BaseRepository<Order>, а тот - JpaRepository<T, Long>: глубже не бывает
-    private static final int MAX_DEPTH = 3;
-
-    /**
-     * @param scope объект, на котором вызван метод: orderRepository
-     * @return интерфейс репозитория, если он объявлен в проекте
-     */
-    public Optional<ClassOrInterfaceDeclaration> repositoryOf(Expression scope, ProjectClasses classes) {
-        return LocalTypes.typeOf(scope).flatMap(classes::find).filter(ClassOrInterfaceDeclaration::isInterface);
+/** Связывает репозиторий с сущностью в точке объявления контракта Spring Data. */
+public final class RepositoryEntities {
+    private RepositoryEntities() {
     }
 
-    /**
-     * @return сущность, с которой работает репозиторий; пусто, если ее не удалось установить
-     */
-    public Optional<ClassOrInterfaceDeclaration> entityOf(Expression scope, ProjectClasses classes) {
-        return repositoryOf(scope, classes).flatMap(repository -> entityOf(repository, classes, MAX_DEPTH));
+    public static Optional<ClassOrInterfaceDeclaration> repositoryOf(Expression scope, ProjectClasses classes) {
+        Optional<ClassOrInterfaceType> usage = LibraryTypes.declared(scope).flatMap(Type::toClassOrInterfaceType);
+        Optional<ClassOrInterfaceDeclaration> declaration = usage.isPresent()
+                ? classes.resolve(usage.get())
+                : LocalTypes.typeOf(scope).flatMap(classes::find);
+        return declaration.filter(ClassOrInterfaceDeclaration::isInterface);
     }
 
-    /**
-     * @param repository интерфейс репозитория
-     * @return сущность, с которой он работает; пусто, если ее не удалось установить
-     */
-    public Optional<ClassOrInterfaceDeclaration> entityOf(ClassOrInterfaceDeclaration repository, ProjectClasses classes) {
-        return entityOf(repository, classes, MAX_DEPTH);
+    public static Optional<ClassOrInterfaceDeclaration> entityOf(Expression scope, ProjectClasses classes) {
+        Optional<ClassOrInterfaceType> usage = LibraryTypes.declared(scope).flatMap(Type::toClassOrInterfaceType);
+        if (usage.isPresent() && SpringDataTypes.contract(usage.get())) {
+            return argument(usage.get(), 0, Map.of()).flatMap(classes::resolve).filter(type -> !type.isInterface());
+        }
+        return repositoryOf(scope, classes).flatMap(repository ->
+                resolve(repository, usage.map(type -> bind(type, repository, Map.of())).orElse(Map.of()), classes));
     }
 
-    // Сущность - первый параметр типа у Repository<Сущность, Ключ>, в том числе у своего базового интерфейса
-    private Optional<ClassOrInterfaceDeclaration> entityOf(
-            ClassOrInterfaceDeclaration repository, ProjectClasses classes, int depth) {
-        for (ClassOrInterfaceType parent : repository.getExtendedTypes()) {
-            Optional<Type> first = parent.getTypeArguments()
-                    .filter(arguments -> !arguments.isEmpty())
-                    .map(arguments -> arguments.get(0));
-            if (first.isPresent() && first.get().isClassOrInterfaceType()) {
-                Optional<ClassOrInterfaceDeclaration> entity = classes.resolve(first.get().asClassOrInterfaceType())
-                        .filter(found -> !found.isInterface());
-                if (entity.isPresent()) {
-                    return entity;
-                }
+    public static Optional<ClassOrInterfaceDeclaration> entityOf(
+            ClassOrInterfaceDeclaration repository, ProjectClasses classes) {
+        return resolve(repository, Map.of(), classes);
+    }
+
+    private static Optional<ClassOrInterfaceDeclaration> resolve(ClassOrInterfaceDeclaration repository,
+            Map<String, ClassOrInterfaceType> bindings, ProjectClasses classes) {
+        Set<ClassOrInterfaceDeclaration> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        List<Level> queue = new ArrayList<>();
+        queue.add(new Level(repository, bindings));
+        Optional<ClassOrInterfaceDeclaration> fallback = Optional.empty();
+        for (int i = 0; i < queue.size(); i++) {
+            Level level = queue.get(i);
+            if (!visited.add(level.declaration())) {
+                continue;
             }
-            if (depth > 0) {
-                Optional<ClassOrInterfaceDeclaration> inherited = classes.resolve(parent)
-                        .filter(ClassOrInterfaceDeclaration::isInterface)
-                        .flatMap(base -> entityOf(base, classes, depth - 1));
-                if (inherited.isPresent()) {
-                    return inherited;
+            for (ClassOrInterfaceType parent : level.declaration().getExtendedTypes()) {
+                if (SpringDataTypes.contract(parent)) {
+                    return argument(parent, 0, level.bindings()).flatMap(classes::resolve)
+                            .filter(type -> !type.isInterface());
+                }
+                ClassOrInterfaceDeclaration next = classes.resolve(parent).orElse(null);
+                if (next != null && next.isInterface()) {
+                    queue.add(new Level(next, bind(parent, next, level.bindings())));
+                } else if (fallback.isEmpty() && parent.getNameAsString().endsWith("Repository")) {
+                    fallback = argument(parent, 0, level.bindings()).flatMap(classes::resolve)
+                            .filter(type -> !type.isInterface() && Annotations.hasAny(type, Set.of("Entity", "Document")));
                 }
             }
         }
-        return Optional.empty();
+        return fallback;
+    }
+
+    private static Map<String, ClassOrInterfaceType> bind(ClassOrInterfaceType usage,
+            ClassOrInterfaceDeclaration target, Map<String, ClassOrInterfaceType> inherited) {
+        if (target.getTypeParameters().isEmpty()) {
+            return Map.of();
+        }
+        Map<String, ClassOrInterfaceType> bindings = new HashMap<>();
+        for (int index = 0; index < target.getTypeParameters().size(); index++) {
+            String name = target.getTypeParameter(index).getNameAsString();
+            argument(usage, index, inherited).ifPresent(value -> bindings.put(name, value));
+        }
+        return bindings;
+    }
+
+    private static Optional<ClassOrInterfaceType> argument(ClassOrInterfaceType usage, int index,
+            Map<String, ClassOrInterfaceType> bindings) {
+        return LibraryTypes.argument(usage, index).flatMap(Type::toClassOrInterfaceType)
+                .map(type -> type.getScope().isPresent() ? type : bindings.getOrDefault(type.getNameAsString(), type));
+    }
+
+    public record Level(ClassOrInterfaceDeclaration declaration, Map<String, ClassOrInterfaceType> bindings) {
     }
 }

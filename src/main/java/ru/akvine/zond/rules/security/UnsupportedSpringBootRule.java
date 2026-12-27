@@ -71,7 +71,7 @@ public class UnsupportedSpringBootRule extends AbstractContextRule {
         List<Violation> violations = new ArrayList<>();
         // В одном файле версия может быть названа дважды: в свойстве и в самом родителе
         Set<Path> reported = new HashSet<>();
-        for (SpringVersions.Declared declared : SpringVersions.declarations(context.textFiles())) {
+        for (SpringVersions.Declared declared : SpringVersions.module(context)) {
             SpringVersions.Version version = declared.version();
             String branch = version.major() + "." + version.minor();
             YearMonth end = SUPPORT_ENDS.get(branch);

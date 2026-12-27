@@ -37,9 +37,9 @@ public class UnstableDependencyVersionRule extends AbstractContextRule {
         List<Violation> violations = new ArrayList<>();
         // Соседний модуль того же проекта (${project.version}-SNAPSHOT) собирается вместе с ним. Модули берутся
         // по всей папке: общий pom.xml с dependencyManagement виден и той части проекта, где самого модуля нет
-        Set<String> modules = BuildFiles.ownModules(context.folderFiles());
+        Set<String> modules = BuildFiles.ownModules(context);
         for (TextFile file : context.textFiles()) {
-            for (BuildFiles.Dependency dependency : BuildFiles.dependencies(file, context.folderFiles())) {
+            for (BuildFiles.Dependency dependency : BuildFiles.dependencies(file, context)) {
                 if (modules.contains(dependency.coordinates())) {
                     continue;
                 }

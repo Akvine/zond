@@ -1,8 +1,5 @@
 package ru.akvine.zond.rules.exceptions;
 
-import com.github.javaparser.ast.CompilationUnit;
-import com.github.javaparser.ast.ImportDeclaration;
-import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import org.springframework.stereotype.Component;
@@ -13,10 +10,12 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.PublisherTypes;
+import ru.akvine.zond.rules.support.ReactiveExecution;
 import ru.akvine.zond.rules.support.TestClasses;
 
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -29,14 +28,8 @@ public class SubscribeWithoutErrorHandlerRule extends AbstractRule {
     private static final String SUBSCRIBE = "subscribe";
     // subscribe(), subscribe(onNext): ошибку обработать некому
     private static final int MAX_ARGUMENTS_WITHOUT_ERROR_HANDLER = 1;
-    private static final Set<String> REACTIVE_TYPES = Set.of(
-            "Mono", "Flux", "Flowable", "Observable", "Single", "Maybe", "Completable", "ParallelFlux");
-    private static final List<String> REACTIVE_PACKAGES = List.of("reactor.core.publisher", "io.reactivex");
-    // Ошибка уже обработана выше по цепочке
-    private static final Set<String> ERROR_OPERATORS = Set.of(
-            "onErrorResume", "onErrorReturn", "onErrorContinue", "onErrorComplete", "doOnError", "onErrorMap",
-            "onErrorResumeNext", "onErrorReturnItem");
-    // subscribe(subscriber) с объектом-подписчиком: у него свой onError
+    private static final Set<String> PASS_THROUGH = Set.of(
+            "name", "tag", "checkpoint", "hide", "cache", "share", "log");
     private static final Set<String> SUBSCRIBER_TYPES = Set.of("Subscriber", "CoreSubscriber", "BaseSubscriber",
             "Observer", "DisposableObserver", "SingleObserver");
 
@@ -52,20 +45,19 @@ public class SubscribeWithoutErrorHandlerRule extends AbstractRule {
 
     @Override
     public List<Violation> check(SourceFile sourceFile) {
-        if (!usesReactiveLibrary(sourceFile.unit())) {
+        if (!PublisherTypes.present(sourceFile, false)) {
             return List.of();
         }
         return sourceFile.nodesOf(MethodCallExpr.class).stream()
                 .filter(call -> SUBSCRIBE.equals(call.getNameAsString())
                         && call.getArguments().size() <= MAX_ARGUMENTS_WITHOUT_ERROR_HANDLER)
-                .filter(call -> call.getScope().isPresent() && isReactive(call.getScope().get()))
+                .filter(call -> call.getScope().filter(PublisherTypes::publisher).isPresent())
                 .filter(call -> !handlesErrorsUpstream(call) && !passesSubscriber(call))
                 .filter(call -> !TestClasses.isInside(call))
                 .map(call -> violation(sourceFile, call,
-                        "'" + call.getNameAsString() + "(...)' без обработчика ошибки: если цепочка упадет,"
-                                + " ошибка потеряется (в Reactor - onErrorDropped, в RxJava -"
-                                + " OnErrorNotImplementedException в чужом потоке), и действие молча не случится;"
-                                + " передайте обработчик вторым аргументом subscribe либо добавьте doOnError"))
+                        "Подписка без обработчика ошибки. При сбое Reactor может передать ошибку в onErrorDropped,"
+                                + " а RxJava — в глобальный обработчик. Добавьте обработчик ошибки в subscribe"
+                                + " или обработайте сбой с восстановлением потока. doOnError только наблюдает ошибку."))
                 .toList();
     }
 
@@ -79,33 +71,36 @@ public class SubscribeWithoutErrorHandlerRule extends AbstractRule {
         return ErrorType.EXCEPTION;
     }
 
-    private boolean usesReactiveLibrary(CompilationUnit unit) {
-        return unit.getImports().stream()
-                .map(ImportDeclaration::getNameAsString)
-                .anyMatch(name -> REACTIVE_PACKAGES.stream().anyMatch(name::startsWith));
-    }
-
-    // Тип известен - по типу; иначе по цепочке: Mono.just(...), Flux.fromIterable(...), webClient...bodyToMono(...)
-    private boolean isReactive(Expression scope) {
-        Optional<String> type = LocalTypes.typeOf(scope);
-        if (type.isPresent()) {
-            return REACTIVE_TYPES.stream().anyMatch(reactive -> type.get().equals(reactive)
-                    || type.get().startsWith(reactive + "<"));
-        }
-        String text = scope.toString();
-        return REACTIVE_TYPES.stream().anyMatch(reactive -> text.startsWith(reactive + "."))
-                || text.contains("bodyToMono") || text.contains("bodyToFlux");
-    }
-
-    private boolean handlesErrorsUpstream(MethodCallExpr call) {
-        Node current = call.getScope().orElse(null);
-        while (current instanceof MethodCallExpr step) {
-            if (ERROR_OPERATORS.contains(step.getNameAsString())) {
-                return true;
+    private boolean handlesErrorsUpstream(MethodCallExpr subscription) {
+        for (MethodCallExpr step : ReactiveExecution.upstream(subscription.getScope().orElseThrow())) {
+            String name = step.getNameAsString();
+            if (PASS_THROUGH.contains(name)) {
+                continue;
             }
-            current = step.getScope().orElse(null);
+            int arity = step.getArguments().size();
+            return switch (name) {
+                case "onErrorComplete", "empty", "never" -> arity == 0;
+                case "onErrorReturn", "onErrorReturnItem" -> arity == 1;
+                case "onErrorResume", "onErrorResumeNext" ->
+                        arity == 1 && !propagatesError(step.getArgument(0));
+                case "just", "justOrEmpty" -> arity > 0;
+                default -> false;
+            };
         }
         return false;
+    }
+
+    private boolean propagatesError(Expression expression) {
+        Expression value = Nodes.unwrap(expression);
+        if (value.isMethodReferenceExpr()) {
+            return value.asMethodReferenceExpr().getIdentifier().equals("error");
+        }
+        if (value.isLambdaExpr()) {
+            return value.asLambdaExpr().getBody().findFirst(MethodCallExpr.class, call ->
+                    call.getNameAsString().equals("error")
+                            && call.getScope().filter(PublisherTypes::publisher).isPresent()).isPresent();
+        }
+        return value.isMethodCallExpr() && value.asMethodCallExpr().getNameAsString().equals("error");
     }
 
     private boolean passesSubscriber(MethodCallExpr call) {

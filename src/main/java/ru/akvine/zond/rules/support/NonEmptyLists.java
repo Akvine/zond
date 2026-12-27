@@ -2,6 +2,7 @@ package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.CallableDeclaration;
+import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.TypeDeclaration;
@@ -30,7 +31,77 @@ public final class NonEmptyLists {
     private NonEmptyLists() {
     }
 
+    public static boolean nonEmptyFactory(Expression source) {
+        Expression value = Nodes.unwrap(source);
+        if (value.isNameExpr() || value.isFieldAccessExpr()) {
+            Node declaration = LocalTypes.findDeclaration(value).orElse(null);
+            if (!(declaration instanceof VariableDeclarator variable) || ConstantValues.isReassigned(variable)
+                    || variable.getParentNode().filter(parent -> parent instanceof FieldDeclaration field
+                            && !field.isFinal()).isPresent()) {
+                return false;
+            }
+            value = variable.getInitializer().map(Nodes::unwrap).orElse(null);
+        }
+        if (!(value instanceof MethodCallExpr call)) {
+            return false;
+        }
+        return switch (call.getNameAsString()) {
+            case "singletonList", "singleton" -> call.getArguments().size() == 1
+                    && LibrarySymbols.qualified(call, "java.util.Collections");
+            case "nCopies" -> call.getArguments().size() == 2 && LibrarySymbols.qualified(call, "java.util.Collections")
+                    && ConstantValues.evaluate(call.getArgument(0)).filter(count -> count instanceof Number number
+                    && number.intValue() > 0).isPresent();
+            default -> false;
+        };
+    }
+
+    public static boolean fixedSizeArguments(MethodCallExpr factory) {
+        if (factory.getArguments().size() != 1) {
+            return !factory.getArguments().isEmpty();
+        }
+        Expression item = Nodes.unwrap(factory.getArgument(0));
+        Expression argument = LocalTypes.initialExpression(item);
+        if (argument.isArrayInitializerExpr()) {
+            return !argument.asArrayInitializerExpr().getValues().isEmpty();
+        }
+        if (argument.isArrayCreationExpr()) {
+            if (argument.asArrayCreationExpr().getInitializer().isPresent()) {
+                return !argument.asArrayCreationExpr().getInitializer().get().getValues().isEmpty();
+            }
+            return argument.asArrayCreationExpr().getLevels().get(0).getDimension()
+                    .flatMap(ConstantValues::evaluate)
+                    .filter(n -> n instanceof Number number && number.intValue() > 0).isPresent();
+        }
+        return !LocalTypes.typeOf(item).orElse("").endsWith("[]");
+    }
+
+    private static boolean fixedInput(Expression initializer) {
+        Expression value = Nodes.unwrap(initializer);
+        if (value instanceof ObjectCreationExpr copy && copy.getArguments().size() == 1
+                && copy.getAnonymousClassBody().isEmpty()
+                && Set.of("ArrayList", "LinkedList", "Vector").contains(copy.getType().getNameAsString())
+                && LibraryTypes.isType(copy.getType(), "java.util." + copy.getType().getNameAsString())) {
+            value = Nodes.unwrap(copy.getArgument(0));
+        } else if (value instanceof MethodCallExpr wrapper && wrapper.getArguments().size() == 1
+                && wrapper.getNameAsString().equals("unmodifiableList")
+                && LibrarySymbols.qualified(wrapper, "java.util.Collections")) {
+            value = Nodes.unwrap(wrapper.getArgument(0));
+        }
+        if (nonEmptyFactory(value)) {
+            return true;
+        }
+        if (!(LocalTypes.initialExpression(value) instanceof MethodCallExpr factory)) {
+            return false;
+        }
+        return (factory.getNameAsString().equals("asList") && LibrarySymbols.qualified(factory, "java.util.Arrays")
+                || factory.getNameAsString().equals("of") && LibrarySymbols.qualified(factory, "java.util.List"))
+                && fixedSizeArguments(factory);
+    }
+
     public static boolean proven(Expression list, MethodCallExpr use) {
+        if (nonEmptyFactory(list)) {
+            return true;
+        }
         if (!(list instanceof NameExpr name)) {
             return false;
         }
@@ -54,8 +125,8 @@ public final class NonEmptyLists {
                 for (int i = position - 1; i >= 0; i--) {
                     Statement earlier = block.getStatement(i);
                     if (earlier.isAncestorOf(declared) && declared instanceof VariableDeclarator variable) {
-                        return variable.getInitializer().filter(MethodCallExpr.class::isInstance)
-                                .map(MethodCallExpr.class::cast).filter(NonEmptyLists::fromGuardedSource).isPresent();
+                        return variable.getInitializer().filter(initial -> fixedInput(initial)
+                                || initial instanceof MethodCallExpr call && fromGuardedSource(call)).isPresent();
                     }
                     if (!readOnly(earlier, name)) {
                         return false;

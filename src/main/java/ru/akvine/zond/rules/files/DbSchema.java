@@ -140,7 +140,17 @@ public final class DbSchema {
      */
     public record Change(
             Kind kind, String table, String column, String value, List<Column> columns, boolean primaryKey,
-            boolean opaque) {
+            boolean opaque, boolean expressionIndex) {
+        public Change(Kind kind, String table, String column, String value, List<Column> columns, boolean primaryKey,
+                      boolean opaque) {
+            this(kind, table, column, value, columns, primaryKey, opaque, false);
+        }
+
+        private static Change index(String table, String indexName, String columns, boolean unique) {
+            Kind kind = unique ? Kind.ADD_UNIQUE : Kind.ADD_INDEX;
+            boolean expression = columns.contains("(");
+            return new Change(kind, table, keyColumns(columns), indexName, List.of(), false, false, expression);
+        }
 
         private static Change of(Kind kind, String table, String column, String value) {
             return new Change(kind, table, column, value, List.of(), false, false);
@@ -154,7 +164,7 @@ public final class DbSchema {
      * @param columns колонки в том порядке, в каком они стоят в ключе, в виде, пригодном для сравнения
      * @param unique  значения в этих колонках не повторяются: уникальное ограничение, уникальный индекс, первичный ключ
      */
-    private record Key(String name, List<String> columns, boolean unique) {
+    private record Key(String name, List<String> columns, boolean unique, boolean primary, boolean expression) {
     }
 
     public static final class Table {
@@ -176,6 +186,20 @@ public final class DbSchema {
             this.line = line;
         }
 
+        private Table copy() {
+            Table copy = new Table(name, file, line);
+            copy.columns.putAll(columns);
+            copy.foreignKeys.addAll(foreignKeys);
+            copy.otherDefinitions.addAll(otherDefinitions);
+            copy.primaryKey = primaryKey;
+            copy.opaque = opaque;
+            for (Key key : keys) {
+                copy.keys.add(new Key(key.name(), new ArrayList<>(key.columns()), key.unique(), key.primary(),
+                        key.expression()));
+            }
+            return copy;
+        }
+
         public String name() {
             return name;
         }
@@ -190,6 +214,71 @@ public final class DbSchema {
 
         public Collection<Column> columns() {
             return Collections.unmodifiableCollection(columns.values());
+        }
+
+        /** В PostgreSQL для GROUP BY функциональную зависимость доказывает только полный PRIMARY KEY. */
+        public boolean groupedByPrimaryKey(Collection<String> group) {
+            if (!primaryKey || isOpaque() || group.isEmpty()) {
+                return false;
+            }
+            Set<String> names = new LinkedHashSet<>();
+            for (String column : group) {
+                String candidate = loose(column);
+                if (columns.values().stream().filter(c -> loose(c.name()).equals(candidate)).count() != 1) {
+                    return false;
+                }
+                names.add(candidate);
+            }
+            return keys.stream().filter(Key::primary)
+                    .anyMatch(key -> !key.columns().isEmpty() && names.containsAll(key.columns()));
+        }
+
+        /** Ключи из простых колонок без выражений и частичных индексов, с точными именами из DDL. */
+        public List<List<String>> declaredUniqueKeys() {
+            if (isOpaque() || keys.isEmpty()) {
+                return List.of();
+            }
+            Map<String, String> declared = new HashMap<>();
+            for (Column column : columns.values()) {
+                declared.merge(loose(column.name()), column.name(), (first, second) -> "");
+            }
+            List<List<String>> result = new ArrayList<>();
+            for (Key key : keys) {
+                if (!key.unique() || key.expression() || key.columns().isEmpty()) {
+                    continue;
+                }
+                List<String> names = key.columns().stream().map(name -> declared.getOrDefault(name, "")).toList();
+                if (names.stream().noneMatch(String::isEmpty)) {
+                    result.add(names);
+                }
+            }
+            return List.copyOf(result);
+        }
+
+        /** Для ON CONFLICT (a,b) нужен уникальный ключ ровно по a и b, без выражений и WHERE. */
+        public boolean hasConflictKey(Collection<String> columnNames) {
+            if (isOpaque() || columnNames.isEmpty()) {
+                return false;
+            }
+            Set<String> normalized = new LinkedHashSet<>();
+            for (String columnName : columnNames) {
+                normalized.add(loose(columnName));
+            }
+            return keys.stream().anyMatch(key -> key.unique() && !key.expression()
+                    && key.columns().size() == normalized.size() && normalized.containsAll(key.columns()));
+        }
+
+        public boolean isForeignKey(String name) {
+            return findDeclaredColumn(name)
+                    .map(column -> column.references() || foreignKeys.contains(column.name())).orElse(false);
+        }
+
+        private void removeKeys(java.util.function.Predicate<Key> matched) {
+            boolean hadPrimary = keys.stream().anyMatch(Key::primary);
+            keys.removeIf(matched);
+            if (hadPrimary) {
+                primaryKey = keys.stream().anyMatch(Key::primary);
+            }
         }
 
         public boolean hasPrimaryKey() {
@@ -320,6 +409,7 @@ public final class DbSchema {
     // Заполнены только у схемы всего проекта: по ним строятся схемы отдельных приложений
     private MigrationPlan plan = new MigrationPlan(List.of());
     private Modules modules;
+    private PostgresMigrations dialect = PostgresMigrations.UNKNOWN;
     private final Map<Path, DbSchema> byApplication = new HashMap<>();
 
     private DbSchema() {
@@ -335,8 +425,11 @@ public final class DbSchema {
     }
 
     public static DbSchema build(ScanContext context, MigrationPlan selected) {
-        DbSchema schema = fromScripts(selected.scripts());
+        PostgresMigrations database = selected.scripts().isEmpty()
+                ? PostgresMigrations.UNKNOWN : PostgresMigrations.application(context);
+        DbSchema schema = fromScripts(selected.scripts(), database);
         schema.plan = selected;
+        schema.dialect = database;
         if (!selected.scripts().isEmpty()) {
             schema.modules = Modules.of(context.sources());
         }
@@ -358,23 +451,75 @@ public final class DbSchema {
     }
 
     public static DbSchema fromScripts(List<MigrationPlan.Script> scripts) {
-        return replayScripts(scripts, (file, statement, schema, changes) -> {});
+        return fromScripts(scripts, PostgresMigrations.UNKNOWN);
+    }
+
+    private static DbSchema fromScripts(List<MigrationPlan.Script> scripts, PostgresMigrations dialect) {
+        return replayCommands(scripts, dialect, (file, cursor, statement, schema, changes) -> {});
+    }
+
+    public void replayChanges(CommandVisitor visitor) {
+        replayCommands(scripts(), dialect, visitor);
     }
 
     public static DbSchema replayScripts(List<MigrationPlan.Script> scripts, StatementVisitor visitor) {
+        return replayCommands(scripts, PostgresMigrations.UNKNOWN, (file, cursor, statement, schema, changes) ->
+                visitor.before(file, statement, schema, changes));
+    }
+
+    /** Позиция внутри changeSet известна из того же разбора, что и сама команда. */
+    @FunctionalInterface
+    public interface CommandVisitor {
+        public void before(TextFile file, MigrationCursor cursor, SqlStatements.Statement statement,
+                           DbSchema schema, List<Change> changes);
+    }
+
+    private DbSchema copy() {
+        DbSchema copy = new DbSchema();
+        tables.forEach((name, table) -> copy.tables.put(name, table.copy()));
+        dropped.forEach((name, table) -> copy.dropped.put(name, table.copy()));
+        pending.forEach((name, changes) -> copy.pending.put(name, new ArrayList<>(changes)));
+        copy.removedTables.putAll(removedTables);
+        return copy;
+    }
+
+    private static DbSchema replayCommands(List<MigrationPlan.Script> scripts, PostgresMigrations dialect,
+                                           CommandVisitor visitor) {
         DbSchema schema = new DbSchema();
         for (MigrationPlan.Script script : scripts) {
             TextFile file = script.file();
-            for (SqlStatements.Statement statement : script.statements()) {
-                // После переименования нередко создают совместимое представление под прежним именем.
+            MigrationCursor cursor = new MigrationCursor(script);
+            boolean rollback = cursor.statements().stream()
+                    .anyMatch(statement -> PostgresTransaction.rollsBack(statement.text()));
+            PostgresTransaction<DbSchema> transaction = null;
+            boolean first = true;
+            for (SqlStatements.Statement statement : cursor.statements()) {
+                boolean next = cursor.advanceTo(statement.line());
+                if (rollback && (next || first)) {
+                    PostgresMigrations target = dialect.forFile(file).forChangeSet(file, cursor);
+                    transaction = target == PostgresMigrations.POSTGRES ? new PostgresTransaction<>(DbSchema::copy) : null;
+                }
+                first = false;
+                if (transaction != null) {
+                    schema = transaction.before(schema, statement.text());
+                }
                 Matcher view = VIEW.matcher(statement.text());
-                if (view.find()) {
-                    schema.removedTables.remove(name(view.group(1)));
+                String restored = view.find() ? name(view.group(1)) : "";
+                if (!restored.isEmpty()) {
+                    schema.removedTables.remove(restored);
                 }
                 List<Change> changes = changes(statement.text());
-                visitor.before(file, statement, schema, changes);
+                visitor.before(file, cursor, statement, schema, changes);
                 for (Change change : changes) {
                     schema.apply(change, file.path(), statement.line());
+                }
+                if (transaction != null && (!restored.isEmpty() || !changes.isEmpty())) {
+                    transaction.remember(snapshot -> {
+                        if (!restored.isEmpty()) {
+                            snapshot.removedTables.remove(restored);
+                        }
+                        changes.forEach(change -> snapshot.apply(change, file.path(), statement.line()));
+                    });
                 }
             }
         }
@@ -405,7 +550,7 @@ public final class DbSchema {
         }
         return byApplication.computeIfAbsent(module.get(), key -> fromScripts(plan.scripts().stream()
                 .filter(script -> !modules.areSeparate(script.file().path(), file.get()))
-                .toList()));
+                .toList(), dialect));
     }
 
     /**
@@ -468,8 +613,9 @@ public final class DbSchema {
             List<Change> changes = new ArrayList<>();
             Definition definition = definition(created, create.group(3));
             changes.add(createTable(definition));
-            keysOf(definition.parts()).forEach(key -> changes.add(Change.of(
-                    key.unique() ? Kind.ADD_UNIQUE : Kind.ADD_INDEX, created, key.columns(), key.name())));
+            keysOf(definition.parts()).forEach(key -> changes.add(new Change(
+                    key.unique() ? Kind.ADD_UNIQUE : Kind.ADD_INDEX, created, key.columns(), key.name(),
+                    List.of(), key.primary(), false)));
             return changes;
         }
         Matcher index = CREATE_INDEX.matcher(statement);
@@ -479,11 +625,9 @@ public final class DbSchema {
             // Частичный UNIQUE гарантирует уникальность лишь внутри своего предиката.
             boolean unique = index.group(INDEX_UNIQUE) != null && end >= 0
                     && !FILTERED_INDEX.matcher(columns.substring(end + 1)).find();
-            return end < 0
-                    ? List.of()
-                    : List.of(Change.of(unique ? Kind.ADD_UNIQUE : Kind.ADD_INDEX,
-                            name(index.group(INDEX_TABLE)), keyColumns(columns.substring(1, end)),
-                            index.group(INDEX_NAME) == null ? null : name(index.group(INDEX_NAME))));
+            String indexName = index.group(INDEX_NAME) == null ? null : name(index.group(INDEX_NAME));
+            return end < 0 ? List.of() : List.of(Change.index(name(index.group(INDEX_TABLE)), indexName,
+                    columns.substring(1, end), unique));
         }
         Matcher dropIndex = DROP_INDEX.matcher(statement);
         if (dropIndex.matches()) {
@@ -657,7 +801,8 @@ public final class DbSchema {
             if (isConstraint(definition)) {
                 tableKey(definition).ifPresent(keys::add);
             } else if (UNIQUE.matcher(definition).find() || PRIMARY_KEY.matcher(definition).find()) {
-                keys.add(new DeclaredKey(constraintName(definition), keyColumns(SPACES.split(definition)[0]), true));
+                keys.add(new DeclaredKey(constraintName(definition), keyColumns(SPACES.split(definition)[0]),
+                        true, PRIMARY_KEY.matcher(definition).find()));
             }
         }
         return keys;
@@ -667,7 +812,8 @@ public final class DbSchema {
     private static Optional<DeclaredKey> tableKey(String definition) {
         Matcher unique = UNIQUE_KEY.matcher(definition);
         if (unique.find()) {
-            return Optional.of(new DeclaredKey(constraintName(definition), keyColumns(unique.group(1)), true));
+            return Optional.of(new DeclaredKey(constraintName(definition), keyColumns(unique.group(1)),
+                    true, PRIMARY_KEY.matcher(definition).find()));
         }
         Matcher plain = PLAIN_INDEX.matcher(definition);
         if (!plain.find()) {
@@ -682,7 +828,10 @@ public final class DbSchema {
      * @param columns колонки ключа через запятую
      * @param unique  ключ уникальный
      */
-    public record DeclaredKey(String name, String columns, boolean unique) {
+    public record DeclaredKey(String name, String columns, boolean unique, boolean primary) {
+        public DeclaredKey(String name, String columns, boolean unique) {
+            this(name, columns, unique, false);
+        }
     }
 
     // constraint uq_email unique (email) -> uq_email
@@ -710,7 +859,8 @@ public final class DbSchema {
             Matcher key = UNIQUE_KEY.matcher(action);
             Matcher plain = PLAIN_INDEX.matcher(action);
             if (key.find()) {
-                changes.add(Change.of(Kind.ADD_UNIQUE, table, keyColumns(key.group(1)), constraintName(action)));
+                changes.add(new Change(Kind.ADD_UNIQUE, table, keyColumns(key.group(1)), constraintName(action),
+                        List.of(), PRIMARY_KEY.matcher(action).find(), false));
             } else if (plain.find()) {
                 changes.add(Change.of(Kind.ADD_INDEX, table, keyColumns(plain.group(2)),
                         plain.group(1) == null ? null : name(plain.group(1))));
@@ -782,7 +932,8 @@ public final class DbSchema {
                 changes.add(new Change(Kind.ADD_COLUMN, table, column.name(), null, List.of(column),
                         PRIMARY_KEY.matcher(action).find(), false));
                 if (UNIQUE.matcher(action).find() || PRIMARY_KEY.matcher(action).find()) {
-                    changes.add(Change.of(Kind.ADD_UNIQUE, table, column.name(), null));
+                    changes.add(new Change(Kind.ADD_UNIQUE, table, column.name(), constraintName(action),
+                            List.of(), PRIMARY_KEY.matcher(action).find(), false));
                 }
             }
             return;
@@ -894,7 +1045,7 @@ public final class DbSchema {
             }
             // Индекс удаляют по имени, не называя таблицу: ищем его во всех
             case DROP_KEY -> (table == null ? tables.values() : List.of(table))
-                    .forEach(found -> found.keys.removeIf(key -> change.value().equals(key.name())));
+                    .forEach(found -> found.removeKeys(key -> change.value().equals(key.name())));
             case RENAME_TABLE -> {
                 removedTables.remove(change.value());
                 if (table != null) {
@@ -932,7 +1083,7 @@ public final class DbSchema {
             case DROP_COLUMN -> {
                 table.columns.remove(change.column());
                 // Вместе с колонкой исчезают ограничение и индекс, в которые она входила
-                table.keys.removeIf(key -> key.columns().contains(loose(change.column())));
+                table.removeKeys(key -> key.columns().contains(loose(change.column())));
             }
             case ADD_UNIQUE, ADD_INDEX -> {
                 // Набор с порядком вставки: колонка в ключе одна, а ее место в нем важно
@@ -944,7 +1095,14 @@ public final class DbSchema {
                 }
                 if (!key.isEmpty()) {
                     table.keys.add(new Key(change.value() == null ? "" : change.value(), new ArrayList<>(key),
-                            change.kind() == Kind.ADD_UNIQUE));
+                            change.kind() == Kind.ADD_UNIQUE, change.primaryKey(), change.expressionIndex()));
+                    if (change.primaryKey()) {
+                        for (String name : change.column().split(COLUMNS_DELIMITER)) {
+                            table.columns.computeIfPresent(name, (keyName, old) -> old.notNull() ? old
+                                    : new Column(keyName, old.type(), old.length(), true,
+                                    old.references(), old.file(), old.line()));
+                        }
+                    }
                 }
             }
             case ADD_PRIMARY_KEY -> table.primaryKey = true;

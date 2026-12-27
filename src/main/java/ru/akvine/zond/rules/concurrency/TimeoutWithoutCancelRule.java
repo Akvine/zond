@@ -22,10 +22,11 @@ import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.CallGraph;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.ConstantValues;
+import ru.akvine.zond.rules.support.concurrent.CancellationOwners;
+import ru.akvine.zond.rules.support.concurrent.FutureTasks;
 
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -53,9 +54,6 @@ public class TimeoutWithoutCancelRule extends AbstractRule implements ProjectRul
                     "destroy", "destroyForcibly", "abort");
     private static final Set<String> BROAD_EXCEPTIONS = Set.of("Exception", "Throwable");
     private static final String THIS_PREFIX = "this.";
-    // await(future) <- collect(...) <- generate(...) <- generate(request): отмена бывает на несколько вызовов выше
-    private static final int MAX_CALLER_DEPTH = 4;
-
     @Override
     public String code() {
         return RuleCodes.TIMEOUT_WITHOUT_CANCEL_RULE_CODE;
@@ -75,7 +73,13 @@ public class TimeoutWithoutCancelRule extends AbstractRule implements ProjectRul
                 continue;
             }
             for (TryStmt attempt : sourceFile.nodesOf(TryStmt.class)) {
-                check(sourceFile, attempt, sourceFiles).ifPresent(violations::add);
+                findTimeoutCatch(attempt).ifPresent(handler -> attempt.getTryBlock()
+                        .findAll(MethodCallExpr.class, this::isTimedGet).stream()
+                        .filter(call -> !Nodes.isInNestedScope(call, attempt) && !isInnerTry(call, attempt))
+                        .filter(call -> !ConstantValues.isUnreachable(call, attempt))
+                        .map(call -> check(sourceFile, call, attempt, handler, sourceFiles))
+                        .flatMap(Optional::stream)
+                        .forEach(violations::add));
             }
         }
         return violations;
@@ -91,31 +95,22 @@ public class TimeoutWithoutCancelRule extends AbstractRule implements ProjectRul
         return ErrorType.CONCURRENCY;
     }
 
-    private Optional<Violation> check(SourceFile sourceFile, TryStmt attempt, List<SourceFile> sourceFiles) {
-        Optional<CatchClause> timeout = findTimeoutCatch(attempt);
-        if (timeout.isEmpty()) {
+    private Optional<Violation> check(SourceFile sourceFile, MethodCallExpr wait, TryStmt attempt,
+                                      CatchClause timeout, List<SourceFile> sourceFiles) {
+        Expression task = Nodes.unwrap(wait.getScope().orElseThrow());
+        if (FutureTasks.noWork(task, wait) || FutureTasks.handled(timeout.getBody(), task)
+                || attempt.getFinallyBlock().filter(block -> FutureTasks.handled(block, task)).isPresent()) {
             return Optional.empty();
         }
-        Optional<MethodCallExpr> wait = attempt.getTryBlock().findAll(MethodCallExpr.class).stream()
-                .filter(call -> isTimedGet(call) && !Nodes.isInNestedScope(call, attempt) && !isInnerTry(call, attempt))
-                .findFirst();
-        if (wait.isEmpty()) {
-            return Optional.empty();
-        }
-
-        Expression task = Nodes.unwrap(wait.get().getScope().get());
-        String name = task.toString();
-        boolean handled = isCancelled(timeout.get().getBody(), name)
-                || attempt.getFinallyBlock().filter(block -> isCancelled(block, name)).isPresent();
-        if (handled) {
-            return Optional.empty();
-        }
-        return confidenceOf(task, sourceFiles).map(confidence -> violation(sourceFile, wait.get(),
-                "Срок ожидания '" + wait.get() + "' истекает, а задачу никто не отменяет: она продолжает"
-                        + " выполняться и занимать поток пула, хотя результат уже не нужен, и с каждым"
-                        + " истекшим сроком свободных потоков все меньше; при TimeoutException"
-                        + " вызовите " + name + ".cancel(true), а в самой задаче проверяйте"
-                        + " прерывание")
+        boolean completable = FutureTasks.completable(FutureTasks.started(task))
+                || LocalTypes.typeOf(task).filter("CompletableFuture"::equals).isPresent();
+        String advice = completable
+                ? "Ограничьте срок самой операции или передайте ей сигнал остановки. "
+                + "Отмена CompletableFuture не прерывает уже работающий код"
+                : "Если результат больше не нужен, вызовите " + task + ".cancel(true) "
+                + "и предусмотрите обработку прерывания внутри задачи";
+        return confidenceOf(task, sourceFiles).map(confidence -> violation(sourceFile, wait,
+                "После истечения срока ожидания '" + wait + "' задача может продолжить работу. " + advice)
                 .withConfidence(confidence));
     }
 
@@ -128,7 +123,7 @@ public class TimeoutWithoutCancelRule extends AbstractRule implements ProjectRul
         }
         // Граф вызовов строится один раз на проверку и только если такая задача нашлась
         CallGraph graph = CallGraph.of(sourceFiles);
-        if (isCancelledByCaller(receiver.get(), graph, MAX_CALLER_DEPTH, newIdentitySet())) {
+        if (CancellationOwners.cancels(graph, receiver.get(), task)) {
             return Optional.empty();
         }
         // Вызовов в проекте нет: метод вызывают снаружи, и отменяют ли задачу там, неизвестно
@@ -170,14 +165,6 @@ public class TimeoutWithoutCancelRule extends AbstractRule implements ProjectRul
                 || LocalTypes.typeOf(unit).filter(TIME_UNIT::equals).isPresent());
     }
 
-    // Отмена вызвана прямо здесь либо задачу передали методу, который ею займется: handleTimeout(future)
-    private boolean isCancelled(Node block, String task) {
-        return block.findAll(MethodCallExpr.class).stream()
-                .anyMatch(call -> CANCELLATIONS.contains(call.getNameAsString())
-                        || call.getArguments().stream()
-                        .anyMatch(argument -> Nodes.unwrap(argument).toString().equals(task)));
-    }
-
     // Ожидание внутри вложенного try со своим catch (TimeoutException) относится к нему
     private boolean isInnerTry(MethodCallExpr call, TryStmt attempt) {
         Node current = call.getParentNode().orElse(null);
@@ -197,47 +184,11 @@ public class TimeoutWithoutCancelRule extends AbstractRule implements ProjectRul
         if (!task.isNameExpr()) {
             return Optional.empty();
         }
-        return LocalTypes.findDeclaration(task)
+        return LocalTypes.aliasRoot(task)
                 .filter(Parameter.class::isInstance)
                 .flatMap(Node::getParentNode)
                 .filter(MethodDeclaration.class::isInstance)
                 .map(MethodDeclaration.class::cast);
-    }
-
-    // try { collect(futures); } catch (RuntimeException e) { generation.cancel(); throw e; }
-    private boolean isCancelledByCaller(MethodDeclaration method, CallGraph graph, int depth,
-                                        Set<MethodDeclaration> visited) {
-        if (depth == 0 || !visited.add(method)) {
-            return false;
-        }
-        for (CallGraph.Call call : graph.callsTo(method)) {
-            if (cancelsOnFailure(call.site()) || isCancelledByCaller(call.caller(), graph, depth - 1, visited)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    // Вызов стоит в try, у которого отмена есть в catch или finally
-    private boolean cancelsOnFailure(MethodCallExpr site) {
-        Node child = site;
-        Node current = site.getParentNode().orElse(null);
-        while (current != null && !(current instanceof MethodDeclaration)) {
-            if (current instanceof TryStmt attempt && attempt.getTryBlock() == child && cancels(attempt)) {
-                return true;
-            }
-            child = current;
-            current = current.getParentNode().orElse(null);
-        }
-        return false;
-    }
-
-    private boolean cancels(TryStmt attempt) {
-        List<Node> handlers = new ArrayList<>(attempt.getCatchClauses());
-        attempt.getFinallyBlock().ifPresent(handlers::add);
-        return handlers.stream()
-                .flatMap(handler -> handler.findAll(MethodCallExpr.class).stream())
-                .anyMatch(call -> CANCELLATIONS.contains(call.getNameAsString()));
     }
 
     // this.task.get(5, SECONDS) в одном методе и task.cancel(true) в close()
@@ -261,9 +212,5 @@ public class TimeoutWithoutCancelRule extends AbstractRule implements ProjectRul
                 .flatMap(call -> call.getScope().stream())
                 .map(scope -> Nodes.unwrap(scope).toString())
                 .anyMatch(scope -> scope.equals(name) || scope.equals(THIS_PREFIX + name));
-    }
-
-    private Set<MethodDeclaration> newIdentitySet() {
-        return Collections.newSetFromMap(new IdentityHashMap<>());
     }
 }

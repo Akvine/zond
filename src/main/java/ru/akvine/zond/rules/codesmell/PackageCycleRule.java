@@ -1,7 +1,6 @@
 package ru.akvine.zond.rules.codesmell;
 
-import com.github.javaparser.ast.ImportDeclaration;
-import com.github.javaparser.ast.PackageDeclaration;
+import com.github.javaparser.ast.Node;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
@@ -11,23 +10,27 @@ import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.ExecutionSources;
-import ru.akvine.zond.rules.support.ReferencedImports;
+import ru.akvine.zond.rules.support.Modules;
+import ru.akvine.zond.rules.support.OrderedCycles;
+import ru.akvine.zond.rules.support.architecture.ProjectTypeUses;
+import ru.akvine.zond.rules.support.architecture.ProjectTypeUses.Use;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 
 @Component
 public class PackageCycleRule extends AbstractRule implements ProjectRule {
     private static final String SEPARATOR = ".";
 
-    /**
-     * Импорт, из-за которого один пакет зависит от другого
-     */
-    private record Dependency(SourceFile sourceFile, ImportDeclaration importDeclaration) {
+    public record Dependency(SourceFile sourceFile, Node site) {
+        public int line() {
+            return site.getBegin().map(position -> position.line).orElse(1);
+        }
     }
 
     @Override
@@ -57,44 +60,67 @@ public class PackageCycleRule extends AbstractRule implements ProjectRule {
         if (sourceFiles.size() < 2) {
             return;
         }
-        Map<String, Set<String>> packages = new HashMap<>();
-        for (SourceFile sourceFile : sourceFiles) {
-            Set<String> names = packages.computeIfAbsent(packageOf(sourceFile), ignored -> new HashSet<>());
-            sourceFile.unit().getTypes().forEach(type -> names.add(type.getNameAsString()));
-        }
-
-        // Пакет -> пакет, от которого он зависит -> первый импорт, который эту зависимость создает
-        Map<String, Map<String, Dependency>> dependencies = new HashMap<>();
-        for (SourceFile sourceFile : sourceFiles) {
-            String from = packageOf(sourceFile);
-            ReferencedImports references = null;
-            for (ImportDeclaration importDeclaration : sourceFile.unit().getImports()) {
-                String to = importedPackage(importDeclaration);
-                if (!packages.containsKey(to) || isNested(from, to)) {
+        ProjectTypeUses types = new ProjectTypeUses(sourceFiles);
+        Modules modules = Modules.of(sourceFiles);
+        Map<String, Map<String, Dependency>> edges = new TreeMap<>();
+        for (SourceFile source : sourceFiles) {
+            String from = ProjectTypeUses.packageName(source);
+            for (Use use : types.references(source, ProjectTypeUses.View.SOURCE)) {
+                String to = use.target().pack();
+                if (isNested(from, to) || modules.areSeparate(source.path(), use.target().file().path())) {
                     continue;
                 }
-                if (references == null) {
-                    references = new ReferencedImports(sourceFile);
-                }
-                if (references.used(importDeclaration, packages.get(to))) {
-                    dependencies.computeIfAbsent(from, key -> new HashMap<>())
-                            .putIfAbsent(to, new Dependency(sourceFile, importDeclaration));
-                }
+                edges.computeIfAbsent(from, ignored -> new TreeMap<>())
+                        .putIfAbsent(to, new Dependency(source, use.site()));
             }
         }
-
-        dependencies.forEach((from, targets) -> targets.forEach((to, dependency) -> {
-            // О паре сообщаем один раз - со стороны пакета, который идет первым по алфавиту
-            Dependency reverse = dependencies.getOrDefault(to, Map.of()).get(from);
-            if (reverse != null && from.compareTo(to) < 0) {
-                violations.add(violation(dependency.sourceFile(), dependency.importDeclaration(),
-                        "Пакеты '" + from + "' и '" + to + "' зависят друг от друга. Обратная ссылка в "
-                                + reverse.sourceFile().path().getFileName() + ", строка "
-                                + reverse.importDeclaration().getBegin().map(position -> position.line).orElse(1)
-                                + ". Проверьте, можно ли вынести общий контракт или убрать одну из зависимостей.")
-                        .confirmedBySyntax("Найдены импорты и ссылки на имена в обоих направлениях."));
+        Map<String, Set<String>> remaining = new TreeMap<>();
+        edges.forEach((from, targets) -> targets.forEach((to, first) -> {
+            Dependency reverse = edges.getOrDefault(to, Map.of()).get(from);
+            if (reverse == null) {
+                remaining.computeIfAbsent(from, ignored -> new TreeSet<>()).add(to);
+            } else if (from.compareTo(to) < 0) {
+                String message = "Пакеты '" + from + "' и '" + to + "' зависят друг от друга. Обратная ссылка в "
+                        + reverse.sourceFile().path().getFileName() + ", строка " + reverse.line()
+                        + ". Проверьте, можно ли вынести общий контракт или убрать одну из зависимостей.";
+                violations.add(report(edges, List.of(from, to), message));
             }
         }));
+        indirectCycles(remaining, edges, violations);
+    }
+
+    private void indirectCycles(Map<String, Set<String>> remaining, Map<String, Map<String, Dependency>> edges,
+                                List<Violation> violations) {
+        OrderedCycles order = new OrderedCycles(remaining);
+        Set<String> reported = new HashSet<>();
+        for (String start : remaining.keySet()) {
+            if (reported.contains(start)) {
+                continue;
+            }
+            List<String> cycle = order.firstFrom(start);
+            if (cycle.size() >= 3) {
+                reported.addAll(cycle);
+                violations.add(report(edges, cycle, "Циклическая зависимость пакетов "
+                        + String.join(" → ", cycle) + " → " + start + ". Проверьте границы общего контракта."));
+            }
+        }
+    }
+
+    private Violation report(Map<String, Map<String, Dependency>> edges, List<String> cycle, String message) {
+        Dependency first = edges.get(cycle.getFirst()).get(cycle.get(1));
+        Violation result = violation(first.sourceFile(), first.site(), message)
+                .confirmedBySyntax("В коде найдены ссылки на объявления типов по замкнутому пути.");
+        if (!explainPaths()) {
+            return result;
+        }
+        List<Violation.Step> steps = new ArrayList<>();
+        for (int i = 0; i < cycle.size(); i++) {
+            String from = cycle.get(i);
+            String to = cycle.get((i + 1) % cycle.size());
+            Dependency source = edges.get(from).get(to);
+            steps.add(new Violation.Step(source.sourceFile().path(), source.line(), from + " → " + to, 0));
+        }
+        return result.withSteps(steps);
     }
 
     @Override
@@ -105,27 +131,6 @@ public class PackageCycleRule extends AbstractRule implements ProjectRule {
     @Override
     public ErrorType errorType() {
         return ErrorType.CODE_SMELL;
-    }
-
-    private String packageOf(SourceFile sourceFile) {
-        return sourceFile.unit().getPackageDeclaration().map(PackageDeclaration::getNameAsString).orElse("");
-    }
-
-    // import a.b.Foo -> a.b; import static a.b.Foo.bar и import a.b.* тоже приводятся к пакету
-    private String importedPackage(ImportDeclaration importDeclaration) {
-        String name = importDeclaration.getNameAsString();
-        if (importDeclaration.isAsterisk() && !importDeclaration.isStatic()) {
-            return name;
-        }
-        if (importDeclaration.isStatic() && !importDeclaration.isAsterisk()) {
-            name = parent(name);
-        }
-        return parent(name);
-    }
-
-    private String parent(String name) {
-        int separator = name.lastIndexOf(SEPARATOR);
-        return separator < 0 ? "" : name.substring(0, separator);
     }
 
     // Пакет и его подпакет - части одного целого: их взаимная зависимость обычна

@@ -86,6 +86,9 @@ public final class QueryArguments {
         Expression value = Nodes.unwrap(expression);
         if (size) {
             OptionalInt length = JdbcTemplateBindings.arrayLength(value);
+            if (length.isEmpty()) {
+                length = JdbcLocalBatch.arrayAt(value).map(JdbcTemplateBindings::arrayLength).orElseGet(OptionalInt::empty);
+            }
             if (length.isPresent()) {
                 return QueryFragments.text(Integer.toString(length.getAsInt()));
             }

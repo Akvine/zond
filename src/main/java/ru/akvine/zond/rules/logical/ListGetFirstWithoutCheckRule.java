@@ -267,7 +267,7 @@ public class ListGetFirstWithoutCheckRule extends AbstractRule {
                 .map(Nodes::unwrap)
                 .anyMatch(initializer -> initializer.isMethodCallExpr()
                         && FILLED_FACTORIES.contains(initializer.asMethodCallExpr().getNameAsString())
-                        && !initializer.asMethodCallExpr().getArguments().isEmpty());
+                        && NonEmptyLists.fixedSizeArguments(initializer.asMethodCallExpr()));
     }
 
     // clear(), remove(...), новое присваивание, передача в другой метод: что после этого в списке, неизвестно.
@@ -293,7 +293,7 @@ public class ListGetFirstWithoutCheckRule extends AbstractRule {
                 .map(Nodes::unwrap)
                 .filter(initializer -> initializer.isMethodCallExpr()
                         && FILLED_FACTORIES.contains(initializer.asMethodCallExpr().getNameAsString())
-                        && !initializer.asMethodCallExpr().getArguments().isEmpty())
+                        && NonEmptyLists.fixedSizeArguments(initializer.asMethodCallExpr()))
                 .isPresent();
     }
 

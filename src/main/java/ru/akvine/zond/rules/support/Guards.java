@@ -167,6 +167,18 @@ public class Guards {
         if (value instanceof UnaryExpr unary && unary.getOperator() == UnaryExpr.Operator.LOGICAL_COMPLEMENT) {
             return implies(unary.getExpression(), !truth, proves, followFlag);
         }
+        if (value instanceof BinaryExpr binary && (binary.getOperator() == BinaryExpr.Operator.EQUALS
+                || binary.getOperator() == BinaryExpr.Operator.NOT_EQUALS)) {
+            boolean equal = truth == (binary.getOperator() == BinaryExpr.Operator.EQUALS);
+            if (binary.getRight().isBooleanLiteralExpr()) {
+                boolean flag = binary.getRight().asBooleanLiteralExpr().getValue();
+                return implies(binary.getLeft(), flag == equal, proves, followFlag);
+            }
+            if (binary.getLeft().isBooleanLiteralExpr()) {
+                boolean flag = binary.getLeft().asBooleanLiteralExpr().getValue();
+                return implies(binary.getRight(), flag == equal, proves, followFlag);
+            }
+        }
         if (value instanceof BinaryExpr binary && isShortCircuit(binary)) {
             // При истинном && и ложном || известны обе части. Иначе свойство нужно на обоих путях.
             boolean bothKnown = truth == (binary.getOperator() == BinaryExpr.Operator.AND);
@@ -177,6 +189,9 @@ public class Guards {
             return left && implies(binary.getRight(), truth, proves, followFlag);
         }
         if (followFlag && value.isNameExpr()) {
+            if (proves.test(value, truth)) {
+                return true;
+            }
             return LocalTypes.findDeclaration(value)
                     .filter(declared -> declared instanceof VariableDeclarator
                             && !ConstantValues.isReassigned(declared))

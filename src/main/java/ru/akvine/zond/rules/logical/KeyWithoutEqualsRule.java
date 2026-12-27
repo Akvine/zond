@@ -1,8 +1,11 @@
 package ru.akvine.zond.rules.logical;
 
+import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
+import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import com.github.javaparser.ast.type.Type;
 import org.springframework.stereotype.Component;
@@ -15,6 +18,7 @@ import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Annotations;
+import ru.akvine.zond.rules.support.KeyHashInputs;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.ProjectClasses;
@@ -79,15 +83,18 @@ public class KeyWithoutEqualsRule extends AbstractRule implements ProjectRule {
                                     + " либо record со своими equals и hashCode").withConfidence(Confidence.CONFIRMED));
                 }
                 if (key.get().isClassOrInterfaceType()) {
-                    classes.find(LocalTypes.typeName(key.get()))
+                    classes.resolve(key.get().asClassOrInterfaceType())
                             .ifPresent(found -> usages.putIfAbsent(found, Nodes.text(type) + " в " + place));
                 }
             }
         }
 
-        Map<String, String> lookups = lookupsWithNewKey(sourceFiles);
+        if (usages.isEmpty()) {
+            return violations;
+        }
+        Map<ClassOrInterfaceDeclaration, String> lookups = lookupsWithNewKey(sourceFiles, classes);
         usages.forEach((key, usage) -> {
-            String lookup = lookups.get(key.getNameAsString());
+            String lookup = lookups.get(key);
             if (lookup != null && comparesByReference(key, classes)) {
                 violations.add(violation(classes.fileOf(key), key.getName(),
                         "Класс '" + key.getNameAsString() + "' служит ключом хеш-таблицы (" + usage + "), и для"
@@ -119,27 +126,54 @@ public class KeyWithoutEqualsRule extends AbstractRule implements ProjectRule {
         return type.getTypeArguments().filter(arguments -> !arguments.isEmpty()).map(arguments -> arguments.get(0));
     }
 
-    /**
-     * @return имя класса -> место, где его объект создают прямо в обращении к таблице: routes.get(new RouteKey(...))
-     */
-    private Map<String, String> lookupsWithNewKey(List<SourceFile> sourceFiles) {
-        Map<String, String> lookups = new LinkedHashMap<>();
+    private Map<ClassOrInterfaceDeclaration, String> lookupsWithNewKey(
+            List<SourceFile> sourceFiles, ProjectClasses classes) {
+        Map<ClassOrInterfaceDeclaration, String> lookups = new LinkedHashMap<>();
         for (SourceFile sourceFile : sourceFiles) {
             for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
-                if (!KEY_CALLS.contains(call.getNameAsString()) || call.getArguments().isEmpty() || call.getScope().isEmpty()) {
+                if (!KEY_CALLS.contains(call.getNameAsString()) || call.getArguments().isEmpty()
+                        || call.getScope().isEmpty()) {
                     continue;
                 }
-                Expression key = Nodes.unwrap(call.getArgument(0));
-                if (key.isObjectCreationExpr() && key.asObjectCreationExpr().getAnonymousClassBody().isEmpty()) {
-                    lookups.putIfAbsent(key.asObjectCreationExpr().getType().getNameAsString(),
-                            Nodes.text(call.getScope().get()) + "." + call.getNameAsString() + "(new "
-                                    + key.asObjectCreationExpr().getType().getNameAsString() + "(...)) в "
-                                    + sourceFile.path().getFileName() + ":"
-                                    + call.getBegin().map(position -> position.line).orElse(0));
+                Expression receiver = call.getScope().get();
+                Expression argument = Nodes.unwrap(call.getArgument(0));
+                if (!argument.isObjectCreationExpr() && !argument.isNameExpr()) {
+                    continue;
                 }
+                String type = LocalTypes.typeOf(receiver).orElse("");
+                boolean map = MAP_TYPES.contains(type);
+                if ((!map && !SET_TYPES.contains(type)) || !KeyHashInputs.container(receiver, map)) {
+                    continue;
+                }
+                Expression key = argument.isNameExpr() ? singleUse(argument) : argument;
+                if (key == null || !key.isObjectCreationExpr()
+                        || key.asObjectCreationExpr().getAnonymousClassBody().isPresent()) {
+                    continue;
+                }
+                ClassOrInterfaceType created = key.asObjectCreationExpr().getType();
+                classes.resolve(created).ifPresent(model -> lookups.putIfAbsent(model,
+                        Nodes.text(receiver) + "." + call.getNameAsString() + "(new "
+                                + created.getNameAsString() + "(...)) в " + sourceFile.path().getFileName()
+                                + ":" + call.getBegin().map(position -> position.line).orElse(0)));
             }
         }
         return lookups;
+    }
+
+    private Expression singleUse(Expression key) {
+        VariableDeclarator variable = LocalTypes.stableLocal(key)
+                .filter(local -> local.getInitializer().filter(Expression::isObjectCreationExpr).isPresent())
+                .orElse(null);
+        if (variable == null) {
+            return null;
+        }
+        Node scope = Nodes.enclosingCallable(variable).orElse(null);
+        if (scope == null || scope.findFirst(NameExpr.class, name -> name != key
+                && name.getNameAsString().equals(variable.getNameAsString())
+                && LocalTypes.findDeclaration(name).orElse(null) == variable).isPresent()) {
+            return null;
+        }
+        return variable.getInitializer().orElse(null);
     }
 
     // Ни сам класс, ни его предки из проекта equals и hashCode не определяют; о предке вне проекта судить нельзя

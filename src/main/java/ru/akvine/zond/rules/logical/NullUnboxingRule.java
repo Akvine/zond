@@ -21,6 +21,7 @@ import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
+import ru.akvine.zond.models.FindingEvidence;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
@@ -89,14 +90,16 @@ public class NullUnboxingRule extends AbstractRule implements ProjectRule {
                                 "Boolean '" + name.getNameAsString() + "' распаковывается в защищённом методе."
                                         + " Все найденные вызовы передают ненулевое значение. Проверьте контракт"
                                         + " внешних наследников, если метод открыт для расширения.")
-                                .withLevel(ErrorLevel.INFO).withConfidence(Confidence.SUSPICION));
+                                .withLevel(ErrorLevel.INFO).withConfidence(Confidence.SUSPICION)
+                                .withEvidence(FindingEvidence.at(name, FindingEvidence.Kind.RULE, List.of())));
                     }
                     continue;
                 }
                 violations.add(violation(file, name,
                         "Boolean '" + name.getNameAsString() + "' в условии распаковывается в boolean: если в нем"
                                 + " null, будет NullPointerException. Используйте Boolean.TRUE.equals("
-                                + name.getNameAsString() + ") либо примитивный boolean"));
+                                + name.getNameAsString() + ") либо примитивный boolean")
+                        .withEvidence(FindingEvidence.at(name, FindingEvidence.Kind.RULE, List.of())));
             }
         }
         return violations;

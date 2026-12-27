@@ -1,6 +1,5 @@
 package ru.akvine.zond.rules.logical;
 
-import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import org.springframework.stereotype.Component;
@@ -11,8 +10,9 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.DaoApi;
+import ru.akvine.zond.rules.support.JdbcReceivers;
 import ru.akvine.zond.rules.support.LocalTypes;
-import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.hibernate.QuerySession;
 import ru.akvine.zond.rules.support.QueryVariants;
 import ru.akvine.zond.rules.support.SqlTokens;
 
@@ -27,7 +27,6 @@ public class QueryExecutionModeRule extends AbstractRule {
     private static final Set<String> JDBC = Set.of("executeQuery", "executeUpdate", "executeLargeUpdate");
     private static final Set<String> UPDATE_COUNT = Set.of("executeUpdate", "executeLargeUpdate", "update");
     private static final Set<String> MODIFICATIONS = Set.of("insert", "update", "delete", "merge");
-    private static final int MAX_STEPS = 32;
 
     @Override
     public String code() {
@@ -76,39 +75,18 @@ public class QueryExecutionModeRule extends AbstractRule {
             }
             return Optional.empty();
         }
-        // Запрос мог быть сохранён в локальной переменной и продолжен цепочкой вызовов setParameter.
-        for (int step = 0; step < MAX_STEPS; step++) {
-            Expression current = Nodes.unwrap(receiver);
-            if (current.isNameExpr()) {
-                Optional<Expression> init = LocalTypes.stableLocal(current).flatMap(VariableDeclarator::getInitializer);
-                if (init.isEmpty()) {
-                    return Optional.empty();
-                }
-                receiver = init.get();
-            } else if (current instanceof MethodCallExpr call && call.getScope().isPresent()) {
-                String operation = call.getNameAsString();
-                if (DaoApi.option(operation) || DaoApi.jpaBinding(operation)) {
-                    receiver = call.getScope().get();
-                    continue;
-                }
-                Optional<DaoApi> source = DaoApi.of(call);
-                if (JDBC.contains(name) && source.orElse(null) == DaoApi.PREPARED
-                        || DaoApi.jpaExecution(name) && source.orElse(null) == DaoApi.JPA) {
-                    return Optional.of(call.getArgument(0));
-                }
-                return Optional.empty();
-            } else {
-                return Optional.empty();
-            }
-        }
-        return Optional.empty();
+        return QuerySession.factory(terminal).filter(call -> {
+            DaoApi api = DaoApi.of(call).orElse(null);
+            return JDBC.contains(name) && api == DaoApi.PREPARED || DaoApi.jpaExecution(name) && api == DaoApi.JPA;
+        }).map(call -> call.getArgument(0));
     }
 
     public boolean statement(Expression receiver) {
         if (receiver instanceof MethodCallExpr factory && "createStatement".equals(factory.getNameAsString())) {
-            return factory.getScope().flatMap(LocalTypes::typeOf).filter("Connection"::equals).isPresent();
+            return factory.getScope().filter(JdbcReceivers::connection).isPresent();
         }
-        return LocalTypes.typeOf(receiver).filter("Statement"::equals).isPresent();
+        return LocalTypes.typeOf(receiver).filter("Statement"::equals).isPresent()
+                && JdbcReceivers.contract(receiver, "Statement", "java.sql.Statement");
     }
 
     public Optional<String> mismatch(SqlTokens sql, String method) {

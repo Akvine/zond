@@ -28,6 +28,11 @@ import ru.akvine.zond.rules.support.Guards;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.ValueOrigins;
+import ru.akvine.zond.rules.support.concurrent.CompletionGroups;
+import ru.akvine.zond.rules.support.concurrent.FutureInputs;
+import ru.akvine.zond.rules.support.concurrent.FutureResults;
+import ru.akvine.zond.rules.support.concurrent.TaskState;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -106,9 +111,14 @@ public class WaitWithoutTimeoutRule extends AbstractRule {
 
             if (FUTURE_WAIT_METHODS.contains(method) && isFuture(scope, type) && !isCheckedForCompletion(scope, call)
                     && !isDelegation(scope, call) && !isAlreadyComplete(scope, call)) {
-                violations.add(violation(sourceFile, call,
-                        "'" + call + "' без таймаута: если задача зависнет, поток будет ждать вечно;"
-                                + " используйте get(timeout, unit) или orTimeout(...)"));
+                CompletionGroups.State group = CompletionGroups.at(scope, call);
+                if (group == CompletionGroups.State.EMPTY_RACE) {
+                    violations.add(violation(sourceFile, call, "У anyOf нет участников, которые могут завершить результат. "
+                            + "Проверьте пустой набор задач до ожидания или задайте срок завершения"));
+                } else if (!CompletionGroups.finite(group)) {
+                    violations.add(violation(sourceFile, call, "'" + call + "' без таймаута. Если задача зависнет, "
+                            + "поток будет ждать без ограничения. Используйте get(timeout, unit) или orTimeout(...)"));
+                }
             }
         }
         // futures.stream().map(CompletableFuture::join): то же ожидание, записанное ссылкой на метод
@@ -136,7 +146,11 @@ public class WaitWithoutTimeoutRule extends AbstractRule {
 
     private boolean isFuture(Expression scope, Optional<String> type) {
         if (scope.isMethodCallExpr()) {
-            return FUTURE_SOURCES.contains(scope.asMethodCallExpr().getNameAsString());
+            MethodCallExpr source = scope.asMethodCallExpr();
+            if (source.getNameAsString().equals(ALL_OF) || source.getNameAsString().equals("anyOf")) {
+                return FutureInputs.factory(source);
+            }
+            return FUTURE_SOURCES.contains(source.getNameAsString());
         }
         // futures.forEach(future -> future.join()) после allOf(futures).get(timeout, unit) уже не ждет
         return type.filter(FUTURE_TYPES::contains).isPresent() && !(isElement(scope) && isWaitLimited(scope));
@@ -215,6 +229,14 @@ public class WaitWithoutTimeoutRule extends AbstractRule {
     private boolean isAlreadyComplete(Expression scope, MethodCallExpr call) {
         if (FutureDeadlines.bounded(scope, call, this::isCompletedSource)) {
             return true;
+        }
+        Node method = Nodes.enclosingCallable(call).orElse(null);
+        if (method != null) {
+            TaskState state = new TaskState(scope, new ValueOrigins(method));
+            if (state.proven(call, "SUCCESS") || state.proven(call, "FAILED") || state.proven(call, "CANCELLED")
+                    || FutureResults.afterSuccess(call, state) || FutureResults.successfulWaitBefore(call, state, method)) {
+                return true;
+            }
         }
         if (!scope.isNameExpr()) {
             return false;

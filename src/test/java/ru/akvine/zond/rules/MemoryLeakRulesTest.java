@@ -69,7 +69,7 @@ class MemoryLeakRulesTest {
         assertThat(violations).extracting(Violation::line).containsExactly(2, 3, 4, 5, 7);
         assertThat(violations.get(0).message()).contains("ключ карты 'byKey'", "equals и hashCode");
         assertThat(violations.get(0).errorLevel()).isEqualTo(ErrorLevel.MAJOR);
-        assertThat(violations.get(1).message()).contains("Поле 'products'", "очищает все мягкие ссылки разом", "Caffeine");
+        assertThat(violations.get(1).message()).contains("Поле 'products'", "Время и порядок очистки мягких ссылок не гарантированы", "Caffeine");
         assertThat(violations.get(1).errorLevel()).isEqualTo(ErrorLevel.MINOR);
         assertThat(violations.get(3).message()).contains("ConcurrentReferenceHashMap");
         assertThat(violations.get(4).message()).contains("softValues()");

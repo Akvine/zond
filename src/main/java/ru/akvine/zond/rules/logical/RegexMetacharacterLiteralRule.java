@@ -11,6 +11,7 @@ import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.ConstantValues;
 import ru.akvine.zond.rules.support.JavaApiTypes;
+import ru.akvine.zond.rules.support.PatternFlags;
 import ru.akvine.zond.rules.support.TestClasses;
 
 import java.util.ArrayList;
@@ -70,7 +71,7 @@ public class RegexMetacharacterLiteralRule extends AbstractRule {
     public boolean acceptsRegex(MethodCallExpr call) {
         int arity = call.getArguments().size();
         return switch (call.getNameAsString()) {
-            case "compile" -> arity == 1 && JavaApiTypes.staticOwner(call, PATTERN);
+            case "compile" -> (arity == 1 || arity == 2) && JavaApiTypes.staticOwner(call, PATTERN);
             case "matches" -> arity == 2 && JavaApiTypes.staticOwner(call, PATTERN)
                     || arity == 1 && call.getScope().filter(JavaApiTypes::isString).isPresent();
             case "split" -> (arity == 1 || arity == 2) && call.getScope().filter(JavaApiTypes::isString).isPresent();
@@ -81,7 +82,18 @@ public class RegexMetacharacterLiteralRule extends AbstractRule {
     }
 
     public Optional<String> problem(MethodCallExpr call, String regex) {
-        if (regex.length() > MAX_PATTERN_LENGTH || regex.isEmpty()) {
+        Integer flags = PatternFlags.read(call).orElse(null);
+        if (flags == null) {
+            return Optional.empty();
+        }
+        if (!PatternFlags.valid(flags)) {
+            return TestClasses.isInside(call) ? Optional.empty()
+                    : Optional.of("Pattern.compile получит недопустимые флаги (" + flags
+                    + ") и выбросит IllegalArgumentException. Проверьте маску флагов.");
+        }
+        // Каноническая эквивалентность требует расширения перестановок символов при компиляции.
+        if ((flags & (Pattern.LITERAL | Pattern.CANON_EQ)) != 0
+                || regex.length() > MAX_PATTERN_LENGTH || regex.isEmpty()) {
             return Optional.empty();
         }
         String method = call.getNameAsString();
@@ -92,7 +104,7 @@ public class RegexMetacharacterLiteralRule extends AbstractRule {
         }
         try {
             // Выполняется только синтаксический разбор. Поиск по входной строке не запускается.
-            Pattern.compile(regex);
+            Pattern.compile(regex, flags);
         } catch (PatternSyntaxException error) {
             if (!TestClasses.isInside(call)) {
                 String position = error.getIndex() < 0 ? "" : " около позиции " + error.getIndex();

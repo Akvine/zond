@@ -120,7 +120,7 @@ public final class JdbcBatchTyping {
                     && incomplete(types);
         }
         for (Expression row : rows.get()) {
-            Optional<List<Expression>> elements = JdbcBatchValues.elements(JdbcBatchValues.contents(row, batch));
+            Optional<List<Expression>> elements = JdbcBatchValues.unchangedElements(row, batch);
             if (elements.isEmpty()) {
                 if (incomplete(types)) {
                     return true;

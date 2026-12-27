@@ -1,20 +1,23 @@
 package ru.akvine.zond.rules.performance;
 
-import com.github.javaparser.ast.expr.MethodCallExpr;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.rules.EnterpriseRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.AnnotationValues;
 import ru.akvine.zond.rules.support.CapacityFacts;
-import ru.akvine.zond.rules.support.Messaging;
+import ru.akvine.zond.rules.support.Modules;
 import ru.akvine.zond.rules.support.Review;
+import ru.akvine.zond.rules.support.messaging.KafkaListeners;
+import ru.akvine.zond.rules.support.messaging.KafkaListeners.Listener;
+import ru.akvine.zond.rules.support.messaging.KafkaSettings;
+import ru.akvine.zond.rules.support.messaging.KafkaTopics;
+import ru.akvine.zond.rules.support.messaging.KafkaTopics.Topic;
 
-import java.util.HashMap;
-import java.util.Map;
-
-import static ru.akvine.zond.rules.support.Evidence.*;
+import java.util.List;
+import java.util.Set;
 
 @Component
 public class KafkaConcurrencyExceedsPartitionsRule extends EnterpriseRule {
@@ -25,44 +28,37 @@ public class KafkaConcurrencyExceedsPartitionsRule extends EnterpriseRule {
     }
 
     @Override
-    protected void inspect(Review scan) {
-        Map<String, Long> counts = new HashMap<>();
-        scan.calls("partitions").filter(c -> c.getArguments().size() == 1 && c.getScope().isPresent())
-                .filter(c -> c.getScope().get() instanceof MethodCallExpr name && named(name, "name")
-                        && receiver(name).equals("TopicBuilder") && name.getArguments().size() == 1
-                        && name.getArgument(0).isStringLiteralExpr())
-                .forEach(c -> counts.merge(literal(c.getScope().get().asMethodCallExpr().getArgument(0)),
-                        positive(literal(c.getArgument(0))), (a, b) -> a.equals(b) ? a : -1L));
+    public void inspect(Review scan) {
+        List<Listener> listeners = KafkaListeners.of(scan);
+        if (listeners.isEmpty()) {
+            return;
+        }
         long replicas = CapacityFacts.replicas(scan);
         if (replicas < 1) {
             return;
         }
-        scan.methods()
-                .filter(Messaging::isKafkaListener)
-                .forEach(
-                        m -> {
-                            String topic = annotation(m, "KafkaListener", "topics");
-                            long partitions = counts.getOrDefault(topic, -1L);
-                            String own = annotation(m, "KafkaListener", "concurrency");
-                            long workers =
-                                    positive(
-                                            own.isEmpty()
-                                                    ? scan.setting(
-                                                                    "spring.kafka.listener.concurrency")
-                                                            .orElse("")
-                                                    : own);
-                            if (partitions > 0 && workers > partitions / replicas) {
-                                scan.report(
-                                        m,
-                                        "Число партиций топика "
-                                                + topic
-                                                + " — "
-                                                + partitions
-                                                + ", число потребителей — "
-                                                + replicas
-                                                + " × "
-                                                + workers);
-                            }
-                        });
+        List<Topic> definitions = KafkaTopics.of(scan);
+        Modules modules = Modules.of(scan.context().sources());
+        for (Listener listener : listeners) {
+            List<String> topics = AnnotationValues.keys(listener.annotation(), Set.of("topics"), scan.classes());
+            if (topics.size() != 1 || topics.getFirst().isBlank()) {
+                continue;
+            }
+            String name = topics.getFirst();
+            long partitions = definitions.stream().filter(topic -> name.equals(topic.name()))
+                    .filter(topic -> topic.relevant(modules, listener.method())).mapToLong(Topic::partitions)
+                    .reduce((first, other) -> first == other ? first : -1).orElse(-1);
+            if (partitions < 1) {
+                continue;
+            }
+            for (KafkaSettings settings : listener.options()) {
+                long workers = settings.number("concurrency");
+                if (workers > partitions / replicas) {
+                    scan.report(listener.method(), "Число партиций топика " + name + " — " + partitions
+                            + ", число потребителей — " + replicas + " × " + workers);
+                    break;
+                }
+            }
+        }
     }
 }

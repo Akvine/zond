@@ -2,7 +2,6 @@ package ru.akvine.zond.rules.resources;
 
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
-import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
@@ -28,6 +27,9 @@ import ru.akvine.zond.rules.support.ExecutionSources;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.ValueOrigins;
+import ru.akvine.zond.rules.support.concurrent.PoolLimits;
+import ru.akvine.zond.rules.support.concurrent.PoolSettings;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -55,7 +57,6 @@ public class UnboundedExecutorRule extends AbstractRule {
     private static final Set<String> PERIODIC = Set.of("scheduleAtFixedRate", "scheduleWithFixedDelay");
     private static final Set<String> ONE_SHOT = Set.of("schedule", "submit", "execute", "invokeAll", "invokeAny");
 
-    private static final Set<String> UNBOUNDED_QUEUES = Set.of("LinkedBlockingQueue", "LinkedBlockingDeque");
     private static final Set<String> SHUTDOWN_METHODS = Set.of("shutdown", "shutdownNow", "close");
 
     @Override
@@ -98,10 +99,17 @@ public class UnboundedExecutorRule extends AbstractRule {
 
         for (ObjectCreationExpr creation : sourceFile.nodesOf(ObjectCreationExpr.class)) {
             if (THREAD_POOL_EXECUTOR.equals(creation.getType().getNameAsString())
-                    && creation.getArguments().stream().anyMatch(this::isUnbounded)) {
+                    && PoolSettings.supported(creation) && PoolLimits.invalid(creation).isEmpty()
+                    && (PoolSettings.unbounded(creation.getArgument(4))
+                    || MAX_VALUE.equals(Nodes.text(creation.getArgument(1)))
+                    || ValueOrigins.number(creation.getArgument(1)) == Integer.MAX_VALUE)) {
+                boolean queue = PoolSettings.unbounded(creation.getArgument(4));
+                String reason = queue
+                        ? "Очередь ThreadPoolExecutor фактически не ограничена. При перегрузке задачи накапливаются,"
+                        + " пул обычно не растёт сверх corePoolSize, а политика отказа не ограничивает поток задач"
+                        : "Число потоков ThreadPoolExecutor ограничено только Integer.MAX_VALUE";
                 violations.add(violation(sourceFile, creation,
-                        "new ThreadPoolExecutor(...) без предела: очередь без емкости либо Integer.MAX_VALUE в"
-                                + " параметрах пула; задайте конечный размер очереди и число потоков"));
+                        reason + ". Установите конечные пределы очереди и числа потоков"));
             }
         }
 
@@ -226,15 +234,5 @@ public class UnboundedExecutorRule extends AbstractRule {
                 .map(statement -> statement.asExpressionStmt().getExpression().asMethodCallExpr())
                 .anyMatch(call -> SHUTDOWN_METHODS.contains(call.getNameAsString())
                         && call.getScope().flatMap(LocalTypes::findDeclaration).orElse(null) == pool);
-    }
-
-    // new LinkedBlockingQueue<>() без емкости либо Integer.MAX_VALUE
-    private boolean isUnbounded(Expression argument) {
-        Expression value = Nodes.unwrap(argument);
-        if (value.isObjectCreationExpr()) {
-            return UNBOUNDED_QUEUES.contains(value.asObjectCreationExpr().getType().getNameAsString())
-                    && value.asObjectCreationExpr().getArguments().isEmpty();
-        }
-        return MAX_VALUE.equals(value.toString());
     }
 }

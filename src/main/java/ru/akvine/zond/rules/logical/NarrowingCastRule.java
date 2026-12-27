@@ -18,7 +18,10 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.streams.StreamCardinality;
 import ru.akvine.zond.rules.support.Guards;
+import ru.akvine.zond.rules.support.LibrarySymbols;
+import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
@@ -175,6 +178,10 @@ public class NarrowingCastRule extends AbstractRule {
                 || !value.asMethodCallExpr().getArguments().isEmpty()) {
             return false;
         }
+        long maximum = StreamCardinality.countLimit(value.asMethodCallExpr());
+        if (maximum >= 0) {
+            return maximum <= Integer.MAX_VALUE;
+        }
         List<MethodCallExpr> steps = StreamChains.callsBefore(value.asMethodCallExpr());
         return steps.stream().anyMatch(step -> STREAM.equals(step.getNameAsString()) && step.getArguments().isEmpty())
                 && steps.stream().noneMatch(step -> EXPANDING.matcher(step.getNameAsString()).matches());
@@ -225,6 +232,16 @@ public class NarrowingCastRule extends AbstractRule {
 
     private Optional<String> numericType(Expression expression) {
         Expression value = Nodes.unwrap(expression);
+        if (value instanceof MethodCallExpr count && StreamCardinality.countLimit(count) >= 0) {
+            return Optional.of("long");
+        }
+        if (value instanceof MethodCallExpr call
+                && Set.of("getAsLong", "orElseThrow", "orElse", "orElseGet").contains(call.getNameAsString())
+                && call.getScope().filter(receiver -> LibraryTypes.isType(receiver, "java.util.OptionalLong")
+                || receiver instanceof MethodCallExpr factory && LibrarySymbols.qualified(factory, "java.util.OptionalLong"))
+                .isPresent()) {
+            return Optional.of("long");
+        }
         Optional<String> type = LocalTypes.typeOf(value);
         if (type.isPresent()) {
             return type;

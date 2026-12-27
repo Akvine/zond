@@ -10,13 +10,12 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractContextRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.files.Deployments;
-import ru.akvine.zond.rules.files.Dockerfiles;
 import ru.akvine.zond.rules.files.TextFiles;
+import ru.akvine.zond.rules.support.deployment.ContainerDeployments;
+import ru.akvine.zond.rules.support.deployment.ContainerPlan;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
-import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -30,29 +29,9 @@ import java.util.regex.Pattern;
 @Component
 public class JavaOptsNotAppliedRule extends AbstractContextRule {
     private static final String JAVA_OPTS = "JAVA_OPTS";
-    private static final Set<String> START_INSTRUCTIONS = Set.of("ENTRYPOINT", "CMD");
-    private static final String ENTRYPOINT = "ENTRYPOINT";
-    // java -jar app.jar, exec java ..., ["java", "-jar", ...], ["/opt/java/bin/java", ...]
-    private static final Pattern DIRECT_JAVA = Pattern.compile(
-            "^(exec\\s+)?(\\S*/)?java\\s.*|^\\[\\s*\"(\\S*/)?java\"\\s*,.*");
-    // $JAVA_OPTS, ${JAVA_OPTS}, ${JAVA_OPTS:-...}, $(JAVA_OPTS) в манифесте Kubernetes
-    private static final Pattern REFERENCE = Pattern.compile("\\$[{(]?" + JAVA_OPTS + "\\b");
-    // ENV JAVA_OPTS=..., environment: JAVA_OPTS: ..., - JAVA_OPTS=..., name: JAVA_OPTS
-    private static final Pattern DOCKER_DEFINITION = Pattern.compile("(?i)^\\s*ENV\\s+" + JAVA_OPTS + "\\b.*");
-    private static final Pattern YAML_DEFINITION = Pattern.compile(
-            "^\\s*(-\\s*)?[\"']?" + JAVA_OPTS + "[\"']?\\s*[:=].*"
-                    + "|^\\s*(-\\s*)?name:\\s*[\"']?" + JAVA_OPTS + "[\"']?\\s*$");
     // java_opts: ..., javaOpts: ... в values-файле Helm: шаблон превращает ключ в переменную окружения
     private static final Pattern HELM_DEFINITION = Pattern.compile("(?i)^\\s*(java_?opts)\\s*:.*");
     private static final Pattern ENV_NAME = Pattern.compile("^\\s*(-\\s*)?name:\\s*[\"']?" + JAVA_OPTS + "[\"']?\\s*$");
-
-    /**
-     * Команда запуска образа
-     *
-     * @param place где она записана: Dockerfile:7
-     */
-    private record Start(String command, String place) {
-    }
 
     @Override
     public String code() {
@@ -67,49 +46,37 @@ public class JavaOptsNotAppliedRule extends AbstractContextRule {
 
     @Override
     public List<Violation> checkContext(ScanContext context) {
-        List<TextFile> deployments = context.textFiles().stream().filter(Deployments::isDeployment).toList();
-        // Переменную где-то подставляют: в команде образа, в command манифеста или в сценарии запуска. К какому
-        // образу относится какой файл, по тексту не понять, поэтому одной подстановки хватает, чтобы не судить
-        boolean referenced = deployments.stream()
-                .flatMap(file -> Deployments.lines(file).stream())
-                .anyMatch(line -> REFERENCE.matcher(line.text()).find());
-        List<Start> starts = new ArrayList<>();
-        boolean viaScript = false;
-        for (TextFile file : deployments) {
-            if (!TextFiles.isDockerfile(file)) {
-                continue;
-            }
-            Optional<Dockerfiles.Instruction> start = startOf(file);
-            if (start.isEmpty()) {
-                continue;
-            }
-            if (DIRECT_JAVA.matcher(start.get().arguments()).matches()) {
-                starts.add(new Start(start.get().keyword() + " " + start.get().arguments(),
-                        file.path().getFileName() + ":" + start.get().line()));
-            } else {
-                // Запуск через свой сценарий или сценарий базового образа: он мог подставить переменную сам
-                viaScript = true;
-            }
-        }
-        if (referenced || viaScript || starts.isEmpty()) {
-            return List.of();
-        }
-
         List<Violation> violations = new ArrayList<>();
+        ContainerDeployments plans = ContainerDeployments.of(context);
+        for (ContainerPlan plan : plans.unusedOptions()) {
+            int line = plan.java().process().environment().get(JAVA_OPTS).line();
+            String prefix = plan.inferred() ? "Проверьте фактическую команду образа. " : "";
+            Violation finding = violation(plan.optionsFile().path(), line, prefix + plan.optionsMessage());
+            violations.add(plan.inferred() ? finding.withConfidence(Confidence.SUSPICION) : finding);
+        }
+        List<ContainerPlan> images = plans.images();
+        if (images.size() == 1 && images.getFirst().java().application()
+                && !images.getFirst().java().process().optionsUsed()) {
+            checkCharts(context, images.getFirst(), violations);
+        }
+        return violations;
+    }
+
+    private void checkCharts(ScanContext context, ContainerPlan image, List<Violation> violations) {
+        List<TextFile> deployments = context.textFiles().stream().filter(Deployments::isDeployment).toList();
         for (TextFile file : deployments) {
+            if (!TextFiles.isHelmValues(file)) {
+                continue;
+            }
             for (Deployments.Line line : Deployments.lines(file)) {
-                if (defines(file, line, deployments)) {
-                    boolean chart = TextFiles.isHelmValues(file);
-                    String origin = chart ? "Проверьте, как чарт передаёт параметры JVM. " : "";
-                    Violation finding = violation(file.path(), line.number(),
-                            origin + "Команда запуска '" + starts.getFirst().command() + "' в "
-                                    + starts.getFirst().place() + " не подставляет JAVA_OPTS. JVM сама эту переменную"
-                                    + " не читает. Для параметров JVM рассмотрите JAVA_TOOL_OPTIONS.");
-                    violations.add(chart ? finding.withConfidence(Confidence.SUSPICION) : finding);
+                Matcher key = HELM_DEFINITION.matcher(line.text());
+                if (key.matches() && becomesVariable(key.group(1), deployments)) {
+                    violations.add(violation(file.path(), line.number(),
+                            "Проверьте, как чарт передаёт параметры JVM. " + image.optionsMessage())
+                            .withConfidence(Confidence.SUSPICION));
                 }
             }
         }
-        return violations;
     }
 
     @Override
@@ -120,28 +87,6 @@ public class JavaOptsNotAppliedRule extends AbstractContextRule {
     @Override
     public ErrorType errorType() {
         return ErrorType.LOGICAL;
-    }
-
-    // Действует последний ENTRYPOINT итогового этапа, а без него - последний CMD
-    private Optional<Dockerfiles.Instruction> startOf(TextFile file) {
-        List<Dockerfiles.Instruction> starts = Dockerfiles.finalStage(Dockerfiles.instructions(file)).stream()
-                .filter(instruction -> START_INSTRUCTIONS.contains(instruction.keyword()))
-                .toList();
-        return starts.stream()
-                .filter(instruction -> ENTRYPOINT.equals(instruction.keyword()))
-                .reduce((first, second) -> second)
-                .or(() -> starts.stream().reduce((first, second) -> second));
-    }
-
-    private boolean defines(TextFile file, Deployments.Line line, List<TextFile> deployments) {
-        if (TextFiles.isDockerfile(file)) {
-            return DOCKER_DEFINITION.matcher(line.text()).matches();
-        }
-        if (!TextFiles.isHelmValues(file)) {
-            return YAML_DEFINITION.matcher(line.text()).matches();
-        }
-        Matcher key = HELM_DEFINITION.matcher(line.text());
-        return key.matches() && becomesVariable(key.group(1), deployments);
     }
 
     /**

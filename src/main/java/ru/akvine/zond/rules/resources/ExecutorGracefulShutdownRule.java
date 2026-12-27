@@ -28,6 +28,7 @@ import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Loggers;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.concurrent.PoolActivity;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -123,7 +124,8 @@ public class ExecutorGracefulShutdownRule extends AbstractRule {
 
     // shutdown() только закрывает прием задач и сразу возвращает управление
     private Optional<Violation> checkShutdown(SourceFile sourceFile, MethodCallExpr call, String executor, Node callable) {
-        if (!call.getArguments().isEmpty()) {
+        if (!call.getArguments().isEmpty()
+                || call.getScope().map(LocalTypes::initialExpression).filter(PoolActivity::closedUnused).isPresent()) {
             return Optional.empty();
         }
         boolean shared = isShared(call.getScope().get());

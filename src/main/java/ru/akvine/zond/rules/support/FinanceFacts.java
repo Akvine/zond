@@ -1,69 +1,75 @@
 package ru.akvine.zond.rules.support;
 
-import static ru.akvine.zond.rules.support.Evidence.*;
+import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.MethodCallExpr;
+import ru.akvine.zond.rules.support.money.DecimalValues;
 
-import com.github.javaparser.ast.expr.*;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Pattern;
-import lombok.experimental.UtilityClass;
 
-@UtilityClass
-public class FinanceFacts {
-    private static final Pattern NUMBER = Pattern.compile("-?\\d{1,20}(?:\\.\\d{1,15})?");
+public final class FinanceFacts {
     private static final Pattern CURRENCY = Pattern.compile("[A-Z]{3}");
-    private static final Pattern ROUNDING =
-            Pattern.compile("(RoundingMode\\.)?(UP|DOWN|CEILING|FLOOR|HALF_UP|HALF_DOWN|HALF_EVEN)");
+    private static final Set<String> MONEY = Set.of("Money", "FastMoney", "RoundedMoney");
+    private static final String MONETA = "org.javamoney.moneta.";
 
-    public boolean decimal(MethodCallExpr c) {
-        return "BigDecimal".equals(receiverType(c))
-                || c.getScope()
-                        .filter(v -> v instanceof ObjectCreationExpr o
-                                && o.getType().getNameAsString().equals("BigDecimal"))
-                        .isPresent();
+    private FinanceFacts() {
     }
 
-    public Optional<BigDecimal> amount(Expression value) {
-        Expression e = LocalTypes.findInitializer(value).orElse(value);
-        if (e instanceof ObjectCreationExpr o
-                && o.getType().getNameAsString().equals("BigDecimal")
-                && o.getArguments().size() == 1) {
-            e = o.getArgument(0);
-        }
-        if (e instanceof MethodCallExpr call
-                && named(call, "valueOf")
-                && receiver(call).equals("BigDecimal")
-                && call.getArguments().size() == 1) {
-            e = call.getArgument(0);
-        }
-        String raw = literal(e);
-        if (!NUMBER.matcher(raw).matches()) {
-            return Optional.empty();
-        }
-        return Optional.of(new BigDecimal(raw));
+    public static boolean decimal(MethodCallExpr call) {
+        return call.getScope().filter(DecimalValues::decimal).isPresent();
     }
 
-    private static final Pattern MONEY = Pattern.compile("Money|FastMoney|RoundedMoney|MonetaryAmount");
+    public static Optional<BigDecimal> amount(Expression value) {
+        BigDecimal decimal = DecimalValues.amount(value);
+        if (decimal != null) {
+            return Optional.of(decimal);
+        }
+        Object primitive = DecimalValues.primitive(value);
+        if (primitive instanceof Long integer) {
+            return Optional.of(BigDecimal.valueOf(integer));
+        }
+        if (primitive instanceof Double number && Double.isFinite(number)) {
+            return Optional.of(BigDecimal.valueOf(number));
+        }
+        return Optional.empty();
+    }
 
-    public String currency(Expression value) {
-        Expression e = LocalTypes.findInitializer(value).orElse(value);
-        if (e instanceof MethodCallExpr call
-                && named(call, "of")
-                && MONEY.matcher(receiver(call)).matches()
-                && call.getArguments().size() == 2) {
-            String code = literal(call.getArgument(1));
-            if (CURRENCY.matcher(code).matches()) {
-                return code;
+    public static String currency(Expression value) {
+        Expression current = DecimalValues.source(value);
+        for (int step = 0; step < 6 && current instanceof MethodCallExpr call; step++) {
+            if (Evidence.named(call, "of") && call.getArguments().size() == 2) {
+                String type = Evidence.receiver(call);
+                String simple = type.startsWith(MONETA) ? type.substring(MONETA.length()) : type;
+                return MONEY.contains(simple) && LibrarySymbols.on(call, MONETA + simple)
+                        ? currencyCode(call.getArgument(1)) : "";
             }
+            if (call.getScope().isEmpty() || !Evidence.named(call, "abs", "negate", "plus", "multiply", "divide",
+                    "scaleByPowerOfTen", "stripTrailingZeros")) {
+                break;
+            }
+            current = DecimalValues.source(call.getScope().orElseThrow());
         }
         return "";
     }
 
-    public String rounding(MethodCallExpr c) {
-        if (c.getArguments().isEmpty()) {
+    private static String currencyCode(Expression argument) {
+        Expression source = DecimalValues.source(argument);
+        if (source instanceof MethodCallExpr call && Evidence.named(call, "getCurrency")
+                && LibrarySymbols.on(call, "javax.money.Monetary") && !call.getArguments().isEmpty()) {
+            source = call.getArgument(0);
+        }
+        Object name = DecimalValues.primitive(source);
+        return name instanceof String text && CURRENCY.matcher(text).matches() ? text : "";
+    }
+
+    public static String rounding(MethodCallExpr call) {
+        if (call.getArguments().isEmpty()) {
             return "";
         }
-        String mode = literal(c.getArgument(c.getArguments().size() - 1));
-        return ROUNDING.matcher(mode).matches() ? mode.replace("RoundingMode.", "") : "";
+        RoundingMode rounding = DecimalValues.rounding(call.getArgument(call.getArguments().size() - 1));
+        return rounding == null || rounding == RoundingMode.UNNECESSARY ? "" : rounding.name();
     }
 }

@@ -17,17 +17,27 @@ public final class ResourceFiles extends SimpleFileVisitor<Path> {
     private final Set<String> skippedDirectories;
     private final Predicate<Path> included;
     private final List<Path> files = new ArrayList<>();
+    private final int limit;
 
-    private ResourceFiles(Path root, Set<String> skippedDirectories, Predicate<Path> included) {
+    private ResourceFiles(Path root, Set<String> skippedDirectories, Predicate<Path> included, int limit) {
         this.root = root;
         this.skippedDirectories = skippedDirectories;
         this.included = included;
+        this.limit = limit;
     }
 
     public static List<Path> list(Path root, Set<String> skippedDirectories, Predicate<Path> included) {
-        ResourceFiles visitor = new ResourceFiles(root, skippedDirectories, included);
+        return list(root, skippedDirectories, included, Integer.MAX_VALUE, Integer.MAX_VALUE);
+    }
+
+    public static List<Path> list(Path root, Set<String> skippedDirectories, Predicate<Path> included,
+                                  int depth, int limit) {
+        if (limit <= 0) {
+            return List.of();
+        }
+        ResourceFiles visitor = new ResourceFiles(root, skippedDirectories, included, limit);
         try {
-            Files.walkFileTree(root, visitor);
+            Files.walkFileTree(root, Set.of(), depth, visitor);
         } catch (IOException failure) {
             System.err.println("Не удалось обойти " + root + ": " + failure.getMessage());
         }
@@ -49,6 +59,9 @@ public final class ResourceFiles extends SimpleFileVisitor<Path> {
         boolean regular = attributes.isRegularFile() || attributes.isSymbolicLink() && Files.isRegularFile(file);
         if (regular && included.test(file)) {
             files.add(file);
+            if (files.size() >= limit) {
+                return FileVisitResult.TERMINATE;
+            }
         }
         return FileVisitResult.CONTINUE;
     }

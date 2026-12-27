@@ -1,212 +1,190 @@
 package ru.akvine.zond.rules.support;
 
-import static ru.akvine.zond.rules.support.Evidence.*;
-
-import com.github.javaparser.ast.body.*;
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
+import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.AnnotationExpr;
-import java.util.*;
+import ru.akvine.zond.rules.support.routes.FeignSettings;
+import ru.akvine.zond.rules.support.routes.HttpInputs;
+import ru.akvine.zond.rules.support.routes.RouteConditions;
+import ru.akvine.zond.rules.support.routes.RoutePath;
 
-/** Обе стороны известны из проекта. Сопоставляются только однозначные маршруты. */
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
+
+/** Обе стороны известны из проекта. Сравниваем только однозначные маршруты одного приложения. */
 public final class HttpContracts {
-    public record Route(Review scan, String service, MethodDeclaration method, String verb, String path,
-                        Set<String> required, Set<String> sent) {}
-
     private static final Set<String> CONTROLLERS = Set.of("Controller", "RestController");
+    private static final int MAX_ALTERNATIVES = 4096;
 
-    private HttpContracts() {}
+    public record Route(Review scan, MethodDeclaration method, String path, Set<String> verbs, HttpInputs inputs) {
+        public boolean accepts(String method) {
+            return verbs.isEmpty() || verbs.contains(method) || method.equals("HEAD") && verbs.contains("GET");
+        }
+    }
+
+    public record Client(Route route, String verb, FeignSettings settings) {
+    }
+
+    private final Map<String, Review> applications = new HashMap<>();
+    private final Set<String> ambiguous = new HashSet<>();
+    private final List<Client> clients = new ArrayList<>();
+    private final Map<Review, Map<String, List<Route>>> servers = new HashMap<>();
+
+    private HttpContracts() {
+    }
 
     public static void inspect(Review scan) {
         inspect(List.of(scan));
     }
 
     public static void inspect(List<Review> reviews) {
-        Map<String, List<Route>> servers = new HashMap<>();
-        Map<String, Integer> applications = new HashMap<>();
-        List<Route> clients = new ArrayList<>();
-        for (Review scan : reviews) {
-            String service = SpringConditions.of(scan.context()).setting("spring.application.name")
-                    .orElse("").toLowerCase(Locale.ROOT);
-            if (!service.isBlank()) {
-                applications.merge(service, 1, Integer::sum);
-            }
-            collect(scan, service, servers, clients);
-        }
-        compare(servers, clients, applications);
+        HttpContracts contracts = new HttpContracts();
+        reviews.forEach(contracts::clients);
+        contracts.clients.forEach(contracts::compare);
     }
 
-    public static void collect(Review scan, String service, Map<String, List<Route>> servers, List<Route> clients) {
-        SpringConditions conditions = SpringConditions.of(scan.context());
+    private void clients(Review scan) {
+        SpringConditions settings = SpringConditions.of(scan.context());
+        String service = settings.setting("spring.application.name").orElse("").toLowerCase(Locale.ROOT);
+        if (!service.isBlank() && applications.putIfAbsent(service, scan) != null) {
+            ambiguous.add(service);
+        }
         for (ClassOrInterfaceDeclaration owner : scan.classes().all()) {
-            boolean client = owner.isInterface() && Annotations.has(owner, "FeignClient");
-            if (!client && !Annotations.hasAny(owner, CONTROLLERS)
-                    || conditions.match(owner) == SpringConditions.Match.NO) {
+            AnnotationExpr annotation = FeignSettings.declaration(owner).orElse(null);
+            if (annotation == null || settings.match(owner) == SpringConditions.Match.NO || Mappings.find(owner).isPresent()) {
                 continue;
             }
-            String target = service;
-            List<String> bases = List.of("");
-            Optional<AnnotationExpr> mapping = Mappings.find(owner);
-            if (client) {
-                if (!annotation(owner, "FeignClient", "url").isBlank()) {
-                    continue;
-                }
-                String name = annotation(owner, "FeignClient", "name");
-                if (name.isBlank()) {
-                    name = annotation(owner, "FeignClient", "value");
-                }
-                target = resolve(name, conditions).toLowerCase(Locale.ROOT);
-                if (target.isBlank() || target.contains("$")) {
-                    continue;
-                }
-                bases = List.of(resolve(annotation(owner, "FeignClient", "path"), conditions));
-            } else if (mapping.isPresent()) {
-                if (Mappings.hasUnknownPath(mapping.get())) {
-                    continue;
-                }
-                bases = Mappings.paths(mapping.get());
+            FeignSettings client = FeignSettings.read(annotation, settings, scan.classes());
+            if (!client.local()) {
+                continue;
             }
-            if (!client) {
-                String prefix = conditions.setting("server.servlet.context-path").orElse("")
-                        + "/" + conditions.setting("spring.mvc.servlet.path").orElse("");
-                bases = bases.stream().map(base -> prefix + "/" + base).toList();
+            for (MethodDeclaration method : owner.getMethods()) {
+                if (!method.isStatic() && !method.isDefault() && !method.isPrivate()) {
+                    Mappings.find(method).ifPresent(mapping -> client(scan, client, method, mapping));
+                }
             }
-            for (MethodDeclaration m : owner.getMethods()) {
-                AnnotationExpr a = Mappings.find(m).orElse(null);
-                if (a == null
-                        || Mappings.hasUnknownPath(a)
-                        || Mappings.hasMember(a, Set.of("params", "headers"))
-                        || conditions.match(m) == SpringConditions.Match.NO) {
+        }
+    }
+
+    private void client(Review scan, FeignSettings settings, MethodDeclaration method, AnnotationExpr mapping) {
+        List<String> paths = Mappings.pathKeys(mapping, scan.classes());
+        RouteConditions constraints = RouteConditions.of(mapping, scan.classes()).orElse(null);
+        if (constraints == null || constraints.methods().size() > 1 || paths.size() != 1) {
+            return;
+        }
+        String suffix = FeignSettings.resolve(paths.getFirst(), settings.settings());
+        int separator = suffix.indexOf('?');
+        String query = separator < 0 ? "" : suffix.substring(separator + 1);
+        String path = path(settings.path(), separator < 0 ? suffix : suffix.substring(0, separator));
+        if (path.isEmpty()) {
+            return;
+        }
+        String verb = constraints.methods().stream().findFirst().orElse("GET");
+        HttpInputs inputs = HttpInputs.read(method, scan.classes(), constraints, true, query);
+        clients.add(new Client(new Route(scan, method, path, Set.of(verb), inputs), verb, settings));
+    }
+
+    private Map<String, List<Route>> handlers(Review scan) {
+        SpringConditions settings = SpringConditions.of(scan.context());
+        String prefix = RoutePath.join(settings.setting("server.servlet.context-path").orElse(""),
+                settings.setting("spring.mvc.servlet.path").orElse(""));
+        Map<String, List<Route>> results = new HashMap<>();
+        for (ClassOrInterfaceDeclaration owner : scan.classes().all()) {
+            if (!Annotations.hasAny(owner, CONTROLLERS) || settings.match(owner) == SpringConditions.Match.NO) {
+                continue;
+            }
+            AnnotationExpr mapping = Mappings.find(owner).orElse(null);
+            List<String> bases = mapping == null ? List.of("") : Mappings.pathKeys(mapping, scan.classes());
+            RouteConditions shared = mapping == null ? RouteConditions.EMPTY
+                    : RouteConditions.of(mapping, scan.classes()).orElse(null);
+            if (shared == null) {
+                continue;
+            }
+            for (MethodDeclaration method : owner.getMethods()) {
+                AnnotationExpr action = Mappings.find(method).orElse(null);
+                if (action == null || settings.match(method) == SpringConditions.Match.NO) {
                     continue;
                 }
-                String verb = Mappings.httpMethod(a);
-                if (verb.isBlank()) {
+                List<String> suffixes = Mappings.pathKeys(action, scan.classes());
+                RouteConditions local = RouteConditions.of(action, scan.classes()).orElse(null);
+                if (local == null || (long) bases.size() * suffixes.size() > MAX_ALTERNATIVES) {
                     continue;
                 }
-                Set<String> required = new TreeSet<>(), sent = new TreeSet<>();
-                boolean opaque = false;
-                for (Parameter p : m.getParameters()) {
-                    if (Annotations.hasAny(p, Set.of("SpringQueryMap", "QueryMap", "ModelAttribute"))) {
-                        opaque = true;
-                    }
-                    AnnotationExpr param = Annotations.find(p, Set.of("RequestParam", "RequestHeader")).orElse(null);
-                    if (param == null) {
-                        continue;
-                    }
-                    if (p.getTypeAsString().contains("Map")) {
-                        opaque = true;
-                        continue;
-                    }
-                    String key = member(param, "name");
-                    if (key.isEmpty()) {
-                        key = member(param, "value");
-                    }
-                    if (key.isEmpty()) {
-                        key = p.getNameAsString();
-                    }
-                    if (param.getName().getIdentifier().equals("RequestHeader")) {
-                        key = "header " + key.toLowerCase(Locale.ROOT);
-                    }
-                    sent.add(key);
-                    if (!"false".equals(member(param, "required"))
-                            && Queries.member(param, "defaultValue").isEmpty()
-                            && !p.getTypeAsString().startsWith("Optional")) {
-                        required.add(key);
-                    }
-                }
-                if (opaque) {
-                    continue;
-                }
+                RouteConditions combined = shared.include(local);
+                HttpInputs inputs = HttpInputs.read(method, scan.classes(), combined, false, "");
                 for (String base : bases) {
-                    for (String path : Mappings.paths(a)) {
-                        String full = ("/" + base + "/" + path)
-                                .replaceAll("/{2,}", "/")
-                                .replaceAll("\\{[\\w-]+}", "{}");
-                        if (full.contains("?") || full.contains("$") || full.contains("*") || full.contains(":") || full.equals("/")) {
-                            continue;
-                        }
-                        HttpContracts.Route route = new Route(scan, target, m, verb, full, required, sent);
-                        if (client) {
-                            clients.add(route);
-                        } else {
-                            servers.computeIfAbsent(full, k -> new ArrayList<>())
-                                    .add(route);
+                    String start = RoutePath.join(prefix, FeignSettings.resolve(base, settings));
+                    for (String suffix : suffixes) {
+                        String path = path(start, FeignSettings.resolve(suffix, settings));
+                        if (!path.isEmpty()) {
+                            results.computeIfAbsent(path, ignored -> new ArrayList<>())
+                                    .add(new Route(scan, method, path, combined.methods(), inputs));
                         }
                     }
                 }
             }
         }
+        return results;
     }
 
-    public static String resolve(String text, SpringConditions conditions) {
-        if (text.startsWith("${") && text.endsWith("}")) {
-            return conditions.setting(text.substring(2, text.length() - 1)).orElse(text);
+    private String path(String prefix, String suffix) {
+        String joined = RoutePath.join(prefix, suffix);
+        if (Mappings.dynamic(joined) || joined.contains("?") || joined.contains("*") || joined.contains(":")) {
+            return "";
         }
-        return text;
+        RoutePath parsed = RoutePath.parse(joined);
+        return parsed.problem().isEmpty() ? parsed.shape() : "";
     }
 
-    public static boolean configuredHeader(Route client, String key) {
-        if (!key.startsWith("header ")) {
-            return false;
+    private void compare(Client client) {
+        String target = client.settings.service();
+        if (ambiguous.contains(target)) {
+            return;
         }
-        String header = key.substring("header ".length());
-        if (Set.of("content-type", "accept", "content-length", "host").contains(header)) {
-            return true;
-        }
-        SpringConditions settings = SpringConditions.of(client.scan.context());
-        String contextId = client.method.findAncestor(ClassOrInterfaceDeclaration.class)
-                .map(type -> annotation(type, "FeignClient", "contextId")).orElse("");
-        for (String id : List.of(client.service, contextId, "default")) {
-            for (String prefix : List.of("spring.cloud.openfeign.client.config.", "feign.client.config.")) {
-                if (!id.isBlank() && settings.hasSetting(prefix + id + ".defaultRequestHeaders." + header)) {
-                    return true;
-                }
+        Review scan = client.route.scan;
+        Review app = applications.get(target);
+        if (app == null) {
+            if (client.settings.settings().hasSetting("spring.application.name")) {
+                return;
             }
+            app = scan;
         }
-        return false;
+        List<Route> candidates = servers.computeIfAbsent(app, this::handlers)
+                .getOrDefault(client.route.path, List.of());
+        if (candidates.size() > 1) {
+            candidates = candidates.stream().filter(server -> server.accepts(client.verb)).toList();
+        }
+        if (candidates.size() != 1) {
+            return;
+        }
+        Route server = candidates.getFirst();
+        Optional<String> mismatch = mismatch(client, server);
+        if (mismatch.isEmpty()) {
+            return;
+        }
+        String detail = client.route.path + " " + mismatch.get();
+        if (scan.explainPaths()) {
+            scan.report(client.route.method, detail, List.of(
+                    server.scan.step(server.method, "контракт обработчика", 0),
+                    scan.step(client.route.method, "контракт Feign", 0)));
+        } else {
+            scan.report(client.route.method, detail);
+        }
     }
 
-    public static void compare(Map<String, List<Route>> servers, List<Route> clients, Map<String, Integer> applications) {
-        for (Route client : clients) {
-            Review scan = client.scan;
-            int matches = applications.getOrDefault(client.service, 0);
-            if (matches > 1) {
-                continue;
-            }
-            List<Route> candidates = servers.getOrDefault(client.path, List.of()).stream()
-                    .filter(server -> matches == 1 ? server.service.equals(client.service)
-                            : server.scan == scan && server.service.isEmpty())
-                    .toList();
-            if (candidates.size() > 1) {
-                candidates = candidates.stream().filter(server -> server.verb.equals(client.verb)).toList();
-            }
-            if (candidates.size() != 1) {
-                continue;
-            }
-            HttpContracts.Route server = candidates.getFirst();
-            TreeSet<String> missing = new TreeSet<>(server.required);
-            missing.removeAll(client.sent);
-            missing.removeIf(key -> configuredHeader(client, key));
-            String detail;
-            if (!client.verb.equals(server.verb)) {
-                detail = client.path + " ожидает " + server.verb + ", клиент отправляет " + client.verb;
-            } else if (!missing.isEmpty()) {
-                detail = client.path + " требует отсутствующие у клиента параметры " + String.join(", ", missing);
-            } else {
-                Optional<String> mismatch = HttpPayloads.mismatch(client, server);
-                if (mismatch.isEmpty()) {
-                    continue;
-                }
-                detail = client.path + " " + mismatch.get();
-            }
-            if (scan.explainPaths()) {
-                scan.report(
-                        client.method,
-                        detail,
-                        List.of(
-                                server.scan.step(server.method, "контракт обработчика", 0),
-                                scan.step(client.method, "контракт Feign", 0)));
-            } else {
-                scan.report(client.method, detail);
-            }
+    private Optional<String> mismatch(Client client, Route server) {
+        if (!server.accepts(client.verb)) {
+            return Optional.of("ожидает " + String.join(", ", new TreeSet<>(server.verbs))
+                    + ", клиент отправляет " + client.verb);
         }
+        return server.inputs.mismatch(client.route.inputs, client.settings)
+                .or(() -> HttpPayloads.mismatch(client.route, server));
     }
 }

@@ -16,6 +16,8 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.AnnotationOrigin;
+import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.CallChains;
 import ru.akvine.zond.rules.support.CallGraph;
 import ru.akvine.zond.rules.support.CodeContexts;
@@ -150,16 +152,21 @@ public class WriteInReadOnlyTransactionRule extends AbstractRule implements Proj
             return Optional.empty();
         }
         String name = call.getNameAsString();
-        if (!isWriteMethod(name) && !"batchUpdate".equals(name)) {
+        Optional<MethodDeclaration> declaration = graph.declarationOf(call);
+        boolean modifying = declaration.flatMap(target -> Annotations.find(target, "Modifying"))
+                .filter(annotation -> AnnotationOrigin.matches(annotation, "org.springframework.data.jpa.repository"))
+                .isPresent();
+        if (!modifying && !isWriteMethod(name) && !"batchUpdate".equals(name)) {
             return Optional.empty();
         }
         Expression scope = Nodes.unwrap(call.getScope().get());
-        if (!isStorage(scope, call)) {
+        if (!modifying && !isStorage(scope, call)) {
             return Optional.empty();
         }
         // audit.updateStatus(...) само похоже на запись, но у другого бина может быть своя транзакция.
         List<MethodDeclaration> targets = graph.targetsOf(call);
-        if (!targets.isEmpty() && targets.stream().allMatch(target -> TransactionScopes.leavesTransaction(call, target))) {
+        if (targets.isEmpty() && declaration.filter(target -> TransactionScopes.leavesTransaction(call, target)).isPresent()
+                || !targets.isEmpty() && targets.stream().allMatch(target -> TransactionScopes.leavesTransaction(call, target))) {
             return Optional.empty();
         }
         return Optional.of(MethodCalls.receiverName(scope) + "." + name);

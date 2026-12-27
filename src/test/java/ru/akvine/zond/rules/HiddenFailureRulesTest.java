@@ -299,7 +299,8 @@ class HiddenFailureRulesTest {
                 """;
 
         // Обработчик вторым аргументом, doOnError выше по цепочке и свой подписчик - ошибка не теряется
-        assertThat(RuleTests.lines(new SubscribeWithoutErrorHandlerRule(), code)).containsExactly(4, 5);
+        // doOnError наблюдает сигнал и передаёт его дальше подписчику без onError.
+        assertThat(RuleTests.lines(new SubscribeWithoutErrorHandlerRule(), code)).containsExactly(4, 5, 7);
         assertThat(RuleTests.lines(new SubscribeWithoutErrorHandlerRule(), withoutReactor)).isEmpty();
     }
 

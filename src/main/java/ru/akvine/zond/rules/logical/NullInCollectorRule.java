@@ -10,13 +10,15 @@ import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
-import ru.akvine.zond.rules.AbstractRule;
-import ru.akvine.zond.rules.ProjectRule;
+import ru.akvine.zond.rules.AbstractNullInputRule;
+import ru.akvine.zond.rules.flow.FlowAnalysis;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.MethodReferences;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.NullInputs;
 import ru.akvine.zond.rules.support.ProjectClasses;
+import ru.akvine.zond.rules.support.OptionalPresence;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -28,7 +30,7 @@ import java.util.Set;
  * HashMap такие значения хранить умеет, - а groupingBy бросает его на ключе null.
  */
 @Component
-public class NullInCollectorRule extends AbstractRule implements ProjectRule {
+public class NullInCollectorRule extends AbstractNullInputRule {
     private static final Set<String> TO_MAP = Set.of("toMap", "toUnmodifiableMap", "toConcurrentMap");
     private static final Set<String> GROUPING = Set.of("groupingBy", "groupingByConcurrent");
     private static final String OR_ELSE = "orElse";
@@ -36,6 +38,11 @@ public class NullInCollectorRule extends AbstractRule implements ProjectRule {
     private static final String NULLABLE = "Nullable";
     private static final Set<String> MAP_TYPES = Set.of(
             "Map", "HashMap", "LinkedHashMap", "TreeMap", "ConcurrentHashMap", "ConcurrentMap", "SortedMap");
+
+    @Override
+    protected Set<FlowAnalysis.Kind> kinds() {
+        return Set.of(FlowAnalysis.Kind.NULL_COLLECTOR_INPUT);
+    }
 
     @Override
     public String code() {
@@ -49,7 +56,7 @@ public class NullInCollectorRule extends AbstractRule implements ProjectRule {
     }
 
     @Override
-    public List<Violation> checkProject(List<SourceFile> sourceFiles) {
+    protected List<Violation> inspectCalls(List<SourceFile> sourceFiles) {
         ProjectClasses classes = ProjectClasses.of(sourceFiles);
         List<Violation> violations = new ArrayList<>();
         for (SourceFile sourceFile : sourceFiles) {
@@ -57,7 +64,7 @@ public class NullInCollectorRule extends AbstractRule implements ProjectRule {
                 String name = call.getNameAsString();
                 boolean toMap = TO_MAP.contains(name) && call.getArguments().size() >= 2;
                 boolean grouping = GROUPING.contains(name) && !call.getArguments().isEmpty();
-                if (!toMap && !grouping) {
+                if (!toMap && !grouping || !NullInputs.collector(call) || handled(call)) {
                     continue;
                 }
                 Expression mapper = Nodes.unwrap(call.getArgument(toMap ? 1 : 0));
@@ -113,13 +120,14 @@ public class NullInCollectorRule extends AbstractRule implements ProjectRule {
         MethodCallExpr result = value.asMethodCallExpr();
         // ...findFirst().orElse(null)
         if (OR_ELSE.equals(result.getNameAsString()) && result.getArguments().size() == 1
-                && result.getArgument(0).isNullLiteralExpr()) {
+                && result.getArgument(0).isNullLiteralExpr()
+                && result.getScope().filter(new OptionalPresence()::alwaysPresent).isEmpty()) {
             return Optional.of("функция кончается на orElse(null)");
         }
         // names.get(order.getId()): для неизвестного ключа Map.get возвращает null
         boolean lookup = GET.equals(result.getNameAsString()) && result.getArguments().size() == 1
                 && result.getScope().flatMap(LocalTypes::typeOf).filter(MAP_TYPES::contains).isPresent();
-        if (lookup) {
+        if (lookup && !NullInputs.knownMapping(result)) {
             return Optional.of("'" + Nodes.text(result) + "' для неизвестного ключа возвращает null");
         }
         // order -> order.getComment() с полем @Nullable

@@ -4,27 +4,23 @@ import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
-import ru.akvine.zond.models.ScanContext;
 import ru.akvine.zond.models.TestPaths;
 import ru.akvine.zond.models.Violation;
-import ru.akvine.zond.rules.AbstractContextRule;
+import ru.akvine.zond.rules.AbstractFolderRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.files.GitIgnore;
 
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
-import java.util.stream.Stream;
 
 /**
  * Закрытый ключ в папке проекта, не закрытый {@code .gitignore}: хранилище ключей ({@code .jks}, {@code .p12}) с
@@ -33,12 +29,8 @@ import java.util.stream.Stream;
  * хранилища обычно лежит тут же, в настройках.
  */
 @Component
-public class PrivateKeyInProjectRule extends AbstractContextRule {
-    // Каталоги сборки и служебные: их содержимое в репозиторий не попадает
-    private static final Set<String> SKIPPED_DIRECTORIES = Set.of(
-            "build", "target", "out", "node_modules", ".git", ".gradle", ".idea", ".mvn", ".settings");
+public class PrivateKeyInProjectRule extends AbstractFolderRule {
     private static final int MAX_DEPTH = 9;
-    private static final int MAX_FILES = 50_000;
     // Хранилища и ключи занимают килобайты: большой файл с таким расширением - что-то другое
     private static final long MAX_BYTES = 4L * 1024 * 1024;
 
@@ -78,14 +70,15 @@ public class PrivateKeyInProjectRule extends AbstractContextRule {
     }
 
     @Override
-    public List<Violation> checkContext(ScanContext context) {
-        Path root = context.root().toAbsolutePath().normalize();
-        if (!Files.isDirectory(root)) {
-            return List.of();
-        }
+    protected int depth() {
+        return MAX_DEPTH;
+    }
+
+    @Override
+    protected List<Violation> checkFolder(Path root, List<Path> files) {
         GitIgnore ignore = GitIgnore.of(root);
         List<Violation> violations = new ArrayList<>();
-        for (Path file : findFiles(root)) {
+        for (Path file : files) {
             String name = file.getFileName().toString().toLowerCase(Locale.ROOT);
             boolean keyStore = KEY_STORE_NAME.matcher(name).matches();
             if (!keyStore && !KEY_FILE_NAME.matcher(name).matches() || ignore.isIgnored(file)) {
@@ -203,20 +196,6 @@ public class PrivateKeyInProjectRule extends AbstractContextRule {
         }
     }
 
-    private List<Path> findFiles(Path root) {
-        List<Path> found = new ArrayList<>();
-        try (Stream<Path> files = Files.walk(root, MAX_DEPTH)) {
-            files.limit(MAX_FILES)
-                    .filter(file -> !isInSkippedDirectory(root.relativize(file)))
-                    .filter(Files::isRegularFile)
-                    .sorted(Comparator.naturalOrder())
-                    .forEach(found::add);
-        } catch (IOException | UncheckedIOException exception) {
-            // Папка не прочиталась целиком - сообщаем о том, что успели найти
-        }
-        return found;
-    }
-
     // Примером бывает и вся проверяемая папка: по ее имени это тоже видно
     private boolean isInSamples(Path root, Path file) {
         List<Path> directories = new ArrayList<>();
@@ -230,14 +209,5 @@ public class PrivateKeyInProjectRule extends AbstractContextRule {
         return directories.stream()
                 .map(directory -> directory.toString().toLowerCase(Locale.ROOT))
                 .anyMatch(directory -> SAMPLE_PLACE.matcher(directory).matches());
-    }
-
-    private boolean isInSkippedDirectory(Path relative) {
-        for (Path part : relative) {
-            if (SKIPPED_DIRECTORIES.contains(part.toString())) {
-                return true;
-            }
-        }
-        return false;
     }
 }

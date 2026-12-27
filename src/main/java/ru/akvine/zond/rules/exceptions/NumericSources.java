@@ -98,7 +98,7 @@ public final class NumericSources {
     private static boolean finiteParser(MethodCallExpr parse) {
         if (!(parse.getParentNode().orElse(null) instanceof VariableDeclarator result)
                 || !(LocalTypes.findDeclaration(parse.getArgument(0)).orElse(null) instanceof Parameter)
-                || !(parse.getNameAsString().equals("parseFloat") || parse.getNameAsString().equals("parseDouble"))) {
+                || !(NumberParsers.kind(parse).equals("parseFloat") || NumberParsers.kind(parse).equals("parseDouble"))) {
             return false;
         }
         MethodDeclaration method = Evidence.method(parse).orElse(null);
@@ -109,7 +109,7 @@ public final class NumericSources {
         IfStmt branch = method.getBody().get().getStatement(1).asIfStmt();
         if (!(branch.getCondition() instanceof MethodCallExpr check) || !check.getNameAsString().equals("isFinite")
                 || check.getArguments().size() != 1 || LocalTypes.findDeclaration(check.getArgument(0)).orElse(null) != result
-                || !MethodCalls.isStaticCallOn(check, parse.getNameAsString().equals("parseFloat")
+                || !MethodCalls.isStaticCallOn(check, NumberParsers.kind(parse).equals("parseFloat")
                 ? "java.lang.Float" : "java.lang.Double")) {
             return false;
         }

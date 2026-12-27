@@ -179,7 +179,7 @@ public final class Taint {
      * значение кладут как проверенное сервером: экранирование для HTML или SQL этого не дает
      */
     public enum Sink {
-        ANY, SQL, HTML, PATH, COMMAND, SESSION
+        ANY, SQL, HTML, PATH, COMMAND, SESSION, PARSE
     }
 
     /**
@@ -299,6 +299,7 @@ public final class Taint {
     private Taint(List<SourceFile> sources) {
         this.graph = CallGraph.of(sources);
         this.classes = ProjectClasses.of(sources);
+        Map<String, Boolean> libraryTypes = new HashMap<>();
         for (SourceFile source : sources) {
             for (TypeDeclaration<?> type : source.nodesOf(TypeDeclaration.class).stream()
                     .map(found -> (TypeDeclaration<?>) found).toList()) {
@@ -322,8 +323,10 @@ public final class Taint {
                 // calendar.setTime(date) в одном месте ничего не говорит о calendar.getTime() в другом: объекты
                 // библиотек живут внутри метода, а через свойства данные передают только свои классы
                 String property = PropertyAccess.writtenProperty(call.getNameAsString());
-                PropertyAccess.ownerType(call.getScope().get()).filter(type -> !isLibraryObject(type)).ifPresent(type ->
-                        writes.computeIfAbsent(type + "." + property, key -> new ArrayList<>()).add(call.getArgument(0)));
+                PropertyAccess.ownerType(call.getScope().get())
+                        .filter(type -> !libraryTypes.computeIfAbsent(type, this::isLibraryObject))
+                        .ifPresent(type -> writes.computeIfAbsent(type + "." + property, key -> new ArrayList<>())
+                                .add(call.getArgument(0)));
             }
         }
     }
@@ -339,6 +342,26 @@ public final class Taint {
                 return false;
             }
         });
+    }
+
+    public ProjectClasses classes() {
+        return classes;
+    }
+
+    public CallGraph graph() {
+        return graph;
+    }
+
+    // В пуле потоков следующая задача может проверять другой проект или иметь другой предел глубины.
+    public void releaseThread() {
+        found.remove();
+        depthLimit.remove();
+        sink.remove();
+        summarizing.remove();
+        marked.remove();
+        tracedParameters.remove();
+        guardHits.remove();
+        steps.remove();
     }
 
     public static Taint of(List<SourceFile> sources) {
@@ -903,7 +926,8 @@ public final class Taint {
                     return true;
                 }
             }
-            boolean isAssertion = statement instanceof ExpressionStmt expression
+            // Разбор строки проверяет реальные ветви и аргументы валидаторов самостоятельно.
+            boolean isAssertion = sink.get() != Sink.PARSE && statement instanceof ExpressionStmt expression
                     && expression.getExpression() instanceof MethodCallExpr call
                     && (ASSERTING_METHOD.matcher(call.getNameAsString()).matches()
                     || isSanitizer(call.getNameAsString()))
@@ -1144,7 +1168,7 @@ public final class Taint {
             }
             // order.getComment(), если где-то в проекте было order.setComment(<данные извне>). Объект, который
             // выше проверили целиком - downloadFileDtoValidator.validate(dto), - уже не несет непроверенных данных
-            if (scope instanceof NameExpr owner && isValidatedObject(owner)) {
+            if (scope instanceof NameExpr owner && sink.get() != Sink.PARSE && isValidatedObject(owner)) {
                 return Optional.empty();
             }
             Optional<Origin> written = sourceOfProperty(call, scopeType, depth, visited);

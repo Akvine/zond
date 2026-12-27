@@ -8,11 +8,13 @@ import ru.akvine.zond.rules.EnterpriseRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.CacheFacts;
 import ru.akvine.zond.rules.support.Review;
+import ru.akvine.zond.rules.support.cache.CacheKey;
+import ru.akvine.zond.rules.support.cache.CacheOperations;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
-
-import static ru.akvine.zond.rules.support.Evidence.*;
 
 @Component
 public class CacheKeyCollisionRule extends EnterpriseRule {
@@ -22,25 +24,30 @@ public class CacheKeyCollisionRule extends EnterpriseRule {
                 ErrorLevel.CRITICAL, ErrorType.LOGICAL, Confidence.PROBABLE);
     }
 
+    public record Bucket(CacheOperations.Region region, String shape) {
+    }
+
     @Override
-    protected void inspect(Review scan) {
-        Map<String, CacheFacts.Entry> keys = new HashMap<>();
-        for (CacheFacts.Entry entry : CacheFacts.entries(scan, "Cacheable")) {
-            if (entry.key().isEmpty()) {
+    public void inspect(Review scan) {
+        Map<Bucket, List<CacheFacts.Entry>> keys = new HashMap<>();
+        for (CacheFacts.Entry entry : CacheFacts.entries(scan)) {
+            if (!entry.unconditional() || entry.operation().kind().equals(CacheOperations.EVICT)
+                    || entry.payload().equals("void") || entry.payload().equals("Object")) {
                 continue;
             }
-            CacheFacts.Entry first = keys.putIfAbsent(entry.region() + "/" + entry.key(), entry);
-            if (first != null && !first.method().getType().equals(entry.method().getType())) {
-                scan.report(
-                        entry.annotation(),
-                        "Кеш "
-                                + entry.region()
-                                + " общий для "
-                                + first.method().getNameAsString()
-                                + " и "
-                                + entry.method().getNameAsString()
-                                + ". Разделите ключи");
+            Bucket bucket = new Bucket(entry.region(), entry.key().shape());
+            List<CacheFacts.Entry> group = keys.computeIfAbsent(bucket, ignored -> new ArrayList<>());
+            for (CacheFacts.Entry prior : group) {
+                if (prior.method() != entry.method() && (prior.reader() || entry.reader())
+                        && !prior.payload().equals(entry.payload())
+                        && prior.key().compare(entry.key()) == CacheKey.Match.SAME) {
+                    scan.report(entry.annotation(), "Кеш " + entry.region().name() + " общий для "
+                            + prior.method().getNameAsString() + " и " + entry.method().getNameAsString()
+                            + ". Типы " + prior.payload() + " и " + entry.payload() + ". Разделите ключи");
+                    break;
+                }
             }
+            group.add(entry);
         }
     }
 }

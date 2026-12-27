@@ -15,6 +15,7 @@ import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.nodeTypes.NodeWithArguments;
 import com.github.javaparser.ast.stmt.ForEachStmt;
+import com.github.javaparser.ast.type.Type;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import ru.akvine.zond.enums.Confidence;
@@ -31,13 +32,17 @@ import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.CallGraph;
 import ru.akvine.zond.rules.support.CodeContexts;
 import ru.akvine.zond.rules.support.ConstantValues;
+import ru.akvine.zond.rules.support.ElementTypes;
 import ru.akvine.zond.rules.support.Evidence;
+import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Loops;
 import ru.akvine.zond.rules.support.MethodReferences;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.ProjectClasses;
+import ru.akvine.zond.rules.support.RepositoryEntities;
 import ru.akvine.zond.rules.support.RepositoryFetch;
+import ru.akvine.zond.rules.support.SpringDataTypes;
 import ru.akvine.zond.rules.support.SpringConditions;
 import ru.akvine.zond.rules.support.TestClasses;
 
@@ -316,11 +321,12 @@ public class LazyRelationInMappingRule extends AbstractContextRule {
         Optional<Relation> viaCallee = readBy(site, readers, project);
         return viaCallee.isPresent() || !(site instanceof MethodCallExpr getter)
                 ? viaCallee
-                : readOfLoopElement(getter, project.lazy());
+                : readOfLoopElement(getter, project);
     }
 
     // for (OrderEntity order : orders) { ... order.getClient().getName() ... }: связь читают прямо в цикле
-    private Optional<Relation> readOfLoopElement(MethodCallExpr getter, Map<String, Map<String, String>> lazy) {
+    private Optional<Relation> readOfLoopElement(MethodCallExpr getter, Project project) {
+        Map<String, Map<String, String>> lazy = project.lazy();
         Optional<Expression> element = getter.getScope().map(Nodes::unwrap).filter(Expression::isNameExpr);
         Optional<Node> declaration = element.flatMap(LocalTypes::findDeclaration);
         Optional<Node> iteration = Loops.enclosingIteration(getter);
@@ -329,9 +335,43 @@ public class LazyRelationInMappingRule extends AbstractContextRule {
             return Optional.empty();
         }
         return LocalTypes.declaredType(declaration.get())
+                .or(() -> repositoryElement(declaration.get(), project.classes()))
                 .filter(lazy::containsKey)
                 .flatMap(entity -> Optional.ofNullable(lazy.get(entity).get(getter.getNameAsString()))
                         .map(field -> new Relation(entity, field)));
+    }
+
+    /** Для неявного параметра map после findAll проверяем именно тип результата, в том числе проекции. */
+    private Optional<String> repositoryElement(Node parameter, ProjectClasses classes) {
+        Expression source = ElementTypes.collectionOf(parameter).orElse(null);
+        if (source instanceof MethodCallExpr page && page.getNameAsString().equals("getContent")
+                && page.getArguments().isEmpty()) {
+            source = page.getScope().map(Nodes::unwrap).orElse(null);
+        }
+        if (!(source instanceof MethodCallExpr query) || query.getScope().isEmpty()) {
+            return Optional.empty();
+        }
+        Expression scope = query.getScope().get();
+        if (!SpringDataTypes.receiver(scope)) {
+            return Optional.empty();
+        }
+        Optional<ClassOrInterfaceDeclaration> repository = RepositoryEntities.repositoryOf(scope, classes);
+        if (repository.isPresent()) {
+            List<MethodDeclaration> overloads = repository.get().getMethodsByName(query.getNameAsString()).stream()
+                    .filter(method -> method.getParameters().size() == query.getArguments().size()).toList();
+            if (!overloads.isEmpty()) {
+                return overloads.size() == 1
+                        ? LibraryTypes.argument(overloads.getFirst().getType(), 0)
+                                .flatMap(Type::toClassOrInterfaceType)
+                                .flatMap(classes::resolve)
+                                .map(ClassOrInterfaceDeclaration::getNameAsString)
+                        : Optional.empty();
+            }
+        }
+        if (!query.getNameAsString().equals("findAll") && !query.getNameAsString().equals("findAllById")) {
+            return Optional.empty();
+        }
+        return RepositoryEntities.entityOf(scope, classes).map(ClassOrInterfaceDeclaration::getNameAsString);
     }
 
     /**

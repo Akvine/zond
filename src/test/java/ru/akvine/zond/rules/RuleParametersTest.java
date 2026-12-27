@@ -83,8 +83,8 @@ class RuleParametersTest {
 
     @Test
     public void mistakesInSettingsAreReported() {
-        assertThat(catalog(Map.of("jr-999.level", "INFO")).findSettingsProblems())
-                .singleElement().asString().contains("Правило 'jr-999'").contains("не найдено");
+        assertThat(catalog(Map.of("jr-999999.level", "INFO")).findSettingsProblems())
+                .singleElement().asString().contains("Правило 'jr-999999'").contains("не найдено");
         assertThat(catalog(Map.of("jr-104.max-params", "6")).findSettingsProblems())
                 .singleElement().asString().contains("нет параметра 'max-params'").contains("max-parameters, level");
         assertThat(catalog(Map.of("jr-104.max-parameters", "many")).findSettingsProblems())

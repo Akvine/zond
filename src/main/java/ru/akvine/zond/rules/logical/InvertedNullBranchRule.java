@@ -21,6 +21,8 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.JavaApiTypes;
+import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
@@ -31,6 +33,8 @@ import java.util.Set;
 
 @Component
 public class InvertedNullBranchRule extends AbstractRule {
+    private static final Set<String> STRING_TRANSFORMS = Set.of(
+            "trim", "strip", "stripLeading", "stripTrailing", "toLowerCase", "toUpperCase", "substring", "repeat");
     private static final Set<String> NULLABLE = Set.of("Nullable", "CheckForNull");
     private static final Set<String> NON_NULL = Set.of("NonNull", "NotNull", "Nonnull");
     private static final Set<String> NULL_SAFE = Set.of("ofNullable", "valueOf", "toString", "isNull",
@@ -154,14 +158,35 @@ public class InvertedNullBranchRule extends AbstractRule {
                 return passesArgument(statement.asForEachStmt().getIterable(), parameter);
             }
             if (statement instanceof ReturnStmt result) {
-                // Возврат результата непрозрачного вызова сам по себе допускает контракт с null.
-                return result.getExpression().map(Nodes::unwrap)
-                        .filter(value -> passesArgument(value, parameter))
-                        .filter(value -> MethodCalls.isCallOn(value.asMethodCallExpr(), "java.util.Objects", "requireNonNull"))
-                        .isPresent();
+                return result.getExpression().filter(value -> needsValue(value, parameter)).isPresent();
+            }
+            if (statement.isExpressionStmt() && needsValue(statement.asExpressionStmt().getExpression(), parameter)) {
+                return true;
             }
             if (!statement.isExpressionStmt() || statement.findFirst(AssignExpr.class).isPresent()) {
                 return false;
+            }
+        }
+        return false;
+    }
+
+    private boolean needsValue(Expression expression, Parameter parameter) {
+        Expression receiver = Nodes.unwrap(expression);
+        while (receiver instanceof MethodCallExpr call) {
+            if (call.getNameAsString().equals("requireNonNull") && !call.getArguments().isEmpty()
+                    && call.getArguments().size() <= 2
+                    && LocalTypes.findDeclaration(call.getArgument(0)).orElse(null) == parameter
+                    && JavaApiTypes.staticOwner(call, "java.util.Objects")) {
+                return true;
+            }
+            if (call.getScope().isEmpty()) {
+                return false;
+            }
+            receiver = Nodes.unwrap(call.getScope().get());
+            if (STRING_TRANSFORMS.contains(call.getNameAsString())
+                    && LocalTypes.findDeclaration(receiver).orElse(null) == parameter
+                    && LibraryTypes.isType(parameter.getType(), "java.lang.String")) {
+                return true;
             }
         }
         return false;

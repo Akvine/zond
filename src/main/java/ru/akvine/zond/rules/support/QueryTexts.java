@@ -12,6 +12,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -50,9 +51,16 @@ public class QueryTexts {
             if (TestPaths.isTest(source.path())) {
                 continue;
             }
+            Set<Node> otherSources = null;
             for (StringLiterals.LiteralText literal : StringLiterals.findComplete(source.unit())) {
-                if (QUERY.matcher(literal.text()).matches() && !TestClasses.isInside(literal.node())
-                        && !SqlSources.usedFragment(literal.node())) {
+                if (!QUERY.matcher(literal.text()).matches() || TestClasses.isInside(literal.node())
+                        || SqlSources.usedFragment(literal.node())) {
+                    continue;
+                }
+                if (otherSources == null) {
+                    otherSources = QueryDialects.otherSources(source);
+                }
+                if (!QueryDialects.otherLiteral(literal.node(), otherSources)) {
                     int line = literal.node().getBegin().map(position -> position.line).orElse(1);
                     queries.put(new Location(source.path(), line, literal.text()),
                             new QueryText(source.path(), line, literal.text(), Optional.of(literal.node()), true));

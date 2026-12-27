@@ -34,7 +34,7 @@ public final class SqlSources {
     private static final Set<String> NATIVE = Set.of("NamedNativeQuery", "NativeQuery", "Select", "Update",
             "Insert", "Delete", "SQLDelete", "SQLInsert", "SQLUpdate", "SQLDeleteAll");
     private static final Set<String> QUERY_MEMBERS = Set.of("value", "query", "countQuery", "sql");
-    private static final Pattern COMMAND = Pattern.compile("(?is)^\\s*(select|update|delete|insert|with|from)\\b");
+    private static final Pattern COMMAND = Pattern.compile("(?is)^\\s*(?:\\(\\s*)*+(select|update|delete|insert|with|from)\\b");
 
     private SqlSources() {
     }
@@ -84,6 +84,9 @@ public final class SqlSources {
             String name = annotation.getName().getIdentifier();
             boolean nativeSql = NATIVE.contains(name) || "Query".equals(name) && Queries.isNative(annotation);
             if (!nativeSql && !"Query".equals(name) && !"NamedQuery".equals(name)) {
+                continue;
+            }
+            if (QueryDialects.nonRelational(annotation)) {
                 continue;
             }
             if (annotation.isSingleMemberAnnotationExpr()) {

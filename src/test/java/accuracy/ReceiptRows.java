@@ -64,4 +64,70 @@ public final class ReceiptRows {
             }
         });
     }
+
+    public void repeatedAmount() {
+        template.batchUpdate(INSERT, List.of(8, 15), 20, (statement, amount) -> {
+            statement.setInt(1, amount);
+            if (amount < 10) {
+                statement.setInt(2, 20 * amount);
+            }
+        });
+    }
+
+    public void sharedFixedAmount() {
+        template.batchUpdate(INSERT, new BatchPreparedStatementSetter() {
+            @Override
+            public int getBatchSize() {
+                return 2;
+            }
+
+            @Override
+            public void setValues(PreparedStatement receipt, int offset) throws SQLException {
+                receipt.setInt(1, offset + 1);
+                if (offset == 0) {
+                    receipt.setInt(2, 30);
+                }
+            }
+        });
+    }
+
+    public void incompleteFirst() {
+        template.batchUpdate(INSERT, List.of(4, 8), 20, (statement, amount) -> {
+            if (amount == 4) {
+                statement.setInt(1, amount);
+            } else {
+                statement.setInt(1, amount);
+                statement.setInt(2, amount * 20);
+            }
+        });
+    }
+
+    public void repeatedOffset() {
+        template.batchUpdate(INSERT, new BatchPreparedStatementSetter() {
+            @Override
+            public int getBatchSize() {
+                return 3;
+            }
+
+            @Override
+            public void setValues(PreparedStatement receipt, int offset) throws SQLException {
+                receipt.setInt(1, offset + 1);
+                int price = (offset + 2) * 15;
+                if (offset != 2) {
+                    receipt.setInt(2, price);
+                }
+            }
+        });
+    }
+
+    public void clearBeforeLaterRow() {
+        template.batchUpdate(INSERT, List.of(1, 2), 5, (s, row) -> {
+            if (row > 1) {
+                s.clearParameters();
+            } else {
+                s.setInt(2, 20);
+            }
+            s.setInt(1, row);
+        });
+    }
 }

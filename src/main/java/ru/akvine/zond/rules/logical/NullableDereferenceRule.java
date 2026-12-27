@@ -25,6 +25,7 @@ import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
+import ru.akvine.zond.models.FindingEvidence;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.ProjectRule;
@@ -119,7 +120,7 @@ public class NullableDereferenceRule extends AbstractRule implements ProjectRule
                 evidence = registration.evidence();
             }
             String name = variable.getNameAsString();
-            violations.add(violation(sourceFile, use,
+            violations.add(atAccess(sourceFile, use,
                     "'" + name + "' получена из " + source.get() + " и может быть null. Выражение '"
                             + use.getParentNode().map(Node::toString).orElse(name)
                             + "' в этом случае вызовет NullPointerException." + evidence
@@ -128,11 +129,21 @@ public class NullableDereferenceRule extends AbstractRule implements ProjectRule
         for (MethodCallExpr get : sourceFile.nodesOf(MethodCallExpr.class)) {
             if (GET.equals(get.getNameAsString()) && get.getArguments().size() == 1
                     && dereferenced(get) && uncheckedExternalLookup(get)) {
-                violations.add(violation(sourceFile, get,
+                violations.add(atAccess(sourceFile, get,
                         "Map.get(...) может вернуть null для переданного ключа. Перед обращением к результату "
                                 + "проверьте его на null или обработайте отсутствие ключа"));
             }
         }
+    }
+
+    private Violation atAccess(SourceFile file, Expression receiver, String message) {
+        Node value = receiver;
+        while (value.getParentNode().orElse(null) instanceof EnclosedExpr) {
+            value = value.getParentNode().orElseThrow();
+        }
+        Node access = value.getParentNode().orElse(receiver);
+        return violation(file, receiver, message)
+                .withEvidence(FindingEvidence.at(access, FindingEvidence.Kind.RULE, List.of()));
     }
 
     private boolean dereferenced(MethodCallExpr get) {

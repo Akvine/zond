@@ -2,13 +2,14 @@ package ru.akvine.zond.rules.resources;
 
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
-import com.github.javaparser.ast.body.EnumDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.stmt.ReturnStmt;
 import com.github.javaparser.ast.type.Type;
@@ -21,11 +22,18 @@ import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.BeanScopes;
+import ru.akvine.zond.rules.support.ConstantValues;
+import ru.akvine.zond.rules.support.LibrarySymbols;
+import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.ProjectClasses;
+import ru.akvine.zond.rules.support.Types;
+import ru.akvine.zond.rules.support.memory.AspectMethodKeys;
+import ru.akvine.zond.rules.support.memory.CollectionBounds;
+import ru.akvine.zond.rules.support.memory.ReferenceOrigins;
 
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -56,7 +64,7 @@ public class UnboundedMapCacheRule extends AbstractRule implements ProjectRule {
 
     // Методы, которые наполняют реестр обработчиков либо читают справочник из файла: набор ключей там задан заранее
     private static final Pattern REGISTRATION = Pattern.compile(
-            "^(register|unregister|init|load|reload|refresh|read|parse|configure|setup|subscribe|fill|populate"
+            "^(register|unregister|init|configure|setup|subscribe|fill|populate"
                     + "|add\\w*(Handler|Listener|Strategy|Processor|Provider|Converter|Factory|Resolver|Validator|Executor))\\w*");
 
     @Override
@@ -71,16 +79,13 @@ public class UnboundedMapCacheRule extends AbstractRule implements ProjectRule {
 
     @Override
     public List<Violation> checkProject(List<SourceFile> sourceFiles) {
-        Set<String> enums = new HashSet<>();
-        for (SourceFile sourceFile : sourceFiles) {
-            sourceFile.nodesOf(EnumDeclaration.class).forEach(found -> enums.add(found.getNameAsString()));
-        }
+        ProjectClasses classes = ProjectClasses.of(sourceFiles);
         StartupRegistrations registrations = new StartupRegistrations(sourceFiles);
         List<Violation> violations = new ArrayList<>();
         for (SourceFile sourceFile : sourceFiles) {
             for (ClassOrInterfaceDeclaration type : sourceFile.nodesOf(ClassOrInterfaceDeclaration.class)) {
                 if (!type.isInterface()) {
-                    check(sourceFile, type, enums, registrations, violations);
+                    check(sourceFile, type, classes, registrations, violations);
                 }
             }
         }
@@ -97,7 +102,7 @@ public class UnboundedMapCacheRule extends AbstractRule implements ProjectRule {
         return ErrorType.RESOURCE;
     }
 
-    private void check(SourceFile sourceFile, ClassOrInterfaceDeclaration type, Set<String> enums,
+    private void check(SourceFile sourceFile, ClassOrInterfaceDeclaration type, ProjectClasses classes,
                        StartupRegistrations registrations, List<Violation> violations) {
         boolean singleton = BeanScopes.isSingletonBean(type);
         for (FieldDeclaration field : type.getFields()) {
@@ -107,14 +112,14 @@ public class UnboundedMapCacheRule extends AbstractRule implements ProjectRule {
                 continue;
             }
             for (VariableDeclarator variable : field.getVariables()) {
-                if (!MAP_TYPES.contains(LocalTypes.typeName(variable.getType())) || hasBoundedKey(variable.getType(), enums)) {
+                if (!MAP_TYPES.contains(LocalTypes.typeName(variable.getType())) || hasBoundedKey(variable.getType(), classes)) {
                     continue;
                 }
                 String name = variable.getNameAsString();
-                if (!isPlainMap(variable, type) || isCleanedOrExposed(type, name)) {
+                if (!isPlainMap(variable, type)) {
                     continue;
                 }
-                growthOf(type, name, registrations).ifPresent(growth -> violations.add(violation(sourceFile, variable,
+                growthOf(type, variable, registrations).ifPresent(growth -> violations.add(violation(sourceFile, variable,
                         "В карту '" + name + "' " + (field.isStatic() ? "(статическое поле)" : "бина-одиночки")
                                 + " записи только добавляют ('" + growth.getNameAsString() + "' в методе '"
                                 + methodName(growth) + "'). Если число разных ключей не ограничено, память может закончиться."
@@ -123,90 +128,109 @@ public class UnboundedMapCacheRule extends AbstractRule implements ProjectRule {
         }
     }
 
-    // Карта создана здесь же обычным конструктором: готовую карту из библиотеки (Caffeine.asMap()) не трогаем
+    // Работа с коллекцией-значением не меняет число ключей карты.
+    private static final Set<String> VIEWS = Set.of("entrySet", "keySet", "values", "subMap", "headMap",
+            "tailMap", "descendingMap", "navigableKeySet", "descendingKeySet", "reversed", "iterator");
+
     private boolean isPlainMap(VariableDeclarator variable, ClassOrInterfaceDeclaration type) {
         List<Expression> values = new ArrayList<>();
         variable.getInitializer().ifPresent(values::add);
         type.getConstructors().forEach(constructor -> constructor.findAll(AssignExpr.class).stream()
-                .filter(assignment -> isField(assignment.getTarget(), variable.getNameAsString()))
+                .filter(assignment -> isField(assignment.getTarget(), variable))
                 .forEach(assignment -> values.add(assignment.getValue())));
-        return !values.isEmpty() && values.stream().map(Nodes::unwrap).allMatch(value ->
-                value.isObjectCreationExpr() && isPlain(value.asObjectCreationExpr()));
+        return !values.isEmpty() && values.stream().map(Nodes::unwrap).allMatch(this::plain);
     }
 
-    // new LinkedHashMap<>() { removeEldestEntry ... } вытесняет старые записи сама
-    private boolean isPlain(ObjectCreationExpr creation) {
-        return PLAIN_MAPS.contains(creation.getType().getNameAsString()) && creation.getAnonymousClassBody().isEmpty();
-    }
-
-    private boolean hasBoundedKey(Type type, Set<String> enums) {
-        if (!type.isClassOrInterfaceType()) {
+    private boolean plain(Expression input) {
+        Expression value = LocalTypes.initialExpression(input);
+        if (value instanceof MethodCallExpr call && call.getNameAsString().equals("synchronizedMap")
+                && call.getArguments().size() == 1 && LibrarySymbols.qualified(call, "java.util.Collections")) {
+            value = LocalTypes.initialExpression(call.getArgument(0));
+        }
+        if (!(value instanceof ObjectCreationExpr creation) || creation.getAnonymousClassBody().isPresent()) {
             return false;
         }
-        return type.asClassOrInterfaceType().getTypeArguments()
-                .filter(arguments -> !arguments.isEmpty())
-                .map(arguments -> LocalTypes.typeName(arguments.get(0)))
-                .filter(key -> BOUNDED_KEYS.contains(key) || enums.contains(key) || ENUM_LIKE_KEY.matcher(key).matches())
-                .isPresent();
+        String name = creation.getType().getNameAsString();
+        String packageName = name.startsWith("Concurrent") ? "java.util.concurrent." : "java.util.";
+        return PLAIN_MAPS.contains(name) && LibraryTypes.compatible(creation, name, packageName + name);
     }
 
-    // Записи удаляют, карту заменяют новой либо отдают наружу - тогда чистить ее может кто угодно
-    private boolean isCleanedOrExposed(ClassOrInterfaceDeclaration type, String name) {
-        boolean shrinks = type.findAll(MethodCallExpr.class).stream()
-                .filter(call -> SHRINK_METHODS.contains(call.getNameAsString()))
-                .anyMatch(call -> isField(root(call), name));
-        boolean replaced = type.getMethods().stream()
-                .flatMap(method -> method.findAll(AssignExpr.class).stream())
-                .anyMatch(assignment -> isField(assignment.getTarget(), name));
-        boolean returned = type.findAll(ReturnStmt.class).stream()
-                .anyMatch(statement -> statement.getExpression().filter(value -> isField(value, name)).isPresent());
-        boolean passed = type.findAll(MethodCallExpr.class).stream()
-                .flatMap(call -> call.getArguments().stream())
-                .anyMatch(argument -> isField(argument, name));
-        return shrinks || replaced || returned || passed;
-    }
-
-    /**
-     * @return вызов, который добавляет запись по ключу из данных во время работы приложения
-     */
-    private Optional<MethodCallExpr> growthOf(ClassOrInterfaceDeclaration type, String name,
-                                               StartupRegistrations registrations) {
-        return type.findAll(MethodCallExpr.class).stream()
-                .filter(call -> GROW_METHODS.contains(call.getNameAsString()) && !call.getArguments().isEmpty())
-                .filter(call -> call.getScope().filter(scope -> isField(scope, name)).isPresent())
-                .filter(call -> !hasConstantKey(call))
-                .filter(call -> !REGISTRATION.matcher(methodName(call)).matches())
-                .filter(call -> !registrations.onlyAtStartup(call))
-                .findFirst();
-    }
-
-    // map.put("default", ...), map.put(Kind.FAST, ...), map.put(DEFAULT_KEY, ...): таких ключей конечное число
-    private boolean hasConstantKey(MethodCallExpr call) {
-        Expression key = Nodes.unwrap(call.getArgument(0));
-        if (key.isLiteralExpr() || key.isClassExpr()) {
+    private boolean hasBoundedKey(Type type, ProjectClasses classes) {
+        Type key = LibraryTypes.argument(type, 0).orElse(null);
+        if (key == null || !key.isClassOrInterfaceType()) {
+            return false;
+        }
+        Optional<TypeDeclaration<?>> source = classes.resolveType(key.asClassOrInterfaceType());
+        if (source.isPresent()) {
+            return source.get().isEnumDeclaration();
+        }
+        String name = LocalTypes.typeName(key);
+        if (BOUNDED_KEYS.contains(name)) {
             return true;
         }
-        String last = key.isFieldAccessExpr() ? key.asFieldAccessExpr().getNameAsString() : key.toString();
-        return (key.isNameExpr() || key.isFieldAccessExpr()) && CONSTANT_NAME.matcher(last).matches();
+        return Types.resolve(key).filter(resolved -> resolved.isReferenceType())
+                .map(resolved -> resolved.asReferenceType().getTypeDeclaration()
+                        .filter(declaration -> declaration.isEnum()).isPresent())
+                .orElseGet(() -> ENUM_LIKE_KEY.matcher(name).matches());
     }
 
-    // map.entrySet().removeIf(...) -> map: объект, с которого начинается цепочка вызовов
-    private Expression root(MethodCallExpr call) {
-        Expression current = call;
-        while (current.isMethodCallExpr() && current.asMethodCallExpr().getScope().isPresent()) {
-            current = Nodes.unwrap(current.asMethodCallExpr().getScope().get());
+    private Optional<MethodCallExpr> growthOf(ClassOrInterfaceDeclaration type, VariableDeclarator variable,
+                                               StartupRegistrations registrations) {
+        if (type.getMethods().stream().flatMap(method -> method.findAll(AssignExpr.class).stream())
+                .anyMatch(assignment -> isField(assignment.getTarget(), variable))
+                || type.findFirst(ReturnStmt.class, statement -> statement.getExpression()
+                .filter(value -> isField(value, variable)).isPresent()).isPresent()
+                || type.findFirst(MethodReferenceExpr.class,
+                method -> ReferenceOrigins.identity(method.getScope()) == variable).isPresent()) {
+            return Optional.empty();
         }
-        return current;
+        MethodCallExpr append = null;
+        for (MethodCallExpr call : type.findAll(MethodCallExpr.class)) {
+            if (call.getArguments().stream().anyMatch(value -> isField(value, variable))) {
+                return Optional.empty();
+            }
+            String name = call.getNameAsString();
+            if (SHRINK_METHODS.contains(name) && call.getScope().filter(scope -> view(scope, variable)).isPresent()) {
+                return Optional.empty();
+            }
+            if (append == null && GROW_METHODS.contains(name) && !call.getArguments().isEmpty()
+                    && call.getScope().filter(scope -> isField(scope, variable)).isPresent()
+                    && !hasConstantKey(call) && !AspectMethodKeys.fixed(type, call.getArgument(0))
+                    && !CollectionBounds.limits(call, variable)
+                    && !REGISTRATION.matcher(methodName(call)).matches() && !registrations.onlyAtStartup(call)) {
+                append = call;
+            }
+        }
+        return Optional.ofNullable(append);
     }
 
-    private boolean isField(Expression expression, String name) {
+    private boolean hasConstantKey(MethodCallExpr call) {
+        Expression key = LocalTypes.initialExpression(call.getArgument(0));
+        if (key.isLiteralExpr() || key.isClassExpr() || ConstantValues.evaluate(key).isPresent()) {
+            return true;
+        }
+        if (LocalTypes.findDeclaration(key).orElse(null) instanceof VariableDeclarator variable) {
+            return variable.getParentNode().orElse(null) instanceof FieldDeclaration field && field.isFinal()
+                    && (field.isStatic() || field.findAncestor(ClassOrInterfaceDeclaration.class)
+                    .filter(BeanScopes::isSingletonBean).isPresent());
+        }
+        return key.isFieldAccessExpr() && CONSTANT_NAME.matcher(key.asFieldAccessExpr().getNameAsString()).matches()
+                || key.isNameExpr() && LocalTypes.findDeclaration(key).isEmpty()
+                && CONSTANT_NAME.matcher(key.asNameExpr().getNameAsString()).matches();
+    }
+
+    private boolean view(Expression value, VariableDeclarator field) {
+        Expression current = value;
+        while (current instanceof MethodCallExpr call && VIEWS.contains(call.getNameAsString())
+                && call.getScope().isPresent()) {
+            current = Nodes.unwrap(call.getScope().get());
+        }
+        return isField(current, field);
+    }
+
+    private boolean isField(Expression expression, VariableDeclarator field) {
         Expression value = Nodes.unwrap(expression);
-        if (value.isNameExpr()) {
-            return value.asNameExpr().getNameAsString().equals(name);
-        }
-        return value.isFieldAccessExpr()
-                && value.asFieldAccessExpr().getScope().isThisExpr()
-                && value.asFieldAccessExpr().getNameAsString().equals(name);
+        return (value.isNameExpr() || value.isFieldAccessExpr()) && LocalTypes.aliasRoot(value).orElse(null) == field;
     }
 
     private String methodName(Node node) {

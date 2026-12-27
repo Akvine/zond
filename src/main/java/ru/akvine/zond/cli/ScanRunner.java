@@ -69,7 +69,9 @@ public class ScanRunner implements ApplicationRunner, ExitCodeGenerator {
         SessionSettings session;
         boolean ui;
         int uiPort;
+        Path target;
         try {
+            target = resolvePath(args);
             session = resolveSettings(args);
             ui = resolveUi(args);
             uiPort = resolveUiPort(args);
@@ -79,14 +81,13 @@ public class ScanRunner implements ApplicationRunner, ExitCodeGenerator {
             return;
         }
 
-        String path = resolvePath(args);
         // Страница в браузере заменяет и меню, и разовый запуск: путь из аргумента на ней уже подставлен
         if (ui) {
-            exitCode = uiServer.serve(session, path == null ? null : Path.of(path), uiPort);
+            exitCode = uiServer.serve(session, target, uiPort);
             return;
         }
         // Путь передан аргументом - сканируем и выходим, без меню: так приложение запускают скрипты и CI
-        exitCode = path != null ? scanExecutor.scan(Path.of(path), session) : mainMenu.open(session);
+        exitCode = target != null ? scanExecutor.scan(target, session) : mainMenu.open(session);
     }
 
     @Override
@@ -95,12 +96,19 @@ public class ScanRunner implements ApplicationRunner, ExitCodeGenerator {
     }
 
     // --path=... либо первый позиционный аргумент
-    private String resolvePath(ApplicationArguments args) {
-        String path = optionValue(args, PATH_OPTION);
-        if (path != null) {
-            return path;
+    private Path resolvePath(ApplicationArguments args) {
+        String value;
+        if (args.containsOption(PATH_OPTION)) {
+            value = optionValue(args, PATH_OPTION);
+        } else if (!args.getNonOptionArgs().isEmpty()) {
+            value = args.getNonOptionArgs().getFirst();
+        } else {
+            return null;
         }
-        return args.getNonOptionArgs().isEmpty() ? null : args.getNonOptionArgs().get(0);
+        if (value == null || value.isBlank()) {
+            throw new IllegalArgumentException("Пустой путь сканирования. Для текущей папки укажите --path=.");
+        }
+        return Path.of(value);
     }
 
     // Аргументы важнее app.properties; правила из --disable=... добавляются к отключенным в файле

@@ -43,6 +43,24 @@ public final class NumericFormatting {
         if (call.getNameAsString().equals("toString") && call.getArguments().isEmpty() && width >= 18) {
             return dateDigits(call);
         }
+        if (call.getNameAsString().equals("toUnsignedString") && call.getArguments().size() == 1) {
+            return MethodCalls.isStaticCallOn(call, "java.lang.Integer")
+                    && (width >= 18 || NumberParsers.unsigned(parse))
+                    || MethodCalls.isStaticCallOn(call, "java.lang.Long") && NumberParsers.unsigned(parse) && width == 19;
+        }
+        if (NumberParsers.unsigned(parse)) {
+            return false;
+        }
+        if (call.getNameAsString().equals("valueOf") && call.getArguments().size() == 1
+                && MethodCalls.isStaticCallOn(call, "java.lang.String")) {
+            return switch (LocalTypes.typeOf(call.getArgument(0)).orElse("")) {
+                case "byte" -> width >= 2;
+                case "short" -> width >= 4;
+                case "int" -> width >= 9;
+                case "long" -> width >= 18;
+                default -> false;
+            };
+        }
         if (call.getNameAsString().equals("toString") && call.getArguments().size() == 1) {
             return width >= 18 && MethodCalls.isStaticCallOn(call, "java.lang.Long")
                     || width >= 9 && MethodCalls.isStaticCallOn(call, "java.lang.Integer");

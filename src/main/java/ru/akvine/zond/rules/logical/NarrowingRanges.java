@@ -16,8 +16,10 @@ import com.github.javaparser.ast.expr.UnaryExpr;
 import com.github.javaparser.ast.stmt.IfStmt;
 import com.github.javaparser.ast.stmt.ReturnStmt;
 import ru.akvine.zond.rules.flow.IntegralRange;
+import ru.akvine.zond.rules.streams.StreamCardinality;
 import ru.akvine.zond.rules.support.ConstantValues;
 import ru.akvine.zond.rules.support.IntWidening;
+import ru.akvine.zond.rules.support.LibrarySymbols;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
@@ -40,7 +42,13 @@ public final class NarrowingRanges {
     private int remaining = MAX_EXPRESSIONS;
 
     public static boolean fits(Expression expression, String target) {
-        IntegralRange result = new NarrowingRanges().evaluate(expression);
+        NarrowingRanges analysis = new NarrowingRanges();
+        if (Nodes.unwrap(expression) instanceof MethodCallExpr call && analysis.extractsOptionalLong(call)
+                && analysis.optionalValue(call.getScope().orElseThrow(), 0) == null) {
+            // Пустой OptionalLong прерывает выполнение до приведения. Его проверяет jr:330.
+            return true;
+        }
+        IntegralRange result = analysis.evaluate(expression);
         IntegralRange limit = IntegralRange.type(target);
         return result.min() >= limit.min() && result.max() <= limit.max();
     }
@@ -121,7 +129,49 @@ public final class NarrowingRanges {
         return merged == null ? UNKNOWN : merged;
     }
 
+    private boolean extractsOptionalLong(MethodCallExpr call) {
+        return call.getArguments().isEmpty() && call.getScope().isPresent()
+                && (call.getNameAsString().equals("getAsLong") || call.getNameAsString().equals("orElseThrow"));
+    }
+
+    /** null означает отсутствие нормального возврата. Неизвестный результат сохраняет весь диапазон long. */
+    private IntegralRange optionalValue(Expression expression, int depth) {
+        if (depth >= MAX_DEPTH || --remaining < 0) {
+            return UNKNOWN;
+        }
+        Expression value = LocalTypes.initialExpression(expression);
+        if (value.isConditionalExpr()) {
+            IntegralRange left = optionalValue(value.asConditionalExpr().getThenExpr(), depth + 1);
+            IntegralRange right = optionalValue(value.asConditionalExpr().getElseExpr(), depth + 1);
+            if (left == null || right == null) {
+                return left == null ? right : left;
+            }
+            return left.union(right);
+        }
+        if (!(value instanceof MethodCallExpr factory) || !LibrarySymbols.qualified(factory, "java.util.OptionalLong")) {
+            return UNKNOWN;
+        }
+        if (factory.getNameAsString().equals("empty") && factory.getArguments().isEmpty()) {
+            return null;
+        }
+        return factory.getNameAsString().equals("of") && factory.getArguments().size() == 1
+                ? evaluate(factory.getArgument(0)).cast("long") : UNKNOWN;
+    }
+
     private IntegralRange result(MethodCallExpr call) {
+        long count = StreamCardinality.countLimit(call);
+        if (count >= 0) {
+            return IntegralRange.of(0, count, true);
+        }
+        if (extractsOptionalLong(call)) {
+            IntegralRange optional = optionalValue(call.getScope().orElseThrow(), 0);
+            return optional == null ? UNKNOWN : optional;
+        }
+        if (call.getNameAsString().equals("orElse") && call.getScope().isPresent() && call.getArguments().size() == 1) {
+            IntegralRange optional = optionalValue(call.getScope().get(), 0);
+            IntegralRange fallback = evaluate(call.getArgument(0)).cast("long");
+            return optional == null ? fallback : optional.union(fallback);
+        }
         IntegralRange argument = call.getArguments().size() == 1 ? evaluate(call.getArgument(0)) : UNKNOWN;
         IntegralRange library = NarrowingLibraryCalls.result(call, argument);
         if (library != null) {

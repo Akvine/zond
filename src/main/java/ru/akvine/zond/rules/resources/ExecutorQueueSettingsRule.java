@@ -25,6 +25,9 @@ import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.TestClasses;
+import ru.akvine.zond.rules.support.concurrent.PoolActivity;
+import ru.akvine.zond.rules.support.concurrent.PoolLimits;
+import ru.akvine.zond.rules.support.concurrent.PoolSettings;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -83,7 +86,8 @@ public class ExecutorQueueSettingsRule extends AbstractContextRule {
                 if (!TASK_EXECUTOR.equals(type) && !THREAD_POOL_EXECUTOR.equals(type)) {
                     continue;
                 }
-                if (TestClasses.isInside(creation)) {
+                if (TestClasses.isInside(creation) || !PoolSettings.supported(creation)
+                        || PoolLimits.invalid(creation).isPresent() || PoolActivity.closedUnused(creation)) {
                     continue;
                 }
                 if (TASK_EXECUTOR.equals(type)) {
@@ -239,17 +243,23 @@ public class ExecutorQueueSettingsRule extends AbstractContextRule {
     }
 
     // new ThreadPoolExecutor(4, 16, 60, SECONDS, new ArrayBlockingQueue<>(100)) - отказ по умолчанию бросает исключение
+    private boolean isHandler(Expression option) {
+        Expression value = LocalTypes.initialExpression(option);
+        return LocalTypes.typeOf(option).filter("RejectedExecutionHandler"::equals).isPresent()
+                || value.isLambdaExpr() && value.asLambdaExpr().getParameters().size() == 2
+                || !value.isLambdaExpr() && HANDLER_HINTS.stream().anyMatch(value.toString()::contains);
+    }
+
     private boolean isBoundedWithoutHandler(ObjectCreationExpr creation) {
         List<Expression> arguments = creation.getArguments();
         if (arguments.size() < WITHOUT_OPTIONS || arguments.size() >= WITH_FACTORY_AND_HANDLER) {
             return false;
         }
-        Expression queue = Nodes.unwrap(arguments.get(WITHOUT_OPTIONS - 1));
-        boolean bounded = queue.isObjectCreationExpr()
+        Expression queue = LocalTypes.initialExpression(arguments.get(WITHOUT_OPTIONS - 1));
+        boolean bounded = queue.isObjectCreationExpr() && !PoolSettings.unbounded(queue)
                 && BOUNDED_QUEUES.contains(queue.asObjectCreationExpr().getType().getNameAsString())
                 && !queue.asObjectCreationExpr().getArguments().isEmpty();
-        boolean handler = arguments.size() > WITHOUT_OPTIONS
-                && HANDLER_HINTS.stream().anyMatch(arguments.get(WITHOUT_OPTIONS).toString()::contains);
+        boolean handler = arguments.size() > WITHOUT_OPTIONS && isHandler(arguments.get(WITHOUT_OPTIONS));
         return bounded && !handler;
     }
 }

@@ -77,7 +77,7 @@ public class OpenRedirectRule extends AbstractTaintRule {
 
     private void report(
             SourceFile sourceFile, Taint taint, Expression redirect, Expression target, List<Violation> violations) {
-        taint.findSource(target).ifPresent(input -> violations.add(violation(sourceFile, redirect,
+        taint.findSource(target).ifPresent(input -> violations.add(violation(taint, sourceFile, redirect,
                 "Перенаправление на адрес из запроса '" + input + "': ссылкой на ваш сайт пользователя можно"
                         + " увести на чужой (фишинг); перенаправляйте только на адреса из заранее заданного списка"
                         + " либо на относительные пути")));

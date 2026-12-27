@@ -18,16 +18,9 @@ import static ru.akvine.zond.rules.flow.FlowObservations.IS_EMPTY_CALL;
 
 /** Контракты библиотечных коллекций и представлений без преобразования элементов. */
 public final class CollectionContracts {
-    private static final String SPRING_COLLECTIONS = "org.springframework.util.CollectionUtils";
     private static final String COLLECTORS = "java.util.stream.Collectors";
 
     private CollectionContracts() {
-    }
-
-    public static boolean springEmptyCheck(MethodCallExpr call) {
-        return call.getNameAsString().equals("isEmpty") && call.getArguments().size() == 1
-                && call.getArgument(0).isNameExpr() && MethodCalls.isStaticCallOn(call, SPRING_COLLECTIONS)
-                && LibraryTypes.imported(call, SPRING_COLLECTIONS, "CollectionUtils");
     }
 
     public static boolean nonEmpty(Expression iterable, FlowState state) {

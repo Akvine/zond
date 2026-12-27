@@ -27,6 +27,7 @@ import java.util.regex.Pattern;
 @Component
 public class FileSystemConfigLoader implements ConfigLoader {
     private static final Pattern CONFIG_NAME = Pattern.compile("^(application|bootstrap).*\\.(properties|yml|yaml)$");
+    private static final Pattern MICROPROFILE = Pattern.compile("^microprofile-config(?:-[\\w.-]+)?\\.properties$");
     private static final String PROPERTIES_EXTENSION = ".properties";
     // Имя из @PropertySource дано вместе с расширением, имя из spring.config.name - без него
     private static final Pattern CUSTOM_EXTENSION = Pattern.compile(".*\\.(properties|yml|yaml)$");
@@ -81,7 +82,9 @@ public class FileSystemConfigLoader implements ConfigLoader {
         if (!name.endsWith(PROPERTIES_EXTENSION) && !name.endsWith(".yml") && !name.endsWith(".yaml")) {
             return false;
         }
-        return CONFIG_NAME.matcher(name).matches() || custom.test(name);
+        Path parent = path.getParent();
+        return CONFIG_NAME.matcher(name).matches() || custom.test(name)
+                || parent != null && parent.endsWith("META-INF") && MICROPROFILE.matcher(name).matches();
     }
 
     // thingsboard -> thingsboard.yml, thingsboard-dev.properties; recaptcha.properties - только сам этот файл

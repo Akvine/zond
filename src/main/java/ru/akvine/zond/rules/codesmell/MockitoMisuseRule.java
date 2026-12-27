@@ -23,6 +23,7 @@ import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.ProjectClasses;
+import ru.akvine.zond.rules.support.testing.MockitoSymbols;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -208,18 +209,35 @@ public class MockitoMisuseRule extends AbstractRule implements ProjectRule {
 
     // Order order = new Order(); when(order.total()).thenReturn(...)
     private Optional<String> realObjectStubbed(MethodCallExpr call) {
-        if (!WHEN.equals(call.getNameAsString()) || call.getArguments().size() != 1
-                || call.getScope().filter(scope -> !MOCKITO.equals(scope.toString())).isPresent()
+        if (!(WHEN.equals(call.getNameAsString()) || call.getNameAsString().equals("given"))
+                || call.getArguments().size() != 1 || !stubbing(call)
                 || !(Nodes.unwrap(call.getArgument(0)) instanceof MethodCallExpr stubbed)
-                || stubbed.getScope().filter(Expression::isNameExpr).isEmpty()) {
+                || stubbed.getScope().isEmpty()) {
             return Optional.empty();
         }
         Expression receiver = stubbed.getScope().get();
-        return LocalTypes.findDeclaration(receiver)
+        return LocalTypes.aliasRoot(receiver)
                 .filter(declaration -> declaration instanceof VariableDeclarator)
                 .map(declaration -> (VariableDeclarator) declaration)
                 .filter(this::isRealObject)
                 .map(VariableDeclarator::getNameAsString);
+    }
+
+    private boolean stubbing(MethodCallExpr call) {
+        if (MockitoSymbols.api(call)) {
+            return true;
+        }
+        // Фрагмент без импортов. Для чужого when и поставщиков BDD требуется подтверждение владельца.
+        if (!WHEN.equals(call.getNameAsString()) || call.getScope().isPresent()
+                || !(call.getParentNode().orElse(null) instanceof MethodCallExpr response)
+                || !response.getNameAsString().startsWith("then")) {
+            return false;
+        }
+        return call.findCompilationUnit().filter(unit -> unit.getImports().stream()
+                        .noneMatch(item -> item.isStatic() && (item.isAsterisk()
+                                || item.getName().getIdentifier().equals(WHEN))))
+                .filter(unit -> unit.findFirst(MethodDeclaration.class, method -> WHEN.equals(method.getNameAsString()))
+                        .isEmpty()).isPresent();
     }
 
     private boolean isRealObject(VariableDeclarator variable) {
@@ -228,11 +246,9 @@ public class MockitoMisuseRule extends AbstractRule implements ProjectRule {
                 .isPresent();
         Optional<Expression> initializer = variable.getInitializer().map(Nodes::unwrap);
         // shardingEnvironment = mock(ShardingEnvironment.class) перед when: в переменной уже не тот объект
-        String name = variable.getNameAsString();
         boolean reassigned = variable.findAncestor(TypeDeclaration.class).stream()
                 .flatMap(type -> type.findAll(AssignExpr.class).stream())
-                .anyMatch(assignment -> assignment.getTarget().toString().equals(name)
-                        || assignment.getTarget().toString().equals("this." + name));
+                .anyMatch(assignment -> LocalTypes.findDeclaration(assignment.getTarget()).orElse(null) == variable);
         return !annotatedMock && !reassigned && initializer.filter(Expression::isObjectCreationExpr).isPresent()
                 && initializer.filter(value -> value.findAll(MethodCallExpr.class).stream()
                 .noneMatch(inner -> SPY_FACTORIES.contains(inner.getNameAsString()))).isPresent();

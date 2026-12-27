@@ -19,6 +19,7 @@ import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Annotations;
+import ru.akvine.zond.rules.support.KeyHashInputs;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Lombok;
 import ru.akvine.zond.rules.support.Nodes;
@@ -39,17 +40,13 @@ import java.util.Set;
  */
 @Component
 public class MutableKeyClassRule extends AbstractRule implements ProjectRule {
-    private static final String HASH_CODE = "hashCode";
     private static final Set<String> MAP_TYPES = Set.of(
             "Map", "HashMap", "LinkedHashMap", "ConcurrentHashMap", "ConcurrentMap", "Hashtable", "WeakHashMap");
     private static final Set<String> SET_TYPES = Set.of("Set", "HashSet", "LinkedHashSet");
 
-    // Lombok строит hashCode по полям класса
-    private static final Set<String> LOMBOK_HASH_CODE = Set.of("Data", "EqualsAndHashCode");
     // Сущности сравнивают по идентификатору, и про их hashCode есть отдельное правило
     private static final Set<String> STORED = Set.of("Entity", "MappedSuperclass", "Embeddable", "Document");
     private static final String VALUE = "Value";
-    private static final String EXCLUDE = "EqualsAndHashCode.Exclude";
     // count++, --count: поле меняется без присваивания
     private static final Set<UnaryExpr.Operator> CHANGING_OPERATORS = Set.of(
             UnaryExpr.Operator.PREFIX_INCREMENT, UnaryExpr.Operator.PREFIX_DECREMENT,
@@ -121,12 +118,8 @@ public class MutableKeyClassRule extends AbstractRule implements ProjectRule {
         if (key.isInterface() || Annotations.hasAny(key, STORED) || Annotations.has(key, VALUE)) {
             return Optional.empty();
         }
-        Optional<MethodDeclaration> hashCode = key.getMethodsByName(HASH_CODE).stream()
-                .filter(method -> method.getParameters().isEmpty())
-                .findFirst();
-        boolean lombok = Annotations.hasAny(key, LOMBOK_HASH_CODE);
-        // Без своего hashCode объект ищется по ссылке, и изменение полей ему не мешает
-        if (hashCode.isEmpty() && !lombok) {
+        Set<String> hashed = KeyHashInputs.hashFields(key);
+        if (hashed.isEmpty()) {
             return Optional.empty();
         }
         for (FieldDeclaration field : key.getFields()) {
@@ -135,28 +128,13 @@ public class MutableKeyClassRule extends AbstractRule implements ProjectRule {
             }
             for (VariableDeclarator variable : field.getVariables()) {
                 String name = variable.getNameAsString();
-                // Lombok берет в hashCode все поля, кроме помеченных @EqualsAndHashCode.Exclude
-                boolean hashed = hashCode.map(method -> usesField(method, name)).orElseGet(() -> !isExcluded(field));
-                Optional<String> change = hashed ? changeOf(key, field, name) : Optional.empty();
+                Optional<String> change = hashed.contains(name) ? changeOf(key, field, name) : Optional.empty();
                 if (change.isPresent()) {
                     return Optional.of("поле '" + name + "' входит в hashCode, не объявлено final и меняется " + change.get());
                 }
             }
         }
         return Optional.empty();
-    }
-
-    private boolean isExcluded(FieldDeclaration field) {
-        return field.getAnnotations().stream().anyMatch(annotation -> annotation.toString().contains(EXCLUDE));
-    }
-
-    // hashCode обращается к полю прямо либо через геттер
-    private boolean usesField(MethodDeclaration hashCode, String field) {
-        String getter = "get" + Character.toUpperCase(field.charAt(0)) + field.substring(1);
-        return hashCode.findAll(Expression.class).stream().anyMatch(expression ->
-                expression.isNameExpr() && expression.asNameExpr().getNameAsString().equals(field)
-                        || expression.isFieldAccessExpr() && expression.asFieldAccessExpr().getNameAsString().equals(field)
-                        || expression.isMethodCallExpr() && expression.asMethodCallExpr().getNameAsString().equals(getter));
     }
 
     /**

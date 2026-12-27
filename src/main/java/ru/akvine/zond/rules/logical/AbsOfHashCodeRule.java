@@ -1,5 +1,6 @@
 package ru.akvine.zond.rules.logical;
 
+import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.ArrayAccessExpr;
 import com.github.javaparser.ast.expr.BinaryExpr;
@@ -18,10 +19,13 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.ConstantValues;
+import ru.akvine.zond.rules.support.Guards;
+import ru.akvine.zond.rules.support.LibrarySymbols;
 import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.ShiftBounds;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -33,6 +37,7 @@ public class AbsOfHashCodeRule extends AbstractRule {
 
     private static final String HASH_CODE = "com.google.common.hash.HashCode";
     private static final Set<String> NARROW_HASHES = Set.of("murmur3_32", "murmur3_32_fixed", "crc32", "crc32c", "adler32");
+    private static final Set<String> INT_RESULTS = Set.of("hashCode", "identityHashCode", "hash", "nextInt", "asInt");
     private static final Set<String> NORMALIZATIONS = Set.of("abs", "floorMod", "signum", "compare", "max", "min");
     private static final Set<String> RANDOM_TYPES = Set.of("Random", "SecureRandom", "ThreadLocalRandom",
             "SplittableRandom", "RandomGenerator");
@@ -52,8 +57,9 @@ public class AbsOfHashCodeRule extends AbstractRule {
         List<Violation> violations = new ArrayList<>();
         for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
             if (call.getArguments().size() == 1 && call.getNameAsString().equals(ABS)
-                    && MethodCalls.isStaticCallOn(call, "java.lang.Math")
-                    && isFullRange(call.getArgument(0)) && !safeRemainder(call)) {
+                    && (LibrarySymbols.on(call, "java.lang.Math") || LibrarySymbols.on(call, "java.lang.StrictMath"))
+                    && mayOverflow(call.getArgument(0)) && !safeRemainder(call)
+                    && Nodes.enclosingCallable(call).filter(owner -> ConstantValues.isUnreachable(call, owner)).isEmpty()) {
                 violations.add(violation(sourceFile, call, "В '" + call
                         + "' модуль минимального значения int или long остаётся отрицательным."
                         + " Для индекса используйте Math.floorMod(value, n)"));
@@ -86,6 +92,56 @@ public class AbsOfHashCodeRule extends AbstractRule {
             }
         }
         return violations;
+    }
+
+    private boolean mayOverflow(Expression argument) {
+        Expression value = LocalTypes.initialExpression(argument);
+        String formalType = LocalTypes.typeOf(argument).orElse("");
+        if (formalType.equals("float") || formalType.equals("Float")
+                || formalType.equals("double") || formalType.equals("Double")) {
+            return false;
+        }
+        boolean wide = formalType.equals("long") || formalType.equals("Long");
+        if (isFullRange(value)) {
+            if (wide && Nodes.unwrap(value) instanceof MethodCallExpr call && INT_RESULTS.contains(call.getNameAsString())) {
+                return false;
+            }
+            return !excludedMinimum(argument);
+        }
+        if (!(ConstantValues.evaluate(value).orElse(null) instanceof Long constant)) {
+            return false;
+        }
+        return constant == Long.MIN_VALUE || constant == Integer.MIN_VALUE && !wide
+                && (ConstantValues.intWidth(value) || LibrarySymbols.constantOwner(value, "java.lang.Integer"));
+    }
+
+    private boolean excludedMinimum(Expression argument) {
+        Node declared = LocalTypes.findDeclaration(argument).orElse(null);
+        if (declared == null || ConstantValues.isReassigned(declared)) {
+            return false;
+        }
+        String type = LocalTypes.typeOf(argument).orElse("");
+        long lower = type.equals("long") || type.equals("Long") ? Long.MIN_VALUE : Integer.MIN_VALUE;
+        return Guards.guardedByBranch(argument, (test, truth) -> {
+            if (!(test instanceof BinaryExpr relation)) {
+                return false;
+            }
+            boolean first = LocalTypes.findDeclaration(relation.getLeft()).orElse(null) == declared;
+            if (!first && LocalTypes.findDeclaration(relation.getRight()).orElse(null) != declared) {
+                return false;
+            }
+            Expression point = first ? relation.getRight() : relation.getLeft();
+            if (!(ConstantValues.evaluate(point).orElse(null) instanceof Long limit)) {
+                return false;
+            }
+            BinaryExpr.Operator op = first ? relation.getOperator() : ShiftBounds.reverse(relation.getOperator());
+            return switch (truth ? op : ShiftBounds.negate(op)) {
+                case NOT_EQUALS -> limit == lower;
+                case GREATER -> limit >= lower;
+                case GREATER_EQUALS -> limit > lower;
+                default -> false;
+            };
+        });
     }
 
     public boolean immediatelyUsed(Expression index, ArrayAccessExpr access) {

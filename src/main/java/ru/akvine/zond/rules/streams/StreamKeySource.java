@@ -66,7 +66,7 @@ public record StreamKeySource(Expression source, boolean distinct) {
                 .filter("IdentityHashMap"::equals).isEmpty();
     }
 
-    private boolean identity(Expression key) {
+    public static boolean identity(Expression key) {
         if (key instanceof MethodCallExpr call && call.getNameAsString().equals("identity")
                 && call.getArguments().isEmpty()) {
             return MethodCalls.isStaticCallOn(call, "java.util.function.Function");
