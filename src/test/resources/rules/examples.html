@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zond · Примеры правил</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0 auto;padding:32px 4vw 80px;max-width:1480px;background:#f6f7fa;color:#17283f;font:16px/1.48 system-ui,sans-serif}
+header{max-width:820px}h1{font-size:clamp(28px,4vw,47px);line-height:1.15;letter-spacing:-.04em;margin:10px 0}
+strong,a,b{color:#145c87}p,small,output{color:#51647a}
+form{display:flex;align-items:center;gap:14px;position:sticky;top:0;padding:16px 0;background:#f6f7fa}
+input{flex:1;min-width:0;font:inherit;color:inherit;padding:12px 16px;border:1px solid #97a8b8;border-radius:8px}
+input:focus-visible,summary:focus-visible,a:focus-visible{outline:3px solid #387db3;outline-offset:2px}
+details{border:1px solid #dce1ea;background:white;margin:6px 0;border-radius:9px;scroll-margin-top:94px}
+details[open]{border-color:#72a1bb;padding-bottom:15px}
+summary{cursor:pointer;display:flex;gap:14px;padding:15px;align-items:baseline}
+summary:before{content:"+";font:20px monospace;color:#145c87}
+details[open] summary:before{content:"−"}
+summary b{font:600 15px monospace;min-width:70px}
+summary span{overflow-wrap:anywhere}
+small{display:block;margin-top:3px;font-size:13px}
+.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;padding:0 16px}
+h2{font-size:17px;color:#963833}section+section h2{color:#1d6b55}
+h3{font:14px monospace;overflow-wrap:anywhere}
+pre{margin-top:5px;padding:16px;background:#10273d;color:#eef6ff;font:14px/1.55 ui-monospace,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;border-radius:6px}
+a{font-size:14px;margin:16px}
+@media(max-width:760px){.pair{grid-template-columns:minmax(0,1fr)}summary{gap:7px;flex-wrap:wrap}form{gap:6px}output{font-size:13px}}
+</style>
+</head>
+<body>
+<header>
+<strong>Zond · Справочник</strong>
+<h1>Как срабатывают правила</h1>
+<p>Для каждого правила показаны два входных проекта из JUnit. Первый должен вызвать предупреждение выбранного правила. Во втором это условие устранено. Другие правила могут сработать в обоих вариантах.</p>
+<p>Примеры воспроизводят условия статического анализа. В них могут отсутствовать зависимости, импорты и реализация вспомогательных методов.</p>
+</header>
+<form role="search">
+<input id="filter" type="search" aria-label="Поиск правил" placeholder="Например, jr:710, JDBC или кеш">
+<output id="count" for="filter">{{count}} из {{count}}</output>
+</form>
+<main>
+{{rules}}
+</main>
+<script>
+'use strict';
+const filter = document.getElementById('filter');
+const found = document.getElementById('count');
+const entries = [...document.querySelectorAll('details')].map(node => ({
+    node, key: node.querySelector('summary').textContent.toLowerCase(), code: node.querySelector('b').textContent
+}));
+function refresh() {
+    const query = filter.value.trim().toLowerCase();
+    const number = /^(?:jr:)?([0-9]+)$/.exec(query);
+    const words = query.split(/\s+/);
+    let count = 0;
+    for (const entry of entries) {
+        const match = number ? entry.code === 'jr:' + number[1] : words.every(word => entry.key.includes(word));
+        entry.node.hidden = !match;
+        if (match) { count++; }
+    }
+    found.textContent = count + ' из ' + entries.length;
+}
+function reveal() {
+    const item = document.getElementById(location.hash.slice(1));
+    if (item && item.tagName === 'DETAILS') {
+        if (item.hidden) { filter.value = ''; refresh(); }
+        item.open = true;
+        item.scrollIntoView();
+    }
+}
+filter.addEventListener('input', refresh);
+filter.form.addEventListener('submit', event => event.preventDefault());
+window.addEventListener('hashchange', reveal);
+refresh();
+reveal();
+</script>
+</body>
+</html>
