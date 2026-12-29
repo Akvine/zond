@@ -141,6 +141,14 @@ public final class StreamContracts {
                             }
                         }
                         """,
-                        "char first = (char) reader.read()", "int first = reader.read()"));
+                        "char first = (char) reader.read()", "int first = reader.read()"),
+                change(1290, """
+                        import java.util.List;
+                        class Dispatch {
+                            public void submit(List<Integer> ids, List<Integer> sent) {
+                                ids.stream().map(sent::add).count();
+                            }
+                        }
+                        """, "ids.stream().map(sent::add).count()", "ids.forEach(sent::add)"));
     }
 }

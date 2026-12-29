@@ -3,8 +3,10 @@ package ru.akvine.zond.services;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 import ru.akvine.zond.enums.Confidence;
@@ -65,6 +67,8 @@ public final class FindingFilters {
             }
         }
         mergeAccesses(visible, RuleCodes.EMPTY_OPTIONAL_ACCESS_RULE_CODE, RuleCodes.OPTIONAL_MISUSE_RULE_CODE);
+        mergeOptionalCalls(visible);
+        preferSpecializedRules(visible);
         mergeAccesses(visible, RuleCodes.ALWAYS_NULL_DEREFERENCE_RULE_CODE, RuleCodes.NULLABLE_DEREFERENCE_RULE_CODE);
         mergeAccesses(visible, RuleCodes.ALWAYS_NULL_DEREFERENCE_RULE_CODE, RuleCodes.NULL_UNBOXING_RULE_CODE);
         mergeAccesses(visible, RuleCodes.INDEX_OUT_OF_BOUNDS_RULE_CODE, RuleCodes.UNCHECKED_SEARCH_INDEX_RULE_CODE);
@@ -73,6 +77,54 @@ public final class FindingFilters {
         preferAtSameSite(visible, RuleCodes.INDEX_OUT_OF_BOUNDS_RULE_CODE, RuleCodes.CHARACTER_TABLE_INDEX_RULE_CODE, false);
         visible.sort(BY_LOCATION);
         return new Result(ReportPrivacy.protect(context, visible), suppressed, lowConfidence);
+    }
+
+    /** Подавленная или отключённая специализированная проверка не скрывает общее предупреждение. */
+    public static void preferSpecializedRules(List<Violation> visible) {
+        Map<String, Set<FindingEvidence.Origin>> candidates = new HashMap<>();
+        for (Violation warning : visible) {
+            String primary = warning.evidence().preferredRule();
+            if (!primary.isEmpty()) {
+                candidates.computeIfAbsent(primary, ignored -> new HashSet<>());
+            }
+        }
+        if (candidates.isEmpty()) {
+            return;
+        }
+        for (Violation warning : visible) {
+            Set<FindingEvidence.Origin> sites = candidates.get(warning.ruleCode());
+            if (sites != null) {
+                FindingEvidence.Origin site = FindingEvidence.Origin.of(warning);
+                if (site.precise()) {
+                    sites.add(site);
+                }
+            }
+        }
+        visible.removeIf(warning -> !warning.evidence().preferredRule().isEmpty()
+                && candidates.get(warning.evidence().preferredRule()).contains(FindingEvidence.Origin.of(warning)));
+    }
+
+    /** Предупреждение в методе избыточно, только если подтверждены все его опасные вызовы. */
+    public static void mergeOptionalCalls(List<Violation> visible) {
+        Map<FindingEvidence.Origin, Set<FindingEvidence.Origin>> calls = new HashMap<>();
+        for (Violation issue : visible) {
+            FindingEvidence evidence = issue.evidence();
+            if (!RuleCodes.EMPTY_OPTIONAL_ACCESS_RULE_CODE.equals(issue.ruleCode())
+                    || issue.confidenceOrDefault() != Confidence.CONFIRMED
+                    || evidence.kind() != FindingEvidence.Kind.CALL_CHAIN || evidence.origins().size() != 1) {
+                continue;
+            }
+            FindingEvidence.Origin access = evidence.origins().getFirst();
+            FindingEvidence.Origin caller = FindingEvidence.Origin.of(issue);
+            if (access.precise() && caller.precise()) {
+                calls.computeIfAbsent(access, ignored -> new HashSet<>()).add(caller);
+            }
+        }
+        if (!calls.isEmpty()) {
+            visible.removeIf(issue -> RuleCodes.OPTIONAL_MISUSE_RULE_CODE.equals(issue.ruleCode())
+                    && !issue.evidence().origins().isEmpty()
+                    && calls.getOrDefault(FindingEvidence.Origin.of(issue), Set.of()).containsAll(issue.evidence().origins()));
+        }
     }
 
     // Сначала применяем настройки и подавления. Если точная диагностика выключена,

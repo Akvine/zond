@@ -6,6 +6,7 @@ import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.nodeTypes.NodeWithAnnotations;
 import org.springframework.core.env.Profiles;
+import ru.akvine.zond.rules.support.binding.PropertyDefinitions;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -105,7 +106,7 @@ public final class SpringPropertyCoverage {
             }
         }
         for (String name : SpringConditions.values(condition, "name", "value")) {
-            if (key.equals(prefix + name)) {
+            if (PropertyDefinitions.matches(key, prefix + name)) {
                 return true;
             }
         }

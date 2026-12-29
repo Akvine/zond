@@ -177,7 +177,16 @@ public final class NumericText {
         };
     }
 
-    private static Result parseConstant(String parser, String text, int radix) {
+    public static Result checkAlternative(MethodCallExpr parse, String value) {
+        int count = parse.getArguments().size();
+        Long radix = count == 1 ? Long.valueOf(10) : ConstantOperations.number(parse.getArgument(count - 1));
+        if (count == 4) {
+            value = NumericStrings.slice(parse, value);
+        }
+        return value == null || radix == null ? Result.UNKNOWN : parseConstant(NumberParsers.kind(parse), value, radix.intValue());
+    }
+
+    public static Result parseConstant(String parser, String text, int radix) {
         try {
             switch (parser) {
                 case "parseByte" -> Byte.parseByte(text, radix);

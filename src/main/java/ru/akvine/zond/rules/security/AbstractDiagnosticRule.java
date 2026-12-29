@@ -3,12 +3,14 @@ package ru.akvine.zond.rules.security;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
+import ru.akvine.zond.models.FindingEvidence;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.ScanContext;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.ContextRule;
 import ru.akvine.zond.rules.ProjectRule;
+import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.ExecutionSources;
 import ru.akvine.zond.rules.support.privacy.DiagnosticIndex;
 import ru.akvine.zond.rules.support.privacy.DiagnosticIndex.Finding;
@@ -80,7 +82,11 @@ public abstract class AbstractDiagnosticRule extends AbstractRule implements Pro
         String message = finding.sink().location() + " может попасть " + proof.category() + ". "
                 + proof.explanation() + otherUse + " " + advice;
         Confidence confidence = ExecutionSources.test(finding.source()) ? Confidence.SUSPICION : proof.confidence();
-        Violation report = violation(finding.source(), finding.site(), message).withConfidence(confidence);
+        Violation report = violation(finding.source(), finding.site(), message).withConfidence(confidence)
+                .withEvidence(FindingEvidence.at(finding.site(), FindingEvidence.Kind.RULE, List.of()));
+        if (finding.authorizationOnly()) {
+            report = report.withEvidence(report.evidence().coveredBy(RuleCodes.AUTHORIZATION_HEADER_LOGGING_RULE_CODE));
+        }
         if (explainPaths() && !proof.path().isEmpty()) {
             List<Violation.Step> steps = new ArrayList<>(proof.path());
             steps.add(new Violation.Step(report.file(), report.line(), finding.sink().location()
@@ -90,7 +96,8 @@ public abstract class AbstractDiagnosticRule extends AbstractRule implements Pro
         if (proof.oneTime() || proof.origin() == Origin.OTHER_USE) {
             return report.withLevel(ErrorLevel.MAJOR);
         }
-        if (group == Group.EXCEPTION && proof.category().equals("секретное значение")) {
+        if (group == Group.EXCEPTION && (proof.category().equals("секретное значение")
+                || proof.category().equals("заголовок авторизации"))) {
             return report.withLevel(ErrorLevel.CRITICAL);
         }
         return report;

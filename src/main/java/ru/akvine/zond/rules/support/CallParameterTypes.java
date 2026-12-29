@@ -53,7 +53,10 @@ public final class CallParameterTypes {
         if (value.isBooleanLiteralExpr()) {
             return "boolean";
         }
-        if (value.isNameExpr() || value.isMethodCallExpr() || value.isFieldAccessExpr()
+        if (value instanceof MethodCallExpr call) {
+            return concrete(StaticOverloads.result(call), 0);
+        }
+        if (value.isNameExpr() || value.isFieldAccessExpr()
                 || value.isArrayAccessExpr()) {
             return concrete(value.calculateResolvedType(), 0);
         }

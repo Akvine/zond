@@ -3376,6 +3376,9 @@ public final class FlowInterpreter {
         if (silent != 0 || context != null && lambdaDepth > 0) {
             return;
         }
+        if (error.kind() == FlowAnalysis.Kind.EMPTY_OPTIONAL && OptionalFailures.handled(call)) {
+            return;
+        }
         if (error.kind() == FlowAnalysis.Kind.INDEX_OUT_OF_BOUNDS
                 && StringIndexBounds.causedByText(error) && StringIndexBounds.caught(call)) {
             return;

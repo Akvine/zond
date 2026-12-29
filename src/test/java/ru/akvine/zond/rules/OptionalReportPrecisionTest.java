@@ -51,4 +51,65 @@ public class OptionalReportPrecisionTest {
         Files.writeString(java, code.replace("value.get();", "value.get(); // zond:ignore jr:330"));
         assertThat(filters.select(all, context).violations()).containsExactlyElementsOf(warnings);
     }
+
+    @Test
+    public void mergesOnlyFullyExplainedPrivateReadsAfterApplyingSuppressions(@TempDir Path root) throws IOException {
+        String code = """
+                import java.util.Optional;
+                class Reader {
+                    private String read(Optional<String> item) { return item.get(); }
+                    public String use(boolean choose) {
+                        if (choose) { return read(Optional.empty()); }
+                        return read(Optional.empty());
+                    }
+                }
+                """;
+        Path java = Files.writeString(root.resolve("Reader.java"), code);
+        SourceFile source = RuleTests.parse(java, code);
+        OptionalMisuseRule unsafe = new OptionalMisuseRule();
+        EmptyOptionalAccessRule certain = new EmptyOptionalAccessRule();
+        Violation risk = unsafe.check(source).getFirst();
+        List<Violation> calls = certain.checkProject(List.of(source)).stream()
+                .map(item -> item.withConfidence(Confidence.CONFIRMED)).toList();
+        assertThat(calls).hasSize(2);
+        assertThat(risk.evidence().origins()).hasSize(2);
+        FindingFilters filters = new FindingFilters(ScanOptions.defaults(), List.of(unsafe, certain));
+        ScanContext context = new ScanContext(root, List.of(source), List.of(), List.of());
+        assertThat(filters.select(List.of(risk), context).violations()).containsExactly(risk);
+        assertThat(filters.select(List.of(risk, calls.getFirst()), context).violations()).hasSize(2);
+        List<Violation> all = List.of(risk, calls.getFirst(), calls.getLast());
+        assertThat(filters.select(all, context).violations()).extracting(Violation::ruleCode)
+                .containsExactly(certain.code(), certain.code());
+        assertThat(filters.select(List.of(risk, calls.getFirst().withConfidence(Confidence.PROBABLE),
+                calls.getLast()), context).violations()).hasSize(3);
+        Files.writeString(java, code.replace("if (choose) { return read(Optional.empty()); }",
+                "if (choose) { return read(Optional.empty()); } // zond:ignore jr:330"));
+        assertThat(filters.select(all, context).violations()).extracting(Violation::ruleCode)
+                .containsExactly(unsafe.code(), certain.code());
+    }
+
+    @Test
+    public void oneKnownFailureDoesNotExplainCallsWithUncertainArguments(@TempDir Path root) throws IOException {
+        String code = """
+                import java.util.Optional;
+                class Reader {
+                    private String read(Optional<String> item) { return item.get(); }
+                    public String use(boolean choose, Optional<String> other) {
+                        if (choose) { return read(Optional.empty()); }
+                        return read(other);
+                    }
+                }
+                """;
+        Path java = Files.writeString(root.resolve("Reader.java"), code);
+        SourceFile source = RuleTests.parse(java, code);
+        OptionalMisuseRule unsafe = new OptionalMisuseRule();
+        EmptyOptionalAccessRule certain = new EmptyOptionalAccessRule();
+        List<Violation> all = new ArrayList<>(unsafe.check(source));
+        all.addAll(certain.checkProject(List.of(source)).stream()
+                .map(item -> item.withConfidence(Confidence.CONFIRMED)).toList());
+        FindingFilters filters = new FindingFilters(ScanOptions.defaults(), List.of(unsafe, certain));
+        ScanContext context = new ScanContext(root, List.of(source), List.of(), List.of());
+        assertThat(filters.select(all, context).violations()).extracting(Violation::ruleCode)
+                .containsExactly(unsafe.code(), certain.code());
+    }
 }

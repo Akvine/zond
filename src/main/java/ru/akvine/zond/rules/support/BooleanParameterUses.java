@@ -1,10 +1,8 @@
 package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.Node;
-import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
-import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.ConditionalExpr;
 import com.github.javaparser.ast.expr.Expression;
@@ -33,9 +31,11 @@ public final class BooleanParameterUses {
     private final Map<Parameter, Boolean> results = new IdentityHashMap<>();
     private final Set<Parameter> visiting = Collections.newSetFromMap(new IdentityHashMap<>());
     private final CallGraph graph;
+    private final BooleanControls controls;
 
     public BooleanParameterUses(List<SourceFile> files) {
         this.graph = CallGraph.of(files);
+        this.controls = new BooleanControls(graph);
     }
 
     public boolean isData(MethodDeclaration method, Parameter parameter) {
@@ -83,7 +83,7 @@ public final class BooleanParameterUses {
         Node parent = use.getParentNode().orElse(null);
         if (parent instanceof AssignExpr assignment && assignment.getValue() == use
                 && assignment.getOperator() == AssignExpr.Operator.ASSIGN && assignment.getTarget().isFieldAccessExpr()) {
-            return !controlsBehavior(assignment.getTarget());
+            return !controls.controlsBehavior(assignment.getTarget());
         }
         if (parent instanceof ConditionalExpr choice && choice.getCondition() == use
                 && choice.getThenExpr().isLiteralExpr() && choice.getElseExpr().isLiteralExpr()
@@ -94,18 +94,6 @@ public final class BooleanParameterUses {
             return passedAsData(call, use, depth);
         }
         return CONDITIONS.contains(owner.getNameAsString()) && assertion(use);
-    }
-
-    private boolean controlsBehavior(Expression target) {
-        if (!(LocalTypes.findDeclaration(target).orElse(null) instanceof VariableDeclarator member)
-                || member.findAncestor(ClassOrInterfaceDeclaration.class).isEmpty()) {
-            return false;
-        }
-        ClassOrInterfaceDeclaration owner = member.findAncestor(ClassOrInterfaceDeclaration.class).orElseThrow();
-        return owner.findAll(IfStmt.class).stream().map(IfStmt::getCondition)
-                .anyMatch(condition -> condition.findFirst(Expression.class, use ->
-                        (use.isNameExpr() || use.isFieldAccessExpr())
-                                && LocalTypes.findDeclaration(use).orElse(null) == member).isPresent());
     }
 
     private boolean assertion(NameExpr use) {
@@ -146,8 +134,12 @@ public final class BooleanParameterUses {
             return propertyWrite(write);
         }
         MethodDeclaration target = graph.declarationOf(call).orElse(null);
-        if (target != null && target.getParameters().size() > index) {
-            return data(target, target.getParameter(index), depth - 1);
+        if (target != null && !target.getParameters().isEmpty()) {
+            int position = Math.min(index, target.getParameters().size() - 1);
+            Parameter parameter = target.getParameter(position);
+            if (index == position || parameter.isVarArgs()) {
+                return data(target, parameter, depth - 1);
+            }
         }
         return propertyWrite(call);
     }

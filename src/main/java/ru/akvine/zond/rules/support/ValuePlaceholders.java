@@ -5,11 +5,14 @@ import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.StringLiteralExpr;
 import lombok.experimental.UtilityClass;
 import ru.akvine.zond.models.ConfigFile;
-import ru.akvine.zond.rules.files.ConfigKeys;
+import ru.akvine.zond.rules.support.binding.PropertyDefinitions;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -20,6 +23,7 @@ import java.util.stream.Collectors;
 @UtilityClass
 public class ValuePlaceholders {
     private static final String VALUE = "Value";
+    private static final int MAX_DEPTH = 32;
     private static final String VALUE_MEMBER = "value";
 
     // DB_HOST, JAVA_HOME: переменная окружения, а не свойство из файла
@@ -41,6 +45,13 @@ public class ValuePlaceholders {
      * @return текст аннотации в любой записи: {@code @Value("...")} и {@code @Value(value = "...")};
      * если он собран из констант, которых в коде не видно, - его литеральные части
      */
+    public String textOf(AnnotationExpr annotation, ProjectClasses classes) {
+        return AnnotationValues.expressions(annotation, Set.of(VALUE_MEMBER)).stream().findFirst()
+                .flatMap(value -> AnnotationValues.text(value, classes).or(() -> ConstantValues.evaluate(value)
+                        .filter(String.class::isInstance).map(String.class::cast)))
+                .orElseGet(() -> textOf(annotation));
+    }
+
     public String textOf(AnnotationExpr annotation) {
         Optional<Expression> value = annotation.isSingleMemberAnnotationExpr()
                 ? Optional.of(annotation.asSingleMemberAnnotationExpr().getMemberValue())
@@ -58,22 +69,80 @@ public class ValuePlaceholders {
         return of(textOf(annotation));
     }
 
-    /** Вложенный fallback разбирается только при выборе значения по умолчанию. */
+    /** Подстановки верхнего уровня. Здесь ещё неизвестно, понадобится ли резервное значение. */
     public List<Placeholder> of(String text) {
         if (text == null || !text.contains("${")) {
             return List.of();
         }
-        List<Placeholder> values = new ArrayList<>();
-        int cursor = 0;
-        while (cursor < text.length()) {
-            int open = text.indexOf("${", cursor);
+        return parts(text, 0, text.length()).stream()
+                .map(part -> new Placeholder(part.key(), part.hasDefault())).toList();
+    }
+
+    /** Для сообщения сохраняем имя ключа, без содержимого резервного значения. */
+    public record Required(String key, String fallbackFor) {
+        public boolean nested() {
+            return !fallbackFor.isEmpty();
+        }
+    }
+
+    public record Part(String key, int fallbackStart, int end) {
+        public boolean hasDefault() {
+            return fallbackStart >= 0;
+        }
+    }
+
+    /** Для неиспользуемых настроек учитываются все потенциально выбранные ключи, включая резервные. */
+    public void references(String text, Consumer<String> reader) {
+        references(text, 0, text.length(), 0, reader);
+    }
+
+    public void references(String text, int start, int end, int level, Consumer<String> reader) {
+        if (level >= MAX_DEPTH) {
+            return;
+        }
+        for (Part part : parts(text, start, end)) {
+            reader.accept(part.key());
+            if (part.hasDefault()) {
+                references(text, part.fallbackStart(), part.end(), level + 1, reader);
+            }
+        }
+    }
+
+    public List<Required> required(String text, Predicate<String> available) {
+        if (text == null || !text.contains("${")) {
+            return List.of();
+        }
+        List<Required> values = new ArrayList<>();
+        collect(text, 0, text.length(), "", 0, available, values);
+        return values;
+    }
+
+    public void collect(String text, int start, int end, String parent, int level,
+                        Predicate<String> available, List<Required> values) {
+        if (level >= MAX_DEPTH) {
+            return;
+        }
+        for (Part part : parts(text, start, end)) {
+            if (!part.hasDefault()) {
+                values.add(new Required(part.key(), parent));
+            } else if (text.indexOf("${", part.fallbackStart(), part.end()) >= 0 && !available.test(part.key())) {
+                collect(text, part.fallbackStart(), part.end(), part.key(), level + 1, available, values);
+            }
+        }
+    }
+
+    public List<Part> parts(String text, int start, int end) {
+        List<Part> values = new ArrayList<>();
+        int cursor = start;
+        while (cursor < end) {
+            int open = text.indexOf("${", cursor, end);
             if (open < 0) {
                 break;
             }
             int depth = 1;
             int separator = -1;
             cursor = open + 2;
-            while (cursor < text.length() && depth > 0) {
+            while (cursor < end && depth > 0) {
                 char next = text.charAt(cursor++);
                 if (next == '{') {
                     depth++;
@@ -88,7 +157,7 @@ public class ValuePlaceholders {
             }
             String key = text.substring(open + 2, separator >= 0 ? separator : cursor - 1).trim();
             if (!key.isEmpty() && !key.contains("{")) {
-                values.add(new Placeholder(key, separator >= 0));
+                values.add(new Part(key, separator < 0 ? -1 : separator + 1, cursor - 1));
             }
         }
         return values;
@@ -98,14 +167,7 @@ public class ValuePlaceholders {
         return ENVIRONMENT_VARIABLE.matcher(key).matches();
     }
 
-    /**
-     * @return true, если свойство задано в файле само либо как набор вложенных: app.items[0], app.limits.max
-     */
     public boolean isDefinedIn(String key, ConfigFile file) {
-        String expected = ConfigKeys.normalize(key);
-        return file.properties().stream()
-                .map(property -> ConfigKeys.normalize(property.key()))
-                .anyMatch(defined -> defined.equals(expected)
-                        || defined.startsWith(expected + ".") || defined.startsWith(expected + "["));
+        return file.properties().stream().anyMatch(property -> PropertyDefinitions.matches(key, property.key()));
     }
 }

@@ -1,6 +1,7 @@
 package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.stmt.CatchClause;
@@ -35,9 +36,22 @@ public final class OptionalFailures {
                 return false;
             }
         }
+        ArgumentFacts facts = new ArgumentFacts();
         return clause.getBody().findFirst(ThrowStmt.class, statement ->
-                LocalTypes.findDeclaration(statement.getExpression()).orElse(null) == clause.getParameter()
-                        && !Nodes.isInNestedScope(statement, clause)).isEmpty();
+                rethrows(statement, clause)
+                        && !Nodes.isInNestedScope(statement, clause)
+                        && facts.reachable(statement, clause)).isEmpty();
+    }
+
+    public static boolean rethrows(ThrowStmt statement, CatchClause clause) {
+        Expression value = LocalTypes.initialExpression(statement.getExpression());
+        while (value.isCastExpr()) {
+            value = LocalTypes.initialExpression(value.asCastExpr().getExpression());
+        }
+        if (LocalTypes.findDeclaration(value).orElse(null) == clause.getParameter()) {
+            return true;
+        }
+        return LibraryTypes.isType(value, "java.util.NoSuchElementException");
     }
 
     public static boolean jdkException(Type type) {

@@ -33,7 +33,8 @@ public class ConfigKeys {
 
     public boolean isFramework(String key) {
         String lower = key.toLowerCase(Locale.ROOT);
-        return FRAMEWORK_PREFIXES.stream().anyMatch(prefix -> lower.equals(prefix) || lower.startsWith(prefix));
+        return FRAMEWORK_PREFIXES.stream().anyMatch(prefix -> lower.equals(prefix)
+                || prefix.endsWith(".") && lower.startsWith(prefix));
     }
 
     /**

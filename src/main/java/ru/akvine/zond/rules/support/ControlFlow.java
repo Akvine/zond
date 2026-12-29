@@ -1,7 +1,6 @@
 package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.Node;
-import com.github.javaparser.ast.expr.BooleanLiteralExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.stmt.*;
 import java.util.ArrayList;
@@ -118,7 +117,7 @@ public final class ControlFlow {
         }
         if (stmt instanceof IfStmt branch) {
             Block head = block(branch.getCondition());
-            Boolean constant = branch.getCondition() instanceof BooleanLiteralExpr b ? b.getValue() : null;
+            Boolean constant = ConstantValues.condition(branch.getCondition()).orElse(null);
             if (!Boolean.FALSE.equals(constant)) {
                 head.to(build(branch.getThenStmt(), next, targets));
             }
@@ -147,8 +146,11 @@ public final class ControlFlow {
         }
         if (stmt instanceof WhileStmt loop) {
             Block head = block(loop.getCondition());
-            head.to(build(loop.getBody(), head, targets.loop(next, head)));
-            if (!always(loop.getCondition())) {
+            Boolean condition = ConstantValues.condition(loop.getCondition()).orElse(null);
+            if (!Boolean.FALSE.equals(condition)) {
+                head.to(build(loop.getBody(), head, targets.loop(next, head)));
+            }
+            if (!Boolean.TRUE.equals(condition)) {
                 head.to(next);
             }
             return head;
@@ -156,17 +158,23 @@ public final class ControlFlow {
         if (stmt instanceof DoStmt loop) {
             Block head = block(loop.getCondition());
             Block body = build(loop.getBody(), head, targets.loop(next, head));
-            head.to(body);
-            if (!always(loop.getCondition())) {
+            Boolean condition = ConstantValues.condition(loop.getCondition()).orElse(null);
+            if (!Boolean.FALSE.equals(condition)) {
+                head.to(body);
+            }
+            if (!Boolean.TRUE.equals(condition)) {
                 head.to(next);
             }
             return body;
         }
         if (stmt instanceof ForStmt loop) {
             Block head = loop.getCompare().map(this::block).orElseGet(() -> new Block(null));
-            Block update = chain(loop.getUpdate(), head, targets);
-            head.to(build(loop.getBody(), update, targets.loop(next, update)));
-            if (loop.getCompare().isPresent() && !always(loop.getCompare().get())) {
+            Boolean condition = loop.getCompare().flatMap(ConstantValues::condition).orElse(null);
+            if (!Boolean.FALSE.equals(condition)) {
+                Block update = chain(loop.getUpdate(), head, targets);
+                head.to(build(loop.getBody(), update, targets.loop(next, update)));
+            }
+            if (loop.getCompare().isPresent() && !Boolean.TRUE.equals(condition)) {
                 head.to(next);
             }
             return chain(loop.getInitialization(), head, targets);
@@ -178,6 +186,14 @@ public final class ControlFlow {
         }
         if (stmt instanceof SwitchStmt selection) {
             Block head = block(selection.getSelector());
+            Optional<List<SwitchEntry>> selected = ConstantValues.liveEntries(selection);
+            if (selected.isPresent()) {
+                Block start = next;
+                for (int i = selected.get().size() - 1; i >= 0; i--) {
+                    start = chain(selected.get().get(i).getStatements(), start, targets.loop(next, targets.repeat));
+                }
+                return head.to(start);
+            }
             Block fallThrough = next;
             boolean hasDefault = false;
             for (int i = selection.getEntries().size() - 1; i >= 0; i--) {
@@ -225,9 +241,5 @@ public final class ControlFlow {
         }
         return block(stmt instanceof ExpressionStmt e ? e.getExpression() : stmt)
                 .to(next);
-    }
-
-    private static boolean always(Expression e) {
-        return e instanceof BooleanLiteralExpr b && b.getValue();
     }
 }

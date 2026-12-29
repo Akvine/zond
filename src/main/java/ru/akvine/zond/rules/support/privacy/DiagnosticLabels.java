@@ -4,9 +4,11 @@ import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.LogValues;
+import ru.akvine.zond.rules.support.MethodReferences;
 import ru.akvine.zond.rules.support.PropertyAccess;
 import ru.akvine.zond.rules.support.Secrets;
 import ru.akvine.zond.rules.support.privacy.PersonalData.Category;
@@ -60,7 +62,10 @@ public final class DiagnosticLabels {
     // Числом одноразовый код бывает так же часто, как строкой
     private static final Set<String> NUMBER_TYPES = Set.of("int", "long", "Integer", "Long");
     private static final Set<String> METRICS = Set.of("boolean", "Boolean", "void", "Class", "OptionalInt");
-    private static final Set<String> AUTH_HEADERS = Set.of("authorization", "proxyauthorization", "xapikey",
+    private static final Set<String> AUTHORIZATION = Set.of("authorization", "proxyauthorization",
+            "authheader", "authheadervalue", "authorizationheader", "authorizationheadervalue",
+            "authorizationvalue", "proxyauthorizationheader", "bearertoken", "bearerheader", "bearerauthorization");
+    private static final Set<String> AUTH_HEADERS = Set.of("xapikey",
             "xauthtoken", "xcsrftoken", "xsessiontoken", "xaccesstoken", "sessionid", "jsessionid", "setcookie");
     private static final Set<String> EXPLICIT_SECRET_LABELS = Set.of("access token", "refresh token", "auth token",
             "client secret", "bearer token", "session id", "authorization", "пароль", "паролем", "токен");
@@ -76,6 +81,9 @@ public final class DiagnosticLabels {
     public static String name(Expression value) {
         if (value.isNameExpr()) {
             return value.asNameExpr().getNameAsString();
+        }
+        if (value.isTypeExpr() && value.getParentNode().orElse(null) instanceof MethodReferenceExpr reference) {
+            return MethodReferences.receiverName(reference);
         }
         if (value.isFieldAccessExpr()) {
             return value.asFieldAccessExpr().getNameAsString();
@@ -130,6 +138,9 @@ public final class DiagnosticLabels {
         if (category != null) {
             return PrivateValue.data(category, origin, Confidence.PROBABLE);
         }
+        if (AUTHORIZATION.contains(compact)) {
+            return PrivateValue.authorization(origin);
+        }
         if (CredentialValues.secretKey(name) || AUTH_HEADERS.contains(compact) || compact.equals("пароль")) {
             return PrivateValue.credential(origin, Confidence.PROBABLE);
         }
@@ -153,6 +164,9 @@ public final class DiagnosticLabels {
             return PrivateValue.otp(Origin.LABEL);
         }
         String tail = String.join(" ", label.subList(Math.max(0, label.size() - 2), label.size()));
+        if (AUTHORIZATION.contains(tail.replace(" ", "")) || AUTHORIZATION.contains(label.getLast())) {
+            return PrivateValue.authorization(Origin.LABEL);
+        }
         if (isSecretLabel(label) || EXPLICIT_SECRET_LABELS.contains(tail)
                 || EXPLICIT_SECRET_LABELS.contains(label.getLast())) {
             return PrivateValue.credential(Origin.LABEL, Confidence.PROBABLE);

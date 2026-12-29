@@ -4,13 +4,14 @@ import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.ImportDeclaration;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.expr.Name;
+import com.github.javaparser.ast.nodeTypes.NodeWithName;
 import com.github.javaparser.ast.observer.AstObserverAdapter;
 import com.github.javaparser.ast.observer.ObservableProperty;
 import com.github.javaparser.ast.visitor.CloneVisitor;
 import com.github.javaparser.ast.visitor.GenericVisitor;
 
 /**
- * JavaParser при каждом поиске типа заново склеивает все части каждого импорта.
+ * JavaParser при каждом поиске типа заново склеивает все части имени пакета и импортов.
  * Готовая строка принадлежит только дереву текущего файла. Квалификаторы остаются
  * отдельными узлами с собственными диапазонами, как у обычного Name.
  */
@@ -38,13 +39,18 @@ public final class ImportName extends Name {
 
     /** Вызывается после сравнения копий и удаления лексем, до индексации дерева. */
     public static void prepare(CompilationUnit unit) {
+        unit.getPackageDeclaration().ifPresent(ImportName::prepareName);
         for (ImportDeclaration declaration : unit.getImports()) {
-            Name name = declaration.getName();
-            if (name.getClass() == Name.class && name.hasQualifier() && name.getTokenRange().isEmpty()
-                    && name.getComment().isEmpty() && name.getOrphanComments().isEmpty()
-                    && name.getDataKeys().isEmpty() && declaration.getOrphanComments().isEmpty()) {
-                declaration.setName(takeName(name));
-            }
+            prepareName(declaration);
+        }
+    }
+
+    public static <N extends Node & NodeWithName<N>> void prepareName(N declaration) {
+        Name name = declaration.getName();
+        if (name.getClass() == Name.class && name.hasQualifier() && name.getTokenRange().isEmpty()
+                && name.getComment().isEmpty() && name.getOrphanComments().isEmpty()
+                && name.getDataKeys().isEmpty() && declaration.getOrphanComments().isEmpty()) {
+            declaration.setName(takeName(name));
         }
     }
 

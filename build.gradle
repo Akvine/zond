@@ -54,7 +54,7 @@ dependencies {
 	testImplementation 'org.springframework:spring-jdbc'
 	testImplementation 'tools.jackson.core:jackson-databind'
 	testImplementation 'com.google.code.gson:gson'
-	testCompileOnly 'org.projectlombok:lombok'
+	testImplementation 'org.projectlombok:lombok'
 	testRuntimeOnly 'com.h2database:h2:2.5.252'
 	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 	testAnnotationProcessor 'org.projectlombok:lombok'

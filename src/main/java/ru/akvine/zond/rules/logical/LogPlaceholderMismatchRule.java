@@ -5,6 +5,7 @@ import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.stmt.CatchClause;
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
@@ -15,6 +16,7 @@ import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.LogBindings;
 import ru.akvine.zond.rules.support.Loggers;
+import ru.akvine.zond.rules.support.LogThrowable;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.Types;
 
@@ -53,25 +55,51 @@ public class LogPlaceholderMismatchRule extends AbstractRule {
         List<Violation> violations = new ArrayList<>();
         for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
             LogBindings log = LogBindings.of(call).orElse(null);
-            if (log == null || log.spreadUnknown() || log.message() == null || differentFormat(call)) {
+            if (log == null || differentFormat(call)) {
                 continue;
             }
-            Optional<String> message = LogBindings.text(log.message());
-            if (message.isEmpty()) {
-                continue;
+            List<LogBindings> choices = log.choices();
+            Violation mismatch = null;
+            int invalid = 0;
+            for (LogBindings branch : choices) {
+                Violation issue = checkTemplate(sourceFile, call, branch, choices.size() > 1);
+                if (issue != null) {
+                    if (mismatch == null) {
+                        mismatch = issue;
+                    }
+                    invalid++;
+                }
             }
-            int placeholders = Loggers.placeholders(message.get());
-            int arguments = argumentCount(call, log, placeholders);
-            if (placeholders != arguments) {
-                violations.add(violation(sourceFile, call,
-                        "В сообщении " + placeholders + " подстановок {}, а аргументов " + arguments + ": "
-                                + (placeholders > arguments
-                                ? "лишние {} так и останутся в тексте"
-                                : "лишние аргументы в лог не попадут")
-                                + "; приведите их в соответствие"));
+            if (mismatch != null) {
+                violations.add(invalid == choices.size() ? mismatch : mismatch.withConfidence(Confidence.SUSPICION));
             }
         }
         return violations;
+    }
+
+    public Violation checkTemplate(SourceFile source, MethodCallExpr call, LogBindings log, boolean branched) {
+        if (log.spreadUnknown() || log.message() == null) {
+            return null;
+        }
+        Optional<String> message = LogBindings.text(log.message());
+        if (message.isEmpty()) {
+            return null;
+        }
+        int placeholders = Loggers.placeholders(message.get());
+        int arguments = argumentCount(call, log, placeholders);
+        if (placeholders == arguments) {
+            return null;
+        }
+        if (placeholders == arguments + 1 && conditional(call, log)) {
+            return violation(source, call,
+                    "Если getCause() вернёт исключение, SLF4J вынесет его из аргументов в стек. "
+                            + "В сообщении останется незаполненная подстановка {}.")
+                    .withConfidence(Confidence.SUSPICION);
+        }
+        String prefix = branched ? "На одном из путей в сообщении " : "В сообщении ";
+        String reason = placeholders > arguments ? "Лишние {} останутся в тексте." : "Лишние аргументы не попадут в лог.";
+        return violation(source, call, prefix + placeholders + " подстановок {}, а аргументов " + arguments
+                + ". " + reason + " Согласуйте шаблон с аргументами.");
     }
 
     @Override
@@ -90,6 +118,12 @@ public class LogPlaceholderMismatchRule extends AbstractRule {
                         || LibraryTypes.isType(type, "org.apache.commons.logging.Log")).isPresent();
     }
 
+    public boolean conditional(MethodCallExpr call, LogBindings log) {
+        return log.slf4j() && log.cause() != null && !log.arguments().isEmpty()
+                && call.getArguments().stream().anyMatch(input -> input == log.cause())
+                && LogThrowable.role(log.cause()) == LogThrowable.Role.POSSIBLE_CAUSE;
+    }
+
     public int argumentCount(MethodCallExpr call, LogBindings log, int placeholders) {
         int count = log.arguments().size();
         if (log.cause() != null) {
@@ -98,7 +132,8 @@ public class LogPlaceholderMismatchRule extends AbstractRule {
         }
         if (count > 0) {
             Expression last = log.arguments().getLast();
-            if (count > placeholders && isException(last, call) || knownSlf4jThrowable(call, last)) {
+            if ((count > placeholders && isException(last, call) || knownSlf4jThrowable(call, last))
+                    && LogThrowable.role(last) != LogThrowable.Role.NULL) {
                 return count - 1;
             }
         }

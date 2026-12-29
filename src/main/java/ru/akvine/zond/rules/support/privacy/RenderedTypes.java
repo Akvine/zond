@@ -4,9 +4,7 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.RecordDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.Expression;
-import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.type.Type;
-import ru.akvine.zond.loaders.ProjectDeclarations;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.ProtectedProperties;
 import ru.akvine.zond.rules.support.privacy.DiagnosticFlow.RenderFormat;
@@ -14,14 +12,12 @@ import ru.akvine.zond.rules.support.privacy.PrivateValue.Origin;
 import ru.akvine.zond.rules.support.privacy.RenderProjection.Field;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.EnumMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.function.Function;
 
 import static ru.akvine.zond.rules.support.privacy.PrivateValue.SAFE;
 import static ru.akvine.zond.rules.support.privacy.PrivateValue.UNKNOWN;
@@ -32,14 +28,13 @@ public final class RenderedTypes implements DiagnosticFlow.ObjectRendering {
     }
 
     private static final Set<String> FLAGS = Set.of("boolean", "Boolean", "Class", "void");
-    private static final Set<String> SCALARS = Set.of("String", "CharSequence", "Integer", "Long", "Byte",
-            "Double", "Float", "Character", "Boolean", "StringBuilder", "StringBuffer", "Object", "UUID");
-    private static final int MAX_DEPTH = 5;
+    private static final int MAX_DEPTH = 8;
     private static final int MAX_TYPES = 64;
     private final ProtectedProperties properties;
     private final DiagnosticFlow probe;
     private final DiagnosticPaths paths;
     private final DiagnosticBindings bindings;
+    private final Map<Type, RenderShape> simpleShapes = new IdentityHashMap<>();
     private final Map<RenderFormat, Map<TypeDeclaration<?>, PrivateValue>> summaries = new EnumMap<>(RenderFormat.class);
 
     private final Map<RenderFormat, Map<TypeDeclaration<?>, RenderProjection>> projections = new EnumMap<>(RenderFormat.class);
@@ -68,19 +63,14 @@ public final class RenderedTypes implements DiagnosticFlow.ObjectRendering {
         if (expression.isNameExpr() && LocalTypes.findDeclaration(expression).isEmpty()) {
             return UNKNOWN;
         }
-        Optional<TypeDeclaration<?>> declaration = DiagnosticMethods.owner(expression);
-        if (declaration.isEmpty()) {
-            return UNKNOWN;
-        }
-        return summary(declaration.get(), format);
+        return summary(RenderShapes.of(expression), format);
     }
 
     @Override
-    public Optional<PrivateValue> current(Expression receiver, ObjectCreationExpr object, String property,
-                                           RenderFormat format, LocalMutations mutations,
-                                           Function<Expression, PrivateValue> evaluator) {
-        return DiagnosticMethods.owner(object).flatMap(type -> new InstanceValues(this, paths, evaluator)
-                .current(receiver, object, type, property, format, mutations));
+    public Optional<PrivateValue> current(Expression receiver, Construction construction, String property,
+                                           RenderObservation observation, LocalMutations mutations) {
+        return new InstanceValues(this, paths, observation)
+                .current(receiver, construction, property, observation.format(), mutations);
     }
 
     public RenderProjection projection(TypeDeclaration<?> owner, RenderFormat format) {
@@ -109,7 +99,7 @@ public final class RenderedTypes implements DiagnosticFlow.ObjectRendering {
         if (!value.disclosed()) {
             value = bindings.member(field.member().owner(), name);
         }
-        if (value.disclosed() && properties.isProtected(Optional.of(field.member().owner().getNameAsString()), name)) {
+        if (value.disclosed() && properties.isProtected(field.member().owner(), name)) {
             return SAFE;
         }
         return value;
@@ -124,8 +114,8 @@ public final class RenderedTypes implements DiagnosticFlow.ObjectRendering {
             if (value.secret() == null || !projection.visible(field)) {
                 continue;
             }
-            Optional<TypeDeclaration<?>> nested = nested(field.type());
-            if (nested.isPresent() && summary(nested.get(), RenderFormat.TEXT).safe()) {
+            RenderShape nested = shape(field.type(), Map.of());
+            if (nested != RenderShape.UNKNOWN && summary(nested, RenderFormat.TEXT).safe()) {
                 continue;
             }
             result.add(new Published(field, value));
@@ -133,52 +123,97 @@ public final class RenderedTypes implements DiagnosticFlow.ObjectRendering {
         return result;
     }
 
-    public PrivateValue summary(TypeDeclaration<?> owner, RenderFormat format) {
-        return summaries.get(format).computeIfAbsent(owner, type -> new Walk(format).describe(type, 0));
+    public RenderShape shape(Type type, Map<String, RenderShape> bindings) {
+        if (!bindings.isEmpty()) {
+            return RenderShapes.of(type, bindings);
+        }
+        return simpleShapes.computeIfAbsent(type, field -> RenderShapes.of(field, Map.of()));
     }
 
-    public static Optional<TypeDeclaration<?>> nested(Type type) {
-        if (!type.isClassOrInterfaceType()) {
-            return Optional.empty();
+    public PrivateValue summary(TypeDeclaration<?> owner, RenderFormat format) {
+        return summary(RenderShape.model(owner), format);
+    }
+
+    public PrivateValue summary(RenderShape type, RenderFormat format) {
+        if (type == RenderShape.UNKNOWN) {
+            return UNKNOWN;
         }
-        String name = type.asClassOrInterfaceType().getNameWithScope();
-        if (SCALARS.contains(name)) {
-            return Optional.empty();
+        if (type.declaration() != null && type.arguments().isEmpty()) {
+            return summaries.get(format).computeIfAbsent(type.declaration(),
+                    ignored -> new Walk().describe(type, format, 0, true));
         }
-        return ProjectDeclarations.of(type).find(name, type);
+        return new Walk().describe(type, format, 0, true);
+    }
+
+    public record Active(RenderShape type, RenderFormat format) {
     }
 
     public final class Walk {
-        private final RenderFormat format;
-        private final Set<TypeDeclaration<?>> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        private final List<Active> active = new ArrayList<>();
+        private int remaining = MAX_TYPES;
 
-        public Walk(RenderFormat format) {
-            this.format = format;
-        }
-
-        public PrivateValue describe(TypeDeclaration<?> owner, int depth) {
-            return describe(owner, depth, List.of());
-        }
-
-        public PrivateValue describe(TypeDeclaration<?> owner, int depth, List<RenderProjection> overrides) {
-            if (depth > MAX_DEPTH || seen.size() >= MAX_TYPES
-                    || !(owner instanceof ClassOrInterfaceDeclaration || owner instanceof RecordDeclaration)) {
+        public PrivateValue describe(RenderShape type, RenderFormat format, int depth, boolean expandArray) {
+            if (depth > MAX_DEPTH || remaining-- <= 0) {
                 return UNKNOWN;
             }
-            if (!seen.add(owner)) {
+            return switch (type.kind()) {
+                case UNKNOWN -> UNKNOWN;
+                case MODEL -> model(type, format, depth, List.of());
+                case ARRAY -> format == RenderFormat.TEXT && !expandArray ? SAFE
+                        : describe(type.argument(0), format, depth + 1, true);
+                case ELEMENTS -> describe(type.argument(0), format, depth + 1, false);
+                case OPTIONAL -> format == RenderFormat.GSON ? UNKNOWN
+                        : describe(type.argument(0), format, depth + 1, false);
+                case MAP -> map(type, format, depth);
+            };
+        }
+
+        public PrivateValue map(RenderShape type, RenderFormat format, int depth) {
+            // Ключ объекта записывается строкой. Пустая модель скалярного ключа не отменяет
+            // сведения о том, какие поля значения исключил сериализатор.
+            PrivateValue key = describe(type.argument(0), RenderFormat.TEXT, depth + 1, false);
+            PrivateValue value = describe(type.argument(1), format, depth + 1, false);
+            if (!key.disclosed() && !value.disclosed() && (key.safe() || value.safe())) {
                 return SAFE;
             }
+            return key.or(value);
+        }
+
+        public PrivateValue model(RenderShape type, RenderFormat format, int depth, List<RenderProjection> overrides) {
+            TypeDeclaration<?> owner = type.declaration();
+            if (!(owner instanceof ClassOrInterfaceDeclaration || owner instanceof RecordDeclaration)
+                    || depth > MAX_DEPTH || remaining <= 0) {
+                return UNKNOWN;
+            }
+            for (Active entry : active) {
+                if (entry.format() == format && entry.type().same(type)) {
+                    return SAFE;
+                }
+            }
+            active.add(new Active(type, format));
+            try {
+                return members(type, format, depth, overrides);
+            } finally {
+                active.removeLast();
+            }
+        }
+
+        public PrivateValue members(RenderShape type, RenderFormat format, int depth, List<RenderProjection> overrides) {
+            TypeDeclaration<?> owner = type.declaration();
             RenderProjection projection = projection(owner, format);
+            Map<String, RenderShape> bindings = type.bindings();
             PrivateValue result = SAFE;
             for (Field field : projection.fields()) {
-                PrivateValue tagged = tagged(field);
-                if (tagged.safe() || !projection.visible(field) || format == RenderFormat.JACKSON
-                        && overrides.stream().anyMatch(child -> child.excludesInherited(field))) {
+                if (!projection.visible(field, overrides)) {
                     continue;
                 }
-                Optional<TypeDeclaration<?>> nested = nested(field.type());
-                if (nested.isPresent()) {
-                    PrivateValue rendered = describe(nested.get(), depth + 1);
+                PrivateValue tagged = tagged(field);
+                if (tagged.safe()) {
+                    continue;
+                }
+                RenderShape nested = shape(field.type(), bindings);
+                if (nested != RenderShape.UNKNOWN) {
+                    PrivateValue rendered = describe(nested, format, depth + 1, projection.expandsArray(field));
                     if (rendered.disclosed() || rendered.safe()) {
                         result = result.or(memberStep(rendered, field, format));
                         continue;
@@ -188,13 +223,13 @@ public final class RenderedTypes implements DiagnosticFlow.ObjectRendering {
                     result = result.or(memberStep(tagged, field, format));
                 }
             }
-            if (projection.includesParent() && owner instanceof ClassOrInterfaceDeclaration type) {
+            if (owner instanceof ClassOrInterfaceDeclaration child && !child.getExtendedTypes().isEmpty()) {
                 List<RenderProjection> inherited = new ArrayList<>(overrides);
                 inherited.add(projection);
-                for (Type parent : type.getExtendedTypes()) {
-                    Optional<TypeDeclaration<?>> base = nested(parent);
-                    if (base.isPresent()) {
-                        result = result.or(describe(base.get(), depth + 1, inherited));
+                for (Type parent : child.getExtendedTypes()) {
+                    RenderShape base = shape(parent, bindings);
+                    if (base.declaration() != null && remaining-- > 0) {
+                        result = result.or(model(base, format, depth + 1, inherited));
                     }
                 }
             }

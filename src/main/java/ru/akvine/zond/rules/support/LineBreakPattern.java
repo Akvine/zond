@@ -6,9 +6,11 @@ public final class LineBreakPattern {
     public static final int LF = 2;
     public static final int BOTH = CR | LF;
     private static final int MAX_PATTERN_LENGTH = 192;
-    private static final int UNKNOWN = -1;
+    private final String pattern;
+    private int cursor;
 
-    private LineBreakPattern() {
+    public LineBreakPattern(String pattern) {
+        this.pattern = pattern;
     }
 
     public static int present(String value) {
@@ -19,138 +21,153 @@ public final class LineBreakPattern {
         return pattern.length() == 1 ? present(pattern) : 0;
     }
 
-    /** Учитывает только замену, которая сработает и на одиночном CR или LF в любой позиции. */
+    /** Каждый одиночный CR или LF должен покрываться даже без соседей. */
     public static int removedBy(String pattern) {
-        if (pattern.isEmpty() || pattern.length() > MAX_PATTERN_LENGTH) {
-            return 0;
-        }
-        if (pattern.startsWith("[") && pattern.lastIndexOf(']') >= 1) {
-            int end = pattern.lastIndexOf(']');
-            return repeatsOne(pattern.substring(end + 1)) ? characterClass(pattern.substring(1, end)) : 0;
-        }
-        if (pattern.contains("|")) {
-            int removed = 0;
-            for (String part : pattern.split("\\|", -1)) {
-                int mask = single(part);
-                if (mask <= 0) {
-                    return 0;
-                }
-                removed |= mask;
-            }
-            return removed;
-        }
-        int mask = single(pattern);
-        return Math.max(mask, 0);
+        Coverage coverage = analyze(pattern);
+        return coverage == null ? 0 : coverage.single();
     }
 
-    public static int single(String pattern) {
-        if (pattern.endsWith("+") || pattern.endsWith("*")) {
-            pattern = pattern.substring(0, pattern.length() - 1);
-        }
-        return switch (pattern) {
-            case "\\R", "\\p{Cntrl}", "\\p{javaWhitespace}", "\\p{Space}" -> BOTH;
-            case "\\x0d", "\\x0D", "\\u000D", "\\u000d" -> CR;
-            case "\\x0a", "\\x0A", "\\u000A", "\\u000a" -> LF;
-            default -> pattern.length() == 2 && pattern.charAt(0) == '\\'
-                    ? escaped(pattern.charAt(1)) : literal(pattern);
-        };
-    }
-
-    public static boolean repeatsOne(String suffix) {
-        return switch (suffix) {
-            case "", "+", "*", "++", "*+", "{1,}", "{1}" -> true;
-            default -> false;
-        };
-    }
-
-    public static int characterClass(String body) {
-        return Math.max(classMask(body), 0);
-    }
-
-    public static int classMask(String body) {
-        boolean negate = body.startsWith("^");
-        int start = negate ? 1 : 0;
-        if (start >= body.length() || body.contains("&&")) {
-            return UNKNOWN;
-        }
-        int mask = 0;
-        for (int i = start; i < body.length(); i++) {
-            char current = body.charAt(i);
-            if (current == '[' || current == ']') {
-                return UNKNOWN;
-            }
-            if (current == '\\') {
-                if (++i == body.length()) {
-                    return UNKNOWN;
-                }
-                int atom = escaped(body.charAt(i));
-                if (atom == UNKNOWN) {
-                    return UNKNOWN;
-                }
-                mask |= atom;
-            } else if (current == '-' && i > start && i + 1 < body.length()) {
-                // Диапазон с escape-последовательностью может включать управляющие символы.
-                if (body.charAt(i - 1) < ' ' || body.charAt(i + 1) < ' ' || body.charAt(i + 1) == '\\'
-                        || i >= 2 && body.charAt(i - 2) == '\\') {
-                    return UNKNOWN;
-                }
-            } else if (current == '\r') {
-                mask |= CR;
-            } else if (current == '\n') {
-                mask |= LF;
-            }
-        }
-        return negate ? BOTH & ~mask : mask;
-    }
-
-    /** Только один повторяемый класс символов и необязательные границы полной строки. */
+    /** При полном совпадении учитываются все допустимые символы, включая необязательные части. */
     public static int excludedByFullMatch(String pattern) {
         if (pattern.length() > MAX_PATTERN_LENGTH) {
             return 0;
         }
         String text = pattern.startsWith("^") ? pattern.substring(1) : pattern;
-        if (text.endsWith("$")) {
+        if (text.endsWith("$") && !text.endsWith("\\$")) {
             text = text.substring(0, text.length() - 1);
         }
-        if (text.isEmpty()) {
-            return BOTH;
-        }
-        int end;
-        int allowed;
-        if (text.startsWith("[")) {
-            int close = text.lastIndexOf(']');
-            if (close < 1) {
-                return 0;
-            }
-            end = close + 1;
-            allowed = classMask(text.substring(1, close));
-        } else if (text.startsWith("\\") && text.length() > 1) {
-            allowed = escaped(text.charAt(1));
-            end = 2;
-        } else if (text.startsWith(".")) {
-            allowed = 0;
-            end = 1;
-        } else {
-            return 0;
-        }
-        if (allowed == UNKNOWN) {
-            return 0;
-        }
-        String quantifier = text.substring(end);
-        if (!repeatsOne(quantifier) && !quantifier.equals("?")
-                && !quantifier.matches("\\{[0-9]{1,9}(,[0-9]{0,9})?}")) {
-            return 0;
-        }
-        return BOTH & ~allowed;
+        Coverage coverage = analyze(text);
+        return coverage == null ? 0 : BOTH & ~coverage.possible();
     }
 
-    public static int escaped(char token) {
-        return switch (token) {
-            case 'r' -> CR;
-            case 'n' -> LF;
-            case 's', 'v', 'D', 'W', 'H' -> BOTH;
-            case 'w', 'd', 'h', 'V', 'S', 't', 'f', 'a', 'e' -> 0;
-            default -> Character.isLetterOrDigit(token) ? UNKNOWN : 0;
-        };
+    public static Coverage analyze(String pattern) {
+        if (pattern.length() > MAX_PATTERN_LENGTH) {
+            return null;
+        }
+        LineBreakPattern parser = new LineBreakPattern(pattern);
+        if (parser.at("(?i)")) {
+            parser.cursor += 4;
+        }
+        Coverage coverage = parser.alternatives(0);
+        return parser.cursor == pattern.length() ? coverage : null;
+    }
+
+    /** single — гарантированное поглощение одиночного символа, possible — все возможные символы. */
+    public record Coverage(int single, int possible, boolean nullable) {
+        public static Coverage atom(int mask) {
+            return new Coverage(mask, mask, false);
+        }
+
+        public Coverage either(Coverage other) {
+            // В Java левая пустая альтернатива может помешать поиску справа (например, x*|\R).
+            return new Coverage(nullable ? single : single | other.single,
+                    possible | other.possible, nullable || other.nullable);
+        }
+
+        public Coverage then(Coverage other) {
+            // Совпадение последовательности в общем случае зависит от соседних символов.
+            return new Coverage(0, possible | other.possible, nullable && other.nullable);
+        }
+    }
+
+    public Coverage alternatives(int depth) {
+        if (depth > LineBreakCharacters.MAX_NESTING) {
+            return null;
+        }
+        Coverage union = null;
+        do {
+            Coverage sequence = null;
+            while (cursor < pattern.length() && !at(")") && !at("|")) {
+                Coverage atom = atom(depth);
+                Coverage term = atom == null ? null : quantified(atom);
+                if (term == null) {
+                    return null;
+                }
+                sequence = sequence == null ? term : sequence.then(term);
+            }
+            if (sequence == null) {
+                sequence = new Coverage(0, 0, true);
+            }
+            union = union == null ? sequence : union.either(sequence);
+        } while (take("|"));
+        return union;
+    }
+
+    public Coverage atom(int depth) {
+        if (take("(")) {
+            if (at("?") && !take("?:")) {
+                return null;
+            }
+            Coverage nested = alternatives(depth + 1);
+            return take(")") ? nested : null;
+        }
+        if (take("\\R")) {
+            return Coverage.atom(BOTH);
+        }
+        if (take(".")) {
+            return Coverage.atom(0);
+        }
+        if ("^$*+?{}]".indexOf(pattern.charAt(cursor)) >= 0) {
+            return null;
+        }
+        LineBreakCharacters.Atom token = LineBreakCharacters.read(pattern, cursor, 0);
+        if (token == null) {
+            return null;
+        }
+        cursor = token.end();
+        return Coverage.atom(token.mask());
+    }
+
+    public Coverage quantified(Coverage atom) {
+        int minimum;
+        int maximum = Integer.MAX_VALUE;
+        if (take("*") || take("?")) {
+            minimum = 0;
+        } else if (take("+")) {
+            minimum = 1;
+        } else if (take("{")) {
+            minimum = number();
+            if (!take(",")) {
+                maximum = minimum;
+            } else if (!at("}")) {
+                maximum = number();
+            }
+            if (minimum < 0 || maximum < minimum || !take("}")) {
+                return null;
+            }
+        } else {
+            return atom;
+        }
+        boolean reluctant = take("?");
+        if (!reluctant) {
+            take("+");
+        }
+        boolean consumesOne = maximum > 0 && minimum <= 1 && (minimum != 0 || !reluctant);
+        return new Coverage(consumesOne ? atom.single() : 0, maximum > 0 ? atom.possible() : 0,
+                minimum == 0 || atom.nullable());
+    }
+
+    public int number() {
+        int start = cursor;
+        int result = 0;
+        while (cursor < pattern.length() && pattern.charAt(cursor) >= '0' && pattern.charAt(cursor) <= '9') {
+            if (cursor - start >= 9) {
+                return -1;
+            }
+            result = result * 10 + pattern.charAt(cursor++) - '0';
+        }
+        return cursor == start ? -1 : result;
+    }
+
+    public boolean at(String part) {
+        return pattern.startsWith(part, cursor);
+    }
+
+    public boolean take(String part) {
+        if (!at(part)) {
+            return false;
+        }
+        cursor += part.length();
+        return true;
     }
 }

@@ -13,7 +13,7 @@ import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.ProtectedProperties;
-import ru.akvine.zond.rules.support.privacy.DiagnosticFlow.Member;
+import ru.akvine.zond.rules.support.privacy.RenderMember;
 import ru.akvine.zond.rules.support.privacy.RenderedTypes;
 import ru.akvine.zond.rules.support.privacy.RenderProjection;
 
@@ -50,7 +50,7 @@ public class SecretInToStringRule extends AbstractRule implements ProjectRule {
     public void check(SourceFile source, TypeDeclaration<?> type, RenderedTypes rendered,
                       List<Violation> findings) {
         for (RenderedTypes.Published published : rendered.declared(type)) {
-            Member field = published.field().member();
+            RenderMember field = published.field().member();
             String advice = type instanceof ClassOrInterfaceDeclaration owner && RenderProjection.generated(owner)
                     ? "Уточните состав полей через @ToString.Exclude."
                     : "Верните строку без открытого значения или примените маскирование.";

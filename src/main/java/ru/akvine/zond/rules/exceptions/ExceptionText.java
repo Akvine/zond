@@ -26,6 +26,9 @@ public final class ExceptionText {
             return binary.getOperator() == BinaryExpr.Operator.PLUS
                     && (tracked.test(binary.getLeft()) || tracked.test(binary.getRight()));
         }
+        if (value.isMethodReferenceExpr() && TEXT.contains(value.asMethodReferenceExpr().getIdentifier())) {
+            return tracked.test(value.asMethodReferenceExpr().getScope());
+        }
         if (!(value instanceof MethodCallExpr call)) {
             return false;
         }

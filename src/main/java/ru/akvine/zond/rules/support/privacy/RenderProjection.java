@@ -14,13 +14,14 @@ import ru.akvine.zond.rules.support.AnnotationOrigin;
 import ru.akvine.zond.rules.support.AnnotationValues;
 import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.ConstantValues;
-import ru.akvine.zond.rules.support.JacksonProperties;
+import ru.akvine.zond.rules.support.DeclaredMembers;
 import ru.akvine.zond.rules.support.LombokEntityMethods;
-import ru.akvine.zond.rules.support.privacy.DiagnosticFlow.Member;
 import ru.akvine.zond.rules.support.privacy.DiagnosticFlow.RenderFormat;
 
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -28,30 +29,50 @@ import static ru.akvine.zond.rules.support.LombokEntityMethods.STRING;
 
 /** Контракт одного способа вывода объекта. Аннотация Jackson не скрывает поле в toString() и наоборот. */
 public final class RenderProjection {
-    public record Field(Member member, Type type, NodeWithAnnotations<?> annotations, boolean component) {
+    public record Field(RenderMember member, Type type, NodeWithAnnotations<?> annotations, boolean component) {
     }
 
     private static final Set<String> GENERATORS = Set.of("Data", "ToString", "Value");
-    private static final Set<String> GETTERS = Set.of("Data", "Getter", "Value");
     private final TypeDeclaration<?> owner;
     private final RenderFormat format;
     private final DiagnosticFlow probe;
-    private final List<MethodDeclaration> custom;
-    private final boolean lombok;
-    private final Set<String> included;
-    private final boolean useGetters;
+    private final TextContract text;
+    private final JacksonProjection json;
+    private Boolean parentText;
+    private final List<Field> fields;
+    private final Map<Field, Boolean> visibility = new IdentityHashMap<>();
 
     public RenderProjection(TypeDeclaration<?> owner, RenderFormat format, DiagnosticFlow probe) {
         this.owner = owner;
         this.format = format;
         this.probe = probe;
-        this.lombok = owner instanceof ClassOrInterfaceDeclaration type && generated(type);
-        this.included = lombok ? LombokEntityMethods.includedFields(owner.asClassOrInterfaceDeclaration(), STRING)
-                : Set.of();
-        this.useGetters = lombok && !option(owner, "ToString", "doNotUseGetters", false);
-        this.custom = owner.getMethods().stream().filter(method -> LombokEntityMethods.implementsMethod(method, STRING)
-                || lombok && !method.isStatic() && method.getParameters().isEmpty()
-                && LombokEntityMethods.marked(method, STRING, "Include")).toList();
+        this.fields = List.copyOf(collectFields(owner, format));
+        this.json = format == RenderFormat.JACKSON ? new JacksonProjection(owner, fields, probe) : null;
+        this.text = TextContract.of(owner);
+    }
+
+    /** Явные и сгенерированные части toString используются и для проверки содержимого, и для проверки алфавита. */
+    public record TextContract(boolean generated, boolean useGetters, boolean callSuper, Set<String> included,
+                               List<MethodDeclaration> methods) {
+        public static TextContract of(TypeDeclaration<?> owner) {
+            boolean generated = owner instanceof ClassOrInterfaceDeclaration type && RenderProjection.generated(type);
+            Set<String> included = generated ? LombokEntityMethods.directFields(owner.asClassOrInterfaceDeclaration(), STRING)
+                    : Set.of();
+            boolean getters = generated && !option(owner, "ToString", "doNotUseGetters", false);
+            List<MethodDeclaration> methods = owner.getMethods().stream()
+                    .filter(method -> LombokEntityMethods.implementsMethod(method, STRING)
+                            || generated && !method.isStatic() && method.getParameters().isEmpty()
+                            && LombokEntityMethods.marked(method, STRING, "Include")).toList();
+            return new TextContract(generated, getters, generated && option(owner, "ToString", "callSuper", false),
+                    included, methods);
+        }
+
+        public boolean contains(Field field) {
+            if (field.component()) {
+                return methods.isEmpty() && !field.type().isArrayType();
+            }
+            return generated && included.contains(field.member().name());
+        }
     }
 
     public static boolean generated(ClassOrInterfaceDeclaration type) {
@@ -64,10 +85,14 @@ public final class RenderProjection {
     }
 
     public List<Field> fields() {
+        return fields;
+    }
+
+    public static List<Field> collectFields(TypeDeclaration<?> owner, RenderFormat format) {
         List<Field> result = new ArrayList<>();
         if (owner instanceof RecordDeclaration record) {
             for (Parameter parameter : record.getParameters()) {
-                result.add(new Field(new Member(owner, parameter, parameter.getNameAsString()),
+                result.add(new Field(new RenderMember(owner, parameter, parameter.getNameAsString()),
                         parameter.getType(), parameter, true));
             }
         }
@@ -76,72 +101,122 @@ public final class RenderProjection {
                 continue;
             }
             for (VariableDeclarator variable : field.getVariables()) {
-                result.add(new Field(new Member(owner, variable, variable.getNameAsString()),
+                result.add(new Field(new RenderMember(owner, variable, variable.getNameAsString()),
                         variable.getType(), field, false));
             }
         }
         return result;
     }
 
+    public boolean expandsArray(Field field) {
+        return format != RenderFormat.TEXT || text.generated() && field.type().isArrayType();
+    }
+
     public boolean visible(Field field) {
+        return visibility.computeIfAbsent(field, candidate -> included(candidate, List.of()));
+    }
+
+    /** Каждый фактический класс имеет свою реализацию геттера, даже при общем предке. */
+    public boolean visible(Field field, List<RenderProjection> children) {
+        if (children.isEmpty() || format == RenderFormat.GSON) {
+            return visible(field);
+        }
+        RenderProjection root = children.getFirst();
+        return root.visibility.computeIfAbsent(field, candidate -> included(candidate, children));
+    }
+
+    public boolean included(Field field, List<RenderProjection> children) {
+        RenderMember member = field.member();
+        if (!children.isEmpty()) {
+            List<TypeDeclaration<?>> classes = new ArrayList<>();
+            for (RenderProjection child : children) {
+                classes.add(child.owner);
+            }
+            classes.add(owner);
+            member = member.inherited(classes);
+        }
         return switch (format) {
-            case TEXT -> text(field);
-            case JACKSON -> jackson(field);
+            case TEXT -> text(field, member, children);
+            case JACKSON -> jackson(field, member, children);
             case GSON -> !(field.annotations() instanceof FieldDeclaration declaration && declaration.isTransient());
         };
     }
 
     public boolean includesParent() {
-        return format != RenderFormat.TEXT || lombok && option(owner, "ToString", "callSuper", false);
+        if (text.generated()) {
+            return text.callSuper();
+        }
+        if (text.methods().isEmpty()) {
+            return true;
+        }
+        if (parentText == null) {
+            RenderMember parent = RenderMember.parentText(owner);
+            parentText = text.methods().stream().anyMatch(method -> probe.projects(method, parent));
+        }
+        return parentText;
     }
 
-    public boolean text(Field field) {
-        for (MethodDeclaration method : custom) {
-            if (probe.projects(method, field.member())) {
+    public boolean text(Field field, RenderMember member, List<RenderProjection> children) {
+        for (RenderProjection child : children) {
+            if (child.text.methods().stream().anyMatch(method -> probe.projects(method, member))) {
+                return true;
+            }
+            if (!child.includesParent()) {
+                return false;
+            }
+        }
+        for (MethodDeclaration method : text.methods()) {
+            if (probe.projects(method, member)) {
                 return true;
             }
         }
-        if (field.component()) {
-            // Сгенерированный метод record берёт значение поля напрямую. Обычный массив выводит свою идентичность.
-            return custom.isEmpty() && !field.type().isArrayType();
-        }
-        if (!lombok || !included.contains(field.member().name())) {
+        if (!text.contains(field)) {
             return false;
         }
-        Optional<MethodDeclaration> getter = useGetters ? getter(field) : Optional.empty();
-        return getter.isEmpty() || probe.projects(getter.get(), field.member());
+        if (field.component() || !text.useGetters()) {
+            return true;
+        }
+        Optional<MethodDeclaration> getter = getter(field, children);
+        return getter.isEmpty() || probe.projects(getter.get(), member);
+    }
+
+    public Optional<MethodDeclaration> getter(Field field, List<RenderProjection> children) {
+        for (RenderProjection child : children) {
+            Optional<MethodDeclaration> getter = child.getter(field);
+            if (getter.isPresent()) {
+                return getter;
+            }
+        }
+        return getter(field);
     }
 
     public Optional<MethodDeclaration> getter(Field field) {
+        return getter(owner, field);
+    }
+
+    public static Optional<MethodDeclaration> getter(TypeDeclaration<?> owner, Field field) {
         String name = field.member().name();
         String accessor = field.component() ? name : "get" + Character.toUpperCase(name.charAt(0)) + name.substring(1);
-        return owner.getMethodsByName(accessor).stream()
+        return DeclaredMembers.of(owner).methods(accessor).stream()
                 .filter(method -> method.getParameters().isEmpty() && !method.isStatic()).findFirst();
     }
 
-    public boolean jackson(Field field) {
-        Optional<MethodDeclaration> getter = getter(field);
-        if (JacksonProperties.hidden(owner, field.annotations(), field.member().name(),
-                JacksonProperties.Direction.OUTPUT)) {
-            return false;
+    public boolean jackson(Field field, RenderMember member, List<RenderProjection> children) {
+        for (RenderProjection child : children) {
+            if (child.json.hasSingleValue()) {
+                return child.json.singleValueUses(member);
+            }
         }
-        if (getter.isPresent() && (getter.get().isPublic() || explicit(getter.get()))) {
-            return probe.projects(getter.get(), field.member());
+        if (json.hasSingleValue()) {
+            return json.singleValueUses(member);
         }
-        if (field.component() || explicit(field.annotations())) {
+        if (json.computed(member) || children.stream().anyMatch(child -> child.json.computed(member))) {
             return true;
         }
-        return field.annotations() instanceof FieldDeclaration declaration && !declaration.isTransient()
-                && (declaration.isPublic() || lombok(declaration, GETTERS) || lombok(owner, GETTERS));
-    }
-
-    public boolean excludesInherited(Field inherited) {
-        return JacksonProperties.hidden(owner, inherited.annotations(), inherited.member().name(),
-                JacksonProperties.Direction.OUTPUT);
-    }
-
-    public static boolean explicit(NodeWithAnnotations<?> target) {
-        return JacksonProperties.explicit(target, JacksonProperties.Direction.OUTPUT);
+        if (json.excludes(field) || children.stream().anyMatch(child -> child.json.excludes(field))) {
+            return false;
+        }
+        return json.field(field, member, getter(field, children));
     }
 
     public static boolean option(NodeWithAnnotations<?> target, String name, String key, boolean fallback) {

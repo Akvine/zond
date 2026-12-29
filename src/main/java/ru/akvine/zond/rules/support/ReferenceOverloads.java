@@ -42,6 +42,12 @@ public final class ReferenceOverloads {
         if (exact.size() == 1) {
             return List.of(exact.getFirst());
         }
+        if (bound && possible.size() > 1 && inputs.types().size() == 1) {
+            MethodDeclaration result = StandardOverloads.select(inputs.types().getFirst(), possible).orElse(null);
+            if (result != null) {
+                return List.of(result);
+            }
+        }
         return possible.isEmpty() ? methods : List.copyOf(possible);
     }
 

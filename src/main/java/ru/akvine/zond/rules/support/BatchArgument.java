@@ -6,6 +6,7 @@ import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.Predicate;
 
 /** Отслеживает передачу пачки целиком. get(0), выбор одного элемента и произвольная функция обрывают доказательство. */
@@ -14,10 +15,19 @@ public final class BatchArgument {
     private static final Set<String> COPIES = Set.of("ArrayList", "LinkedList", "HashSet", "LinkedHashSet", "TreeSet");
     private static final Set<String> WRAPPERS = Set.of("unmodifiableList", "unmodifiableSet", "unmodifiableCollection");
 
+    public record Transfer(Expression source, boolean snapshot) {
+    }
+
     private BatchArgument() {
     }
 
     public static boolean matches(Expression argument, Predicate<Expression> isBatch) {
+        return matches(argument, isBatch, expression -> null);
+    }
+
+    /** Сериализация фиксирует содержимое в момент создания сообщения, как и независимая копия списка. */
+    public static boolean matches(Expression argument, Predicate<Expression> isBatch,
+                                  Function<Expression, Transfer> conversion) {
         Expression read = argument;
         Expression value = Nodes.unwrap(argument);
         for (int step = 0; step < MAX_STEPS; step++) {
@@ -42,7 +52,14 @@ public final class BatchArgument {
                 read = copy;
                 value = Nodes.unwrap(copy.getArgument(0));
             } else {
-                return false;
+                Transfer transfer = conversion.apply(value);
+                if (transfer == null) {
+                    return false;
+                }
+                if (transfer.snapshot()) {
+                    read = value;
+                }
+                value = transfer.source();
             }
             if (value == null) {
                 return false;

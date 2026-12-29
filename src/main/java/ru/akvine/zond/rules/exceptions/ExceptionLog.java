@@ -3,18 +3,15 @@ package ru.akvine.zond.rules.exceptions;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import ru.akvine.zond.rules.support.LogBindings;
+import ru.akvine.zond.rules.support.LogEvent;
 import ru.akvine.zond.rules.support.Loggers;
+import ru.akvine.zond.rules.support.MessageArguments;
 import ru.akvine.zond.rules.support.Nodes;
 
-import java.util.Set;
 import java.util.function.Predicate;
 
 /** Отделяет Throwable в событии логгера от объекта, форматируемого обычным заполнителем. */
 public final class ExceptionLog {
-    private static final Set<String> ACTIVE = Set.of("atInfo", "atWarn", "atError");
-    private static final Set<String> LEVELS = Set.of("INFO", "WARN", "ERROR");
-    private static final int MAX_STEPS = 64;
-
     private ExceptionLog() {
     }
 
@@ -22,23 +19,18 @@ public final class ExceptionLog {
         if (Loggers.isEnabledLevel(method)) {
             return Loggers.isLogCall(method);
         }
-        if (!method.getNameAsString().equals("log")) {
-            return false;
+        return LogEvent.of(method, MessageArguments.LOCAL).map(LogEvent::enabled).orElse(false);
+    }
+
+    /** Для дублирования достаточно одной записи. Сохранение причины требуется на каждом пути. */
+    public static boolean records(LogBindings log, Predicate<Expression> tracked, boolean findDuplicate) {
+        if (log.alternatives().isEmpty()) {
+            return preserves(log, tracked);
         }
-        Expression current = method.getScope().orElse(null);
-        for (int i = 0; i < MAX_STEPS && current instanceof MethodCallExpr call; i++) {
-            if (ACTIVE.contains(call.getNameAsString())) {
-                return call.getScope().filter(Loggers::isLogger).isPresent();
-            }
-            if (call.getNameAsString().equals("atLevel") && call.getArguments().size() == 1) {
-                Expression level = Nodes.unwrap(call.getArgument(0));
-                String name = level.isFieldAccessExpr() ? level.asFieldAccessExpr().getNameAsString()
-                        : level.isNameExpr() ? level.asNameExpr().getNameAsString() : "";
-                return LEVELS.contains(name) && call.getScope().filter(Loggers::isLogger).isPresent();
-            }
-            current = call.getScope().orElse(null);
+        if (findDuplicate) {
+            return log.alternatives().stream().anyMatch(branch -> preserves(branch, tracked));
         }
-        return false;
+        return log.alternatives().stream().allMatch(branch -> preserves(branch, tracked));
     }
 
     public static boolean preserves(LogBindings log, Predicate<Expression> tracked) {
@@ -50,11 +42,11 @@ public final class ExceptionLog {
     }
 
     public static boolean frames(Expression step, Predicate<Expression> tracked) {
-        if (!(Nodes.unwrap(step) instanceof MethodCallExpr call) || !enabled(call)) {
+        if (!(Nodes.unwrap(step) instanceof MethodCallExpr call)) {
             return false;
         }
         LogBindings log = LogBindings.of(call).orElse(null);
-        if (log == null) {
+        if (log == null || !log.enabled()) {
             return false;
         }
         for (LogBindings.Field field : log.rendered()) {

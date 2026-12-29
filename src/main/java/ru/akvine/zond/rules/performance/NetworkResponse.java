@@ -1,19 +1,20 @@
 package ru.akvine.zond.rules.performance;
 
 import com.github.javaparser.ast.Node;
-import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.CastExpr;
 import com.github.javaparser.ast.expr.EnclosedExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
-import com.github.javaparser.ast.expr.NameExpr;
-import com.github.javaparser.ast.expr.VariableDeclarationExpr;
-import com.github.javaparser.ast.stmt.BlockStmt;
-import ru.akvine.zond.rules.support.ConstantValues;
+import ru.akvine.zond.rules.support.CallGraph;
+import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Loops;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.concurrent.AwaitedValues;
+import ru.akvine.zond.rules.support.concurrent.DelegatedWaits;
+import ru.akvine.zond.rules.support.concurrent.WaitDependencies;
 
 import java.util.Set;
 
@@ -25,6 +26,8 @@ public final class NetworkResponse {
     private static final Set<String> CLIENT_OPTIONS = Set.of("version", "connectTimeout", "followRedirects", "executor",
             "authenticator", "proxy", "cookieHandler", "sslContext", "sslParameters", "newWebSocketBuilder");
     private static final Set<String> SYNC_CLIENTS = Set.of("RestTemplate", "RestOperations", "RestClient");
+    private static final Set<String> FUTURES = Set.of("Future", "CompletableFuture", "CompletionStage");
+    private static final Set<String> PUBLISHERS = Set.of("Mono", "Flux");
     private static final Set<String> SYNC_METHODS = Set.of("getForObject", "getForEntity", "postForObject",
             "postForEntity", "postForLocation", "patchForObject", "send");
     private static final Set<String> REST_CLIENT_RESULT = Set.of("body", "toEntity", "toBodilessEntity", "exchange");
@@ -32,18 +35,21 @@ public final class NetworkResponse {
     private NetworkResponse() {
     }
 
-    public static boolean blocking(MethodCallExpr request) {
+    public static boolean blocking(MethodCallExpr request, CallGraph graph, Node caller) {
+        MethodDeclaration contract = graph.declarationOf(request).orElse(null);
         Expression receiver = request.getScope().map(Nodes::unwrap).orElse(null);
         String client = clientType(receiver);
         String operation = request.getNameAsString();
         if (client.equals("HttpClient") && CLIENT_OPTIONS.contains(operation)) {
             return false;
         }
-        if (SYNC_METHODS.contains(operation) || client.equals("RestTemplate") || client.equals("RestOperations")) {
+        boolean async = contract != null && returns(contract, FUTURES, "java.util.concurrent.");
+        boolean reactive = client.equals("WebClient")
+                || contract != null && returns(contract, PUBLISHERS, "reactor.core.publisher.");
+        if (!async && !reactive
+                && (SYNC_METHODS.contains(operation) || client.equals("RestTemplate") || client.equals("RestOperations"))) {
             return true;
         }
-        boolean reactive = client.equals("WebClient");
-        boolean async = false;
         boolean builder = client.equals("OkHttpClient") && operation.equals("newCall") || client.equals("RestClient");
         Expression result = request;
         for (MethodCallExpr step = request; step != null; step = next(step)) {
@@ -55,7 +61,7 @@ public final class NetworkResponse {
             if (builder && (name.equals("execute") || REST_CLIENT_RESULT.contains(name))) {
                 return true;
             }
-            if (name.endsWith("Async") || name.equals("enqueue") || name.equals("toFuture")) {
+            if (name.endsWith("Async") && contract == null || name.equals("enqueue") || name.equals("toFuture")) {
                 async = true;
             }
             reactive |= REACTIVE.contains(name);
@@ -64,9 +70,15 @@ public final class NetworkResponse {
             }
         }
         if (async || reactive || builder) {
-            return localWait(result);
+            return localWait(result, result, graph)
+                    || caller instanceof MethodCallExpr site && site != request && localWait(site, result, graph);
         }
         return true;
+    }
+
+    public static boolean returns(MethodDeclaration contract, Set<String> names, String namespace) {
+        String type = LocalTypes.typeName(contract.getType());
+        return names.contains(type) && LibraryTypes.compatible(contract.getType(), namespace + type);
     }
 
     public static MethodCallExpr next(Expression value) {
@@ -104,40 +116,24 @@ public final class NetworkResponse {
     }
 
     public static boolean waits(MethodCallExpr call) {
-        String method = call.getNameAsString();
-        int arguments = call.getArguments().size();
-        return BLOCKING.contains(method) || method.equals("join") && arguments == 0
-                || method.equals("get") && (arguments == 0 || arguments == 2);
+        return BLOCKING.contains(call.getNameAsString()) || WaitDependencies.blocking(call);
     }
 
-    public static boolean localWait(Expression result) {
-        Node node = result;
-        while (node.getParentNode().orElse(null) instanceof EnclosedExpr enclosing) {
-            node = enclosing;
-        }
-        if (!(node.getParentNode().orElse(null) instanceof VariableDeclarator variable)
-                || !(variable.getParentNode().orElse(null) instanceof VariableDeclarationExpr)
-                || ConstantValues.isReassigned(variable)) {
-            return false;
-        }
-        BlockStmt block = variable.findAncestor(BlockStmt.class).orElse(null);
-        if (block == null) {
-            return false;
-        }
-        Node iteration = Loops.enclosingIteration(result).orElse(null);
-        return block.findFirst(NameExpr.class, usage -> waitsOn(usage, variable, iteration)).isPresent();
+    public static boolean terminal(MethodCallExpr call) {
+        return waits(call) || call.getNameAsString().equals("execute") && call.getArguments().isEmpty();
     }
 
-    public static boolean waitsOn(NameExpr usage, VariableDeclarator variable, Node iteration) {
-        MethodCallExpr step = next(usage);
-        while (step != null) {
-            if (waits(step) || step.getNameAsString().equals("execute")) {
-                return LocalTypes.aliasRoot(usage).orElse(null) == variable
-                        && Loops.enclosingIteration(usage).orElse(null) == iteration;
-            }
-            step = next(step);
+    public static boolean localWait(Expression site, Expression result, CallGraph graph) {
+        Node iteration = Loops.enclosingIteration(site).orElse(null);
+        Node boundary = iteration != null ? iteration : Nodes.enclosingCallable(site).orElse(null);
+        if (boundary == null) {
+            return false;
         }
-        return false;
+        return boundary.findFirst(MethodCallExpr.class, wait -> wait != site
+                && (terminal(wait) || DelegatedWaits.accepts(wait, graph))
+                && Loops.enclosingIteration(wait).orElse(null) == iteration && WaitDependencies.immediate(wait, boundary)
+                && AwaitedValues.first(wait, graph, NetworkResponse::terminal,
+                        (source, invocation) -> source == result && invocation == site).isPresent()).isPresent();
     }
 
     /** Проверяем тип и форму последнего аргумента, не печатая дерево с URL, сообщениями и комментариями. */

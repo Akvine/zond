@@ -49,7 +49,7 @@ public final class MethodReceivers {
         boolean receiver = call.getParentNode().orElse(null) instanceof MethodCallExpr parent
                 && parent.getScope().orElse(null) == call && !call.containsData(SOLVED) && standardResolver(call);
         try {
-            ResolvedType type = call.calculateResolvedType();
+            ResolvedType type = StaticOverloads.result(call);
             if (receiver) {
                 call.setData(SOLVED, true);
             }
@@ -85,7 +85,7 @@ public final class MethodReceivers {
 
     private static boolean resolveType(MethodCallExpr current) {
         try {
-            current.calculateResolvedType();
+            StaticOverloads.result(current);
             return true;
         } catch (UnsolvedSymbolException unresolved) {
             return false;

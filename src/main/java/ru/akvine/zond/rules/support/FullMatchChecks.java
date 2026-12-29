@@ -50,20 +50,21 @@ public record FullMatchChecks(Predicate<String> proof, boolean asciiDigitsOnly) 
     }
 
     private boolean check(MethodCallExpr call, Node expected) {
+        return matchingPattern(call, expected, asciiDigitsOnly).filter(proof).isPresent();
+    }
+
+    public static Optional<String> matchingPattern(MethodCallExpr call, Node expected, boolean asciiDigitsOnly) {
         if (!call.getNameAsString().equals("matches")) {
-            return false;
+            return Optional.empty();
         }
-        Optional<String> pattern;
         if (call.getArguments().size() == 1 && call.getScope().flatMap(LocalTypes::findDeclaration).orElse(null) == expected) {
-            pattern = string(call.getArgument(0));
+            return string(call.getArgument(0));
         } else if (call.getArguments().isEmpty() && call.getScope().orElse(null) instanceof MethodCallExpr matcher
                 && matcher.getNameAsString().equals("matcher") && matcher.getArguments().size() == 1
                 && LocalTypes.findDeclaration(matcher.getArgument(0)).orElse(null) == expected) {
-            pattern = matcher.getScope().flatMap(receiver -> pattern(receiver, asciiDigitsOnly));
-        } else {
-            return false;
+            return matcher.getScope().flatMap(receiver -> pattern(receiver, asciiDigitsOnly));
         }
-        return pattern.filter(proof).isPresent();
+        return Optional.empty();
     }
 
     public static Optional<String> pattern(Expression receiver) {

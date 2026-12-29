@@ -23,6 +23,7 @@ import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.OutboundRequests;
 import ru.akvine.zond.rules.support.ProjectClasses;
+import ru.akvine.zond.rules.support.routes.RequestModels;
 import ru.akvine.zond.rules.support.TestClasses;
 import ru.akvine.zond.rules.support.ValidationGroups;
 
@@ -73,11 +74,11 @@ public class UnboundedRequestCollectionRule extends AbstractRule implements Proj
     @Override
     public List<Violation> checkProject(List<SourceFile> sourceFiles) {
         ProjectClasses classes = ProjectClasses.of(sourceFiles);
-        RequestInputs inputs = new RequestInputs(classes);
+        RequestModels inputs = RequestModels.of(sourceFiles);
         Set<ClassOrInterfaceDeclaration> outbound =
                 inputs.handlersKnown() ? Set.of() : OutboundRequests.find(sourceFiles, classes);
         Set<VariableDeclarator> checked = inputs.empty() ? Set.of()
-                : RequestCollectionLimits.checks(sourceFiles, classes, RequestInputs::accepts);
+                : RequestCollectionLimits.checks(sourceFiles, classes, RequestModels::accepts);
         List<Violation> violations = new ArrayList<>();
         for (SourceFile file : sourceFiles) {
             for (ClassOrInterfaceDeclaration type : file.nodesOf(ClassOrInterfaceDeclaration.class)) {
@@ -111,14 +112,14 @@ public class UnboundedRequestCollectionRule extends AbstractRule implements Proj
 
     public void inspect(List<Violation> violations, SourceFile file, TypeDeclaration<?> owner,
                         NodeWithAnnotations<?> member, Node location, String name, Type type,
-                        Set<RequestInputs.Route> routes, boolean checked) {
+                        Set<RequestModels.Route> routes, boolean checked) {
         if (!isCollection(type)) {
             return;
         }
         boolean missing = routes.isEmpty()
                 && !RequestSizeConstraints.bounded(owner, member, name, type, ValidationGroups.defaults());
         boolean request = false;
-        for (RequestInputs.Route route : routes) {
+        for (RequestModels.Route route : routes) {
             if (route.accepts(owner, member, name)
                     && !RequestSizeConstraints.bounded(owner, member, name, type, route.groups())) {
                 missing = true;

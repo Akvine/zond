@@ -1,16 +1,16 @@
 package ru.akvine.zond.rules.support.privacy;
 
+import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
-import com.github.javaparser.ast.expr.MethodCallExpr;
-import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import ru.akvine.zond.models.ConfigFile;
 import ru.akvine.zond.models.ConfigProperty;
 import ru.akvine.zond.models.ScanContext;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.rules.support.ValuePlaceholders;
+import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.privacy.CredentialValues.Kind;
 import ru.akvine.zond.rules.support.privacy.PersonalData.Category;
@@ -32,23 +32,40 @@ public final class ReportValues {
         for (SourceFile source : context.sources()) {
             collect(source);
         }
+        for (CredentialContracts.Use use : CredentialContracts.of(context)) {
+            if (use.paths().restricted()) {
+                CredentialText.alternatives(use.argument().value(), use.paths())
+                        .forEach(candidate -> property("password", candidate.text()));
+            } else {
+                argument(use.argument().value(), 0);
+            }
+        }
+        for (PersonalContracts.Use use : PersonalContracts.of(context)) {
+            PersonalSites.literal(use.category(), use.input(), use.paths(), this::personal);
+        }
     }
 
     public void collect(SourceFile source) {
         for (VariableDeclarator variable : source.nodesOf(VariableDeclarator.class)) {
             if (variable.getInitializer().isPresent()) {
-                binding(variable.getNameAsString(), variable.getInitializer().get());
+                if (CredentialValues.secretKey(variable.getNameAsString()) || CredentialContracts.sensitive(variable)) {
+                    argument(variable.getInitializer().get(), 0);
+                }
             }
         }
         for (AssignExpr assign : source.nodesOf(AssignExpr.class)) {
-            binding(DiagnosticLabels.name(Nodes.unwrap(assign.getTarget())), assign.getValue());
+            Expression target = Nodes.unwrap(assign.getTarget());
+            if (CredentialValues.secretKey(DiagnosticLabels.name(target))
+                    || LocalTypes.findDeclaration(target).filter(CredentialContracts::sensitive).isPresent()) {
+                argument(assign.getValue(), 0);
+            }
         }
-        for (MethodCallExpr call : source.nodesOf(MethodCallExpr.class)) {
-            JavaCredentialSites.arguments(call).forEach(candidate -> argument(candidate.value(), 0));
-            PersonalSites.arguments(call, (category, value) -> PersonalSites.literal(category, value, this::personal));
-        }
-        for (ObjectCreationExpr creation : source.nodesOf(ObjectCreationExpr.class)) {
-            JavaCredentialSites.arguments(creation).forEach(candidate -> argument(candidate.value(), 0));
+        for (MethodDeclaration method : source.nodesOf(MethodDeclaration.class)) {
+            if (CredentialValues.secretKey(method.getNameAsString()) || DiagnosticSources.annotation(method).secret() != null) {
+                for (Expression result : DiagnosticMethods.returns(method)) {
+                    argument(result, 0);
+                }
+            }
         }
         for (AnnotationExpr annotation : source.nodesOf(AnnotationExpr.class)) {
             if (ValuePlaceholders.isValue(annotation)) {
@@ -68,19 +85,10 @@ public final class ReportValues {
         }
     }
 
-    public void binding(String name, Expression expression) {
-        if (name.isEmpty()) {
-            return;
-        }
-        if (CredentialValues.secretKey(name)) {
-            argument(expression, 0);
-        } else if (PersonalData.named(name) != null) {
-            JavaCredentialSites.text(expression).ifPresent(text -> property(name, text));
-        }
-    }
-
     public void personal(Category category, String text) {
-        if (PersonalData.literal(category, text)) {
+        if (category == Category.EMAIL) {
+            PersonalData.addresses(text, address -> dictionary.remember(text.substring(address.start(), address.end())));
+        } else if (PersonalData.literal(category, text)) {
             dictionary.remember(text);
         }
     }
@@ -94,7 +102,7 @@ public final class ReportValues {
             argument(value.asConditionalExpr().getThenExpr(), depth + 1);
             argument(value.asConditionalExpr().getElseExpr(), depth + 1);
         } else {
-            CredentialText.ofExpression(value).ifPresent(candidate -> property("password", candidate.text()));
+            CredentialText.alternatives(value).forEach(candidate -> property("password", candidate.text()));
         }
     }
 

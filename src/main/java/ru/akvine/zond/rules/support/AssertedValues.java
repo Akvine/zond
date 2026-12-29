@@ -73,7 +73,7 @@ public final class AssertedValues {
         if (declared == null || owner == null || LocalTypes.findDeclaration(checked).orElse(null) != declared) {
             return false;
         }
-        ReachingDefinitions flow = ReachingDefinitions.of(owner);
+        ReachingDefinitions flow = ReachingDefinitions.forValueReads(owner);
         Set<Node> before = flow.definitionsOf(checked).orElse(Set.of());
         Set<Node> after = flow.definitionsOf(use).orElse(Set.of());
         return !before.isEmpty() && before.size() == after.size() && before.stream()

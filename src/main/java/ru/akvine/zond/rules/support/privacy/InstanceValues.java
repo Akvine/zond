@@ -19,12 +19,13 @@ import ru.akvine.zond.rules.support.privacy.DiagnosticFlow.RenderFormat;
 import ru.akvine.zond.rules.support.privacy.LocalMutations.Write;
 import ru.akvine.zond.rules.support.privacy.RenderProjection.Field;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.function.Function;
 
 import static ru.akvine.zond.rules.support.privacy.PrivateValue.SAFE;
 
@@ -34,63 +35,125 @@ import static ru.akvine.zond.rules.support.privacy.PrivateValue.SAFE;
  */
 public final class InstanceValues {
     private static final Set<String> ALL_FIELDS = Set.of("AllArgsConstructor", "Value");
+    private static final int MAX_PARENTS = 8;
     private static final int MAX_FIELDS = 128;
     private static final int MAX_WRITES = 256;
     private final RenderedTypes types;
     private final DiagnosticPaths paths;
-    private final Function<Expression, PrivateValue> evaluator;
+    private final RenderObservation observation;
     private final Map<String, Expression> initial = new HashMap<>();
 
-    public InstanceValues(RenderedTypes types, DiagnosticPaths paths, Function<Expression, PrivateValue> evaluator) {
+    public InstanceValues(RenderedTypes types, DiagnosticPaths paths, RenderObservation observation) {
         this.types = types;
         this.paths = paths;
-        this.evaluator = evaluator;
+        this.observation = observation;
     }
 
-    public Optional<PrivateValue> current(Expression receiver, ObjectCreationExpr creation, TypeDeclaration<?> owner,
-                                          String property, RenderFormat format, LocalMutations mutations) {
-        if (creation.getAnonymousClassBody().isPresent() || owner instanceof ClassOrInterfaceDeclaration type
-                && !type.getExtendedTypes().isEmpty()) {
+    public record Slot(Field field, RenderProjection projection, List<RenderProjection> children) {
+    }
+
+    public Optional<PrivateValue> current(Expression receiver, Construction creation, String property,
+                                          RenderFormat format, LocalMutations mutations) {
+        List<Slot> slots = slots(creation, format);
+        if (slots == null || !initialize(creation, slots)) {
             return Optional.empty();
         }
-        RenderProjection projection = types.projection(owner, format);
-        List<Field> fields = projection.fields().stream().filter(InstanceValues::instanceField).toList();
-        if (fields.size() > MAX_FIELDS || !initialize(owner, fields, creation)) {
-            return Optional.empty();
-        }
-        List<Write> writes = mutations.before(receiver, receiver);
+        List<Write> writes = MutationChains.normalize(mutations.before(receiver, observation.at()), receiver, creation.owner());
         if (writes.size() > MAX_WRITES) {
-            return property == null ? Optional.of(types.summary(owner, format)) : Optional.empty();
+            return property == null ? Optional.of(types.summary(creation.owner(), format)) : Optional.empty();
         }
         PrivateValue result = SAFE;
-        for (Field field : fields) {
+        for (Slot slot : slots) {
+            Field field = slot.field();
+            RenderProjection projection = slot.projection();
             if (property != null) {
                 if (!property.equals(field.member().name())) {
                     continue;
                 }
-                if (invokesCustomGetter(receiver, projection, field)) {
+                if (invokesCustomGetter(receiver, slot)) {
                     return Optional.empty();
                 }
-                return Optional.of(state(field, writes, receiver));
+                return Optional.of(state(field, writes, receiver, true));
             }
-            if (projection.visible(field)) {
-                PrivateValue value = state(field, writes, receiver);
-                result = result.or(types.memberStep(value, field, format));
+            if (projection.visible(field, slot.children())) {
+                PrivateValue value = state(field, writes, receiver, projection.expandsArray(field));
+                // Как и у сводки типа, нейтральное поле не отменяет доказанное исключение других полей.
+                if (value.disclosed()) {
+                    result = result.or(types.memberStep(value, field, format));
+                }
             }
         }
         return property == null ? Optional.of(result) : Optional.empty();
+    }
+
+    /** Конструктор предка может менять состояние произвольно. Для SuperBuilder известны и его поля. */
+    public List<Slot> slots(Construction creation, RenderFormat format) {
+        TypeDeclaration<?> current = creation.owner();
+        List<Slot> slots = new ArrayList<>();
+        List<RenderProjection> children = List.of();
+        while (current != null) {
+            RenderProjection projection = types.projection(current, format);
+            if (children.size() >= MAX_PARENTS || children.contains(projection)) {
+                return null;
+            }
+            for (Field field : projection.fields()) {
+                if (instanceField(field)) {
+                    slots.add(new Slot(field, projection, children));
+                }
+            }
+            if (slots.size() > MAX_FIELDS) {
+                return null;
+            }
+            if (!(current instanceof ClassOrInterfaceDeclaration type) || type.getExtendedTypes().isEmpty()) {
+                return slots;
+            }
+            if (!creation.builder()) {
+                return null;
+            }
+            List<RenderProjection> path = new ArrayList<>(children);
+            path.add(projection);
+            children = List.copyOf(path);
+            current = types.shape(type.getExtendedTypes().get(0), Map.of()).declaration();
+        }
+        return null;
+    }
+
+    public boolean initialize(Construction creation, List<Slot> slots) {
+        if (creation.builder()) {
+            Set<String> names = new HashSet<>();
+            for (Slot slot : slots) {
+                Field field = slot.field();
+                String name = field.member().name();
+                if (!names.add(name)) {
+                    return false;
+                }
+                if (field.annotations() instanceof FieldDeclaration declaration
+                        && Construction.keepsInitializer(declaration)
+                        && field.member().declaration() instanceof VariableDeclarator variable) {
+                    variable.getInitializer().ifPresent(value -> initial.put(name, value));
+                }
+            }
+            if (!names.containsAll(creation.writes().keySet())) {
+                return false;
+            }
+        } else if (creation.constructor().getAnonymousClassBody().isPresent()
+                || !initialize(creation.owner(), slots.stream().map(Slot::field).toList(), creation.constructor())) {
+            return false;
+        }
+        initial.putAll(creation.writes());
+        return true;
     }
 
     public static boolean instanceField(Field field) {
         return !(field.annotations() instanceof FieldDeclaration declaration && declaration.isStatic());
     }
 
-    public static boolean invokesCustomGetter(Expression receiver, RenderProjection projection, Field field) {
+    public static boolean invokesCustomGetter(Expression receiver, Slot slot) {
         if (!(receiver.getParentNode().orElse(null) instanceof MethodCallExpr call)
                 || call.getScope().orElse(null) != receiver) {
             return false;
         }
-        return projection.getter(field).isPresent();
+        return slot.projection().getter(slot.field(), slot.children()).isPresent();
     }
 
     public boolean initialize(TypeDeclaration<?> owner, List<Field> fields, ObjectCreationExpr creation) {
@@ -153,10 +216,14 @@ public final class InstanceValues {
         return target.isFieldAccessExpr() && target.asFieldAccessExpr().getScope().isThisExpr() ? assign : null;
     }
 
-    public PrivateValue state(Field field, List<Write> writes, Expression receiver) {
+    public PrivateValue state(Field field, List<Write> writes, Expression receiver, boolean expandArray) {
         String name = field.member().name();
-        PrivateValue value = written(field, initial.get(name));
+        PrivateValue value = written(field, initial.get(name), expandArray);
         for (Write write : writes) {
+            if (write.escapes() && write.site().isAncestorOf(receiver)) {
+                // Именно через этот вызов владелец и получил ссылку на вложенный объект.
+                continue;
+            }
             if (write.escapes() && !field.component()) {
                 value = value.or(types.tagged(field)).indirect(true);
                 continue;
@@ -167,8 +234,8 @@ public final class InstanceValues {
             if (write.site() instanceof MethodCallExpr call && !simpleSetter(call, field)) {
                 return types.tagged(field);
             }
-            boolean possible = write.conditional(receiver);
-            PrivateValue next = written(field, write.value());
+            boolean possible = write.conditional(observation.at());
+            PrivateValue next = written(field, write.value(), expandArray);
             value = possible ? value.or(next).indirect(true) : next;
         }
         return value;
@@ -196,11 +263,12 @@ public final class InstanceValues {
                 == method.getParameter(0);
     }
 
-    public PrivateValue written(Field field, Expression input) {
-        if (input == null || Nodes.unwrap(input).isNullLiteralExpr()) {
+    public PrivateValue written(Field field, Expression input, boolean expandArray) {
+        if (input == null || Nodes.unwrap(input).isNullLiteralExpr()
+                || !expandArray && ContainerValues.arrayIdentity(input)) {
             return SAFE;
         }
-        PrivateValue value = evaluator.apply(input);
+        PrivateValue value = observation.element(input);
         if (!value.disclosed() && !value.safe()) {
             value = types.tagged(field);
         }

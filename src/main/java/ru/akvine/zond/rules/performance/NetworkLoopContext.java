@@ -16,7 +16,6 @@ import com.github.javaparser.ast.stmt.ReturnStmt;
 import com.github.javaparser.ast.stmt.ThrowStmt;
 import ru.akvine.zond.rules.support.CallGraph;
 import ru.akvine.zond.rules.support.CodeContexts;
-import ru.akvine.zond.rules.support.DatabasePartitions;
 import ru.akvine.zond.rules.support.ExecutionSources;
 import ru.akvine.zond.rules.support.IterationBounds;
 import ru.akvine.zond.rules.support.LocalTypes;
@@ -31,11 +30,6 @@ import java.util.Set;
 
 public final class NetworkLoopContext {
     private NetworkLoopContext() {
-    }
-
-    /** Проверяем именно переданный срез. Соседние запросы в том же цикле могут быть поэлементными. */
-    public static boolean batch(MethodCallExpr call) {
-        return DatabasePartitions.consumesBatch(call);
     }
 
     public static boolean storedTask(MethodCallExpr call, CallGraph graph) {

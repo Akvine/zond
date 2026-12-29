@@ -20,7 +20,7 @@ import java.util.Set;
 public final class DiagnosticSources {
     private static final Set<String> KEYS = Set.of("name", "value");
     private static final Set<String> BINDINGS = Set.of("RequestParam", "RequestHeader", "CookieValue",
-            "PathVariable", "JsonProperty", "SerializedName", "Value", "ConfigProperty", "JsonAlias", "Column",
+            "PathVariable", "JsonProperty", "SerializedName", "Value", "ConfigProperty", "JsonAlias", "Column", "Param",
             "FormParam", "HeaderParam", "CookieParam", "QueryParam", "PathParam");
     private static final Set<String> READS = Set.of("get", "getOrDefault", "getProperty", "getRequiredProperty",
             "getString", "getHeader", "getHeaders", "getFirst", "getParameter", "getParameterValues",
@@ -37,6 +37,29 @@ public final class DiagnosticSources {
             "<hidden>", "<redacted>", "[redacted]", "[hidden]", "[protected]", "[masked]", "null");
 
     private DiagnosticSources() {
+    }
+
+    public static Category personalCategory(Node declaration) {
+        Node source = declaration instanceof VariableDeclarator variable
+                ? variable.getParentNode().orElse(variable) : declaration;
+        if (!(source instanceof NodeWithAnnotations<?> annotated)) {
+            return null;
+        }
+        for (AnnotationExpr annotation : annotated.getAnnotations()) {
+            String name = annotation.getName().getIdentifier();
+            if (name.equals("Email")) {
+                return Category.EMAIL;
+            }
+            if (BINDINGS.contains(name)) {
+                for (Expression attribute : AnnotationValues.expressions(annotation, KEYS)) {
+                    Category category = LogBindings.text(attribute).map(PersonalData::named).orElse(null);
+                    if (category != null) {
+                        return category;
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     public static PrivateValue annotation(Node declaration) {
@@ -57,7 +80,8 @@ public final class DiagnosticSources {
                 continue;
             }
             for (Expression attribute : AnnotationValues.expressions(annotation, KEYS)) {
-                String key = LogBindings.text(attribute).orElse("");
+                String key = LogBindings.text(attribute).orElseGet(() ->
+                        name.equals("RequestHeader") || name.equals("HeaderParam") ? constant(attribute) : "");
                 if (name.equals("Value") && key.startsWith("${") && key.endsWith("}")) {
                     int separator = CredentialValues.separator(key);
                     key = key.substring(2, separator >= 0 ? separator : key.length() - 1);

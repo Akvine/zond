@@ -54,7 +54,6 @@ public final class CallGraph {
     private final SourceIndexes.Slot<TransactionCallbacks> templateCallbacks = new SourceIndexes.Slot<>();
     private final SpringBeans.Factories factories;
     private final Map<String, List<MethodDeclaration>> byTypeName = new HashMap<>();
-    private final Map<TypeDeclaration<?>, List<TypeDeclaration<?>>> subtypes = new IdentityHashMap<>();
     private final Set<String> methodNames = new HashSet<>();
     // Имя метода -> сколько параметров бывает у методов проекта с таким именем
     private final Map<String, Set<Integer>> parameterCounts = new HashMap<>();
@@ -302,14 +301,9 @@ public final class CallGraph {
 
     private void index(SourceFile source) {
         boolean tests = ExecutionSources.test(source);
-        for (TypeDeclaration<?> type : types(source)) {
+        for (TypeDeclaration<?> type : source.nodesOf(TypeDeclaration.class)) {
             if (tests || TestClasses.isTestClass(type)) {
                 testMethods.addAll(type.getMethods());
-            }
-            for (ClassOrInterfaceType parent : ProjectDeclarations.declaredParents(type)) {
-                classes.resolve(parent)
-                        .ifPresent(declared -> subtypes.computeIfAbsent(declared, key -> new ArrayList<>())
-                                .add(type));
             }
             for (MethodDeclaration method : type.getMethods()) {
                 methodNames.add(method.getNameAsString());
@@ -336,7 +330,7 @@ public final class CallGraph {
         if (!declared.isEmpty()) {
             linkedSites.add(site);
         }
-        List<MethodDeclaration> targets = visible(withImplementations(declared), testing);
+        List<MethodDeclaration> targets = visible(withImplementations(site, declared), testing);
         if (declared.size() == 1
                 && declared.getFirst().getBody().isEmpty()
                 && site.getScope().isPresent()
@@ -502,36 +496,24 @@ public final class CallGraph {
             typeName = LocalTypes.typeOf(scope.get());
         }
 
+        Optional<ClassOrInterfaceType> written = intermediate.or(() -> scope.flatMap(this::receiverType))
+                .filter(type -> typeName.filter(type.getNameAsString()::equals).isPresent());
+        if (written.isPresent()) {
+            Optional<TypeDeclaration<?>> owner = classes.resolveType(written.get());
+            if (owner.isPresent()) {
+                return choose(site, VisibleMethods.of(owner.get(), site.getNameAsString()), testing);
+            }
+            if (explicitName(written.get()).isPresent()) {
+                // Даже единственный Gateway в проекте может не иметь отношения к импортированному vendor.Gateway.
+                return List.of();
+            }
+        }
         List<MethodDeclaration> candidates =
                 typeName.map(name -> byTypeName.getOrDefault(name, List.of())).orElse(List.of()).stream()
                         .filter(method -> testing || !testMethods.contains(method))
                         .filter(method -> MethodCalls.matches(method, site))
                         .toList();
-        if (candidates.isEmpty()) {
-            return List.of();
-        }
-        Optional<ClassOrInterfaceType> written = intermediate.or(() -> scope.flatMap(this::receiverType))
-                .filter(type -> typeName.filter(type.getNameAsString()::equals).isPresent());
-        if (written.isPresent()) {
-            // Даже единственный Gateway в проекте может не иметь отношения к импортированному vendor.Gateway.
-            Optional<ClassOrInterfaceDeclaration> owner = classes.resolve(written.get());
-            if (owner.isPresent()) {
-                candidates = candidates.stream()
-                        .filter(method -> method.getParentNode().orElse(null) == owner.get())
-                        .toList();
-            } else {
-                // Записи и перечисления тоже могут объявлять методы.
-                Optional<String> explicit = explicitName(written.get());
-                if (explicit.isPresent()) {
-                    candidates = candidates.stream()
-                            .filter(method -> enclosingType(method)
-                                    .flatMap(TypeDeclaration::getFullyQualifiedName)
-                                    .equals(explicit))
-                            .toList();
-                }
-            }
-        }
-        if (candidates.size() > 1 && written.isEmpty()) {
+        if (candidates.size() > 1) {
             candidates = visibleFrom(site, candidates);
         }
         return MethodCalls.selectOverload(site, candidates).stream().toList();
@@ -541,7 +523,7 @@ public final class CallGraph {
         Optional<TypeDeclaration<?>> owner = enclosingType(site);
         String name = site.getNameAsString();
         while (owner.isPresent()) {
-            List<MethodDeclaration> methods = DeclaredMembers.of(owner.get()).methods(name);
+            List<MethodDeclaration> methods = VisibleMethods.of(owner.get(), name);
             if (!methods.isEmpty()) {
                 return choose(site, methods, testing);
             }
@@ -694,14 +676,18 @@ public final class CallGraph {
     }
 
     // Вызов метода без тела (интерфейс, абстрактный класс) на деле попадает в одну из реализаций
-    private List<MethodDeclaration> withImplementations(List<MethodDeclaration> targets) {
+    public List<MethodDeclaration> withImplementations(MethodCallExpr site, List<MethodDeclaration> targets) {
         List<MethodDeclaration> result = new ArrayList<>();
         for (MethodDeclaration target : targets) {
             if (target.getBody().isPresent()) {
                 result.add(target);
                 continue;
             }
-            result.addAll(allOverrides(target));
+            TypeDeclaration<?> declared = enclosingType(target).orElse(null);
+            if (declared != null) {
+                TypeDeclaration<?> receiver = receiverOf(site, declared);
+                result.addAll(classes.hierarchy().implementations(receiver, target));
+            }
         }
         return result;
     }
@@ -711,30 +697,21 @@ public final class CallGraph {
     }
 
     private List<MethodDeclaration> allOverrides(MethodDeclaration method) {
-        List<MethodDeclaration> result = new ArrayList<>();
-        enclosingType(method)
-                .ifPresent(type -> collectImplementations(
-                        type, method, result, Collections.newSetFromMap(new IdentityHashMap<>())));
-        return result;
+        return enclosingType(method)
+                .map(type -> classes.hierarchy().implementations(type, method)).orElse(List.of());
     }
 
-    private void collectImplementations(
-            TypeDeclaration<?> type,
-            MethodDeclaration declared,
-            List<MethodDeclaration> result,
-            Set<TypeDeclaration<?>> visited) {
-        if (!visited.add(type)) {
-            return;
+    /** Переменная типа Child не может получить реализацию из соседней ветки общего интерфейса Parent. */
+    public TypeDeclaration<?> receiverOf(MethodCallExpr site, TypeDeclaration<?> declared) {
+        Expression scope = site.getScope().map(Nodes::unwrap).orElse(null);
+        Optional<TypeDeclaration<?>> receiver = scope == null || scope.isThisExpr()
+                ? enclosingType(site)
+                : receiverType(scope).flatMap(classes::resolveType);
+        if (receiver.isPresent() && receiver.get() != declared
+                && ProjectDeclarations.of(receiver.get()).ancestors(receiver.get()).stream().anyMatch(type -> type == declared)) {
+            return receiver.get();
         }
-        if (type != declared.getParentNode().orElse(null)) {
-            DeclaredMembers.of(type).methods(declared.getNameAsString()).stream()
-                    .filter(method -> method.getBody().isPresent())
-                    .filter(method -> MethodSignatures.overrides(method, declared))
-                    .forEach(result::add);
-        }
-        for (TypeDeclaration<?> subtype : subtypes.getOrDefault(type, List.of())) {
-            collectImplementations(subtype, declared, result, visited);
-        }
+        return declared;
     }
 
     private Optional<TypeDeclaration<?>> enclosingType(Node node) {
@@ -746,15 +723,5 @@ public final class CallGraph {
             current = current.getParentNode().orElse(null);
         }
         return Optional.empty();
-    }
-
-    private List<TypeDeclaration<?>> types(SourceFile source) {
-        List<TypeDeclaration<?>> types = new ArrayList<>();
-        for (Node node : source.nodesOf(Node.class)) {
-            if (node instanceof TypeDeclaration<?> type) {
-                types.add(type);
-            }
-        }
-        return types;
     }
 }

@@ -10,7 +10,7 @@ public final class RegexFacts {
     private static final int MAX_PATTERN = 2048;
     private static final int MAX_NESTING = 24;
     private static final int LIMIT = 1_000_000;
-    private static final Facts EMPTY = new Facts(0, 0, 0, false, false, true, -1, DigitRuns.EMPTY, DecimalFields.TEXT);
+    private static final Facts EMPTY = new Facts(0, 0, 0, false, 0, true, false, -1, DigitRuns.EMPTY, DecimalFields.TEXT);
     private final String pattern;
     private final char delimiter;
     private int cursor;
@@ -124,8 +124,24 @@ public final class RegexFacts {
     }
 
     /** retained — минимальное число разделителей, после которых гарантированно останется текст. */
-    public record Facts(int length, int separators, int retained, boolean hasText, boolean canSeparate,
-                        boolean digits, long firstGroupMaximum, DigitRuns runs, DecimalFields fields) {
+    public record Facts(int length, int separators, int retained, boolean hasText, int maximumSeparators,
+                        boolean digits, boolean requiresDigit, long firstGroupMaximum, DigitRuns runs, DecimalFields fields) {
+        public boolean canSeparate() {
+            return maximumSeparators > 0;
+        }
+
+        /** Только необходимые условия. Совпадение по этим признакам не доказывает matches. */
+        public boolean canMatch(String text) {
+            if (length > text.length()) {
+                return false;
+            }
+            if (digits) {
+                return (runs.longest() == LIMIT || text.length() <= runs.longest())
+                        && text.chars().allMatch(c -> c >= '0' && c <= '9');
+            }
+            return !requiresDigit || text.chars().anyMatch(c -> c >= '0' && c <= '9');
+        }
+
         public boolean numericFirstGroup() {
             return firstGroupMaximum >= 0;
         }
@@ -133,7 +149,8 @@ public final class RegexFacts {
         public Facts then(Facts next) {
             int kept = next.hasText ? capped((long) separators + next.retained) : retained;
             return new Facts(capped((long) length + next.length), capped((long) separators + next.separators),
-                    kept, hasText || next.hasText, canSeparate || next.canSeparate, digits && next.digits,
+                    kept, hasText || next.hasText, capped((long) maximumSeparators + next.maximumSeparators),
+                    digits && next.digits, requiresDigit || next.requiresDigit,
                     Math.max(firstGroupMaximum, next.firstGroupMaximum), runs.then(next.runs),
                     fields.then(next.fields, length == 0, next.length == 0));
         }
@@ -141,21 +158,22 @@ public final class RegexFacts {
         public Facts either(Facts other) {
             return new Facts(Math.min(length, other.length), Math.min(separators, other.separators),
                     Math.min(retained, other.retained), hasText && other.hasText,
-                    canSeparate || other.canSeparate, digits && other.digits,
-                    numericFirstGroup() && other.numericFirstGroup()
+                    Math.max(maximumSeparators, other.maximumSeparators), digits && other.digits,
+                    requiresDigit && other.requiresDigit, numericFirstGroup() && other.numericFirstGroup()
                             ? Math.max(firstGroupMaximum, other.firstGroupMaximum) : -1,
                     runs.either(other.runs), fields.either(other.fields));
         }
 
         public Facts repeat(Count count) {
             int minimum = count.minimum();
+            int maximum = capped((long) maximumSeparators * count.maximum());
             DigitRuns repeated = runs.repeat(minimum, count.maximum());
             if (minimum == 0) {
-                return new Facts(0, 0, 0, false, canSeparate, digits, -1, repeated, fields.repeat(count.maximum()));
+                return new Facts(0, 0, 0, false, maximum, digits, false, -1, repeated, fields.repeat(count.maximum()));
             }
             return new Facts(capped((long) length * minimum), capped((long) separators * minimum),
                     hasText ? capped((long) separators * (minimum - 1) + retained) : 0,
-                    hasText, canSeparate, digits, firstGroupMaximum, repeated, fields.repeat(count.maximum()));
+                    hasText, maximum, digits, requiresDigit, firstGroupMaximum, repeated, fields.repeat(count.maximum()));
         }
     }
 
@@ -210,7 +228,7 @@ public final class RegexFacts {
             }
             if (first && content.digits && content.length > 0) {
                 return new Facts(content.length, content.separators, content.retained, content.hasText,
-                        content.canSeparate, true, content.runs.maximum(), content.runs, content.fields);
+                        content.maximumSeparators, true, content.requiresDigit, content.runs.maximum(), content.runs, content.fields);
             }
             return content;
         }
@@ -229,9 +247,12 @@ public final class RegexFacts {
             };
         }
         char current = pattern.charAt(cursor++);
+        if (Character.isSurrogate(current)) {
+            return null;
+        }
         return switch (current) {
             case '^', '$' -> EMPTY;
-            case '.' -> new Facts(1, 0, 0, false, true, false, -1, DigitRuns.DIGIT, DecimalFields.INVALID);
+            case '.' -> new Facts(1, 0, 0, false, 1, false, false, -1, DigitRuns.DIGIT, DecimalFields.INVALID);
             case '*', '+', '?', '{', '}', ']' -> null;
             default -> literal(current);
         };
@@ -292,7 +313,7 @@ public final class RegexFacts {
     }
 
     private Facts character(boolean separator, boolean possible, boolean digit, DigitRuns run) {
-        return new Facts(1, separator ? 1 : 0, 0, !possible, possible, digit, -1, run,
+        return new Facts(1, separator ? 1 : 0, 0, !possible, possible ? 1 : 0, digit, digit, -1, run,
                 separator ? DecimalFields.SEPARATOR : digit ? DecimalFields.TEXT : DecimalFields.INVALID);
     }
 

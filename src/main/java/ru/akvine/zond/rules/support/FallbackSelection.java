@@ -2,6 +2,7 @@ package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import ru.akvine.zond.rules.support.text.StringBranches;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -60,7 +61,10 @@ public record FallbackSelection(Expression primary, Expression alternative) {
         if (value.isNullLiteralExpr()) {
             return new FallbackSelection(null, fallback);
         }
-        return new FallbackSelection(first, OptionalPresence.notNull(value) ? null : fallback);
+        boolean required = OptionalPresence.notNull(value)
+                || first.isNameExpr() && Guards.guardedByBranch(first,
+                (test, truth) -> StringBranches.nullTest(test, truth, first, false));
+        return new FallbackSelection(first, required ? null : fallback);
     }
 
     public static Expression fallback(MethodCallExpr method) {

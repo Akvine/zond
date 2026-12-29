@@ -14,6 +14,7 @@ import com.github.javaparser.ast.nodeTypes.NodeWithAnnotations;
 import com.github.javaparser.ast.type.Type;
 import com.github.javaparser.resolution.types.ResolvedType;
 import lombok.experimental.UtilityClass;
+import ru.akvine.zond.loaders.ProjectDeclarations;
 
 import java.util.Map;
 import java.util.Optional;
@@ -159,7 +160,14 @@ public class Lombok {
         if (!call.getArguments().isEmpty()) {
             return Optional.empty();
         }
-        return ownerOf(call).flatMap(owner -> LombokAccessors.of(owner).getter(call.getNameAsString()));
+        Optional<TypeDeclaration<?>> target = ownerOf(call).or(() -> call.getScope()
+                .flatMap(LibraryTypes::declared)
+                .flatMap(Type::toClassOrInterfaceType)
+                .filter(type -> LibraryTypes.parameter(type, type.getNameAsString()).isEmpty())
+                .flatMap(type -> ProjectDeclarations.of(type).find(type.getNameWithScope(), type)));
+        return target.filter(owner -> DeclaredMembers.of(owner).methods(call.getNameAsString()).stream()
+                        .noneMatch(method -> method.getParameters().isEmpty()))
+                .flatMap(owner -> LombokAccessors.of(owner).getter(call.getNameAsString()));
     }
 
     // user.withName("x") возвращает копию того же типа

@@ -5,6 +5,7 @@ import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.expr.NameExpr;
 import org.junit.jupiter.api.Test;
 
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
 
@@ -74,6 +75,28 @@ public class ProjectDeclarationsIndexTest {
         assertThat(subtypes.directSubtypes("Service")).extracting(type -> type.getNameAsString())
                 .containsExactly("B", "C", "A");
         assertThat(declarations.find("B.C", first)).containsSame(subtypes.directSubtypes("Service").get(1));
+    }
+
+    @Test
+    public void equalQualifiedNamesFollowTheModuleAndAmbiguitiesStayUnresolved() {
+        CompilationUnit left = parse("package shared; public interface Port {}")
+                .setStorage(Path.of("workspace/left/shared/Port.java"));
+        CompilationUnit right = parse("package shared; public interface Port {}")
+                .setStorage(Path.of("workspace/right/shared/Port.java"));
+        CompilationUnit nearby = parse("package app; import shared.Port; public class Use {}")
+                .setStorage(Path.of("workspace/right/app/Use.java"));
+        CompilationUnit outside = parse("package app; import shared.Port; public class Use {}")
+                .setStorage(Path.of("workspace/other/app/Use.java"));
+        for (List<CompilationUnit> order : List.of(List.of(left, right), List.of(right, left))) {
+            ProjectDeclarations declarations = ProjectDeclarations.of(order);
+            assertThat(declarations.find("Port", nearby)).containsSame(right.getType(0));
+            assertThat(declarations.find("shared.Port", nearby)).containsSame(right.getType(0));
+            assertThat(declarations.find("Port", outside)).isEmpty();
+        }
+        CompilationUnit imported = parse("package app; import first.*; import second.*; public class Use {}");
+        ProjectDeclarations declarations = ProjectDeclarations.of(List.of(parse("package first; public class Port {}"),
+                parse("package second; public class Port {}")));
+        assertThat(declarations.find("Port", imported)).isEmpty();
     }
 
     public static CompilationUnit parse(String code) {

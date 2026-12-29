@@ -93,6 +93,10 @@ public record ReferenceInputs(List<ErasedParameter> types) {
         if (one != null) {
             return new ReferenceInputs(List.of(ErasedParameter.of(one, false)));
         }
+        ErasedParameter scalar = PrimitiveStreamElements.input(call);
+        if (scalar != null) {
+            return new ReferenceInputs(List.of(scalar));
+        }
         Type left = ElementTypes.callbackParameter(call, 0, 2).orElse(null);
         Type right = ElementTypes.callbackParameter(call, 1, 2).orElse(null);
         return left == null || right == null ? null : new ReferenceInputs(List.of(

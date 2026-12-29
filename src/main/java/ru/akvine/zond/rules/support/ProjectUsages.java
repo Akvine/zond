@@ -20,6 +20,7 @@ import com.github.javaparser.ast.nodeTypes.NodeWithAnnotations;
 import com.github.javaparser.ast.nodeTypes.NodeWithExtends;
 import com.github.javaparser.ast.nodeTypes.NodeWithImplements;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
+import ru.akvine.zond.loaders.ProjectDeclarations;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.TestPaths;
 import ru.akvine.zond.rules.support.jpms.NamedModules;
@@ -475,15 +476,16 @@ public final class ProjectUsages {
 
     private void collectCalls(Node node, CallGraph graph) {
         if (node instanceof MethodReferenceExpr reference) {
-            List<MethodDeclaration> declarations = MethodReferences.ownerOf(reference, classes)
-                    .map(owner -> MethodReferences.declarations(reference, owner)).orElse(List.of());
+            ClassOrInterfaceDeclaration receiver = MethodReferences.ownerOf(reference, classes).orElse(null);
+            List<MethodDeclaration> declarations = receiver == null ? List.of() : MethodReferences.declarations(reference, receiver);
             if (declarations.isEmpty()) {
                 callsAt(node).possibleNames().add(reference.getIdentifier());
             } else {
                 link(reference, declarations);
                 for (MethodDeclaration declared : declarations) {
                     if (!declared.isPrivate() && !declared.isStatic()) {
-                        link(reference, graph.overrides(declared));
+                        link(reference, classes.hierarchy().implementations(receiver, declared));
+                        linkInheritedContract(reference, receiver, declared);
                     }
                 }
             }
@@ -500,7 +502,13 @@ public final class ProjectUsages {
         List<MethodDeclaration> targets = graph.targetsOf(call);
         Optional<MethodDeclaration> declaration = graph.declarationOf(call);
         if (declaration.isPresent()) {
-            callsAt(call).targets().add(declaration.get());
+            MethodDeclaration declared = declaration.get();
+            callsAt(call).targets().add(declared);
+            if (declared.getBody().isPresent() && !declared.isPrivate() && !declared.isStatic()
+                    && declared.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration owner
+                    && !owner.isInterface() && !classes.hierarchy().children(owner).isEmpty()) {
+                linkInheritedContract(call, graph.receiverOf(call, owner), declared);
+            }
         }
         if (!targets.isEmpty()) {
             link(call, targets);
@@ -525,6 +533,28 @@ public final class ProjectUsages {
                 link(call, compatible);
             }
         }
+    }
+
+    /** Только обращение к самому наследнику связывает унаследованное тело с его новым контрактом. */
+    public void linkInheritedContract(Node site, TypeDeclaration<?> receiver, MethodDeclaration method) {
+        if (method.getBody().isEmpty() || method.getParentNode().orElse(null) == receiver
+                || !(receiver instanceof ClassOrInterfaceDeclaration child) || child.isInterface()) {
+            return;
+        }
+        for (TypeDeclaration<?> parent : ProjectDeclarations.of(child).ancestors(child)) {
+            if (parent instanceof ClassOrInterfaceDeclaration type && type.isInterface()) {
+                for (MethodDeclaration declaration : DeclaredMembers.of(parent).methods(method.getNameAsString())) {
+                    if (MethodSignatures.overridesIn(method, declaration, receiver)) {
+                        callsAt(site).targets().add(declaration);
+                    }
+                }
+            }
+        }
+    }
+
+    public static boolean implementsContract(MethodDeclaration method, TypeDeclaration<?> contract) {
+        return method.getParentNode().orElse(null) instanceof TypeDeclaration<?> owner
+                && ProjectDeclarations.of(owner).ancestors(owner).stream().anyMatch(type -> type == contract);
     }
 
     private Calls callsAt(Node site) {
@@ -721,7 +751,8 @@ public final class ProjectUsages {
             for (MethodDeclaration declaration : type.getMethods()) {
                 if (declaration.getBody().isEmpty() && !reachable.contains(declaration)
                         && graph.overrides(declaration).stream().anyMatch(implementation ->
-                        invoked.contains(implementation) || ApplicationEntrypoints.registered(implementation))) {
+                        invoked.contains(implementation) && implementsContract(implementation, type)
+                                || ApplicationEntrypoints.registered(implementation))) {
                     reachable.add(declaration);
                 }
             }

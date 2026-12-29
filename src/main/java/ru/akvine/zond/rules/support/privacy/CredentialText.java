@@ -8,6 +8,7 @@ import com.github.javaparser.ast.expr.ArrayInitializerExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
+import ru.akvine.zond.rules.support.CallFrame;
 import ru.akvine.zond.rules.support.ArgumentFacts;
 import ru.akvine.zond.rules.support.ConstantDeclarations;
 import ru.akvine.zond.rules.support.ConstantValues;
@@ -16,8 +17,11 @@ import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.OptionalPresence;
+import ru.akvine.zond.rules.support.text.StringBranches;
+import ru.akvine.zond.rules.support.text.StringTemplate;
 
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -60,13 +64,58 @@ public final class CredentialText {
         public void bind(Parameter parameter, Expression input, Scope parent) {
             if (!ConstantValues.isReassigned(parameter)) {
                 values.put(parameter, new Argument(input, parent));
-                parent.facts.constant(input).ifPresent(value -> facts.bind(parameter, value));
+                if (parent.facts.nullness(input).orElse(false)) {
+                    facts.bindNull(parameter);
+                } else {
+                    parent.facts.constant(input).ifPresent(value -> facts.bind(parameter, value));
+                }
             }
         }
     }
 
     public static Optional<Constant> ofExpression(Expression input) {
         return new CredentialText().resolve(input, new Scope(), 0);
+    }
+
+    /** Несколько достижимых строк важны и при выдаче предупреждения, и при маскировании другого отчёта. */
+    public static List<Constant> alternatives(Expression input) {
+        return alternatives(input, null);
+    }
+
+    public static List<Constant> alternatives(Expression input, InputPaths paths) {
+        if (paths != null && paths.composed()) {
+            return ComposedArguments.values(paths);
+        }
+        Constant scalar = ofExpression(input).orElse(null);
+        Expression usage = Nodes.unwrap(input);
+        Expression value = LocalTypes.initialExpression(usage);
+        if (value instanceof MethodCallExpr call && call.getScope().isPresent()
+                && (call.getNameAsString().equals("toCharArray") && call.getArguments().isEmpty()
+                || call.getNameAsString().equals("getBytes") && call.getArguments().size() <= 1)) {
+            usage = call.getScope().get();
+            value = LocalTypes.initialExpression(usage);
+        }
+        if (value.isLiteralExpr()) {
+            return scalar == null ? List.of() : List.of(scalar);
+        }
+        StringBranches.Alternatives branches = paths != null && paths.restricted()
+                ? StringBranches.possible(usage, new CallFrame(usage), paths)
+                : StringBranches.possible(usage);
+        boolean incomplete = branches.incomplete() || branches.values().stream()
+                .anyMatch(branch -> !branch.absent() && branch.text() == null);
+        boolean conditional = incomplete || branches.values().size() > 1 || scalar != null && scalar.fallback();
+        Map<String, Constant> distinct = new LinkedHashMap<>();
+        for (StringBranches.Value branch : branches.values()) {
+            String text = branch.text();
+            if (text != null && text.length() <= MAX_LENGTH) {
+                distinct.putIfAbsent(text, new Constant(text, conditional));
+            }
+        }
+        // Специальные операции (например, format и char[]) могут быть известны только текстовому анализатору.
+        if (incomplete && scalar != null && !branches.filtered()) {
+            distinct.putIfAbsent(scalar.text(), scalar);
+        }
+        return List.copyOf(distinct.values());
     }
 
     public Optional<Constant> resolve(Expression input, Scope scope, int depth) {
@@ -234,75 +283,37 @@ public final class CredentialText {
     }
 
     public Optional<Constant> join(List<Expression> args, Scope scope, int depth) {
-        Optional<Constant> delimiter = resolve(args.getFirst(), scope, depth);
-        if (delimiter.isEmpty()) {
+        Constant delimiter = resolve(args.getFirst(), scope, depth).orElse(null);
+        return delimiter == null ? empty() : render(StringTemplate.join(delimiter.text(), args.subList(1, args.size())),
+                delimiter.fallback(), scope, depth);
+    }
+
+    public Optional<Constant> format(Expression pattern, List<Expression> args, Scope scope, int depth) {
+        Constant template = resolve(pattern, scope, depth).orElse(null);
+        return template == null ? empty() : render(StringTemplate.format(template.text(), args),
+                template.fallback(), scope, depth);
+    }
+
+    public Optional<Constant> render(StringTemplate template, boolean fallback, Scope scope, int depth) {
+        if (template == null) {
             return empty();
         }
-        boolean fallback = delimiter.get().fallback();
         StringBuilder text = new StringBuilder();
-        for (int i = 1; i < args.size(); i++) {
-            Optional<Constant> part = resolve(args.get(i), scope, depth);
-            if (part.isEmpty()) {
-                return empty();
+        for (StringTemplate.Part part : template.parts()) {
+            if (part.argument() < 0) {
+                text.append(part.literal());
+            } else {
+                Constant value = resolve(template.arguments().get(part.argument()), scope, depth).orElse(null);
+                if (value == null) {
+                    return empty();
+                }
+                fallback |= value.fallback();
+                text.append(value.text());
             }
-            fallback |= part.get().fallback();
-            if (i > 1) {
-                text.append(delimiter.get().text());
-            }
-            text.append(part.get().text());
             if (text.length() > MAX_LENGTH) {
                 return empty();
             }
         }
         return of(new Constant(text.toString(), fallback));
-    }
-
-    /** Поддерживаются %s, %N$s и %%. Ширина, локаль и пользовательские преобразования не интерпретируются. */
-    public Optional<Constant> format(Expression pattern, List<Expression> args, Scope scope, int depth) {
-        Optional<Constant> template = resolve(pattern, scope, depth);
-        if (template.isEmpty()) {
-            return empty();
-        }
-        String text = template.get().text();
-        boolean fallback = template.get().fallback();
-        StringBuilder result = new StringBuilder();
-        int sequential = 0;
-        for (int i = 0; i < text.length(); i++) {
-            if (result.length() > MAX_LENGTH) {
-                return empty();
-            }
-            if (text.charAt(i) != '%') {
-                result.append(text.charAt(i));
-                continue;
-            }
-            if (++i == text.length()) {
-                return empty();
-            }
-            if (text.charAt(i) == '%') {
-                result.append('%');
-                continue;
-            }
-            int position = 0;
-            while (i < text.length() && text.charAt(i) >= '0' && text.charAt(i) <= '9') {
-                position = position * 10 + text.charAt(i++) - '0';
-                if (position > MAX_PARTS) {
-                    return empty();
-                }
-            }
-            if (position > 0 && (i >= text.length() || text.charAt(i++) != '$')) {
-                return empty();
-            }
-            int index = position > 0 ? position - 1 : sequential++;
-            if (i >= text.length() || text.charAt(i) != 's' || index >= args.size()) {
-                return empty();
-            }
-            Optional<Constant> part = resolve(args.get(index), scope, depth);
-            if (part.isEmpty()) {
-                return empty();
-            }
-            fallback |= part.get().fallback();
-            result.append(part.get().text());
-        }
-        return result.length() > MAX_LENGTH ? empty() : of(new Constant(result.toString(), fallback));
     }
 }

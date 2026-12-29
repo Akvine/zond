@@ -65,6 +65,10 @@ public final class StaticMemberImports {
         return new StaticMemberImports(Map.copyOf(owners), Set.copyOf(stars));
     }
 
+    public boolean mayProvide(String name) {
+        return explicit.containsKey(name) || !wildcards.isEmpty();
+    }
+
     public boolean contains(String owner, String name) {
         String selected = explicit.get(name);
         return selected == null ? wildcards.contains(owner) : selected.equals(owner);

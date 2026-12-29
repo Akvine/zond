@@ -13,6 +13,7 @@ import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiPredicate;
 
@@ -21,8 +22,8 @@ import java.util.function.BiPredicate;
  * По ребру переносится только неизменённый параметр String. Обработчик может защищать и вычисленное значение.
  */
 public final class CallerGuards {
-    private static final int MAX_DEPTH = 6;
-    private static final int MAX_SITES = 128;
+    public static final int MAX_DEPTH = 6;
+    public static final int MAX_SITES = 128;
     private final CallGraph.Incoming incoming;
     private final Map<MethodDeclaration, List<CallGraph.Call>> callers = new IdentityHashMap<>();
     private final Map<CompilationUnit, SourceFile> units = new IdentityHashMap<>();
@@ -32,6 +33,10 @@ public final class CallerGuards {
         for (SourceFile file : files) {
             units.put(file.unit(), file);
         }
+    }
+
+    public Optional<SourceFile> sourceOf(Node node) {
+        return node.findCompilationUnit().map(units::get);
     }
 
     public boolean proven(MethodCallExpr site, Expression input, Set<String> failures,
@@ -57,7 +62,7 @@ public final class CallerGuards {
             if (method == null || !method.isPrivate() || Nodes.isInNestedScope(site, method)) {
                 return false;
             }
-            List<CallGraph.Call> entries = callers.computeIfAbsent(method, CallerGuards.this::knownCalls);
+            List<CallGraph.Call> entries = callsTo(method);
             if (entries.isEmpty() || entries.size() > remaining) {
                 return false;
             }
@@ -94,6 +99,10 @@ public final class CallerGuards {
             return -1;
         }
         return method.getParameters().indexOf(parameter);
+    }
+
+    public List<CallGraph.Call> callsTo(MethodDeclaration method) {
+        return callers.computeIfAbsent(method, this::knownCalls);
     }
 
     public List<CallGraph.Call> knownCalls(MethodDeclaration method) {

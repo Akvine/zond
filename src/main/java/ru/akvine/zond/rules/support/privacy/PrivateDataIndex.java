@@ -39,7 +39,7 @@ public record PrivateDataIndex(List<Finding> findings) {
     public static PrivateDataIndex build(ScanContext context) {
         List<Finding> result = new ArrayList<>();
         RedactionDictionary redactions = RedactionDictionary.of(context);
-        JavaPrivateData.collect(context.sources(), redactions, result);
+        JavaPrivateData.collect(context, redactions, result);
         for (ConfigFile file : context.configFiles()) {
             SensitiveFindings found = new SensitiveFindings(file.path(), redactions);
             for (ConfigProperty property : file.properties()) {

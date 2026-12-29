@@ -11,7 +11,13 @@ import java.util.function.Function;
 
 /** Фактические значения передаваемых массивов и шаблон сообщения для одного вызова. */
 public record MessageArguments(Map<Parameter, FactoryInputs> arrays,
-                               Function<Expression, Optional<Object>> constants) {
+                               Function<Expression, Optional<Object>> constants,
+                               Function<Expression, Optional<Boolean>> decisions) {
+    public MessageArguments(Map<Parameter, FactoryInputs> arrays, Function<Expression, Optional<Object>> constants) {
+        this(arrays, constants, expression -> constants.apply(expression).filter(Boolean.class::isInstance)
+                .map(Boolean.class::cast));
+    }
+
     public static final MessageArguments LOCAL = new MessageArguments(Map.of(), ConstantValues::evaluate);
 
     public Optional<String> template(Expression message) {
@@ -23,7 +29,7 @@ public record MessageArguments(Map<Parameter, FactoryInputs> arrays,
     }
 
     public Optional<Boolean> condition(Expression expression) {
-        return constants.apply(expression).filter(Boolean.class::isInstance).map(Boolean.class::cast);
+        return decisions.apply(expression);
     }
 
     /** Массив varargs раскрывается только когда он единственный аргумент после шаблона. */

@@ -88,6 +88,9 @@ class FalsePositiveFixesTest {
                             int used;
                             @Value("${app.names}")
                             String names;
+                            public String selected(Environment env) {
+                                return env.getProperty(names);
+                            }
                         }
                         """)),
                 new FileSystemConfigLoader().load(dir, file -> true),
@@ -95,7 +98,7 @@ class FalsePositiveFixesTest {
 
         List<Violation> violations = new UnusedConfigPropertyRule().checkContext(context);
 
-        // app.listed назван в значении другого свойства, logger.file.enabled читает logback
+        // app.listed читается по ключу из app.names. logger.file.enabled читает logback.
         assertThat(violations).extracting(violation -> violation.file().getFileName() + ":" + violation.line())
                 .containsExactly("application.properties:2", "application.properties:5");
         assertThat(violations.get(0).message()).contains("'app.unused'").contains("задано еще в 1 файл(ах)");

@@ -17,7 +17,10 @@ public final class LibraryTypes {
     }
 
     public static Optional<Type> declared(Expression value) {
-        Node node = LocalTypes.findDeclaration(value).orElse(null);
+        return LocalTypes.findDeclaration(value).flatMap(LibraryTypes::declarationType);
+    }
+
+    public static Optional<Type> declarationType(Node node) {
         if (node instanceof Parameter parameter) {
             return Optional.of(parameter.getType());
         }
@@ -61,6 +64,13 @@ public final class LibraryTypes {
 
     /** Проверяет конкретный класс библиотеки, включая одноимённые типы и явные импорты проекта. */
     public static boolean isType(Expression value, String qualifiedName) {
+        Expression source = Nodes.unwrap(value);
+        if (source.isObjectCreationExpr()) {
+            return isType(source.asObjectCreationExpr().getType(), qualifiedName);
+        }
+        if (source.isCastExpr()) {
+            return isType(source.asCastExpr().getType(), qualifiedName);
+        }
         int split = qualifiedName.lastIndexOf('.');
         String name = qualifiedName.substring(split + 1);
         if (LocalTypes.typeOf(value).filter(name::equals).isEmpty()) {

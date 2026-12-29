@@ -14,6 +14,7 @@ import com.github.javaparser.ast.expr.StringLiteralExpr;
 import com.github.javaparser.ast.expr.TextBlockLiteralExpr;
 import com.github.javaparser.ast.stmt.ReturnStmt;
 import com.github.javaparser.ast.body.MethodDeclaration;
+import ru.akvine.zond.models.ScanContext;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.rules.support.ConstantDeclarations;
 import ru.akvine.zond.rules.support.Nodes;
@@ -30,22 +31,24 @@ import java.util.Set;
 
 public final class JavaPrivateData {
     private final SensitiveFindings findings;
-    private final Map<CompilationUnit, SensitiveFindings> origins;
     private final Set<Expression> examined = Collections.newSetFromMap(new IdentityHashMap<>());
 
-    public JavaPrivateData(SensitiveFindings findings, Map<CompilationUnit, SensitiveFindings> origins) {
+    public JavaPrivateData(SensitiveFindings findings) {
         this.findings = findings;
-        this.origins = origins;
     }
 
-    public static void collect(List<SourceFile> sources, RedactionDictionary redactions,
+    public static void collect(ScanContext context, RedactionDictionary redactions,
                                List<SensitiveFindings.Finding> result) {
+        List<SourceFile> sources = context.sources();
         Map<CompilationUnit, SensitiveFindings> files = new IdentityHashMap<>();
         for (SourceFile file : sources) {
             files.put(file.unit(), new SensitiveFindings(file.path(), redactions));
         }
         for (SourceFile file : sources) {
-            new JavaPrivateData(files.get(file.unit()), files).read(file);
+            new JavaPrivateData(files.get(file.unit())).read(file);
+        }
+        for (PersonalContracts.Use use : PersonalContracts.of(context)) {
+            personal(use, files);
         }
         for (SourceFile file : sources) {
             files.get(file.unit()).collect(result);
@@ -65,38 +68,20 @@ public final class JavaPrivateData {
                 findings.content(line(comment), content, true, true);
             }
         }
-        for (VariableDeclarator variable : source.nodesOf(VariableDeclarator.class)) {
-            variable.getInitializer().ifPresent(value -> PersonalSites.binding(
-                    variable.getNameAsString(), value, this::personal));
-        }
-        for (AssignExpr assign : source.nodesOf(AssignExpr.class)) {
-            if (assign.getOperator() == AssignExpr.Operator.ASSIGN) {
-                PersonalSites.binding(DiagnosticLabels.name(assign.getTarget()), assign.getValue(), this::personal);
-            }
-        }
-        for (MethodCallExpr call : source.nodesOf(MethodCallExpr.class)) {
-            PersonalSites.arguments(call, this::personal);
-        }
-        for (MethodDeclaration declaration : source.nodesOf(MethodDeclaration.class)) {
-            if (PersonalData.named(declaration.getNameAsString()) != null) {
-                for (ReturnStmt returned : declaration.findAll(ReturnStmt.class)) {
-                    if (returned.findAncestor(MethodDeclaration.class).orElse(null) == declaration) {
-                        returned.getExpression().ifPresent(value -> PersonalSites.binding(
-                                declaration.getNameAsString(), value, this::personal));
-                    }
-                }
-            }
-        }
     }
 
-    public void personal(Category type, Expression value) {
-        if (type == Category.EMAIL && (value.isLiteralExpr() || value.isNameExpr() || value.isFieldAccessExpr())) {
-            // Отдельный адрес из строки уже привязан к своей строке объявления.
+    public static void personal(PersonalContracts.Use use, Map<CompilationUnit, SensitiveFindings> files) {
+        Expression stored = origin(use.input(), files);
+        if (use.category() == Category.EMAIL && stored.isLiteralExpr()) {
+            // Целый литерал уже привязан к своей строке. Для составного адреса нужно пройти все ветви.
             return;
         }
-        Expression stored = origin(value);
-        SensitiveFindings target = stored.findCompilationUnit().map(origins::get).orElse(findings);
-        PersonalSites.literal(type, stored, (category, text) -> {
+        SensitiveFindings target = stored.findCompilationUnit().map(files::get).orElse(null);
+        if (target == null) {
+            return;
+        }
+        Expression value = stored.isLiteralExpr() ? stored : use.input();
+        PersonalSites.literal(use.category(), value, use.paths(), (category, text) -> {
             boolean example = TestClasses.isInside(stored);
             if (category == Category.EMAIL) {
                 target.content(line(stored), text, example, false);
@@ -107,7 +92,7 @@ public final class JavaPrivateData {
     }
 
     /** Одно хранимое значение может передаваться сотнями вызовов. Привязываем находку к месту записи. */
-    public Expression origin(Expression value) {
+    public static Expression origin(Expression value, Map<CompilationUnit, SensitiveFindings> origins) {
         Expression current = value;
         for (int i = 0; i < 12 && (current.isNameExpr() || current.isFieldAccessExpr()); i++) {
             Expression initial = ConstantDeclarations.variable(current).filter(ConstantDeclarations::stable)

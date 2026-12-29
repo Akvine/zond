@@ -64,6 +64,11 @@ public class ConstantValues {
 
     /** Проверяет достижимость при подстановке значений из конкретной точки вызова. */
     public boolean isUnreachable(Node node, Node boundary, Function<Expression, Optional<Boolean>> condition) {
+        return isUnreachable(node, boundary, condition, ConstantValues::evaluate);
+    }
+
+    public boolean isUnreachable(Node node, Node boundary, Function<Expression, Optional<Boolean>> condition,
+                                 Function<Expression, Optional<Object>> value) {
         Node child = node;
         Node parent = node.getParentNode().orElse(null);
         while (parent != null && child != boundary) {
@@ -92,7 +97,7 @@ public class ConstantValues {
                 return true;
             }
             if (parent instanceof SwitchEntry entry && entry.getParentNode().orElse(null) instanceof SwitchNode choice
-                    && containsStatement(entry, child) && isSkipped(choice, entry)) {
+                    && containsStatement(entry, child) && isSkipped(choice, entry, value)) {
                 return true;
             }
             child = parent;
@@ -128,8 +133,9 @@ public class ConstantValues {
         return entry.getStatements().stream().anyMatch(statement -> statement == child);
     }
 
-    private boolean isSkipped(SwitchNode choice, SwitchEntry entry) {
-        return liveEntries(choice).filter(reached -> reached.stream().noneMatch(found -> found == entry)).isPresent();
+    private boolean isSkipped(SwitchNode choice, SwitchEntry entry, Function<Expression, Optional<Object>> value) {
+        return liveEntries(choice, value.apply(choice.getSelector()))
+                .filter(reached -> reached.stream().noneMatch(found -> found == entry)).isPresent();
     }
 
     /**
@@ -138,7 +144,11 @@ public class ConstantValues {
      * @return пусто, если значение или метки неизвестны (case RED у enum) и выполниться может любая ветка
      */
     public Optional<List<SwitchEntry>> liveEntries(SwitchNode choice) {
-        Optional<Object> selector = evaluate(choice.getSelector());
+        return liveEntries(choice, evaluate(choice.getSelector()));
+    }
+
+    /** Значение селектора может быть известно только в контексте вызывающего метода. */
+    public Optional<List<SwitchEntry>> liveEntries(SwitchNode choice, Optional<Object> selector) {
         if (selector.isEmpty()) {
             return Optional.empty();
         }

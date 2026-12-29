@@ -1,4 +1,4 @@
-package ru.akvine.zond.rules.security;
+package ru.akvine.zond.rules.support.routes;
 
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
@@ -9,7 +9,9 @@ import com.github.javaparser.ast.nodeTypes.NodeWithAnnotations;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import com.github.javaparser.ast.type.Type;
 import ru.akvine.zond.loaders.ProjectDeclarations;
+import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.rules.support.Annotations;
+import ru.akvine.zond.rules.support.PerSources;
 import ru.akvine.zond.rules.support.JacksonProperties;
 import ru.akvine.zond.rules.support.ProjectClasses;
 import ru.akvine.zond.rules.support.TestClasses;
@@ -21,11 +23,13 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 /** Маршруты от параметров обработчиков до DTO, включая записи, интерфейсы, предков и вложенные параметры типов. */
-public final class RequestInputs {
+public final class RequestModels {
+    private static final PerSources<RequestModels> CACHE = new PerSources<>();
     private static final Set<String> CONTROLLERS = Set.of("Controller", "RestController");
     private static final Set<String> BINDING = Set.of("RequestBody", "ModelAttribute", "RequestPart");
     private static final Set<String> LISTENERS = Set.of(
@@ -53,7 +57,11 @@ public final class RequestInputs {
     private final Deque<Visit> queue = new ArrayDeque<>();
     private boolean handlers;
 
-    public RequestInputs(ProjectClasses classes) {
+    public static RequestModels of(List<SourceFile> sources) {
+        return CACHE.get(sources, files -> new RequestModels(ProjectClasses.of(files)));
+    }
+
+    public RequestModels(ProjectClasses classes) {
         this.classes = classes;
         this.contracts = new ValidationContracts(classes);
         for (ClassOrInterfaceDeclaration owner : classes.all()) {

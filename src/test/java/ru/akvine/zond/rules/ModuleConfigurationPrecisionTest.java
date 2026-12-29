@@ -3,6 +3,7 @@ package ru.akvine.zond.rules;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import ru.akvine.zond.models.ScanContext;
+import ru.akvine.zond.rules.codesmell.ValueWithoutDefaultRule;
 import ru.akvine.zond.rules.logical.MissingConfigPropertyRule;
 import ru.akvine.zond.rules.support.Modules;
 
@@ -62,6 +63,16 @@ public class ModuleConfigurationPrecisionTest {
                 .source(path("shared/src/main/java/GatewaySettings.java"), SHARED.replace("market.shared", "other"))
                 .write("orders/src/main/resources/application.properties", "orders.enabled=true");
         assertThat(app.lines(new MissingConfigPropertyRule())).isEmpty();
+    }
+
+    @Test
+    public void baseSettingsFromAnotherApplicationCannotCoverAProfileSpecificRead() {
+        ProjectFixture app = apps()
+                .source(path("orders/src/main/java/GatewaySettings.java"), SHARED)
+                .write("catalog/src/main/resources/application.yml", "gateway:\n  timeout: 1200\n")
+                .write("orders/src/main/resources/application-prod.properties", "gateway.timeout=1100");
+        assertThat(app.lines(new MissingConfigPropertyRule())).isEmpty();
+        assertThat(app.lines(new ValueWithoutDefaultRule())).containsExactly("GatewaySettings.java:4");
     }
 
     private ProjectFixture apps() {

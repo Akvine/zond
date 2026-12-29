@@ -42,6 +42,11 @@ public final class JacksonProperties {
     }
 
     public static boolean excluded(TypeDeclaration<?> owner, String name, Direction direction) {
+        AnnotationExpr include = annotation(owner, "JsonIncludeProperties").orElse(null);
+        if (include != null && AnnotationValues.expressions(include, VALUE).stream()
+                .map(JacksonProperties::text).noneMatch(name::equals)) {
+            return true;
+        }
         AnnotationExpr ignore = annotation(owner, "JsonIgnoreProperties").orElse(null);
         String allowed = direction == Direction.INPUT ? "allowSetters" : "allowGetters";
         return ignore != null && !option(ignore, allowed, false)
@@ -64,17 +69,18 @@ public final class JacksonProperties {
         String getter = owner instanceof RecordDeclaration ? name : "get" + suffix;
         String setter = "set" + suffix;
         Binding binding = new Binding(direction, name);
-        binding.add(member, true, "JsonProperty");
+        String mapping = direction == Direction.OUTPUT ? "JsonGetter" : "JsonSetter";
+        binding.add(member, true, member instanceof MethodDeclaration ? mapping : "JsonProperty");
         boolean accessors = false;
-        for (MethodDeclaration method : owner.getMethods()) {
-            if (method.isStatic()) {
-                continue;
-            }
-            if (method.getNameAsString().equals(getter) && method.getParameters().isEmpty()) {
+        DeclaredMembers declarations = DeclaredMembers.of(owner);
+        for (MethodDeclaration method : declarations.methods(getter)) {
+            if (!method.isStatic() && method.getParameters().isEmpty()) {
                 binding.add(method, direction == Direction.OUTPUT, "JsonGetter");
                 accessors |= method.isPublic();
             }
-            if (method.getNameAsString().equals(setter) && method.getParameters().size() == 1) {
+        }
+        for (MethodDeclaration method : declarations.methods(setter)) {
+            if (!method.isStatic() && method.getParameters().size() == 1) {
                 binding.add(method, direction == Direction.INPUT, "JsonSetter");
                 accessors |= method.isPublic() && direction == Direction.INPUT;
             }

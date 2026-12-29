@@ -5,6 +5,7 @@ import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.MethodReferenceExpr;
+import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import lombok.experimental.UtilityClass;
 
 import java.util.List;
@@ -69,18 +70,11 @@ public class MethodReferences {
         if (named.get(0).getBody().isPresent()) {
             return named;
         }
-        String contract = owner.get().getNameAsString();
-        return classes.all().stream()
-                .filter(type -> !type.isInterface())
-                .filter(type -> type.getImplementedTypes().stream()
-                        .anyMatch(implemented -> implemented.getNameAsString().equals(contract)))
-                .flatMap(type -> DeclaredMembers.of(type).methods(reference.getIdentifier()).stream())
-                .filter(method -> method.getBody().isPresent() && MethodSignatures.overrides(method, named.getFirst()))
-                .toList();
+        return classes.hierarchy().implementations(owner.get(), named.getFirst());
     }
 
     public static List<MethodDeclaration> declarations(MethodReferenceExpr reference, ClassOrInterfaceDeclaration owner) {
-        return ReferenceOverloads.select(reference, DeclaredMembers.of(owner).methods(reference.getIdentifier()));
+        return ReferenceOverloads.select(reference, VisibleMethods.of(owner, reference.getIdentifier()));
     }
 
     /**
@@ -90,6 +84,18 @@ public class MethodReferences {
         Expression scope = Nodes.unwrap(reference.getScope());
         if (scope.isThisExpr()) {
             return reference.findAncestor(ClassOrInterfaceDeclaration.class);
+        }
+        String name = scopeName(reference);
+        if (!name.isEmpty()) {
+            Optional<ClassOrInterfaceType> written = LocalTypes.findDeclaration(reference, name)
+                    .flatMap(LibraryTypes::declarationType).flatMap(type -> type.toClassOrInterfaceType());
+            if (written.isPresent()) {
+                return classes.resolve(written.get());
+            }
+        }
+        if (scope.isTypeExpr() && scope.asTypeExpr().getType() instanceof ClassOrInterfaceType owner
+                && owner.getScope().isPresent()) {
+            return classes.resolve(owner);
         }
         return scopeType(reference).flatMap(classes::find);
     }

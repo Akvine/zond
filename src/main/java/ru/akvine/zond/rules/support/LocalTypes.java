@@ -12,11 +12,13 @@ import com.github.javaparser.ast.body.RecordDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AssignExpr;
+import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.FieldAccessExpr;
 import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.expr.TypePatternExpr;
+import com.github.javaparser.ast.expr.UnaryExpr;
 import com.github.javaparser.ast.expr.VariableDeclarationExpr;
 import com.github.javaparser.ast.stmt.ExpressionStmt;
 import com.github.javaparser.ast.stmt.ReturnStmt;
@@ -119,7 +121,9 @@ public class LocalTypes {
         if (value.isStringLiteralExpr() || value.isTextBlockLiteralExpr()) {
             return Optional.of("String");
         }
-        if (value.isBooleanLiteralExpr()) {
+        if (value.isBooleanLiteralExpr() || value.isInstanceOfExpr()
+                || value instanceof UnaryExpr unary && unary.getOperator() == UnaryExpr.Operator.LOGICAL_COMPLEMENT
+                || value instanceof BinaryExpr binary && booleanOperator(binary.getOperator())) {
             return Optional.of("boolean");
         }
         if (value.isCharLiteralExpr()) {
@@ -361,6 +365,13 @@ public class LocalTypes {
             }
         }
         return Optional.empty();
+    }
+
+    public static boolean booleanOperator(BinaryExpr.Operator operator) {
+        return switch (operator) {
+            case AND, OR, EQUALS, NOT_EQUALS, LESS, LESS_EQUALS, GREATER, GREATER_EQUALS -> true;
+            default -> false;
+        };
     }
 
     public Optional<VariableDeclarator> stableLocal(Expression value) {

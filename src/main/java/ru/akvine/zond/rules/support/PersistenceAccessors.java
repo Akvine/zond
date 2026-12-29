@@ -10,6 +10,7 @@ import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.FieldAccessExpr;
+import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.ThisExpr;
 import com.github.javaparser.ast.stmt.ReturnStmt;
 import com.github.javaparser.ast.stmt.Statement;
@@ -34,6 +35,15 @@ public final class PersistenceAccessors {
 
     public Optional<Access> find(MethodDeclaration method) {
         return methods.computeIfAbsent(method, PersistenceAccessors::describe);
+    }
+
+    public Optional<Access> resolve(MethodCallExpr call, TypeDeclaration<?> owner) {
+        List<MethodDeclaration> candidates = DeclaredMembers.of(owner).methods(call.getNameAsString()).stream()
+                .filter(method -> MethodCalls.matches(method, call)).toList();
+        if (candidates.isEmpty()) {
+            return PersistenceAccessors.generated(owner, call.getNameAsString(), call.getArguments().size());
+        }
+        return MethodCalls.selectOverload(call, candidates).flatMap(this::find);
     }
 
     public static boolean plain(MethodDeclaration method) {

@@ -13,7 +13,7 @@ import ru.akvine.zond.rules.support.time.TemporalContracts;
 public class InvalidTemporalLiteralRule extends EnterpriseRule {
     public InvalidTemporalLiteralRule() {
         super(RuleCodes.INVALID_TEMPORAL_LITERAL_RULE_CODE,
-                "Константа не соответствует стандартному формату java.time",
+                "Константа не соответствует формату даты или времени java.time",
                 ErrorLevel.MAJOR, ErrorType.DATE_AND_TIME, Confidence.PROBABLE);
     }
 

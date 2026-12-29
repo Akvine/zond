@@ -79,7 +79,9 @@ public class UnusedConfigPropertyRule extends AbstractContextRule {
                     || TEST_DIRECTORY.equalsIgnoreCase(ConfigKeys.profile(configFile.path())));
             for (ConfigProperty property : configFile.properties()) {
                 String key = ConfigKeys.normalize(property.key());
-                SpringBinding.Problem problem = binding.check(property, key, module).orElse(null);
+                Optional<SpringBinding.Selection> match = binding.selection(key, module);
+                SpringBinding.Problem problem = match.flatMap(selection ->
+                        binding.checkBindings(property, selection, module)).orElse(null);
                 if (problem != null && !problem.unknownKey()) {
                     violations.add(violation(configFile.path(), property.line(), problem.message())
                             .withLevel(ErrorLevel.MAJOR));
@@ -90,7 +92,7 @@ public class UnusedConfigPropertyRule extends AbstractContextRule {
                 if (missingReaders) {
                     continue;
                 }
-                boolean read = readers.reads(key, configFile.path());
+                boolean read = readers.reads(property.key(), configFile.path());
                 if (problem != null && !read) {
                     if (unknownKeys.add(new Setting(application, key))) {
                         violations.add(violation(configFile.path(), property.line(), problem.message()));
@@ -100,7 +102,7 @@ public class UnusedConfigPropertyRule extends AbstractContextRule {
                 if (ConfigKeys.isFramework(property.key())) {
                     continue;
                 }
-                if (read || binding.hasPrefix(key, module)) {
+                if (read || match.isPresent()) {
                     ownSections.add(new Setting(application, sectionOf(key)));
                 } else {
                     unused.computeIfAbsent(new Setting(application, key), name -> new ArrayList<>())

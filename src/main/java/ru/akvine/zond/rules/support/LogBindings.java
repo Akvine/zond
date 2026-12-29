@@ -4,20 +4,24 @@ import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
-import java.util.Set;
 
 /** Привязывает параметры к сообщению логгера, разделяя маркер, значения полей, аргументы и причину. */
 public record LogBindings(Expression message, List<Expression> arguments, List<Field> fields, Expression cause,
-                          boolean slf4j, boolean spreadUnknown) {
+                          boolean slf4j, boolean spreadUnknown, boolean enabled, List<LogBindings> alternatives) {
+    public LogBindings(Expression message, List<Expression> arguments, List<Field> fields, Expression cause,
+                       boolean slf4j, boolean spreadUnknown, boolean enabled) {
+        this(message, arguments, fields, cause, slf4j, spreadUnknown, enabled, List.of());
+    }
+
+    public List<LogBindings> choices() {
+        return alternatives.isEmpty() ? List.of(this) : alternatives;
+    }
+
     public record Field(String label, Expression value) {
     }
 
-    private static final Set<String> LEVELS = Set.of("atTrace", "atDebug", "atInfo", "atWarn", "atError", "atLevel");
-    private static final Set<String> STEPS = Set.of("addArgument", "addKeyValue", "addMarker", "setCause", "setMessage");
-    private static final int MAX_STEPS = 64;
     private static final int LABEL_SIZE = 96;
 
     public static Optional<LogBindings> of(MethodCallExpr call) {
@@ -28,26 +32,7 @@ public record LogBindings(Expression message, List<Expression> arguments, List<F
         if (Loggers.isLogCall(call)) {
             return Optional.of(direct(call, context));
         }
-        if (!call.getNameAsString().equals("log")) {
-            return Optional.empty();
-        }
-        List<MethodCallExpr> steps = new ArrayList<>();
-        Expression receiver = call.getScope().orElse(null);
-        while (receiver instanceof MethodCallExpr step && steps.size() < MAX_STEPS) {
-            if (LEVELS.contains(step.getNameAsString())) {
-                if (step.getScope().filter(Loggers::isLogger).isEmpty()) {
-                    return Optional.empty();
-                }
-                Collections.reverse(steps);
-                return Optional.of(fluent(call, steps, context));
-            }
-            if (!STEPS.contains(step.getNameAsString())) {
-                break;
-            }
-            steps.add(step);
-            receiver = step.getScope().orElse(null);
-        }
-        return Optional.empty();
+        return LogEvent.of(call, context).map(event -> fluent(call, event, context));
     }
 
     public static LogBindings direct(MethodCallExpr call, MessageArguments context) {
@@ -57,23 +42,43 @@ public record LogBindings(Expression message, List<Expression> arguments, List<F
         Expression message = inputs.size() > start ? inputs.get(start) : null;
         List<Expression> args = new ArrayList<>();
         boolean unknown = context.collect(inputs, start + 1, args);
-        return new LogBindings(message, args, List.of(), cause(args), slf4j, unknown);
+        // Перегрузка Logger.error(String, Throwable) принимает причину даже при явном null.
+        boolean dedicated = slf4j && args.size() == 1 && start + 2 == inputs.size()
+                && LogThrowable.dedicated(inputs.getLast());
+        Expression cause = dedicated ? args.removeLast() : cause(args);
+        return new LogBindings(message, args, List.of(), cause, slf4j, unknown, Loggers.isEnabledLevel(call));
     }
 
-    public static LogBindings fluent(MethodCallExpr call, List<MethodCallExpr> steps, MessageArguments context) {
+    public static LogBindings fluent(MethodCallExpr call, LogEvent event, MessageArguments context) {
+        if (!event.variants().isEmpty()) {
+            List<LogBindings> alternatives = event.variants().stream().map(steps ->
+                    fluent(call, new LogEvent(event.enabled(), steps, event.uncertain()), context)).toList();
+            List<Field> visible = new ArrayList<>();
+            for (LogBindings branch : alternatives) {
+                visible.addAll(branch.rendered(context.template(branch.message()).orElse(null)));
+            }
+            return new LogBindings(null, List.of(), visible, null, true, true, event.enabled(), alternatives);
+        }
         List<Field> fields = new ArrayList<>();
         List<Expression> args = new ArrayList<>();
         Expression message = null;
         Expression cause = null;
-        for (MethodCallExpr step : steps) {
-            List<Expression> values = step.getArguments();
+        for (LogEvent.Step step : event.steps()) {
+            List<Expression> values = step.arguments();
             if (values.isEmpty()) {
                 continue;
             }
-            switch (step.getNameAsString()) {
+            switch (step.kind()) {
                 case "addKeyValue" -> {
                     if (values.size() == 2) {
-                        fields.add(new Field(text(values.getFirst()).orElse(""), values.getLast()));
+                        Expression key = values.getFirst();
+                        Optional<String> label = context.template(key);
+                        if (label.isEmpty()) {
+                            fields.add(new Field("", key));
+                        }
+                        if (!LogEvent.unevaluated(values.getLast())) {
+                            fields.add(new Field(label.orElse(""), values.getLast()));
+                        }
                     }
                 }
                 case "addArgument" -> args.add(values.getFirst());
@@ -85,10 +90,13 @@ public record LogBindings(Expression message, List<Expression> arguments, List<F
             }
         }
         if (!call.getArguments().isEmpty()) {
-            message = call.getArgument(0);
+            message = call.getArguments().size() == 1 ? LogEvent.supplied(call.getArgument(0)) : call.getArgument(0);
         }
         boolean unknown = context.collect(call.getArguments(), 1, args);
-        return new LogBindings(message, args, fields, cause == null ? cause(args) : cause, true, unknown);
+        if (cause == null || LogThrowable.role(cause) == LogThrowable.Role.NULL) {
+            cause = cause(args);
+        }
+        return new LogBindings(message, args, fields, cause, true, unknown || event.uncertain(), event.enabled());
     }
 
     public static boolean marker(Expression value) {
@@ -102,8 +110,7 @@ public record LogBindings(Expression message, List<Expression> arguments, List<F
             return null;
         }
         Expression last = args.getLast();
-        if (LocalTypes.typeOf(last).filter(LogBindings::throwable).isPresent()
-                || last.isObjectCreationExpr() && throwable(last.asObjectCreationExpr().getType().getNameAsString())) {
+        if (LogThrowable.runtime(last)) {
             return args.removeLast();
         }
         return null;
@@ -140,7 +147,9 @@ public record LogBindings(Expression message, List<Expression> arguments, List<F
                 break;
             }
             String label = position < 0 ? "" : pattern.substring(Math.max(from, position - LABEL_SIZE), position);
-            result.add(new Field(label, argument));
+            if (!LogEvent.unevaluated(argument)) {
+                result.add(new Field(label, argument));
+            }
             if (position >= 0) {
                 from = position + 2;
             }

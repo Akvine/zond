@@ -1,5 +1,6 @@
 package ru.akvine.zond.rules.exceptions;
 
+import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.stmt.CatchClause;
 import org.springframework.stereotype.Component;
@@ -11,6 +12,7 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.CallerGuards;
 import ru.akvine.zond.rules.support.CodeContexts;
 import ru.akvine.zond.rules.support.ExecutionSources;
 import ru.akvine.zond.rules.support.ConstantValues;
@@ -19,13 +21,12 @@ import ru.akvine.zond.rules.support.TestClasses;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
+
+import static ru.akvine.zond.rules.exceptions.NumberParsers.HANDLING_EXCEPTIONS;
+import static ru.akvine.zond.rules.exceptions.NumberParsers.NULL_EXCEPTIONS;
 
 @Component
 public class UnhandledNumberFormatRule extends AbstractRule implements ProjectRule {
-    private static final Set<String> HANDLING_EXCEPTIONS = Set.of(
-            "NumberFormatException", "IllegalArgumentException", "RuntimeException", "Exception", "Throwable");
-
     @Override
     public String code() {
         return RuleCodes.UNHANDLED_NUMBER_FORMAT_RULE_CODE;
@@ -33,7 +34,7 @@ public class UnhandledNumberFormatRule extends AbstractRule implements ProjectRu
 
     @Override
     public String description() {
-        return "Сканирует код и ищет разбор чисел из строк без обработки NumberFormatException";
+        return "Ищет разбор чисел без проверки формата, диапазона или явно возможного null";
     }
 
     @Override
@@ -55,18 +56,44 @@ public class UnhandledNumberFormatRule extends AbstractRule implements ProjectRu
                         .filter(clause -> !CodeContexts.isDeferred(call, clause.getParentNode().orElse(null))).orElse(null);
                 if (handler != null) {
                     paths.remember(call, NumericErrorResults.failure(handler));
-                } else {
-                    candidates.add(new ParseSite(file, call));
+                }
+                if (handler == null || NumberParsers.nullThrowsNpe(call) && !CallerGuards.caught(call, NULL_EXCEPTIONS)) {
+                    candidates.add(new ParseSite(file, call, handler != null));
                 }
             }
         }
         List<Violation> violations = new ArrayList<>();
         for (ParseSite site : candidates) {
             MethodCallExpr call = site.call();
-            if (paths.handledByCallers(call, HANDLING_EXCEPTIONS)) {
+            NumericText.Result encoded = EncodedDigits.assess(call);
+            if (encoded == NumericText.Result.VALID) {
                 continue;
             }
-            NumericText.Result result = NumericText.check(call);
+            NumericAlternatives inputs = NumericCallerInputs.analyze(call, paths.guards());
+            if (!inputs.unknown() && inputs.absent() == null && inputs.invalid() == null) {
+                continue;
+            }
+            boolean formatHandled = site.formatCaught() || paths.handledByCallers(call, HANDLING_EXCEPTIONS);
+            if (inputs.absent() != null) {
+                boolean npe = NumberParsers.nullThrowsNpe(call);
+                boolean handled = npe ? CallerGuards.caught(call, NULL_EXCEPTIONS)
+                        || paths.handledByCallers(call, NULL_EXCEPTIONS) : formatHandled;
+                if (!handled) {
+                    violations.add(nullProblem(site, inputs, paths.guards(), npe));
+                    continue;
+                }
+            }
+            if (formatHandled) {
+                continue;
+            }
+            if (inputs.invalid() != null) {
+                violations.add(invalidText(site, inputs, paths.guards()));
+                continue;
+            }
+            if (!inputs.unknown()) {
+                continue;
+            }
+            NumericText.Result result = encoded == NumericText.Result.UNKNOWN ? NumericText.check(call) : encoded;
             if (result == NumericText.Result.INVALID) {
                 violations.add(violation(site.file(), call, "Константа не соответствует формату или диапазону "
                         + call.getNameAsString() + ". При выполнении возникнет NumberFormatException.")
@@ -92,11 +119,41 @@ public class UnhandledNumberFormatRule extends AbstractRule implements ProjectRu
         return violations;
     }
 
-    private Violation report(ParseSite site, NumericValidationPaths.Validation validation, NumericConversionHints hints) {
+    public Violation nullProblem(ParseSite site, NumericAlternatives inputs, CallerGuards guards, boolean npe) {
+        String exception = npe ? "NullPointerException" : "NumberFormatException";
+        String prefix = inputs.alwaysNull() ? "Аргумент равен null." : "По одному из путей аргумент равен null.";
+        Violation issue = violation(site.file(), site.call(), prefix + " Вызов " + site.call().getNameAsString()
+                + " с таким аргументом вызывает " + exception + ". Проверьте результат до преобразования.")
+                .withConfidence(inputs.alwaysNull() ? Confidence.CONFIRMED : Confidence.PROBABLE);
+        return explain(issue, inputs.absent(), guards, "Источник null", exception);
+    }
+
+    public Violation invalidText(ParseSite site, NumericAlternatives inputs, CallerGuards guards) {
+        String prefix = inputs.alwaysInvalidText() ? "Строка не соответствует" : "Один из вариантов строки не соответствует";
+        Violation issue = violation(site.file(), site.call(), prefix + " формату или диапазону "
+                + site.call().getNameAsString() + ". Этот вариант вызовет NumberFormatException.")
+                .withConfidence(inputs.alwaysInvalidText() ? Confidence.CONFIRMED : Confidence.PROBABLE);
+        return explain(issue, inputs.invalid(), guards, "Строка за пределами формата или диапазона", "NumberFormatException");
+    }
+
+    public Violation explain(Violation issue, Node origin, CallerGuards guards, String action, String exception) {
+        if (!explainPaths()) {
+            return issue;
+        }
+        SourceFile source = guards.sourceOf(origin).orElse(null);
+        int line = origin.getBegin().map(position -> position.line).orElse(0);
+        if (source == null || line <= 0 || source.path().equals(issue.file()) && line == issue.line()) {
+            return issue;
+        }
+        return issue.withSteps(List.of(new Violation.Step(source.path(), line, action, 0),
+                new Violation.Step(issue.file(), issue.line(), "Разбор числа может вызвать " + exception, 0)));
+    }
+
+    public Violation report(ParseSite site, NumericValidationPaths.Validation validation, NumericConversionHints hints) {
         MethodCallExpr call = site.call();
         if (ExecutionSources.test(site.file())) {
             return violation(site.file(), call, "Вспомогательный код теста разбирает число через "
-                    + call.getNameAsString() + ". Проверьте формат фикстуры, если исключение не ожидается.")
+                    + call.getNameAsString() + ". Проверьте формат фикстуры, если NumberFormatException не ожидается.")
                     .withConfidence(Confidence.SUSPICION);
         }
         if (NumericPredicates.broaderFormat(call)) {
@@ -109,13 +166,14 @@ public class UnhandledNumberFormatRule extends AbstractRule implements ProjectRu
                 + " Проверьте, что он выполняется до преобразования на всех путях."
                 : hints.hint(call);
         if (!hint.isEmpty()) {
-            return violation(site.file(), call, call.getNameAsString() + ". " + hint).withConfidence(Confidence.SUSPICION);
+            return violation(site.file(), call, "Вызов " + call.getNameAsString() + " может вызвать NumberFormatException. "
+                    + hint).withConfidence(Confidence.SUSPICION);
         }
-        return violation(site.file(), call, "'" + call + "' может выбросить NumberFormatException."
+        return violation(site.file(), call, "Вызов " + call.getNameAsString() + " может выбросить NumberFormatException."
                 + " Проверьте формат и диапазон входных данных либо обработайте исключение на границе вызова.");
     }
 
-    public record ParseSite(SourceFile file, MethodCallExpr call) {
+    public record ParseSite(SourceFile file, MethodCallExpr call, boolean formatCaught) {
     }
 
     @Override

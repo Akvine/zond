@@ -17,9 +17,15 @@ public final class LocalDefinitions {
     private static final int MAX_ALTERNATIVES = 12;
 
     private final Node owner;
+    private final ArgumentFacts arguments;
     private ReachingDefinitions definitions;
 
     public LocalDefinitions(Node usage) {
+        this(usage, null);
+    }
+
+    public LocalDefinitions(Node usage, ArgumentFacts arguments) {
+        this.arguments = arguments;
         this.owner = usage instanceof CallableDeclaration<?> ? usage : Nodes.enclosingCallable(usage).orElse(null);
     }
 
@@ -28,7 +34,7 @@ public final class LocalDefinitions {
             return Set.of();
         }
         if (definitions == null) {
-            definitions = ReachingDefinitions.forValueReads(owner);
+            definitions = ReachingDefinitions.forValueReads(owner, arguments);
         }
         return definitions.definitionsOf(expression).orElse(Set.of());
     }

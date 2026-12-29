@@ -3,7 +3,6 @@ package ru.akvine.zond.rules.support;
 import com.github.javaparser.ast.body.CompactConstructorDeclaration;
 import com.github.javaparser.ast.body.ConstructorDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
-import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.RecordDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
@@ -11,6 +10,7 @@ import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.UnaryExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt;
 import com.github.javaparser.ast.stmt.Statement;
@@ -97,7 +97,13 @@ public final class ConstructorFields {
                            Map<String, Integer> fields) {
         if (expression instanceof AssignExpr assignment && assignment.getOperator() == AssignExpr.Operator.ASSIGN) {
             Optional<Integer> value = source(assignment.getValue(), input);
-            Optional<String> field = PersistenceAccessors.field(assignment.getTarget());
+            Expression target = Nodes.unwrap(assignment.getTarget());
+            if (value.isPresent() && target.isNameExpr() && input.containsKey(target.asNameExpr().getNameAsString())) {
+                // Параметр может затенять поле. Следующие чтения получают уже присвоенное ему значение.
+                input.put(target.asNameExpr().getNameAsString(), value.get());
+                return true;
+            }
+            Optional<String> field = PersistenceAccessors.field(target);
             if (value.isPresent() && field.isPresent()) {
                 fields.put(field.get(), value.get());
                 return true;
@@ -119,11 +125,7 @@ public final class ConstructorFields {
     }
 
     private Optional<String> setter(TypeDeclaration<?> owner, MethodCallExpr call) {
-        List<MethodDeclaration> matches = DeclaredMembers.of(owner).methods(call.getNameAsString()).stream()
-                .filter(method -> MethodCalls.matches(method, call)).toList();
-        Optional<PersistenceAccessors.Access> effect = matches.isEmpty()
-                ? PersistenceAccessors.generated(owner, call.getNameAsString(), 1)
-                : MethodCalls.selectOverload(call, matches).flatMap(accessors::find);
+        Optional<PersistenceAccessors.Access> effect = accessors.resolve(call, owner);
         return effect.filter(access -> access.action() == PersistenceAccessors.Action.WRITE)
                 .map(PersistenceAccessors.Access::field);
     }
@@ -211,6 +213,12 @@ public final class ConstructorFields {
         if (unwrapped instanceof MethodCallExpr call && guard(call)) {
             unwrapped = Nodes.unwrap(call.getArgument(0));
         }
+        if (unwrapped instanceof MethodCallExpr factory && LibrarySymbols.on(factory, "java.util.Optional")
+                && (factory.getNameAsString().equals("empty") && factory.getArguments().isEmpty()
+                || (factory.getNameAsString().equals("of") || factory.getNameAsString().equals("ofNullable"))
+                && factory.getArguments().size() == 1 && factory.getArgument(0).isLiteralExpr())) {
+            return Optional.of(LITERAL);
+        }
         if (unwrapped.isLiteralExpr()) {
             return Optional.of(LITERAL);
         }
@@ -219,7 +227,10 @@ public final class ConstructorFields {
     }
 
     private static boolean guard(MethodCallExpr call) {
-        return call.getNameAsString().equals("requireNonNull") && call.getArguments().size() == 1
+        return call.getNameAsString().equals("requireNonNull") && !call.getArguments().isEmpty()
+                && (call.getArguments().size() == 1 || call.getArguments().size() == 2
+                && call.getArgument(1).findFirst(AssignExpr.class).isEmpty()
+                && call.getArgument(1).findFirst(UnaryExpr.class, ReachingDefinitions::isUpdate).isEmpty())
                 && MethodCalls.isStaticCallOn(call, "java.util.Objects");
     }
 }

@@ -25,10 +25,14 @@ import java.util.Optional;
 /** Правила диагностики совместно обходят места вывода. Тексты сообщений в индекс не копируются. */
 public final class DiagnosticIndex {
     public enum Group {
-        SECRET, PERSONAL, EXCEPTION
+        SECRET, PERSONAL, EXCEPTION, AUTHORIZATION
     }
 
-    public record Finding(SourceFile source, Node site, Group group, Sink sink, Proof proof, String otherPlace) {
+    public record Finding(SourceFile source, Node site, Group group, Sink sink, Proof proof, String otherPlace,
+                          boolean authorizationOnly) {
+        public Finding(SourceFile source, Node site, Group group, Sink sink, Proof proof, String otherPlace) {
+            this(source, site, group, sink, proof, otherPlace, false);
+        }
     }
 
     private static final PerSources<DiagnosticIndex> CACHE = new PerSources<>();
@@ -114,8 +118,12 @@ public final class DiagnosticIndex {
             }
             return;
         }
+        if (sink == Sink.LOGGER && value.authorization() != null) {
+            result.add(new Finding(source, site, Group.AUTHORIZATION, sink, value.authorization(), ""));
+        }
         if (value.secret() != null) {
-            result.add(new Finding(source, site, Group.SECRET, sink, value.secret(), ""));
+            result.add(new Finding(source, site, Group.SECRET, sink, value.secret(), "",
+                    sink == Sink.LOGGER && value.credential() == null && value.authorization() != null));
         }
         if (value.personal() != null) {
             result.add(new Finding(source, site, Group.PERSONAL, sink, value.personal(), ""));

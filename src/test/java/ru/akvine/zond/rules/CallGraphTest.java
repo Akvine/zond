@@ -70,4 +70,41 @@ class CallGraphTest {
                 .orElseThrow(() -> new AssertionError("В коде нет вызова " + call));
         return graph.targetsOf(site).stream().map(MethodDeclaration::getNameAsString).toList();
     }
+
+    @Test
+    public void selectsUniqueMethodBoundButDoesNotGuessSubtypingWithoutSolver() {
+        SourceFile source = RuleTests.parse(Path.of("Routing.java"), """
+                class Routing {
+                    public static class Json {}
+                    public static class Text {}
+                    public <T> void emit(Json codec, T value) {}
+                    public void emit(Text codec, Object value) {}
+                    public <T extends Number> void print(Json codec, T value) {}
+                    public void print(Text codec, Number value) {}
+                    public <T> void send(Json codec, T[] values) {}
+                    public void send(Text codec, Object[] values) {}
+                    public <T> void choose(T value) {}
+                    public void choose(CharSequence value) {}
+                    public void run(Json json, Text text, Object value, Object[] items, Number n, String body) {
+                        emit(json, value);
+                        emit(text, value);
+                        print(json, n);
+                        send(json, items);
+                        choose(body);
+                        choose(value);
+                    }
+                }
+                """);
+        List<SourceFile> sources = List.of(source);
+        CallGraph graph = CallGraph.of(sources);
+        List<MethodCallExpr> calls = source.nodesOf(MethodCallExpr.class);
+        assertThat(calls).hasSize(6);
+        for (int index : List.of(0, 2, 3, 5)) {
+            assertThat(graph.targetsOf(calls.get(index))).singleElement()
+                    .satisfies(method -> assertThat(method.getTypeParameters()).hasSize(1));
+        }
+        assertThat(graph.targetsOf(calls.get(1))).singleElement()
+                .satisfies(method -> assertThat(method.getTypeParameters()).isEmpty());
+        assertThat(graph.targetsOf(calls.get(4))).isEmpty();
+    }
 }

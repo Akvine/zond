@@ -6,11 +6,14 @@ import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import ru.akvine.zond.rules.support.ArgumentFacts;
+import ru.akvine.zond.rules.support.FactoryInputs;
+import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.privacy.LocalMutations.Write;
 import ru.akvine.zond.rules.support.privacy.PrivateValue.Origin;
+import ru.akvine.zond.rules.support.text.TextSnapshot;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -90,22 +93,52 @@ public final class ContainerValues {
         return MethodCalls.isStaticCallOn(call, "java.util." + type);
     }
 
-    public Optional<PrivateValue> evaluate(Expression source, Expression site, ArgumentFacts facts,
-                                           Function<Expression, PrivateValue> evaluator) {
+    /** Внутри Collection.toString() и Map.toString() сам массив выводится по идентичности. */
+    public static boolean arrayIdentity(Expression input) {
+        Expression value = LocalTypes.initialExpression(input);
+        while (value.isCastExpr()) {
+            if (value.asCastExpr().getType().isArrayType()) {
+                return true;
+            }
+            value = Nodes.unwrap(value.asCastExpr().getExpression());
+        }
+        return value.isArrayInitializerExpr() || value.isArrayCreationExpr()
+                || (value.isNameExpr() || value.isFieldAccessExpr())
+                && LibraryTypes.declared(value).filter(type -> type.isArrayType()).isPresent();
+    }
+
+    public Optional<PrivateValue> evaluate(Expression source, Expression site, RenderObservation observation) {
         Expression receiver = Nodes.unwrap(source);
         Expression initial = LocalTypes.initialExpression(receiver);
         Kind kind = kind(initial);
+        if (receiver == site && (kind == Kind.TEXT || kind == null && (initial.isMethodCallExpr() || initial.isNameExpr()))) {
+            Optional<TextSnapshot> text = TextSnapshot.of(receiver, observation.at(), null);
+            if (text.isPresent()) {
+                PrivateValue result = SAFE;
+                for (Expression input : text.get().inputs()) {
+                    result = result.or(observation.snapshot().apply(input));
+                }
+                return Optional.of(result.indirect(text.get().conditional()));
+            }
+        }
         if (kind == null) {
             return Optional.empty();
         }
-        List<Write> writes = mutations.before(receiver, site);
+        List<Write> writes = mutations.before(receiver, observation.at());
         if (writes.size() > MAX_WRITES) {
             return Optional.empty();
         }
-        State state = new State(kind, facts, evaluator);
+        Function<Expression, PrivateValue> element = observation::element;
+        if (kind == Kind.TEXT) {
+            element = observation.snapshot();
+        } else if (observation.format() == DiagnosticFlow.RenderFormat.TEXT && receiver == site
+                && (kind == Kind.SEQUENCE || kind == Kind.MAP)) {
+            element = item -> arrayIdentity(item) ? SAFE : observation.element(item);
+        }
+        State state = new State(kind, observation.facts(), element, observation::key);
         state.initialize(initial);
         for (Write write : writes) {
-            state.apply(write, write.conditional(site));
+            state.apply(write, write.conditional(observation.at()));
         }
         return Optional.of(state.select(site, receiver == site).indirect(false));
     }
@@ -114,12 +147,15 @@ public final class ContainerValues {
         private final Kind kind;
         private final ArgumentFacts facts;
         private final Function<Expression, PrivateValue> evaluator;
+        private final Function<Expression, PrivateValue> keyEvaluator;
         private final Map<Object, Entry> indexed = new LinkedHashMap<>();
         private final List<PrivateValue> ordered = new ArrayList<>();
         private PrivateValue unknown = SAFE;
         private boolean uncertainOrder;
 
-        public State(Kind kind, ArgumentFacts facts, Function<Expression, PrivateValue> evaluator) {
+        public State(Kind kind, ArgumentFacts facts, Function<Expression, PrivateValue> evaluator,
+                     Function<Expression, PrivateValue> keyEvaluator) {
+            this.keyEvaluator = keyEvaluator;
             this.kind = kind;
             this.facts = facts;
             this.evaluator = evaluator;
@@ -132,6 +168,9 @@ public final class ContainerValues {
                     for (int i = 0; i + 1 < args.size() && i < MAX_SLOTS * 2; i += 2) {
                         put(args.get(i), args.get(i + 1), false);
                     }
+                } else if (args.size() == 1 && (factory.getNameAsString().equals("asList")
+                        || factory.getNameAsString().equals("of")) && arrayIdentity(args.getFirst())) {
+                    sequence(FactoryInputs.arguments(factory).values());
                 } else {
                     sequence(args);
                 }
@@ -222,7 +261,7 @@ public final class ContainerValues {
             if (slot instanceof String label && !data.disclosed() && !data.safe()) {
                 data = DiagnosticLabels.key(label, Origin.CONTAINER).indirect(conditional);
             }
-            PrivateValue name = kind == Kind.MAP ? evaluator.apply(key) : SAFE;
+            PrivateValue name = kind == Kind.MAP && !arrayIdentity(key) ? keyEvaluator.apply(key) : SAFE;
             Entry entry = new Entry(name, data);
             if (slot == null) {
                 unknown = unknown.or(data.indirect(true));

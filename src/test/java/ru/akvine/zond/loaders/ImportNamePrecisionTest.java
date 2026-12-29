@@ -94,4 +94,46 @@ public class ImportNamePrecisionTest {
         FileSystemSourceLoader.dropTokens(unit);
         return unit;
     }
+
+    @Test
+    public void cachedPackagesKeepAnnotationsPositionsAndIndependentCopy() {
+        CompilationUnit unit = parsed("@Deprecated package com.company.orders.api;");
+        String initialText = unit.toString();
+        List<String> names = describeNames(unit);
+        ImportName.prepare(unit);
+        ImportName.prepare(unit);
+
+        Name original = unit.getPackageDeclaration().orElseThrow().getName();
+        assertThat(original.asString()).isEqualTo("com.company.orders.api").isSameAs(original.asString());
+        assertThat(original.getParentNode()).containsSame(unit.getPackageDeclaration().orElseThrow());
+        assertThat(describeNames(unit)).isEqualTo(names);
+        assertThat(unit.toString()).isEqualTo(initialText);
+        CompilationUnit copy = unit.clone();
+        assertThat(copy).isEqualTo(unit);
+        Name other = copy.getPackageDeclaration().orElseThrow().getName();
+        other.getQualifier().orElseThrow().getQualifier().orElseThrow().setIdentifier("branch");
+        assertThat(TypeImports.read(copy).packageName()).isEqualTo("com.branch.orders.api");
+        assertThat(TypeImports.read(unit).packageName()).isEqualTo("com.company.orders.api");
+
+        original.setQualifier(new Name("local"));
+        assertThat(TypeImports.read(unit).packageName()).isEqualTo("local.api");
+    }
+
+    @Test
+    public void preservesPackageTokensMetadataAndUnqualifiedNames() {
+        CompilationUnit unit = StaticJavaParser.parse("package com.company.api; class Sample {}");
+        Name name = unit.getPackageDeclaration().orElseThrow().getName();
+        ImportName.prepare(unit);
+        assertThat(unit.getPackageDeclaration().orElseThrow().getName()).isSameAs(name);
+        FileSystemSourceLoader.dropTokens(unit);
+        name.setBlockComment("visible");
+        ImportName.prepare(unit);
+        assertThat(unit.getPackageDeclaration().orElseThrow().getName()).isSameAs(name);
+        assertThat(unit.toString()).contains("visible");
+
+        CompilationUnit simple = parsed("package orders; class Sample {}");
+        Name unchanged = simple.getPackageDeclaration().orElseThrow().getName();
+        ImportName.prepare(simple);
+        assertThat(simple.getPackageDeclaration().orElseThrow().getName()).isSameAs(unchanged);
+    }
 }

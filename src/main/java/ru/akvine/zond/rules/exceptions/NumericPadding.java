@@ -48,7 +48,7 @@ public final class NumericPadding {
         return Optional.of(call.getNameAsString().equals("leftPad") ? extra + value.get() : value.get() + extra);
     }
 
-    private static String padding(Expression value) {
+    public static String padding(Expression value) {
         Expression fill = Nodes.unwrap(value);
         return fill.isCharLiteralExpr() ? String.valueOf(fill.asCharLiteralExpr().asChar())
                 : NumericText.literal(fill).orElse("");
@@ -59,13 +59,21 @@ public final class NumericPadding {
                 || !isPad(call)) {
             return false;
         }
-        long maximum = NumericText.maximum(parse);
-        int width = Long.toString(maximum, (int) radix).length() - 1;
+        return digits(call, (int) radix, safeWidth(parse, (int) radix), false, MAX_STEPS);
+    }
+
+    /** Сколько произвольных цифр без знака поместится даже при максимальном значении каждой из них. */
+    public static int safeWidth(MethodCallExpr parse, int radix) {
+        if (radix < Character.MIN_RADIX || radix > Character.MAX_RADIX) {
+            return 0;
+        }
+        boolean unsignedLong = NumberParsers.kind(parse).equals("parseUnsignedLong");
+        long maximum = unsignedLong ? -1L : NumericText.maximum(parse);
         if ((radix & (radix - 1)) == 0) {
             int bits = Long.SIZE - Long.numberOfLeadingZeros(maximum);
-            width = bits / Long.numberOfTrailingZeros(radix);
+            return bits / Integer.numberOfTrailingZeros(radix);
         }
-        return digits(call, (int) radix, width, false, MAX_STEPS);
+        return Long.toUnsignedString(maximum, radix).length() - 1;
     }
 
     private static boolean digits(Expression value, int radix, int width, boolean nonEmpty, int depth) {
@@ -94,7 +102,7 @@ public final class NumericPadding {
                 && DecimalSizeChecks.decimalText(parse.getArgument(0), parse, width);
     }
 
-    private static boolean isPad(MethodCallExpr call) {
+    public static boolean isPad(MethodCallExpr call) {
         return (call.getNameAsString().equals("leftPad") || call.getNameAsString().equals("rightPad"))
                 && call.getArguments().size() == 3 && MethodCalls.isStaticCallOn(call, COMMONS);
     }

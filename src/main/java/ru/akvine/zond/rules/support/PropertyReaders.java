@@ -1,7 +1,10 @@
 package ru.akvine.zond.rules.support;
 
+import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.expr.AnnotationExpr;
+import com.github.javaparser.ast.expr.ArrayInitializerExpr;
 import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.MemberValuePair;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import ru.akvine.zond.loaders.SpringPropertyMetadata;
 import ru.akvine.zond.models.ConfigFile;
@@ -9,7 +12,10 @@ import ru.akvine.zond.models.ScanContext;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.TextFile;
 import ru.akvine.zond.rules.files.ConfigKeys;
+import ru.akvine.zond.rules.support.binding.IndirectPropertyKeys;
 import ru.akvine.zond.rules.support.binding.MicroProfileBindings;
+import ru.akvine.zond.rules.support.binding.PropertyDefinitions;
+import ru.akvine.zond.rules.support.binding.PropertyReadNames;
 
 import java.nio.file.Path;
 import java.util.HashMap;
@@ -33,12 +39,17 @@ public final class PropertyReaders {
     private final Map<Optional<Path>, Set<SpringPropertyMetadata>> libraries = new HashMap<>();
     private final Modules modules;
     private final ProjectClasses classes;
+    private final IndirectPropertyKeys indirect;
 
     public static final class Reads {
+        private final PropertyReadNames names = new PropertyReadNames();
         private final Set<String> used = new HashSet<>();
         private final Set<String> mapPrefixes = new HashSet<>();
 
-        public boolean contains(String key) {
+        public boolean contains(String key, String raw) {
+            if (names.contains(raw)) {
+                return true;
+            }
             int index = key.indexOf('[');
             if (used.contains(key) || index > 0 && mapPrefixes.contains(key.substring(0, index))) {
                 return true;
@@ -60,6 +71,7 @@ public final class PropertyReaders {
         for (ConfigFile file : context.configFiles()) {
             file.properties().forEach(property -> candidates.add(ConfigKeys.normalize(property.key())));
         }
+        indirect = new IndirectPropertyKeys(PropertyDefinitions.of(context), classes, candidates);
         for (MicroProfileBindings.Usage usage : MicroProfileBindings.of(context).usages()) {
             String name = ConfigKeys.normalize(usage.key());
             Reads reads = Modules.fileOf(usage.source()).map(this::scope).orElse(common);
@@ -75,26 +87,23 @@ public final class PropertyReaders {
                         .add(source.unit().getData(SpringPropertyMetadata.KEY));
             }
             for (StringLiterals.LiteralText literal : StringLiterals.findComplete(source)) {
-                record(literal.text(), reads);
+                literal(literal, reads);
             }
             for (AnnotationExpr annotation : source.nodesOf(AnnotationExpr.class)) {
-                if (CONDITIONS.contains(annotation.getName().getIdentifier())) {
+                if (CONDITIONS.contains(annotation.getName().getIdentifier())
+                        && AnnotationOrigin.matches(annotation, "org.springframework.boot.autoconfigure.condition")) {
                     condition(annotation, reads);
                 }
             }
             for (MethodCallExpr call : source.nodesOf(MethodCallExpr.class)) {
-                if (call.getNameAsString().equals("bind") && call.getArguments().size() == 2) {
-                    mapBinding(call, reads);
-                }
                 if (ACCESS.contains(call.getNameAsString()) && !call.getArguments().isEmpty()) {
-                    DynamicPropertyKeys.read(call, classes)
-                            .ifPresent(pattern -> pattern.matchCandidates(candidates, reads.used::add));
+                    access(call, source.path(), reads);
                 }
             }
         }
         for (ConfigFile file : context.configFiles()) {
             Reads reads = scope(file.path());
-            file.properties().forEach(property -> record(property.value(), reads));
+            file.properties().forEach(property -> placeholders(property.value(), reads));
         }
         for (TextFile file : context.textFiles()) {
             Reads reads = scope(file.path());
@@ -107,6 +116,51 @@ public final class PropertyReaders {
         }
     }
 
+    public void literal(StringLiterals.LiteralText literal, Reads reads) {
+        String text = literal.text();
+        if (text.contains("${")) {
+            placeholders(text, reads);
+            return;
+        }
+        Node parent = literal.node().getParentNode().orElse(null);
+        if (parent instanceof MethodCallExpr call && ACCESS.contains(call.getNameAsString())
+                && DynamicPropertyKeys.source(call)) {
+            // Отдельно проверяем только ключ. Второй аргумент getProperty может быть запасным значением.
+            return;
+        }
+        if (parent instanceof AnnotationExpr || parent instanceof MemberValuePair || parent instanceof ArrayInitializerExpr) {
+            AnnotationExpr annotation = literal.node().findAncestor(AnnotationExpr.class).orElse(null);
+            if (annotation != null && (CONDITIONS.contains(annotation.getName().getIdentifier())
+                    || ValuePlaceholders.isValue(annotation) && !text.contains("#{"))) {
+                return;
+            }
+        }
+        record(text, reads);
+    }
+
+    public void placeholders(String text, Reads reads) {
+        if (text != null && text.contains("${")) {
+            ValuePlaceholders.references(text, key -> reads.names.add(key, true));
+        }
+    }
+
+    public void access(MethodCallExpr call, Path reader, Reads reads) {
+        if (DynamicPropertyKeys.source(call)) {
+            Expression key = LocalTypes.initialExpression(call.getArgument(0));
+            boolean spring = DynamicPropertyKeys.springEnvironment(call);
+            if (indirect.record(key, reader, spring, reads.names)) {
+                return;
+            }
+            Optional<String> value = AnnotationValues.text(key, classes);
+            if (value.isPresent()) {
+                reads.names.add(value.get(), spring);
+                return;
+            }
+        }
+        DynamicPropertyKeys.read(call, classes)
+                .ifPresent(pattern -> pattern.matchCandidates(candidates, reads.used::add));
+    }
+
     private Reads scope(Path file) {
         return modules.applicationOf(file)
                 .map(module -> applications.computeIfAbsent(module, ignored -> new Reads())).orElse(common);
@@ -116,46 +170,32 @@ public final class PropertyReaders {
         if (key.startsWith("%") && key.contains(".")) {
             key = key.substring(key.indexOf('.') + 1);
         }
-        String actualKey = key;
-        if (common.contains(actualKey)) {
+        String raw = key;
+        String actualKey = ConfigKeys.normalize(key);
+        if (common.contains(actualKey, raw)) {
             return true;
         }
         Optional<Path> application = modules.applicationOf(file);
         if (application.isPresent()) {
             Path module = application.get();
-            if (readsIn(module, actualKey)) {
+            if (readsIn(module, actualKey, raw)) {
                 return true;
             }
             for (Path dependency : modules.relatedModules(module)) {
-                if (readsIn(dependency, actualKey)) {
+                if (readsIn(dependency, actualKey, raw)) {
                     return true;
                 }
             }
-        } else if (applications.values().stream().anyMatch(reads -> reads.contains(actualKey))) {
+        } else if (applications.values().stream().anyMatch(reads -> reads.contains(actualKey, raw))) {
             return true;
         }
         Set<SpringPropertyMetadata> metadata = libraries.get(modules.moduleOf(file));
         return metadata != null && metadata.stream().anyMatch(library -> library.recognizes(actualKey));
     }
 
-    private boolean readsIn(Path module, String key) {
+    public boolean readsIn(Path module, String key, String raw) {
         Reads reads = applications.get(module);
-        return reads != null && reads.contains(key);
-    }
-
-    private void mapBinding(MethodCallExpr call, Reads reads) {
-        Expression scope = call.getScope().orElse(null);
-        if (!(Nodes.unwrap(call.getArgument(1)) instanceof MethodCallExpr bindable)
-                || !bindable.getNameAsString().equals("mapOf")
-                || !MethodCalls.isStaticCallOn(bindable, "org.springframework.boot.context.properties.bind.Bindable")) {
-            return;
-        }
-        boolean factory = scope instanceof MethodCallExpr get && get.getNameAsString().equals("get")
-                && MethodCalls.isStaticCallOn(get, "org.springframework.boot.context.properties.bind.Binder");
-        if (factory || scope != null && LibraryTypes.isType(scope, "org.springframework.boot.context.properties.bind.Binder")) {
-            AnnotationValues.text(call.getArgument(0), classes).filter(name -> !name.isBlank())
-                    .map(ConfigKeys::normalize).ifPresent(reads.mapPrefixes::add);
-        }
+        return reads != null && reads.contains(key, raw);
     }
 
     private void condition(AnnotationExpr annotation, Reads reads) {
@@ -164,7 +204,7 @@ public final class PropertyReaders {
             prefix += ".";
         }
         for (String name : AnnotationValues.keys(annotation, Set.of("name", "value"), classes)) {
-            record(prefix + name, reads);
+            reads.names.add(prefix + name, true);
         }
     }
 

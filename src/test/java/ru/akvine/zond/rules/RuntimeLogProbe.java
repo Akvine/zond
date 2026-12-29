@@ -6,11 +6,15 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 
 import javax.tools.ToolProvider;
+import java.io.File;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -23,16 +27,32 @@ public final class RuntimeLogProbe {
     private RuntimeLogProbe() {
     }
 
+    public static String location(Class<?> type) throws java.net.URISyntaxException {
+        return Path.of(type.getProtectionDomain().getCodeSource().getLocation().toURI()).toString();
+    }
+
     public static List<ILoggingEvent> execute(Path folder, String source, Invocation invocation) throws Exception {
         return execute(folder, source, invocation, false);
     }
 
     public static List<ILoggingEvent> execute(Path folder, String source, Invocation invocation,
-                                              boolean formatImmediately) throws Exception {
+                                              boolean formatImmediately, Class<?>... dependencies) throws Exception {
+        return execute(folder, source, invocation, formatImmediately, List.of("-proc:none"), dependencies);
+    }
+
+    public static List<ILoggingEvent> execute(Path folder, String source, Invocation invocation,
+                                              boolean formatImmediately, List<String> processing,
+                                              Class<?>... dependencies) throws Exception {
         Path program = Files.writeString(folder.resolve("DisclosureProbe.java"), source);
-        Path api = Path.of(org.slf4j.Logger.class.getProtectionDomain().getCodeSource().getLocation().toURI());
-        int result = ToolProvider.getSystemJavaCompiler().run(null, null, null, "-proc:none", "-cp", api.toString(),
-                "-d", folder.toString(), program.toString());
+        Set<String> classpath = new LinkedHashSet<>();
+        classpath.add(location(org.slf4j.Logger.class));
+        for (Class<?> dependency : dependencies) {
+            classpath.add(location(dependency));
+        }
+        List<String> options = new ArrayList<>(processing);
+        options.addAll(List.of("-encoding", "UTF-8", "-cp", String.join(File.pathSeparator, classpath),
+                "-d", folder.toString(), program.toString()));
+        int result = ToolProvider.getSystemJavaCompiler().run(null, null, null, options.toArray(String[]::new));
         assertThat(result).isZero();
         LoggerContext context = new LoggerContext();
         ListAppender<ILoggingEvent> sink = new ListAppender<>() {

@@ -23,6 +23,7 @@ import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.ConstantDeclarations;
 import ru.akvine.zond.rules.support.ConstantValues;
 import ru.akvine.zond.rules.support.ExecutionSources;
+import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.Secrets;
 import ru.akvine.zond.rules.support.TestClasses;
@@ -33,9 +34,12 @@ import ru.akvine.zond.rules.support.privacy.CredentialText;
 import ru.akvine.zond.rules.support.privacy.CredentialContracts;
 import ru.akvine.zond.rules.support.privacy.RedactionDictionary;
 import ru.akvine.zond.rules.support.privacy.DiagnosticMethods;
+import ru.akvine.zond.rules.support.privacy.DiagnosticSources;
+import ru.akvine.zond.rules.support.privacy.InputPaths;
 import ru.akvine.zond.rules.support.privacy.CredentialValues.Kind;
 import ru.akvine.zond.rules.support.privacy.JavaCredentialSites;
 import ru.akvine.zond.rules.support.privacy.JavaCredentialSites.Argument;
+import ru.akvine.zond.rules.support.BranchConditions;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -87,9 +91,14 @@ public class HardcodedCredentialsRule extends AbstractRule implements ProjectRul
         }
         for (CredentialContracts.Use use : uses) {
             int before = violations.size();
-            checkArgument(use.file(), use.site(), use.name(), use.argument(), violations);
+            checkArgument(use.file(), use.site(), use.name(), use.argument(), violations, use.paths());
             if (dictionary != null && violations.size() > before) {
-                protect(dictionary, use.argument().value(), MAX_BRANCHES);
+                if (use.paths().restricted()) {
+                    CredentialText.alternatives(use.argument().value(), use.paths())
+                            .forEach(candidate -> dictionary.credential(candidate.text()));
+                } else {
+                    protect(dictionary, use.argument().value(), MAX_BRANCHES);
+                }
             }
         }
         return violations;
@@ -104,27 +113,29 @@ public class HardcodedCredentialsRule extends AbstractRule implements ProjectRul
             protect(dictionary, choice.getThenExpr(), depth - 1);
             protect(dictionary, choice.getElseExpr(), depth - 1);
         } else {
-            CredentialText.ofExpression(value).ifPresent(candidate -> dictionary.credential(candidate.text()));
+            CredentialText.alternatives(value).forEach(candidate -> dictionary.credential(candidate.text()));
         }
     }
 
     public void declarations(SourceFile sourceFile, List<Violation> violations, RedactionDictionary dictionary) {
         for (VariableDeclarator variable : sourceFile.nodesOf(VariableDeclarator.class)) {
             String name = variable.getNameAsString();
-            if (variable.getInitializer().isPresent() && CredentialValues.secretKey(name)) {
+            if (variable.getInitializer().isPresent() && (CredentialValues.secretKey(name)
+                    || CredentialContracts.sensitive(variable))) {
                 checkBinding(sourceFile, variable, name, variable.getInitializer().get(), violations);
             }
         }
         for (AssignExpr assign : sourceFile.nodesOf(AssignExpr.class)) {
             if (assign.getOperator() == AssignExpr.Operator.ASSIGN) {
-                targetName(assign.getTarget()).filter(CredentialValues::secretKey)
+                targetName(assign.getTarget()).filter(name -> CredentialValues.secretKey(name)
+                                || LocalTypes.findDeclaration(assign.getTarget()).filter(CredentialContracts::sensitive).isPresent())
                         .ifPresent(name -> checkBinding(sourceFile, assign, name, assign.getValue(), violations));
             }
         }
         for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
             String name = method.getNameAsString();
-            if (method.getParameters().isEmpty() && CredentialValues.secretKey(name)
-                    && (method.getType().isArrayType() || method.getType().isClassOrInterfaceType())) {
+            if ((method.getParameters().isEmpty() && CredentialValues.secretKey(name)
+                    || DiagnosticSources.annotation(method).secret() != null) && (method.getType().isArrayType() || method.getType().isClassOrInterfaceType())) {
                 for (Expression result : DiagnosticMethods.returns(method)) {
                     checkBinding(sourceFile, result, name, result, violations);
                     if (dictionary != null) {
@@ -156,7 +167,13 @@ public class HardcodedCredentialsRule extends AbstractRule implements ProjectRul
         Expression value = Nodes.unwrap(input);
         if (value instanceof MethodCallExpr call && DEFAULT_READS.contains(call.getNameAsString())
                 && call.getArguments().size() == 2) {
-            if (JavaCredentialSites.argument(call).isEmpty()) {
+            Expression stored = JavaCredentialSites.existingEntry(call);
+            if (stored != null) {
+                if (JavaCredentialSites.text(call.getArgument(0)).filter(CredentialValues::secretKey).isEmpty()) {
+                    inspect(stored, name, false, false, MAX_BRANCHES)
+                            .ifPresent(evidence -> report(file, site, name, evidence, violations));
+                }
+            } else if (JavaCredentialSites.argument(call).isEmpty()) {
                 Expression alternative = call.getArgument(call.getArguments().size() - 1);
                 checkArgument(file, site, name, new Argument(alternative, false, true, false), violations);
             }
@@ -167,19 +184,29 @@ public class HardcodedCredentialsRule extends AbstractRule implements ProjectRul
     }
 
     public void checkArgument(SourceFile file, Node site, String name, Argument use, List<Violation> violations) {
-        inspect(use.value(), name, true, use.authorization(), MAX_BRANCHES).ifPresent(evidence -> {
+        checkArgument(file, site, name, use, violations, null);
+    }
+
+    public void checkArgument(SourceFile file, Node site, String name, Argument use, List<Violation> violations,
+                              InputPaths paths) {
+        inspect(use.value(), name, true, use.authorization(), MAX_BRANCHES, paths).ifPresent(evidence -> {
             boolean fallback = use.fallback() || evidence.fallback();
             report(file, site, name + "(...)", new Evidence(false, fallback, use.definite() && !fallback), violations);
         });
     }
 
     public Optional<Evidence> inspect(Expression expression, String name, boolean direct, boolean authorization, int depth) {
+        return inspect(expression, name, direct, authorization, depth, null);
+    }
+
+    public Optional<Evidence> inspect(Expression expression, String name, boolean direct, boolean authorization,
+                                      int depth, InputPaths paths) {
         if (depth <= 0) {
             return Optional.empty();
         }
         Expression value = Nodes.unwrap(expression);
-        if (value instanceof ConditionalExpr choice) {
-            Optional<Boolean> condition = ConstantValues.condition(choice.getCondition());
+        if (value instanceof ConditionalExpr choice && (paths == null || !paths.restricted())) {
+            Optional<Boolean> condition = BranchConditions.known(choice);
             if (condition.isPresent()) {
                 return inspect(condition.get() ? choice.getThenExpr() : choice.getElseExpr(),
                         name, direct, authorization, depth - 1);
@@ -195,10 +222,16 @@ public class HardcodedCredentialsRule extends AbstractRule implements ProjectRul
                 .isPresent()) {
             return Optional.empty();
         }
-        CredentialText.Constant constant = CredentialText.ofExpression(value).orElse(null);
-        if (constant == null) {
-            return Optional.empty();
+        for (CredentialText.Constant candidate : CredentialText.alternatives(value, paths)) {
+            Optional<Evidence> evidence = evidence(candidate, name, direct, authorization);
+            if (evidence.isPresent()) {
+                return evidence;
+            }
         }
+        return Optional.empty();
+    }
+
+    public Optional<Evidence> evidence(CredentialText.Constant constant, String name, boolean direct, boolean authorization) {
         String text = constant.text();
         Kind kind = CredentialValues.classify(name, text);
         if (kind == Kind.ABSENT || authorization && !AUTH_SCHEME.matcher(text).matches()) {

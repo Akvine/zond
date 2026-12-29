@@ -2,11 +2,9 @@ package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.VariableDeclarator;
-import com.github.javaparser.ast.expr.ArrayAccessExpr;
 import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
-import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.ast.expr.NameExpr;
 
 import java.util.List;
@@ -33,34 +31,52 @@ public final class LoggedText {
             return Optional.of(formatted.get().stream().map(LogBindings.Field::value).toList());
         }
         String method = call.getNameAsString();
-        if (method.equals("encode") && call.getArguments().size() == 2
-                && MethodCalls.isStaticCallOn(call, "java.net.URLEncoder")) {
-            return Optional.of(List.of());
+        Optional<List<Expression>> encoding = LogEncoding.inputs(call);
+        if (encoding.isPresent()) {
+            return encoding;
         }
-        if (method.equals("encodeToString") && call.getScope().map(LocalTypes::initialExpression)
-                .orElse(null) instanceof MethodCallExpr encoder && encoder.getArguments().isEmpty()
-                && (encoder.getNameAsString().equals("getEncoder") || encoder.getNameAsString().equals("getUrlEncoder"))
-                && MethodCalls.isStaticCallOn(encoder, "java.util.Base64")) {
-            return Optional.of(List.of());
+        Optional<List<Expression>> json = LogJson.inputs(call);
+        if (json.isPresent()) {
+            return json;
         }
-        if (call.getScope().isEmpty()) {
-            return Optional.empty();
+        Optional<List<Expression>> separated = SeparatedText.inputs(call);
+        if (separated.isPresent()) {
+            return separated;
+        }
+        Optional<List<Expression>> stream = LogStream.inputs(call);
+        if (stream.isPresent() || call.getScope().isEmpty()) {
+            return stream;
         }
         Expression scope = Nodes.unwrap(call.getScope().get());
-        if (singleLineStreamResult(call, scope)) {
-            return Optional.of(call.getArguments());
+        if (method.equals("toString") && call.getArguments().isEmpty()
+                && EncodingTransfers.buffer(scope, 0).kind() == EncodingTransfers.Kind.BYTE_BUFFER) {
+            return Optional.of(List.of());
         }
         if (METADATA.contains(method) && string(scope)) {
             return Optional.of(List.of());
         }
-        if (!replacement(call) || !string(scope)) {
+        LogReplacement step = LogReplacement.of(call);
+        if (step == null) {
             return Optional.empty();
         }
-        return Optional.of(singleLine(call) ? List.of() : List.of(scope, call.getArgument(1)));
+        return Optional.of(singleLine(call) ? List.of() : List.of(step.input(), step.replacement()));
     }
 
     public static boolean encodedRequestPart(MethodCallExpr call) {
-        return ENCODED.contains(call.getNameAsString()) && call.getScope().isPresent();
+        if (!ENCODED.contains(call.getNameAsString()) || call.getScope().isEmpty()) {
+            return false;
+        }
+        return !projectAccessor(call);
+    }
+
+    /** Совпадение имени геттера DTO с методом ServletRequest ничего не говорит об источнике текста. */
+    public static boolean projectAccessor(MethodCallExpr call) {
+        String name = call.getNameAsString();
+        int arity = call.getArguments().size();
+        return call.getScope().flatMap(ConcreteReceiver::owner).filter(owner ->
+                DeclaredMembers.of(owner).methods(name).stream()
+                        .anyMatch(method -> ReturnContracts.accepts(method, arity))
+                        || PersistenceAccessors.generated(owner, name, arity).isPresent()).isPresent();
     }
 
     public static boolean decodedRequest(MethodCallExpr call) {
@@ -68,38 +84,6 @@ public final class LoggedText {
                 && MethodCalls.isStaticCallOn(call, "java.net.URLDecoder")
                 && LocalTypes.initialExpression(call.getArgument(0)) instanceof MethodCallExpr input
                 && encodedRequestPart(input);
-    }
-
-    public static boolean singleLineStreamResult(MethodCallExpr call, Expression scope) {
-        if (call.getNameAsString().equals("orElse") && call.getArguments().size() == 1
-                && scope instanceof MethodCallExpr first && first.getArguments().isEmpty()
-                && (first.getNameAsString().equals("findFirst") || first.getNameAsString().equals("findAny"))) {
-            return first.getScope().filter(LoggedText::lines).isPresent();
-        }
-        return call.getNameAsString().equals("reduce") && call.getArguments().size() == 2 && lines(scope)
-                && call.getArgument(1) instanceof MethodReferenceExpr reducer
-                && reducer.getIdentifier().equals("concat") && reducer.getScope().toString().equals("String");
-    }
-
-    public static boolean lines(Expression scope) {
-        return scope instanceof MethodCallExpr lines && lines.getNameAsString().equals("lines")
-                && lines.getArguments().isEmpty() && lines.getScope().filter(LoggedText::string).isPresent();
-    }
-
-    /** При положительном limit в последней части остаётся вся необработанная строка. */
-    public static boolean splitPart(ArrayAccessExpr access) {
-        if (!(Nodes.unwrap(access.getName()) instanceof MethodCallExpr split)
-                || !split.getNameAsString().equals("split") || split.getScope().filter(LoggedText::string).isEmpty()
-                || split.getArguments().isEmpty() || split.getArguments().size() > 2
-                || LogBindings.text(split.getArgument(0)).map(LineBreakPattern::removedBy).orElse(0) != LineBreakPattern.BOTH) {
-            return false;
-        }
-        if (split.getArguments().size() == 1) {
-            return true;
-        }
-        Long limit = ConstantOperations.number(split.getArgument(1));
-        Long index = ConstantOperations.number(access.getIndex());
-        return limit != null && (limit <= 0 || index != null && index >= 0 && index < limit - 1);
     }
 
     public static boolean replacement(MethodCallExpr call) {
@@ -110,12 +94,17 @@ public final class LoggedText {
     public static boolean string(Expression value) {
         Expression current = value;
         for (int step = 0; step < MAX_STEPS; step++) {
+            if (current instanceof MethodCallExpr transform && LogReplacement.matcherReplacement(transform)
+                    && LogReplacement.of(transform) != null) {
+                return true;
+            }
             if (current instanceof MethodCallExpr call && STRING_TRANSFORMS.contains(call.getNameAsString())
                     && call.getScope().isPresent()) {
                 current = Nodes.unwrap(call.getScope().get());
             } else {
                 return current.isStringLiteralExpr() || current.isTextBlockLiteralExpr()
                         || LocalTypes.typeOf(current).filter("String"::equals).isPresent()
+                        || current instanceof NameExpr name && LogStream.stringParameter(name)
                         || current instanceof MethodCallExpr read && read.getNameAsString().equals("getParameter")
                         && read.getScope().flatMap(LocalTypes::typeOf)
                         .filter(type -> type.equals("HttpServletRequest") || type.equals("ServletRequest")).isPresent();
@@ -133,25 +122,24 @@ public final class LoggedText {
                 current = assigned(name);
                 continue;
             }
-            if (!(current instanceof MethodCallExpr call) || call.getScope().isEmpty()
-                    || !STRING_TRANSFORMS.contains(call.getNameAsString())) {
+            if (!(current instanceof MethodCallExpr call) || call.getScope().isEmpty()) {
                 return false;
             }
-            if (replacement(call)) {
-                boolean regex = call.getNameAsString().equals("replaceAll");
-                String pattern = text(call.getArgument(0));
-                String value = text(call.getArgument(1));
-                if (pattern == null || value == null || regex && value.indexOf('$') >= 0
-                        || (LineBreakPattern.present(value) & needed) != 0) {
+            LogReplacement replacement = LogReplacement.of(call);
+            if (replacement != null) {
+                if ((replacement.added() & needed) != 0) {
                     return false;
                 }
-                int removed = regex ? LineBreakPattern.removedBy(pattern) : LineBreakPattern.literal(pattern);
-                needed &= ~removed;
+                needed &= ~replacement.removed();
                 if (needed == 0) {
                     return true;
                 }
+                current = replacement.input();
+            } else if (STRING_TRANSFORMS.contains(call.getNameAsString())) {
+                current = Nodes.unwrap(call.getScope().get());
+            } else {
+                return false;
             }
-            current = Nodes.unwrap(call.getScope().get());
         }
         return false;
     }

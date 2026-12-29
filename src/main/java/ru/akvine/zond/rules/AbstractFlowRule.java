@@ -91,15 +91,15 @@ public abstract class AbstractFlowRule extends AbstractRule implements ProjectRu
                     FlowAnalysis.Finding finding = located.finding();
                     FindingEvidence.Kind basis = finding.cause() == null
                             ? FindingEvidence.Kind.FLOW : FindingEvidence.Kind.CALL_CHAIN;
-                    FindingEvidence evidence = finding.node().getRange()
-                            .map(range -> new FindingEvidence(basis, range.begin.column, range.end.line, range.end.column, ""))
-                            .orElseGet(() -> new FindingEvidence(basis, 0, ""));
-                    Violation violation = violation(located.file(), finding.node(), finding.message())
-                            .withEvidence(evidence);
                     Finding root = finding;
                     while (root.cause() != null) {
                         root = root.cause();
                     }
+                    List<FindingEvidence.Origin> origins = root != finding
+                            && root.node().findCompilationUnit().orElse(null) == located.file().unit()
+                            ? List.of(FindingEvidence.Origin.at(located.file().path(), root.node())) : List.of();
+                    Violation violation = violation(located.file(), finding.node(), finding.message())
+                            .withEvidence(FindingEvidence.at(finding.node(), basis, origins));
                     Optional<AnalysisRun> run = ru.akvine.zond.models.AnalysisRun.of(finding.node());
                     if (run.isPresent()) {
                         run.get().cause(violation, root.origin() != null ? root.origin() : root.node());

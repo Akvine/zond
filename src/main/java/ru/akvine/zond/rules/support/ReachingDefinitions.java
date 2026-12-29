@@ -123,8 +123,19 @@ public final class ReachingDefinitions {
         }
     }
 
+    private final ArgumentFacts arguments;
+
     private ReachingDefinitions(boolean separateUpdates) {
+        this(separateUpdates, null);
+    }
+
+    private ReachingDefinitions(boolean separateUpdates, ArgumentFacts arguments) {
         this.separateUpdates = separateUpdates;
+        this.arguments = arguments;
+    }
+
+    public Optional<Boolean> conditionOf(Expression input) {
+        return arguments == null ? ConstantValues.condition(input) : arguments.condition(input);
     }
 
     /**
@@ -138,7 +149,11 @@ public final class ReachingDefinitions {
 
     /** Достигающие записи для сравнения значений. Инкремент и составное присваивание меняют версию переменной. */
     public static ReachingDefinitions forValueReads(Node callable) {
-        ReachingDefinitions analysis = new ReachingDefinitions(true);
+        return forValueReads(callable, null);
+    }
+
+    public static ReachingDefinitions forValueReads(Node callable, ArgumentFacts arguments) {
+        ReachingDefinitions analysis = new ReachingDefinitions(true, arguments);
         analysis.collectTracked(callable);
         analysis.analyze(callable);
         return analysis;
@@ -305,7 +320,7 @@ public final class ReachingDefinitions {
             // вычисляется только при AssertionError, с него нет нормального выхода.
             State enabled = state.copy();
             visit(assertion.getCheck(), enabled);
-            Optional<Boolean> condition = ConstantValues.condition(assertion.getCheck());
+            Optional<Boolean> condition = conditionOf(assertion.getCheck());
             if (!condition.orElse(false)) {
                 assertion.getMessage().ifPresent(message -> visit(message, enabled.copy()));
             }
@@ -327,7 +342,7 @@ public final class ReachingDefinitions {
 
     private State executeIf(IfStmt branch, State state) {
         visit(branch.getCondition(), state);
-        Optional<Boolean> known = ConstantValues.condition(branch.getCondition());
+        Optional<Boolean> known = conditionOf(branch.getCondition());
         if (known.isPresent()) {
             if (known.get()) {
                 return execute(branch.getThenStmt(), state);
@@ -356,7 +371,7 @@ public final class ReachingDefinitions {
     // Голова цикла копит все, что приходит с прошлых итераций; выход - с головы (условие ложно) и из break
     private State loop(Statement owner, Expression condition, Statement body, List<Expression> update,
                        VariableDeclarationExpr element, State entry) {
-        Optional<Boolean> known = condition == null ? Optional.empty() : ConstantValues.condition(condition);
+        Optional<Boolean> known = condition == null ? Optional.empty() : conditionOf(condition);
         if (known.filter(value -> !value).isPresent()) {
             visit(condition, entry);
             return entry;
@@ -396,7 +411,8 @@ public final class ReachingDefinitions {
 
     private State executeSwitch(SwitchNode choice, State state) {
         visit(choice.getSelector(), state);
-        Optional<List<SwitchEntry>> live = ConstantValues.liveEntries(choice);
+        Optional<List<SwitchEntry>> live = arguments == null ? ConstantValues.liveEntries(choice)
+                : ConstantValues.liveEntries(choice, arguments.constant(choice.getSelector()));
         List<SwitchEntry> entries = live.orElseGet(choice::getEntries);
         boolean hasDefault = entries.stream().anyMatch(entry -> entry.getLabels().isEmpty());
         transfers.enter((Node) choice);
@@ -549,7 +565,7 @@ public final class ReachingDefinitions {
         }
         if (expression instanceof ConditionalExpr branch) {
             visit(branch.getCondition(), state);
-            Optional<Boolean> known = ConstantValues.condition(branch.getCondition());
+            Optional<Boolean> known = conditionOf(branch.getCondition());
             if (known.isPresent()) {
                 visit(known.get() ? branch.getThenExpr() : branch.getElseExpr(), state);
                 return;
@@ -564,7 +580,7 @@ public final class ReachingDefinitions {
         if (expression instanceof BinaryExpr binary
                 && (binary.getOperator() == BinaryExpr.Operator.AND || binary.getOperator() == BinaryExpr.Operator.OR)) {
             visit(binary.getLeft(), state);
-            Optional<Boolean> left = ConstantValues.condition(binary.getLeft());
+            Optional<Boolean> left = conditionOf(binary.getLeft());
             if (left.isPresent()) {
                 if (left.get() == (binary.getOperator() == BinaryExpr.Operator.AND)) {
                     visit(binary.getRight(), state);

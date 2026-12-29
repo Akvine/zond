@@ -76,9 +76,7 @@ public final class PropertyCycles {
             if (!ValuePlaceholders.isValue(annotation)) {
                 continue;
             }
-            String text = AnnotationValues.expressions(annotation, Set.of("value")).stream()
-                    .findFirst().flatMap(value -> AnnotationValues.text(value, scan.classes()))
-                    .orElseGet(() -> ValuePlaceholders.textOf(annotation));
+            String text = ValuePlaceholders.textOf(annotation, scan.classes());
             check(annotation, ValuePlaceholders.of(text));
         }
     }

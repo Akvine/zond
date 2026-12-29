@@ -68,15 +68,18 @@ public final class LombokEntityMethods {
                 }
             }
         }
-        if (EQUALITY.equals(generator)) {
-            for (MethodDeclaration method : entity.getMethods()) {
-                if (!method.isStatic() && marked(method, generator, "Include")) {
-                    String target = Annotations.find(method, "Include")
-                            .flatMap(annotationValue -> argument(Optional.of(annotationValue), "replaces"))
-                            .flatMap(FullMatchChecks::string).filter(name -> !name.isEmpty())
-                            .orElse(method.getNameAsString());
-                    included.remove(target);
-                }
+        String option = EQUALITY.equals(generator) ? "replaces" : "name";
+        for (MethodDeclaration method : entity.getMethods()) {
+            if (method.isStatic() || !method.getParameters().isEmpty() || !marked(method, generator, "Include")) {
+                continue;
+            }
+            String target = Annotations.find(method, "Include")
+                    .flatMap(annotationValue -> argument(Optional.of(annotationValue), option))
+                    .flatMap(FullMatchChecks::string).filter(name -> !name.isEmpty())
+                    .orElse(method.getNameAsString());
+            // Явно включённое поле и метод могут отображаться одновременно.
+            if (entity.getFieldByName(target).filter(field -> marked(field, generator, "Include")).isEmpty()) {
+                included.remove(target);
             }
         }
         return included;

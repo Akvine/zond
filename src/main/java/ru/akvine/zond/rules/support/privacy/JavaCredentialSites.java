@@ -3,10 +3,12 @@ package ru.akvine.zond.rules.support.privacy;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
+import ru.akvine.zond.rules.support.ArgumentFacts;
 import ru.akvine.zond.rules.support.ConstantValues;
 import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.text.StringElements;
 
 import java.util.Optional;
 import java.util.List;
@@ -61,11 +63,20 @@ public final class JavaCredentialSites {
         if ((size == 2 || size == 3) && LOGIN.contains(name) && DiagnosticMethods.target(call).isEmpty()) {
             return Optional.of(new Argument(call.getArgument(1), isHttpHeader(call)));
         }
-        if (size == 2 && (PAIRS.contains(name) || DEFAULTS.contains(name))) {
+        if (size == 2 && (PAIRS.contains(name) || DEFAULTS.contains(name)) && existingEntry(call) == null) {
             return pair(call.getArgument(0), call.getArgument(1), DEFAULTS.contains(name),
                     !DEFAULTS.contains(name) && isHttpHeader(call));
         }
         return Optional.empty();
+    }
+
+    /** Для неизменяемой карты с известным ключом значение по умолчанию не используется. */
+    public static Expression existingEntry(MethodCallExpr call) {
+        if (!call.getNameAsString().equals("getOrDefault") || call.getArguments().size() != 2) {
+            return null;
+        }
+        Expression selected = StringElements.element(call, new ArgumentFacts());
+        return selected == call.getArgument(1) ? null : selected;
     }
 
     public static Optional<Argument> pair(Expression input, Expression value, boolean fallback, boolean knownHeader) {

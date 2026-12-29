@@ -11,13 +11,16 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractContextRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.support.Modules;
+import ru.akvine.zond.rules.support.ProjectClasses;
 import ru.akvine.zond.rules.support.ScanRoots;
+import ru.akvine.zond.rules.support.SpringPropertyCoverage;
 import ru.akvine.zond.rules.support.TestClasses;
 import ru.akvine.zond.rules.support.ValuePlaceholders;
 import ru.akvine.zond.rules.support.binding.ExternalSettings;
+import ru.akvine.zond.rules.support.binding.PropertyDefinitions;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -48,7 +51,8 @@ public class MissingConfigPropertyRule extends AbstractContextRule {
         }
         // Бин из пакета, который не сканирует ни одно приложение проекта (клиент для другого продукта),
         // здесь не создается, и его свойства в настройках этого приложения не нужны
-        Modules modules = Modules.of(context.sources());
+        PropertyDefinitions properties = PropertyDefinitions.of(context);
+        ProjectClasses classes = ProjectClasses.of(context.sources());
         ScanRoots roots = ScanRoots.of(context.sources());
         for (SourceFile sourceFile : context.sources()) {
             for (AnnotationExpr annotation : sourceFile.nodesOf(AnnotationExpr.class)) {
@@ -56,29 +60,35 @@ public class MissingConfigPropertyRule extends AbstractContextRule {
                         || annotation.findAncestor(ClassOrInterfaceDeclaration.class).filter(type -> !roots.isCreated(type)).isPresent()) {
                     continue;
                 }
-                for (ValuePlaceholders.Placeholder placeholder : ValuePlaceholders.of(annotation)) {
-                    String key = placeholder.key();
-                    boolean defined = context.configFiles().stream()
-                            .filter(file -> !modules.areSeparate(sourceFile.path(), file.path()))
-                            .anyMatch(file -> ValuePlaceholders.isDefinedIn(key, file));
-                    // Переменную окружения (DB_HOST) в файлах настроек и не задают
-                    if (!placeholder.hasDefault() && !ValuePlaceholders.isEnvironmentVariable(key) && !defined
-                            && !isSystemProperty(key) && !ExternalSettings.supplied(key, context)) {
-                        Violation violation = violation(sourceFile, annotation,
-                                "Свойства '" + key + "' нет в доступных модулю файлах настроек, а значения по умолчанию"
-                                        + " у @Value нет: если его не передают снаружи (переменная окружения,"
-                                        + " аргумент запуска), приложение не запустится; добавьте свойство либо"
-                                        + " значение по умолчанию - ${" + key + ":...}");
-                        // @Profile("stand") @Configuration class LoggingConfig: бин создается только на стенде, а его
-                        // настройки лежат там же и в репозиторий не попадают
-                        violations.add(isConditional(annotation)
-                                ? violation.withConfidence(Confidence.SUSPICION)
-                                : violation);
+                String text = ValuePlaceholders.textOf(annotation, classes);
+                List<ValuePlaceholders.Required> requests = ValuePlaceholders.required(text,
+                        key -> supplied(key, sourceFile, annotation, properties, context));
+                Set<String> missing = new HashSet<>();
+                for (ValuePlaceholders.Required request : requests) {
+                    String key = request.key();
+                    if (ValuePlaceholders.isEnvironmentVariable(key) || !missing.add(key)
+                            || supplied(key, sourceFile, annotation, properties, context)) {
+                        continue;
                     }
+                    String fallback = request.nested()
+                            ? " Подстановка требуется, если нет значения для '" + request.fallbackFor() + "'." : "";
+                    Violation violation = violation(sourceFile, annotation, "Свойства '" + key
+                            + "' нет в доступных модулю файлах настроек." + fallback
+                            + " Если значение не передано извне, Spring не сможет выполнить подстановку в @Value."
+                            + " Проверьте имя ключа или задайте значение по умолчанию ${" + key + ":...}.");
+                    violations.add(request.nested() || isConditional(annotation)
+                            ? violation.withConfidence(Confidence.SUSPICION) : violation);
                 }
             }
         }
         return violations;
+    }
+
+    public boolean supplied(String key, SourceFile source, AnnotationExpr annotation,
+                            PropertyDefinitions properties, ScanContext context) {
+        return !properties.files(key, source.path()).isEmpty() || isSystemProperty(key)
+                || SpringPropertyCoverage.guaranteed(annotation, key, Set.of())
+                || ExternalSettings.supplied(key, context);
     }
 
     // Бин под @Profile либо @ConditionalOn...: нужен не при каждом запуске

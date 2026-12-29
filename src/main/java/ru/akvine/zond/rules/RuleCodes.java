@@ -1296,4 +1296,5 @@ public class RuleCodes {
     public static final String VALIDATION_GROUP_DEFINITION_RULE_CODE = "jr:1287";
     public static final String DUPLICATE_FACTORY_KEY_RULE_CODE = "jr:1288";
     public static final String IDENTIFIER_LOOKUP_RULE_CODE = "jr:1289";
+    public static final String SKIPPED_STREAM_WRITE_RULE_CODE = "jr:1290";
 }

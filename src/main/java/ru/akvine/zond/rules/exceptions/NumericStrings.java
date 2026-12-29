@@ -78,9 +78,12 @@ public final class NumericStrings {
     }
 
     public static String slice(MethodCallExpr parse) {
+        return slice(parse, value(Nodes.unwrap(parse.getArgument(0))).orElse(null));
+    }
+
+    public static String slice(MethodCallExpr parse, String text) {
         Long begin = ConstantOperations.number(parse.getArgument(1));
         Long end = ConstantOperations.number(parse.getArgument(2));
-        String text = value(Nodes.unwrap(parse.getArgument(0))).orElse(null);
         if (text == null || begin == null || end == null || begin < 0 || end < begin || end > text.length()) {
             return null;
         }

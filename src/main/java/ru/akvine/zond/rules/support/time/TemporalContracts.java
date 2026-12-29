@@ -24,9 +24,11 @@ import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.time.temporal.Temporal;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 
@@ -54,23 +56,66 @@ public final class TemporalContracts {
     }
 
     public static void literal(Review scan) {
-        scan.calls("parse").filter(parse -> parse.getArguments().size() == 1).forEach(parse -> {
+        scan.calls("parse").filter(parse -> parse.getArguments().size() == 1 || parse.getArguments().size() == 2).forEach(parse -> {
             String type = TemporalTypes.factoryType(parse);
-            Function<String, Object> parser = ISO.get(type);
-            if (parser == null || !TemporalTypes.active(parse) || CodeContexts.isCaught(parse, INVALID)) {
+            if (!ISO.containsKey(type) || !TemporalTypes.active(parse) || CodeContexts.isCaught(parse, INVALID)) {
                 return;
             }
             Object value = ConstantValues.evaluate(parse.getArgument(0)).orElse(null);
             if (!(value instanceof String text) || text.length() > 256) {
                 return;
             }
-            try {
-                parser.apply(text);
-            } catch (DateTimeException | ArithmeticException | NumberFormatException badConstant) {
+            if (parse.getArguments().size() == 1 && !validIso(type, text)) {
                 scan.report(parse, "Константа не разбирается вызовом " + type
                         + ".parse без форматтера. Проверьте календарную дату, смещение и обозначения ISO-8601");
+            } else if (parse.getArguments().size() == 2
+                    && formatted(type, text, parse.getArgument(1)).filter(valid -> !valid).isPresent()) {
+                scan.report(parse, "Константа не разбирается вызовом " + type
+                        + ".parse с указанным DateTimeFormatter. Проверьте поля даты и времени, формат и режим разбора");
             }
         });
+    }
+
+    public static Optional<Boolean> formatted(String type, String text, Expression format) {
+        if (type.isEmpty() || text == null || text.length() > 256) {
+            return Optional.empty();
+        }
+        DateTimeFormatter formatter = KnownDateFormats.resolve(format);
+        if (formatter == null) {
+            return Optional.empty();
+        }
+        try {
+            switch (type) {
+                case "LocalDate" -> LocalDate.parse(text, formatter);
+                case "LocalTime" -> LocalTime.parse(text, formatter);
+                case "LocalDateTime" -> LocalDateTime.parse(text, formatter);
+                case "OffsetTime" -> OffsetTime.parse(text, formatter);
+                case "OffsetDateTime" -> OffsetDateTime.parse(text, formatter);
+                case "ZonedDateTime" -> ZonedDateTime.parse(text, formatter);
+                case "Year" -> Year.parse(text, formatter);
+                case "YearMonth" -> YearMonth.parse(text, formatter);
+                case "MonthDay" -> MonthDay.parse(text, formatter);
+                default -> {
+                    return Optional.empty();
+                }
+            }
+            return Optional.of(true);
+        } catch (DateTimeException | ArithmeticException | NumberFormatException invalid) {
+            return Optional.of(false);
+        }
+    }
+
+    public static boolean validIso(String type, String text) {
+        Function<String, Object> parser = ISO.get(type);
+        if (parser == null || text == null || text.length() > 256) {
+            return false;
+        }
+        try {
+            parser.apply(text);
+            return true;
+        } catch (DateTimeException | ArithmeticException | NumberFormatException invalid) {
+            return false;
+        }
     }
 
     public static ChronoUnit unsupportedInstant(MethodCallExpr call) {

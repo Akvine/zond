@@ -104,53 +104,80 @@ public final class BindingPath {
     }
 
     public Optional<Problem> check(ConfigProperty property, TypeDeclaration<?> owner, String path) {
+        return traverse(property, split(path), 0, owner, null, "@ConfigurationProperties");
+    }
+
+    public Optional<Problem> check(ConfigProperty property, BinderCall.Target target, String path, String origin) {
         List<Segment> segments = split(path);
-        Map<String, Bound> variables = Map.of();
-        int position = 0;
-        while (position < segments.size()) {
-            Segment segment = segments.get(position++);
-            if (segment.bracketed()) {
+        if (!path.isEmpty() && segments.isEmpty()) {
+            return Optional.empty();
+        }
+        int start = 0;
+        if (target.shape() == BinderCall.Shape.ELEMENTS) {
+            if (segments.isEmpty()) {
+                return binding.checkElements(property, target.type(), origin);
+            }
+            if (!segments.getFirst().index()) {
                 return Optional.empty();
             }
-            Lookup field = lookup(owner, variables, segment.name());
-            if (field.bound() == null) {
-                if (field.knownFields().isEmpty()) {
+            start++;
+        } else if (target.shape() == BinderCall.Shape.MAP_VALUES) {
+            if (segments.isEmpty()) {
+                return Optional.empty();
+            }
+            start++;
+        }
+        return traverse(property, segments, start, null, new Bound(target.type(), Map.of()), origin);
+    }
+
+    /** Вход с типа класса из аннотации либо с уже известного типа аргумента Binder. */
+    public Optional<Problem> traverse(ConfigProperty property, List<Segment> segments, int position,
+                                      TypeDeclaration<?> owner, Bound bound, String origin) {
+        Map<String, Bound> variables = Map.of();
+        while (position < segments.size() || bound != null) {
+            if (bound == null) {
+                Segment segment = segments.get(position++);
+                if (segment.bracketed() || owner == null) {
                     return Optional.empty();
                 }
-                return Optional.of(new Problem(true, "Ключ '" + property.key() + "' не связывается с "
-                        + owner.getNameAsString() + " через @ConfigurationProperties. Проверьте имена свойств ("
-                        + field.knownFields() + ")."));
-            }
-            Bound bound = field.bound();
-            while (true) {
-                Optional<Type> optional = binding.typeArgument(bound.type(), Set.of("Optional"), 0);
-                if (optional.isPresent()) {
-                    bound = bound.nested(optional.get());
-                }
-                Optional<Type> element = binding.element(bound.type());
-                Optional<Type> mapValue = binding.mapValue(bound.type());
-                if (position == segments.size()) {
-                    if (element.isPresent()) {
-                        return binding.checkElements(property, bound.nested(element.get()).type());
+                Lookup field = lookup(owner, variables, segment.name());
+                if (field.bound() == null) {
+                    if (field.knownFields().isEmpty()) {
+                        return Optional.empty();
                     }
-                    return binding.checkValue(property, bound.type());
+                    return Optional.of(new Problem(true, "Ключ '" + property.key() + "' не связывается с "
+                            + owner.getNameAsString() + " через " + origin + ". Проверьте имена свойств ("
+                            + field.knownFields() + ")."));
                 }
-                if (mapValue.isPresent()) {
-                    // Карта может называться routes.eu, routes[eu] или routes[eu.west].
-                    position++;
-                    bound = bound.nested(mapValue.get());
-                } else if (element.isPresent() && segments.get(position).index()) {
-                    position++;
-                    bound = bound.nested(element.get());
-                } else {
-                    break;
+                bound = field.bound();
+            }
+            Optional<Type> optional = binding.typeArgument(bound.type(), Set.of("Optional"), 0);
+            if (optional.isPresent()) {
+                bound = bound.nested(optional.get());
+            }
+            Optional<Type> element = binding.element(bound.type());
+            Optional<Type> mapValue = binding.mapValue(bound.type());
+            if (position == segments.size()) {
+                if (element.isPresent()) {
+                    return binding.checkElements(property, bound.nested(element.get()).type(), origin);
                 }
+                return binding.checkValue(property, bound.type(), origin);
             }
-            owner = binding.declaration(bound.type()).orElse(null);
-            if (owner == null) {
-                return Optional.empty();
+            if (mapValue.isPresent()) {
+                // Карта может называться routes.eu, routes[eu] или routes[eu.west].
+                position++;
+                bound = bound.nested(mapValue.get());
+            } else if (element.isPresent() && segments.get(position).index()) {
+                position++;
+                bound = bound.nested(element.get());
+            } else {
+                owner = binding.declaration(bound.type()).orElse(null);
+                if (owner == null) {
+                    return Optional.empty();
+                }
+                variables = bound.arguments(owner);
+                bound = null;
             }
-            variables = bound.arguments(owner);
         }
         return Optional.empty();
     }

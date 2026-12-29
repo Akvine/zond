@@ -49,7 +49,7 @@ public final class ReportPrivacy {
             return finding;
         }
         FindingEvidence safe = new FindingEvidence(proof.kind(), proof.column(), proof.endLine(), proof.endColumn(),
-                explanation, proof.origins());
+                explanation, proof.origins(), proof.preferredRule());
         return new Violation(finding.errorLevel(), finding.errorType(), finding.ruleCode(), finding.ruleName(),
                 finding.file(), finding.line(), message, finding.confidence(), masked == null ? path : masked, safe);
     }

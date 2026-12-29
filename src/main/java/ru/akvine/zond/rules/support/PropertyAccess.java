@@ -28,8 +28,11 @@ public class PropertyAccess {
      * @return свойство, которое читает геттер: getPassword -> password; пусто, если метод - не геттер
      */
     public Optional<String> readProperty(MethodCallExpr call) {
-        String method = call.getNameAsString();
-        boolean isGetter = call.getArguments().isEmpty() && method.startsWith(GETTER_PREFIX)
+        return call.getArguments().isEmpty() ? readProperty(call.getNameAsString()) : Optional.empty();
+    }
+
+    public Optional<String> readProperty(String method) {
+        boolean isGetter = method.startsWith(GETTER_PREFIX)
                 && method.length() > GETTER_PREFIX.length() && Character.isUpperCase(method.charAt(GETTER_PREFIX.length()));
         return isGetter ? Optional.of(decapitalize(method.substring(GETTER_PREFIX.length()))) : Optional.empty();
     }

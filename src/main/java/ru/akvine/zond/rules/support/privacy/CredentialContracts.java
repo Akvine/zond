@@ -2,29 +2,22 @@ package ru.akvine.zond.rules.support.privacy;
 
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.CallableDeclaration;
 import com.github.javaparser.ast.body.ConstructorDeclaration;
-import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
-import com.github.javaparser.ast.body.RecordDeclaration;
-import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
-import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import ru.akvine.zond.models.ScanContext;
 import ru.akvine.zond.models.SourceFile;
-import ru.akvine.zond.rules.support.ArgumentFacts;
-import ru.akvine.zond.rules.support.CallGraph;
-import ru.akvine.zond.rules.support.CallGraph.Call;
-import ru.akvine.zond.rules.support.ConstantValues;
 import ru.akvine.zond.rules.support.LocalTypes;
-import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.privacy.ForwardedArguments.Hop;
 import ru.akvine.zond.rules.support.privacy.JavaCredentialSites.Argument;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -32,7 +25,11 @@ import java.util.Set;
 
 /** От известного места приёма секрета назад к параметрам обёрток и их однозначным вызовам. */
 public final class CredentialContracts {
-    public record Use(SourceFile file, Node site, String name, Argument argument) {
+    public record Use(SourceFile file, Node site, String name, Argument argument, InputPaths paths) {
+        @Override
+        public String toString() {
+            return "Use[credential]";
+        }
     }
 
     public record Positions(List<Use> uses) {
@@ -43,20 +40,12 @@ public final class CredentialContracts {
                 () -> new Positions(new CredentialContracts(context.sources()).collect())).uses();
     }
 
-    public record Hop(MethodCallExpr call, MethodDeclaration target, Node use) {
-    }
-
     private static final Set<String> TYPES = Set.of("String", "CharSequence", "char[]", "byte[]", "Object");
-    private static final Set<String> GENERATORS = Set.of("AllArgsConstructor", "Value");
-    private static final int MAX_DEPTH = 5;
-    private static final int MAX_EDGES = 512;
+    private final ConstructorInputs constructors = new ConstructorInputs();
     private final Map<CompilationUnit, SourceFile> files = new IdentityHashMap<>();
-    private final Map<MethodDeclaration, List<Call>> callers = new IdentityHashMap<>();
-    private final Set<Expression> seen = Collections.newSetFromMap(new IdentityHashMap<>());
-    private final Set<Parameter> traced = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Map<Expression, InputPaths> seen = new IdentityHashMap<>();
     private final List<Use> uses = new ArrayList<>();
     private final List<SourceFile> sources;
-    private CallGraph.Incoming incoming;
 
     public CredentialContracts(List<SourceFile> sources) {
         this.sources = sources;
@@ -77,30 +66,43 @@ public final class CredentialContracts {
                     continue;
                 }
                 List<Argument> positions = JavaCredentialSites.arguments(creation);
-                if (positions.isEmpty()) {
-                    positions = constructor(creation);
-                }
+                constructors.visit(creation, (member, value) -> {
+                    if (positions.isEmpty() && sensitive(member)) {
+                        accept(source, creation, creation.getType().getNameAsString(), new Argument(value, false));
+                    }
+                });
                 for (Argument argument : positions) {
                     accept(source, creation, creation.getType().getNameAsString(), argument);
                 }
             }
         }
         // Прямые контракты приоритетнее косвенных. Одна позиция аргумента учитывается только один раз.
+        ForwardedArguments caller = new ForwardedArguments(sources, constructors);
         for (Use direct : List.copyOf(uses)) {
-            new Search().propagate(direct.site(), direct.argument().value(), 0);
+            caller.trace(direct.argument().value(), this::forwarded);
         }
         for (SourceFile source : sources) {
             for (MethodDeclaration method : source.nodesOf(MethodDeclaration.class)) {
-                for (Parameter parameter : method.getParameters()) {
-                    if (!traced.contains(parameter) && sensitive(parameter) && method.getBody().isPresent()) {
-                        Search search = new Search();
-                        for (NameExpr use : method.getBody().get().findAll(NameExpr.class)) {
-                            if (use.getNameAsString().equals(parameter.getNameAsString())
-                                    && LocalTypes.findDeclaration(use).orElse(null) == parameter) {
-                                search.incoming(method, parameter, use, 0);
-                            }
-                        }
+                parameters(method, caller);
+                if (DiagnosticSources.annotation(method).secret() != null) {
+                    for (Expression value : DiagnosticMethods.returns(method)) {
+                        caller.trace(value, this::forwarded);
                     }
+                }
+            }
+            for (ConstructorDeclaration constructor : source.nodesOf(ConstructorDeclaration.class)) {
+                parameters(constructor, caller);
+            }
+            for (VariableDeclarator variable : source.nodesOf(VariableDeclarator.class)) {
+                if (variable.getInitializer().isPresent() && sensitive(variable)) {
+                    caller.trace(variable.getInitializer().get(), this::forwarded);
+                }
+            }
+            for (AssignExpr assign : source.nodesOf(AssignExpr.class)) {
+                if (assign.getOperator() == AssignExpr.Operator.ASSIGN
+                        && (CredentialValues.secretKey(DiagnosticLabels.name(assign.getTarget()))
+                        || LocalTypes.findDeclaration(assign.getTarget()).filter(CredentialContracts::sensitive).isPresent())) {
+                    caller.trace(assign.getValue(), this::forwarded);
                 }
             }
         }
@@ -108,143 +110,44 @@ public final class CredentialContracts {
     }
 
     public void accept(SourceFile file, Node site, String name, Argument argument) {
-        if (seen.add(argument.value())) {
-            uses.add(new Use(file, site, name, argument));
+        accept(file, site, name, argument, List.of());
+    }
+
+    public void accept(SourceFile file, Node site, String name, Argument argument, List<Hop> chain) {
+        InputPaths paths = seen.get(argument.value());
+        if (paths == null) {
+            paths = new InputPaths(chain);
+            seen.put(argument.value(), paths);
+            uses.add(new Use(file, site, name, argument, paths));
+        } else {
+            paths.include(chain);
         }
     }
 
-    public static boolean sensitive(Parameter parameter) {
-        if (parameter.isVarArgs() || !TYPES.contains(LocalTypes.typeName(parameter.getType()))) {
-            return false;
+    public void forwarded(Expression site, Expression input, List<Hop> chain) {
+        SourceFile source = site.findCompilationUnit().map(files::get).orElse(null);
+        if (source != null) {
+            String name = site instanceof MethodCallExpr call ? call.getNameAsString()
+                    : site.asObjectCreationExpr().getType().getNameAsString();
+            accept(source, site, name, new Argument(input, false), chain);
         }
-        return CredentialValues.secretKey(parameter.getNameAsString())
-                || !parameter.getAnnotations().isEmpty() && DiagnosticSources.annotation(parameter).secret() != null;
     }
 
-    public static List<Argument> constructor(ObjectCreationExpr creation) {
-        TypeDeclaration<?> type = DiagnosticMethods.owner(creation).orElse(null);
-        if (type == null) {
-            return List.of();
-        }
-        List<Expression> arguments = creation.getArguments();
-        List<ConstructorDeclaration> candidates = type.getConstructors().stream()
-                .filter(constructor -> constructor.getParameters().size() == arguments.size()).toList();
-        if (candidates.size() > 1) {
-            return List.of();
-        }
-        if (candidates.size() == 1) {
-            return positions(candidates.getFirst().getParameters(), arguments);
-        }
-        if (type instanceof RecordDeclaration record && record.getParameters().size() == arguments.size()) {
-            return positions(record.getParameters(), arguments);
-        }
-        if (!RenderProjection.lombok(type, GENERATORS)) {
-            return List.of();
-        }
-        List<VariableDeclarator> fields = new ArrayList<>();
-        for (FieldDeclaration field : type.getFields()) {
-            if (!field.isStatic()) {
-                field.getVariables().stream().filter(variable -> !field.isFinal() || variable.getInitializer().isEmpty())
-                        .forEach(fields::add);
+    public void parameters(CallableDeclaration<?> target, ForwardedArguments caller) {
+        for (Parameter parameter : target.getParameters()) {
+            if (sensitive(parameter)) {
+                caller.named(parameter, this::forwarded);
             }
         }
-        List<Argument> result = new ArrayList<>();
-        if (fields.size() == arguments.size()) {
-            for (int i = 0; i < fields.size(); i++) {
-                VariableDeclarator field = fields.get(i);
-                if (CredentialValues.secretKey(field.getNameAsString())
-                        || DiagnosticSources.annotation(field).secret() != null) {
-                    result.add(new Argument(arguments.get(i), false));
-                }
-            }
-        }
-        return result;
     }
 
-    public static List<Argument> positions(List<Parameter> parameters, List<Expression> arguments) {
-        List<Argument> result = new ArrayList<>();
-        for (int i = 0; i < parameters.size(); i++) {
-            if (sensitive(parameters.get(i))) {
-                result.add(new Argument(arguments.get(i), false));
-            }
+    public static boolean sensitive(Node member) {
+        if (member instanceof Parameter parameter && !parameter.isVarArgs()
+                && TYPES.contains(LocalTypes.typeName(parameter.getType()))) {
+            return CredentialValues.secretKey(parameter.getNameAsString())
+                    || !parameter.getAnnotations().isEmpty() && DiagnosticSources.annotation(parameter).secret() != null;
         }
-        return result;
-    }
-
-    public List<Call> calls(MethodDeclaration target) {
-        if (incoming == null) {
-            incoming = CallGraph.incoming(sources);
-        }
-        return callers.computeIfAbsent(target, incoming::uniqueCallsTo);
-    }
-
-    public final class Search {
-        private final Set<Parameter> path = Collections.newSetFromMap(new IdentityHashMap<>());
-        private final List<Hop> hops = new ArrayList<>();
-        private int remaining = MAX_EDGES;
-
-        public void propagate(Node site, Expression input, int depth) {
-            if (depth >= MAX_DEPTH || remaining <= 0) {
-                return;
-            }
-            Expression value = LocalTypes.initialExpression(input);
-            if (value.isConditionalExpr()) {
-                Expression positive = value.asConditionalExpr().getThenExpr();
-                Expression negative = value.asConditionalExpr().getElseExpr();
-                propagate(positive, positive, depth + 1);
-                propagate(negative, negative, depth + 1);
-                return;
-            }
-            if (value instanceof MethodCallExpr call && call.getScope().isPresent()
-                    && (call.getNameAsString().equals("toCharArray") || call.getNameAsString().equals("getBytes"))) {
-                value = LocalTypes.initialExpression(call.getScope().get());
-            }
-            if (!value.isNameExpr() || !(LocalTypes.findDeclaration(value).orElse(null) instanceof Parameter parameter)
-                    || !(parameter.getParentNode().orElse(null) instanceof MethodDeclaration owner)
-                    || ConstantValues.isReassigned(parameter) || ConstantValues.isUnreachable(site, owner)) {
-                return;
-            }
-            traced.add(parameter);
-            incoming(owner, parameter, site, depth);
-        }
-
-        public void incoming(MethodDeclaration owner, Parameter parameter, Node use, int depth) {
-            if (!path.add(parameter)) {
-                return;
-            }
-            int position = owner.getParameters().indexOf(parameter);
-            if (position >= 0 && !parameter.isVarArgs()) {
-                for (Call call : calls(owner)) {
-                    if (remaining-- <= 0) {
-                        break;
-                    }
-                    MethodCallExpr site = call.site();
-                    if (site.getArguments().size() <= position) {
-                        continue;
-                    }
-                    Expression input = site.getArgument(position);
-                    SourceFile source = site.findCompilationUnit().map(files::get).orElse(null);
-                    hops.add(new Hop(site, owner, use));
-                    if (source != null && reachable()) {
-                        accept(source, site, site.getNameAsString(), new Argument(input, false));
-                        propagate(site, input, depth + 1);
-                    }
-                    hops.removeLast();
-                }
-            }
-            path.remove(parameter);
-        }
-
-        public boolean reachable() {
-            ArgumentFacts facts = new ArgumentFacts();
-            for (int i = hops.size() - 1; i >= 0; i--) {
-                Hop hop = hops.get(i);
-                facts = facts.invoke(hop.call(), hop.target());
-                if (!facts.reachable(hop.use(), hop.target())) {
-                    return false;
-                }
-            }
-            return true;
-        }
+        return member instanceof VariableDeclarator field && TYPES.contains(LocalTypes.typeName(field.getType()))
+                && (CredentialValues.secretKey(field.getNameAsString()) || DiagnosticSources.annotation(field).secret() != null);
     }
 }

@@ -43,9 +43,9 @@ public record BranchReport(Path snapshot, Path project) {
         FindingEvidence evidence = original.evidence();
         if (!evidence.origins().isEmpty()) {
             List<FindingEvidence.Origin> origins = evidence.origins().stream()
-                    .map(origin -> new FindingEvidence.Origin(restore(origin.file()), origin.line())).toList();
+                    .map(origin -> origin.withFile(restore(origin.file()))).toList();
             evidence = new FindingEvidence(evidence.kind(), evidence.column(), evidence.endLine(), evidence.endColumn(),
-                    evidence.explanation(), origins);
+                    evidence.explanation(), origins, evidence.preferredRule());
         }
         return new Violation(original.errorLevel(), original.errorType(), original.ruleCode(), original.ruleName(),
                 restore(original.file()), original.line(), restore(original.message()),

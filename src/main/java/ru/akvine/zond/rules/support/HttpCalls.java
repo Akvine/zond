@@ -1,12 +1,12 @@
 package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.Node;
-import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import lombok.experimental.UtilityClass;
+import ru.akvine.zond.loaders.ProjectDeclarations;
 
 import java.util.Optional;
 import java.util.Set;
@@ -38,11 +38,6 @@ public class HttpCalls {
     private static final Pattern SETTER = Pattern.compile("^set[A-Z].*");
     // client.isChildOfGroup(groupId), client.hasRole(role): проверка свойства клиента-покупателя, а не запрос
     private static final Pattern PREDICATE = Pattern.compile("^(is|has|can)[A-Z].*");
-
-    // Интерфейс, по которому HTTP-клиента создает библиотека: Spring HTTP Interface, Feign, Retrofit
-    private static final Set<String> DECLARATIVE_CLIENT_ANNOTATIONS = Set.of(
-            "FeignClient", "HttpExchange", "GetExchange", "PostExchange", "PutExchange", "DeleteExchange",
-            "PatchExchange", "RequestLine", "GET", "POST", "PUT", "DELETE", "PATCH");
 
     // Методы Optional, стрима и любого объекта: по ним видно, что получатель - не HTTP-клиент
     private static final Set<String> CONTAINER_METHODS = Set.of(
@@ -86,13 +81,17 @@ public class HttpCalls {
         Optional<String> type = MethodReferences.scopeType(reference);
         boolean known = type.filter(HTTP_CLIENT_TYPES::contains).isPresent()
                 && HTTP_METHODS.contains(reference.getIdentifier());
-        boolean declarative = type.flatMap(classes::find).filter(HttpCalls::isDeclarativeClient).isPresent();
+        boolean declarative = MethodReferences.ownerOf(reference, classes)
+                .filter(owner -> HttpEndpoints.matches(reference, owner)).isPresent();
         return known || declarative ? Optional.of(Nodes.text(reference)) : Optional.empty();
     }
 
     private Optional<String> describe(Node node, boolean guessByClientName) {
-        if (!(node instanceof MethodCallExpr call) || call.getScope().isEmpty()) {
+        if (!(node instanceof MethodCallExpr call)) {
             return Optional.empty();
+        }
+        if (call.getScope().isEmpty() || call.getScope().get().isThisExpr()) {
+            return HttpEndpoints.implicit(call) ? Optional.of("this." + call.getNameAsString()) : Optional.empty();
         }
 
         Expression scope = call.getScope().get();
@@ -127,8 +126,12 @@ public class HttpCalls {
         // Свой класс проекта: сущность Client, модель ClientModel, обертка над RestTemplate. По имени о нем
         // не судим: настоящий HTTP-вызов внутри его методов найдется при обходе цепочки вызовов
         Optional<TypeDeclaration<?>> projectType = Types.projectType(scope);
+        if (projectType.isEmpty() && (scope.isNameExpr() || scope.isFieldAccessExpr())) {
+            projectType = LibraryTypes.declared(scope).flatMap(type -> type.toClassOrInterfaceType())
+                    .flatMap(type -> ProjectDeclarations.of(type).find(type.getNameWithScope(), type));
+        }
         if (projectType.isPresent()) {
-            return isDeclarativeClient(projectType.get());
+            return HttpEndpoints.matches(call, projectType.get());
         }
 
         // request.exchange() у ServerRequest и ServerWebExchange отдает сам обмен, а не выполняет запрос: у
@@ -167,14 +170,6 @@ public class HttpCalls {
     private boolean isContainerCall(MethodCallExpr call, Expression receiver) {
         return receiver.isMethodCallExpr() && !receiver.asMethodCallExpr().getArguments().isEmpty()
                 || CONTAINER_METHODS.contains(call.getNameAsString());
-    }
-
-    // Интерфейс без реализации в коде: аннотации на нем или на его методах описывают HTTP-запросы
-    private boolean isDeclarativeClient(TypeDeclaration<?> type) {
-        boolean isInterface = type instanceof ClassOrInterfaceDeclaration declaration && declaration.isInterface();
-        return isInterface && (Annotations.hasAny(type, DECLARATIVE_CLIENT_ANNOTATIONS)
-                || type.getMethods().stream()
-                .anyMatch(method -> Annotations.hasAny(method, DECLARATIVE_CLIENT_ANNOTATIONS)));
     }
 
     // client.getChatId(), order.getClient().getId(), entity.setClient(client).setActive(true):

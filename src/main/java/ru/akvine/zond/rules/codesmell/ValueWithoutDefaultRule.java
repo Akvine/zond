@@ -13,12 +13,16 @@ import ru.akvine.zond.rules.AbstractContextRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.files.ConfigKeys;
 import ru.akvine.zond.rules.files.GitIgnore;
+import ru.akvine.zond.rules.support.Modules;
+import ru.akvine.zond.rules.support.ProjectClasses;
 import ru.akvine.zond.rules.support.SpringPropertyCoverage;
+import ru.akvine.zond.rules.support.binding.PropertyDefinitions;
 import ru.akvine.zond.rules.support.ExecutionSources;
 import ru.akvine.zond.rules.support.TestClasses;
 import ru.akvine.zond.rules.support.TestProfileCoverage;
 import ru.akvine.zond.rules.support.ValuePlaceholders;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -53,24 +57,33 @@ public class ValueWithoutDefaultRule extends AbstractContextRule {
         List<Violation> violations = new ArrayList<>();
         GitIgnore ignore = GitIgnore.of(context.root());
         TestProfileCoverage tests = new TestProfileCoverage(context.sources());
+        ProjectClasses classes = ProjectClasses.of(context.sources());
+        PropertyDefinitions properties = PropertyDefinitions.of(context);
         for (SourceFile sourceFile : context.sources()) {
             for (AnnotationExpr annotation : sourceFile.nodesOf(AnnotationExpr.class)) {
                 if (!ValuePlaceholders.isValue(annotation)) {
                     continue;
                 }
                 boolean inTest = ExecutionSources.test(sourceFile) || TestClasses.isInside(annotation);
-                ValuePlaceholders.of(annotation).stream()
-                        .filter(placeholder -> !placeholder.hasDefault())
-                        .map(placeholder -> describe(annotation, placeholder.key(), context.configFiles(), inTest, ignore, tests))
-                        .flatMap(Optional::stream)
-                        .findFirst()
-                        .ifPresent(problem -> {
-                            Violation violation = violation(sourceFile, annotation,
-                                    "@Value(\"" + ValuePlaceholders.textOf(annotation) + "\") без значения по"
-                                            + " умолчанию" + problem.text());
-                            // На чистой копии проекта значение может потребоваться из внешнего источника.
-                            violations.add(problem.untracked() ? violation.withLevel(ErrorLevel.MINOR) : violation);
-                        });
+                String text = ValuePlaceholders.textOf(annotation, classes);
+                List<ValuePlaceholders.Required> requests = ValuePlaceholders.required(text, key ->
+                        !properties.files(key, sourceFile.path()).isEmpty()
+                                || SpringPropertyCoverage.guaranteed(annotation, key, Set.of()));
+                for (ValuePlaceholders.Required request : requests) {
+                    Problem problem = describe(annotation, request.key(), properties, sourceFile.path(), inTest, ignore, tests)
+                            .orElse(null);
+                    if (problem == null) {
+                        continue;
+                    }
+                    // Фрагменты вокруг подстановки и соседние значения по умолчанию могут содержать секреты.
+                    String expression = "${" + request.key() + "}";
+                    String label = expression.equals(text) ? "@Value(\"" + expression + "\")"
+                            : "Подстановка " + expression + " в @Value";
+                    Violation violation = violation(sourceFile, annotation, label + " без значения по умолчанию"
+                            + problem.text());
+                    violations.add(problem.untracked() ? violation.withLevel(ErrorLevel.MINOR) : violation);
+                    break;
+                }
             }
         }
         return violations;
@@ -92,13 +105,15 @@ public class ValueWithoutDefaultRule extends AbstractContextRule {
      */
     public Optional<Problem> describe(AnnotationExpr annotation, String key, List<ConfigFile> configFiles,
                                       boolean inTest, GitIgnore ignore) {
-        return describe(annotation, key, configFiles, inTest, ignore, new TestProfileCoverage(List.of()));
+        PropertyDefinitions properties = new PropertyDefinitions(configFiles, Modules.of(List.of()));
+        return describe(annotation, key, properties, Modules.fileOf(annotation).orElse(null), inTest, ignore,
+                new TestProfileCoverage(List.of()));
     }
 
-    private Optional<Problem> describe(AnnotationExpr annotation, String key, List<ConfigFile> configFiles,
-                                       boolean inTest, GitIgnore ignore, TestProfileCoverage tests) {
+    public Optional<Problem> describe(AnnotationExpr annotation, String key, PropertyDefinitions properties,
+                                      Path reader, boolean inTest, GitIgnore ignore, TestProfileCoverage tests) {
         // Настройки в проверку не попали: задано свойство или нет, неизвестно
-        if (configFiles.isEmpty()) {
+        if (properties.isEmpty()) {
             if (SpringPropertyCoverage.guaranteed(annotation, key, Set.of())) {
                 return Optional.empty();
             }
@@ -106,9 +121,7 @@ public class ValueWithoutDefaultRule extends AbstractContextRule {
                     + " если свойства нет в окружении и других внешних источниках. Для необязательного свойства"
                     + " задайте значение по умолчанию ${ключ:значение}.", false));
         }
-        List<ConfigFile> defining = configFiles.stream()
-                .filter(file -> ValuePlaceholders.isDefinedIn(key, file))
-                .toList();
+        List<ConfigFile> defining = properties.files(key, reader);
         // Тестовый профиль не меняет ни доступность основного профиля, ни статус .gitignore.
         // Когда значение найдено только в тестах, оставляем его как причину отсутствия при развёртывании.
         if (!inTest && defining.stream().anyMatch(file -> !TestPaths.isTest(file.path()))) {

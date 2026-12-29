@@ -19,10 +19,11 @@ import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.Predicate;
 
 /**
- * Для одного вызова из цикла определяет, какой параметр доходит до репозитория целой пачкой.
+ * Для одного вызова из цикла определяет, какой параметр доходит до операции целой пачкой.
  * На пересечении путей оставляет только параметры, получающие пачку на каждом из них.
  */
 public final class ForwardedBatches {
@@ -31,12 +32,21 @@ public final class ForwardedBatches {
     private final Node site;
     private final MethodDeclaration target;
     private final int depth;
+    private final Predicate<Expression> source;
+    private final Function<Expression, BatchArgument.Transfer> conversion;
     private Map<MethodDeclaration, Set<Parameter>> parameters;
 
     public record Step(MethodDeclaration method, int depth) {
     }
 
     public ForwardedBatches(CallGraph graph, Node site, MethodDeclaration target, int depth) {
+        this(graph, site, target, depth, null, expression -> null);
+    }
+
+    public ForwardedBatches(CallGraph graph, Node site, MethodDeclaration target, int depth,
+                            Predicate<Expression> source, Function<Expression, BatchArgument.Transfer> conversion) {
+        this.source = source;
+        this.conversion = conversion;
         this.graph = graph;
         this.site = site;
         this.target = target;
@@ -47,15 +57,19 @@ public final class ForwardedBatches {
         if (!(operation instanceof MethodCallExpr call) || call.getArguments().isEmpty()) {
             return false;
         }
+        Set<Parameter> batches = parametersOf(call);
+        return !batches.isEmpty() && call.getArguments().stream().anyMatch(argument ->
+                BatchArgument.matches(argument, expression -> parameter(expression, batches), conversion));
+    }
+
+    public Set<Parameter> parametersOf(MethodCallExpr call) {
         if (parameters == null) {
             parameters = trace();
         }
         if (parameters.isEmpty() || DatabaseIterations.overData(call)) {
-            return false;
+            return Set.of();
         }
-        Set<Parameter> batches = Nodes.enclosingCallable(call).map(parameters::get).orElse(Set.of());
-        return !batches.isEmpty() && call.getArguments().stream().anyMatch(argument ->
-                BatchArgument.matches(argument, expression -> parameter(expression, batches)));
+        return Nodes.enclosingCallable(call).map(parameters::get).orElse(Set.of());
     }
 
     public Map<MethodDeclaration, Set<Parameter>> trace() {
@@ -64,13 +78,13 @@ public final class ForwardedBatches {
             if (call.getArguments().isEmpty()) {
                 return Map.of();
             }
-            Predicate<Expression> source = DatabasePartitions.sourceOf(call);
-            if (source == null) {
+            Predicate<Expression> input = source == null ? DatabasePartitions.sourceOf(call) : source;
+            if (input == null) {
                 return Map.of();
             }
-            first = bind(call, target, source);
+            first = bind(call, target, input);
         } else if (site instanceof MethodReferenceExpr reference && target.getParameters().size() == 1
-                && DatabasePartitions.consumesBatch(reference)) {
+                && (source != null || DatabasePartitions.consumesBatch(reference))) {
             first = identitySet();
             first.add(target.getParameter(0));
         } else {
@@ -113,14 +127,14 @@ public final class ForwardedBatches {
                 && batch.contains(parameter) && !ConstantValues.isReassigned(parameter);
     }
 
-    public static Set<Parameter> bind(MethodCallExpr call, MethodDeclaration method, Predicate<Expression> source) {
+    public Set<Parameter> bind(MethodCallExpr call, MethodDeclaration method, Predicate<Expression> input) {
         Set<Parameter> accepted = identitySet();
         if (call.getArguments().size() != method.getParameters().size()) {
             return accepted;
         }
         for (int i = 0; i < method.getParameters().size(); i++) {
             Parameter formal = method.getParameter(i);
-            if (!formal.isVarArgs() && BatchArgument.matches(call.getArgument(i), source)) {
+            if (!formal.isVarArgs() && BatchArgument.matches(call.getArgument(i), input, conversion)) {
                 accepted.add(formal);
             }
         }

@@ -8,7 +8,15 @@ import java.util.ArrayList;
 import java.util.List;
 
 /** Сводка без текста значения. Известно безопасный результат не наследует подозрительное имя переменной. */
-public record PrivateValue(Proof secret, Proof personal, boolean safe) {
+public record PrivateValue(Proof credential, Proof personal, boolean safe, Proof authorization) {
+    public PrivateValue(Proof credential, Proof personal, boolean safe) {
+        this(credential, personal, safe, null);
+    }
+
+    /** Заголовок остаётся секретом и при отдельном запуске общей проверки. */
+    public Proof secret() {
+        return credential != null ? credential : authorization;
+    }
     public static final PrivateValue UNKNOWN = new PrivateValue(null, null, false);
     public static final PrivateValue SAFE = new PrivateValue(null, null, true);
 
@@ -75,6 +83,11 @@ public record PrivateValue(Proof secret, Proof personal, boolean safe) {
         return new PrivateValue(new Proof("секретное значение", origin, confidence, false, false, false), null, false);
     }
 
+    public static PrivateValue authorization(Origin origin) {
+        Proof proof = new Proof("заголовок авторизации", origin, Confidence.PROBABLE, false, false, false);
+        return new PrivateValue(null, null, false, proof);
+    }
+
     public static PrivateValue otp(Origin origin) {
         return new PrivateValue(new Proof("одноразовый код", origin, Confidence.PROBABLE, true, false, false), null, false);
     }
@@ -94,44 +107,49 @@ public record PrivateValue(Proof secret, Proof personal, boolean safe) {
     }
 
     public boolean disclosed() {
-        return secret != null || personal != null;
+        return credential != null || personal != null || authorization != null;
     }
 
     public PrivateValue step(Step next) {
         if (next == null || !disclosed()) {
             return this;
         }
-        return new PrivateValue(secret == null ? null : secret.step(next),
-                personal == null ? null : personal.step(next), false);
+        return new PrivateValue(credential == null ? null : credential.step(next),
+                personal == null ? null : personal.step(next), false,
+                authorization == null ? null : authorization.step(next));
     }
 
     public PrivateValue indirect(boolean branch) {
         if (!disclosed()) {
             return this;
         }
-        return new PrivateValue(secret == null ? null : secret.indirect(branch),
-                personal == null ? null : personal.indirect(branch), false);
+        return new PrivateValue(credential == null ? null : credential.indirect(branch),
+                personal == null ? null : personal.indirect(branch), false,
+                authorization == null ? null : authorization.indirect(branch));
     }
 
     public PrivateValue tentative() {
         if (!disclosed()) {
             return this;
         }
-        return new PrivateValue(secret == null ? null : secret.tentative(),
-                personal == null ? null : personal.tentative(), false);
+        return new PrivateValue(credential == null ? null : credential.tentative(),
+                personal == null ? null : personal.tentative(), false,
+                authorization == null ? null : authorization.tentative());
     }
 
     /** Каждую группу выводим один раз, в ближайшей точке, где её уже можно обосновать. */
     public PrivateValue additionalTo(PrivateValue known) {
-        return new PrivateValue(known.secret() == null ? secret : null,
-                known.personal() == null ? personal : null, false);
+        return new PrivateValue(known.credential() == null ? credential : null,
+                known.personal() == null ? personal : null, false,
+                known.authorization() == null ? authorization : null);
     }
 
     public PrivateValue or(PrivateValue other) {
         if (!disclosed() && !other.disclosed()) {
             return safe && other.safe ? SAFE : UNKNOWN;
         }
-        return new PrivateValue(stronger(secret, other.secret), stronger(personal, other.personal), false);
+        return new PrivateValue(stronger(credential, other.credential), stronger(personal, other.personal), false,
+                stronger(authorization, other.authorization));
     }
 
     public static Proof stronger(Proof left, Proof right) {

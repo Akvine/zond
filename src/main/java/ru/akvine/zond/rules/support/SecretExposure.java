@@ -65,6 +65,9 @@ public class SecretExposure {
         if (!call.getNameAsString().equals(ENCODE)) {
             return false;
         }
+        if (EncodingTransfers.of(call).kind() != EncodingTransfers.Kind.UNKNOWN) {
+            return false;
+        }
         String owner = call.getScope().map(scope -> scope.toString().toLowerCase(Locale.ROOT)).orElse("");
         return REVERSIBLE_ENCODERS.stream().noneMatch(owner::contains);
     }

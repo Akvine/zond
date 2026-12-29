@@ -35,8 +35,13 @@ public final class DecimalSizeChecks {
     /** Проверяет целую строку либо конкретную колонку формата вида "код/количество". */
     public static boolean decimalText(Expression text, MethodCallExpr parse, long maximum) {
         Expression value = Nodes.unwrap(text);
-        return constrained(value, parse, pattern -> fits(pattern, maximum), true)
+        return provenPattern(value, parse, pattern -> fits(pattern, maximum))
                 || allColumns(value, maximum);
+    }
+
+    /** Проверяет все допустимые форматы аргумента, включая поле проверенной строки после split. */
+    public static boolean provenPattern(Expression argument, MethodCallExpr site, Predicate<String> test) {
+        return constrained(Nodes.unwrap(argument), site, test, true);
     }
 
     private static boolean allColumns(Expression value, long maximum) {
@@ -97,7 +102,7 @@ public final class DecimalSizeChecks {
                     return false;
                 }
                 Predicate<String> part = test;
-                boolean required = index == 1 && containsSeparator(split, separator);
+                boolean required = containsSeparator(split, separator);
                 test = regex -> selectedColumn(regex, separator.charAt(0), index, required, part);
             }
             site = split;
@@ -131,16 +136,20 @@ public final class DecimalSizeChecks {
         int cut = pattern.indexOf(separator);
         if (cut < 0) {
             // Альтернативу без разделителя исключает предшествующая проверка contains.
-            return required && RegexFacts.analyze(pattern, separator).filter(facts -> !facts.canSeparate()).isPresent();
+            return excludesSeparator(pattern, separator) && (required || index == 0 && test.test(pattern));
         }
         if (cut != pattern.lastIndexOf(separator) || hasTopLevelChoice(pattern)) {
             return false;
         }
         String left = pattern.substring(0, cut);
         String right = pattern.substring(cut + 1);
-        String other = index == 0 ? right : left;
-        return RegexFacts.analyze(other, separator).filter(facts -> !facts.canSeparate()).isPresent()
+        // Обе части должны быть самостоятельными выражениями. В частности, /? не задаёт границу поля.
+        return excludesSeparator(left, separator) && excludesSeparator(right, separator)
                 && test.test(index == 0 ? left : right);
+    }
+
+    private static boolean excludesSeparator(String pattern, char separator) {
+        return RegexFacts.analyze(pattern, separator).filter(facts -> !facts.canSeparate()).isPresent();
     }
 
     private static boolean hasTopLevelChoice(String pattern) {

@@ -7,6 +7,8 @@ import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.type.ClassOrInterfaceType;
+import com.github.javaparser.ast.type.TypeParameter;
 import lombok.experimental.UtilityClass;
 import ru.akvine.zond.loaders.ProjectDeclarations;
 
@@ -141,9 +143,53 @@ public class MethodCalls {
         if (candidates.size() <= 1) {
             return candidates.stream().findFirst();
         }
+        Optional<MethodDeclaration> standard = StandardOverloads.select(call, candidates);
+        if (standard.isPresent()) {
+            return standard;
+        }
         List<String> types = call.getArguments().stream().map(arg -> LocalTypes.typeOf(arg).orElse("")).toList();
         List<MethodDeclaration> exact = candidates.stream().filter(method -> exactParameters(method, types)).toList();
-        return exact.size() == 1 ? Optional.of(exact.getFirst()) : Optional.empty();
+        if (!exact.isEmpty() || call.getTypeArguments().isPresent()) {
+            return exact.size() == 1 ? Optional.of(exact.getFirst()) : Optional.empty();
+        }
+        List<MethodDeclaration> bounded = candidates.stream()
+                .filter(method -> !method.getTypeParameters().isEmpty() && matchesBounds(method, types)).toList();
+        return bounded.size() == 1 ? Optional.of(bounded.getFirst()) : Optional.empty();
+    }
+
+    /** Подставляем только точное совпадение с границей T. Более узкий аргумент может выбрать другую перегрузку. */
+    public boolean matchesBounds(MethodDeclaration method, List<String> types) {
+        if (method.getParameters().size() != types.size()) {
+            return false;
+        }
+        for (int i = 0; i < types.size(); i++) {
+            Parameter parameter = method.getParameter(i);
+            String name = LocalTypes.typeName(parameter.getType().getElementType());
+            String bound = typeBound(method, name);
+            int dimensions = parameter.getType().getArrayLevel() + (parameter.isVarArgs() ? 1 : 0);
+            if (bound.isEmpty() || !types.get(i).equals(bound + "[]".repeat(dimensions))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public String typeBound(MethodDeclaration method, String name) {
+        for (TypeParameter type : method.getTypeParameters()) {
+            if (!type.getNameAsString().equals(name)) {
+                continue;
+            }
+            if (type.getTypeBound().isEmpty()) {
+                return ProjectDeclarations.of(method).find("Object", method).isPresent() ? "" : "Object";
+            }
+            ClassOrInterfaceType bound = type.getTypeBound().get(0);
+            if (type.getTypeBound().size() > 1 || bound.getTypeArguments().isPresent()
+                    || method.getTypeParameters().stream().anyMatch(other -> other.getName().equals(bound.getName()))) {
+                return "";
+            }
+            return bound.getNameAsString();
+        }
+        return name;
     }
 
     private boolean exactParameters(MethodDeclaration method, List<String> types) {

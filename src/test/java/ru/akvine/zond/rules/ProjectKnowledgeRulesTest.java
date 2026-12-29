@@ -55,7 +55,7 @@ class ProjectKnowledgeRulesTest {
         List<Violation> violations = new ValueWithoutDefaultRule()
                 .checkContext(context("Settings.java", SETTINGS, main, local, dev, tests));
 
-        // app.name и app.limits заданы в основном файле; app.missing нет нигде - о нем скажет jr:301
+        // app.name задан в основном файле. Об отсутствующих app.missing и app.limits сообщает jr:301.
         assertThat(violations).extracting(Violation::line).containsExactly(6, 10, 14);
         assertThat(violations.get(0).message())
                 .contains("задано только в application-dev.yml, application-local.properties");
@@ -92,8 +92,8 @@ class ProjectKnowledgeRulesTest {
         List<Violation> violations = new MissingConfigPropertyRule()
                 .checkContext(context("Settings.java", SETTINGS, main, local, dev, tests));
 
-        // Запись @Value(value = "...") раньше не разбиралась
-        assertThat(violations).extracting(Violation::line).containsExactly(8, 16);
+        // app.limits[0] и app.limits[1] читаются через Binder, но не определяют строку для @Value.
+        assertThat(violations).extracting(Violation::line).containsExactly(8, 12, 16);
     }
 
     @Test

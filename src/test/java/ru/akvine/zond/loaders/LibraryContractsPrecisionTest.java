@@ -14,6 +14,7 @@ import ru.akvine.zond.rules.flow.BytecodeContracts;
 import ru.akvine.zond.rules.flow.FlowAnalysis;
 import ru.akvine.zond.rules.flow.JdbcResultContracts;
 import ru.akvine.zond.rules.logical.EqualsOnPossibleNullRule;
+import ru.akvine.zond.rules.support.CallOverloads;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.Types;
 
@@ -596,5 +597,37 @@ public class LibraryContractsPrecisionTest {
         assertThat(Types.declaration(calls.get(2))).isPresent();
         assertThat(Types.bytecodeMethod(calls.getLast()).orElseThrow())
                 .isSameAs(Types.bytecodeMethod(calls.getFirst()).orElseThrow());
+    }
+
+    @Test
+    public void fixedResultOfAnImportedFactoryDoesNotEraseGenericOrLocalResults(@TempDir Path directory)
+            throws IOException {
+        source(directory, "Caller.java", """
+                import static ext.Api.*;
+                class Caller {
+                    public void call() {
+                        free("first").trim();
+                        free("other").trim();
+                        value("first", "second").trim();
+                        empty();
+                        generic(42);
+                        generic("string");
+                    }
+                    public class Inner {
+                        public int free(String input) { return 1; }
+                        public void test() { free("own"); }
+                    }
+                }
+                """);
+        SourceFile source = new FileSystemSourceLoader().load(directory, path -> true, List.of(library))
+                .sources().getFirst();
+        List<MethodCallExpr> calls = source.nodesOf(MethodCallExpr.class).stream()
+                .filter(call -> call.getScope().isEmpty()).toList();
+        assertThat(calls.stream().map(Types::resolve).map(type -> type.orElseThrow().describe()))
+                .containsExactly("java.lang.String", "java.lang.String", "java.lang.String", "java.lang.String",
+                        "java.lang.Integer", "java.lang.String", "int");
+        assertThat(CallOverloads.imported(calls.getFirst())).isNotNull()
+                .isSameAs(CallOverloads.imported(calls.get(1)));
+        assertThat(CallOverloads.imported(calls.getLast())).isNull();
     }
 }

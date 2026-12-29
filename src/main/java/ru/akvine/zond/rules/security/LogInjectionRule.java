@@ -16,6 +16,8 @@ import ru.akvine.zond.rules.support.LogBindings;
 import ru.akvine.zond.rules.support.Taint;
 import ru.akvine.zond.rules.support.TestClasses;
 import ru.akvine.zond.rules.support.ValidatedLogText;
+import ru.akvine.zond.rules.support.privacy.LogScalars;
+import ru.akvine.zond.rules.support.privacy.LogTextModel;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -24,10 +26,6 @@ import java.util.Set;
 
 @Component
 public class LogInjectionRule extends AbstractTaintRule {
-    private static final Set<String> LINE_FREE_TYPES = Set.of(
-            "int", "long", "short", "byte", "double", "float", "boolean", "Integer", "Long", "Short", "Byte",
-            "Double", "Float", "Boolean", "BigDecimal", "BigInteger", "UUID", "LocalDate", "LocalDateTime",
-            "LocalTime", "Instant", "OffsetDateTime", "ZonedDateTime", "Date", "Duration", "Timestamp");
     private static final Set<String> TEXT_TYPES = Set.of("String", "CharSequence", "StringBuilder", "Object");
 
     @Override
@@ -90,19 +88,28 @@ public class LogInjectionRule extends AbstractTaintRule {
             }
         }
         // Причина печатается отдельно от подстановок, включая текст сообщения исключения.
-        return bindings.cause() == null ? Optional.empty() : rawInput(call, bindings.cause(), taint);
+        for (LogBindings branch : bindings.choices()) {
+            if (branch.cause() != null) {
+                Optional<Input> cause = rawInput(call, branch.cause(), taint);
+                if (cause.isPresent()) {
+                    return cause;
+                }
+            }
+        }
+        return Optional.empty();
     }
 
     public Optional<Input> rawInput(MethodCallExpr call, Expression argument, Taint taint) {
         String type = LocalTypes.typeOf(argument).orElse("");
-        if (LINE_FREE_TYPES.contains(type)) {
+        if (LogScalars.safe(argument, type)) {
             return Optional.empty();
         }
         Optional<Taint.Source> source = taint.findSource(argument)
                 .filter(Taint.Source::isDirectInput);
         boolean text = type.isEmpty() || TEXT_TYPES.contains(type);
         if (source.isEmpty() || !type.isEmpty() && LogValues.plainEnum(argument, type)
-                || LogValues.brokerQueue(argument) || text && ValidatedLogText.singleLine(call, argument)) {
+                || LogValues.brokerQueue(argument) || text && ValidatedLogText.singleLine(call, argument)
+                || new LogTextModel(taint.classes()).singleLine(argument, 0)) {
             taint.takeConfidence();
             return Optional.empty();
         }

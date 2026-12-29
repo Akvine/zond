@@ -150,13 +150,22 @@ public final class Branches {
     }
 
     private static boolean conditional(Node event, Node site, Node boundary, boolean exceptionalPath) {
+        return conditional(event, site, boundary, exceptionalPath, null);
+    }
+
+    /** Для определённых аргументов выбранная ветвь может выполняться безусловно. */
+    public static boolean conditional(Node event, Node site, Node boundary, boolean exceptionalPath, ArgumentFacts facts) {
         Node child = event;
         Node parent = event.getParentNode().orElse(null);
         while (parent != null && parent != boundary && (site == null || !Nodes.isInside(site, parent))) {
             if (parent instanceof IfStmt branch && branch.getCondition() != child
+                    && (facts == null || !facts.condition(branch.getCondition()).equals(Optional.of(branch.getThenStmt() == child)))
                     || parent instanceof SwitchEntry || parent instanceof CatchClause || parent instanceof LambdaExpr
                     || parent instanceof ConditionalExpr choice && choice.getCondition() != child
+                    && (facts == null || !facts.condition(choice.getCondition()).equals(Optional.of(choice.getThenExpr() == child)))
                     || exceptionalPath && parent instanceof TryStmt attempt && attempt.getFinallyBlock().orElse(null) != child
+                    && (facts == null || !attempt.getCatchClauses().isEmpty() || attempt.getTryBlock() != child
+                    || attempt.getFinallyBlock().flatMap(block -> block.findFirst(ReturnStmt.class)).isPresent())
                     || parent instanceof BinaryExpr binary && shortCircuited(binary, child)
                     || Nodes.isLoop(parent)) {
                 return true;

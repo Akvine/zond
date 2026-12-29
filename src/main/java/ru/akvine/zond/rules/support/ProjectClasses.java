@@ -8,14 +8,16 @@ import com.github.javaparser.ast.body.RecordDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
+import ru.akvine.zond.loaders.ProjectDeclarations;
 import ru.akvine.zond.models.SourceFile;
 
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
-import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -60,41 +62,40 @@ public final class ProjectClasses {
 
     private record Declared(TypeDeclaration<?> type, Path file) {
     }
-    private final Map<ClassOrInterfaceDeclaration, SourceFile> files = new HashMap<>();
-
-    // Прямые наследники по классу-предку: составляются при первом вопросе о наследниках. Ключи сравниваются
-    // по содержимому, как и предок с классом при поиске: у одинаковых копий класса общие наследники
-    private Map<ClassOrInterfaceDeclaration, List<ClassOrInterfaceDeclaration>> children;
-
-    private ProjectClasses() {
-    }
+    private final Map<ClassOrInterfaceDeclaration, SourceFile> files = new IdentityHashMap<>();
+    private final List<ClassOrInterfaceDeclaration> all;
+    private final ProjectHierarchy hierarchy;
 
     /**
      * Классы проекта нужны десяткам правил, а чтобы их собрать, приходится обойти все файлы. Поэтому для одного
      * и того же списка файлов они собираются один раз
      */
     public static ProjectClasses of(List<SourceFile> sourceFiles) {
-        return CACHE.get(sourceFiles, ProjectClasses::collect);
+        return CACHE.get(sourceFiles, ProjectClasses::new);
     }
 
-    private static ProjectClasses collect(List<SourceFile> sourceFiles) {
-        ProjectClasses classes = new ProjectClasses();
+    private ProjectClasses(List<SourceFile> sourceFiles) {
         for (SourceFile sourceFile : sourceFiles) {
             for (ClassOrInterfaceDeclaration type : sourceFile.nodesOf(ClassOrInterfaceDeclaration.class)) {
-                classes.bySimpleName.computeIfAbsent(type.getNameAsString(), name -> new ArrayList<>()).add(type);
-                classes.files.put(type, sourceFile);
-                classes.register(type, sourceFile);
+                bySimpleName.computeIfAbsent(type.getNameAsString(), name -> new ArrayList<>()).add(type);
+                files.put(type, sourceFile);
+                register(type, sourceFile);
             }
             for (RecordDeclaration type : sourceFile.nodesOf(RecordDeclaration.class)) {
-                classes.otherTypes.computeIfAbsent(type.getNameAsString(), name -> new ArrayList<>()).add(type);
-                classes.register(type, sourceFile);
+                otherTypes.computeIfAbsent(type.getNameAsString(), name -> new ArrayList<>()).add(type);
+                register(type, sourceFile);
             }
             for (EnumDeclaration type : sourceFile.nodesOf(EnumDeclaration.class)) {
-                classes.otherTypes.computeIfAbsent(type.getNameAsString(), name -> new ArrayList<>()).add(type);
-                classes.register(type, sourceFile);
+                otherTypes.computeIfAbsent(type.getNameAsString(), name -> new ArrayList<>()).add(type);
+                register(type, sourceFile);
             }
         }
-        return classes;
+        all = bySimpleName.values().stream().flatMap(List::stream).toList();
+        hierarchy = new ProjectHierarchy(this, sourceFiles);
+    }
+
+    public ProjectHierarchy hierarchy() {
+        return hierarchy;
     }
 
     private void register(TypeDeclaration<?> type, SourceFile sourceFile) {
@@ -135,13 +136,23 @@ public final class ProjectClasses {
             return only(candidates);
         }
 
-        // Outer.Inner либо полное имя прямо в коде
         if (usage.getScope().isPresent()) {
-            String qualified = usage.getScope().get().asString() + "." + simpleName;
-            return only(candidates.stream()
-                    .filter(candidate -> qualifiedName(candidate).equals(qualified)
-                            || qualifiedName(candidate).endsWith("." + qualified))
-                    .toList());
+            String qualified = usage.getNameWithScope();
+            if (byQualifiedName.containsKey(qualified)) {
+                return declared(qualified, unit.get());
+            }
+            Optional<TypeDeclaration<?>> outer = resolveType(usage.getScope().get());
+            if (outer.isPresent()) {
+                return only(candidates.stream()
+                        .filter(candidate -> candidate.getParentNode().orElse(null) == outer.get()).toList());
+            }
+            return Optional.empty();
+        }
+        if (candidates.size() > 1) {
+            Optional<TypeDeclaration<?>> local = ProjectDeclarations.lexical(simpleName, usage);
+            if (local.isPresent() && candidates.stream().anyMatch(type -> type == local.get())) {
+                return local;
+            }
         }
 
         // import ru.shop.dto.Order: имя задано однозначно, и если такого класса в проекте нет - он из библиотеки
@@ -192,47 +203,14 @@ public final class ProjectClasses {
     // При одинаковых именах в нескольких модулях выбираем ближайший к месту использования файл.
     private Optional<TypeDeclaration<?>> declared(String qualifiedName, CompilationUnit usage) {
         List<Declared> found = byQualifiedName.getOrDefault(qualifiedName, List.of());
-        Declared chosen = found.size() == 1 ? found.get(0) : nearest(found, usage);
-        return chosen == null ? Optional.empty() : Optional.of(chosen.type());
-    }
-
-    // Ближе тот, у кого с файлом использования длиннее общее начало пути; при равенстве ответа нет
-    private Declared nearest(List<Declared> found, CompilationUnit usage) {
-        Optional<Path> file = usage.getStorage().map(CompilationUnit.Storage::getPath);
-        if (file.isEmpty()) {
-            return null;
+        if (found.size() == 1) {
+            return Optional.of(found.getFirst().type());
         }
-        Declared best = null;
-        int bestLength = -1;
-        boolean tie = false;
-        for (Declared candidate : found) {
-            int length = commonPrefix(file.get(), candidate.file());
-            if (length > bestLength) {
-                best = candidate;
-                bestLength = length;
-                tie = false;
-            } else if (length == bestLength) {
-                tie = true;
-            }
-        }
-        return tie ? null : best;
-    }
-
-    private int commonPrefix(Path first, Path second) {
-        int limit = Math.min(first.getNameCount(), second.getNameCount());
-        int length = 0;
-        while (length < limit && first.getName(length).equals(second.getName(length))) {
-            length++;
-        }
-        return length;
+        return ProjectDeclarations.nearest(found, usage, Declared::file).map(Declared::type);
     }
 
     private Optional<TypeDeclaration<?>> only(List<? extends TypeDeclaration<?>> found) {
         return found.size() == 1 ? Optional.of(found.get(0)) : Optional.empty();
-    }
-
-    private String qualifiedName(TypeDeclaration<?> type) {
-        return type.getFullyQualifiedName().orElse(type.getNameAsString());
     }
 
     /**
@@ -243,7 +221,7 @@ public final class ProjectClasses {
     }
 
     public List<ClassOrInterfaceDeclaration> all() {
-        return bySimpleName.values().stream().flatMap(List::stream).toList();
+        return all;
     }
 
     public SourceFile fileOf(ClassOrInterfaceDeclaration type) {
@@ -264,7 +242,7 @@ public final class ProjectClasses {
      * @return true, если у класса есть предок, которого в проекте нет: о его полях и методах ничего не известно
      */
     public boolean hasUnknownAncestor(ClassOrInterfaceDeclaration type) {
-        Set<ClassOrInterfaceDeclaration> seen = new HashSet<>();
+        Set<ClassOrInterfaceDeclaration> seen = Collections.newSetFromMap(new IdentityHashMap<>());
         ClassOrInterfaceDeclaration current = type;
         while (current != null && seen.add(current)) {
             if (current.isInterface() || current.getExtendedTypes().isEmpty()) {
@@ -288,12 +266,16 @@ public final class ProjectClasses {
      */
     public List<ClassOrInterfaceDeclaration> subclasses(ClassOrInterfaceDeclaration type) {
         List<ClassOrInterfaceDeclaration> found = new ArrayList<>();
-        Set<ClassOrInterfaceDeclaration> seen = new HashSet<>(Set.of(type));
+        if (type.isInterface()) {
+            return found;
+        }
+        Set<ClassOrInterfaceDeclaration> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        seen.add(type);
         Deque<ClassOrInterfaceDeclaration> queue = new ArrayDeque<>(List.of(type));
         while (!queue.isEmpty()) {
-            ClassOrInterfaceDeclaration current = queue.removeFirst();
-            for (ClassOrInterfaceDeclaration candidate : children().getOrDefault(current, List.of())) {
-                if (seen.add(candidate)) {
+            for (TypeDeclaration<?> child : hierarchy.children(queue.removeFirst())) {
+                if (child instanceof ClassOrInterfaceDeclaration candidate && !candidate.isInterface()
+                        && seen.add(candidate)) {
                     found.add(candidate);
                     queue.add(candidate);
                 }
@@ -302,26 +284,12 @@ public final class ProjectClasses {
         return found;
     }
 
-    // Наследников спрашивают про каждый класс проекта: перебор всех классов на каждый вопрос - квадрат от их числа
-    private synchronized Map<ClassOrInterfaceDeclaration, List<ClassOrInterfaceDeclaration>> children() {
-        if (children == null) {
-            children = new HashMap<>();
-            for (ClassOrInterfaceDeclaration candidate : all()) {
-                if (!candidate.isInterface()) {
-                    parent(candidate).ifPresent(parent ->
-                            children.computeIfAbsent(parent, key -> new ArrayList<>()).add(candidate));
-                }
-            }
-        }
-        return children;
-    }
-
     /**
      * @return поля класса и его предков из проекта, кроме статических
      */
     public Properties properties(ClassOrInterfaceDeclaration type) {
         Map<String, FieldType> types = new LinkedHashMap<>();
-        Set<ClassOrInterfaceDeclaration> seen = new HashSet<>();
+        Set<ClassOrInterfaceDeclaration> seen = Collections.newSetFromMap(new IdentityHashMap<>());
         ClassOrInterfaceDeclaration current = type;
         while (current != null && seen.add(current)) {
             for (FieldDeclaration field : current.getFields()) {

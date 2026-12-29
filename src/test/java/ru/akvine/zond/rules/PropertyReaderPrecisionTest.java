@@ -183,4 +183,65 @@ public class PropertyReaderPrecisionTest {
         }
         return jar;
     }
+
+    @Test
+    public void distinguishesLiteralTextKeysAndDefaultArguments() {
+        ProjectFixture app = new ProjectFixture(folder)
+                .source("Config.java", """
+                        import org.springframework.beans.factory.annotation.Value;
+                        import org.springframework.core.env.Environment;
+                        import java.util.Properties;
+                        class Config {
+                            @Value("shop.literal") String literal;
+                            @Value("${shop.required}") String required;
+                            @Value("${shop.primary:shop.default}") String defaultText;
+                            @Value("${shop.optional:${shop.reserve}}") String fallback;
+                            public String fromSpring(Environment env) {
+                                return env.getProperty("shop.fee-limit", "shop.fee-default");
+                            }
+                            public String fromJdk(Properties props) {
+                                return props.getProperty("shop.max-retries");
+                            }
+                        }
+                        """)
+                .write("application.properties", """
+                        shop.literal=unused
+                        shop.required=specified
+                        shop.primary=specified
+                        shop.default=unused
+                        shop.reserve=specified
+                        shop.feeLimit=5
+                        shop.fee-default=unused
+                        shop.maxRetries=unused
+                        shop.max-retries=3
+                        """);
+        assertThat(app.check(rule)).extracting(Violation::line).containsExactly(1, 4, 7, 8);
+    }
+
+    @Test
+    public void treatsConditionsAsCompleteKeysAndConfigurationValuesAsData() {
+        ProjectFixture app = new ProjectFixture(folder)
+                .source("Settings.java", """
+                        @ConditionalOnProperty(prefix = "shop", name = "active", havingValue = "shop.status")
+                        class Settings {
+                            @Value("${shop.caption}") String caption;
+                            @Value("${shop.message}") String message;
+                            @Value("${shop.maxCount:3}") String count;
+                        }
+                        """)
+                .write("application.properties", """
+                        shop.active=true
+                        shop.status=unused
+                        shop.caption=shop.title
+                        shop.title=unused
+                        shop.message=title ${shop.suffix}
+                        shop.suffix=used
+                        shop.max-count=unused
+                        debug=true
+                        trace=true
+                        debugger.client=unused
+                        traceability.client=unused
+                        """);
+        assertThat(app.check(rule)).extracting(Violation::line).containsExactly(2, 4, 7, 10, 11);
+    }
 }

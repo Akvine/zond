@@ -70,7 +70,8 @@ public final class DiagnosticCallers {
 
         public void visit(MethodDeclaration target, PrivateValue known) {
             if (chain.size() >= MAX_DEPTH || remaining <= 0 || target.getParameters().isEmpty()
-                    || known.secret() != null && known.personal() != null || kind == Sink.EXCEPTION && known.disclosed()) {
+                    || known.credential() != null && known.personal() != null && known.authorization() != null
+                    || kind == Sink.EXCEPTION && known.disclosed()) {
                 return;
             }
             for (Call call : calls(target)) {

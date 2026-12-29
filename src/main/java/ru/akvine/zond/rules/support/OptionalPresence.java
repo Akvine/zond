@@ -1,12 +1,16 @@
 package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.NameExpr;
+
+import ru.akvine.zond.models.SourceFile;
+import ru.akvine.zond.rules.support.optional.OptionalGetters;
 
 import java.util.IdentityHashMap;
 import java.util.Map;
@@ -19,6 +23,26 @@ public final class OptionalPresence {
 
     // Экземпляр живёт только во время проверки одного исходного файла.
     private final Map<Node, ReachingDefinitions> methods = new IdentityHashMap<>();
+    private final ElementHistory elements = new ElementHistory();
+    private final FieldHistory fields = new FieldHistory();
+
+    private final OptionalGetters getters;
+
+    public OptionalPresence() {
+        this(null);
+    }
+
+    public OptionalPresence(SourceFile file) {
+        getters = new OptionalGetters(file);
+    }
+
+    public ElementHistory elements() {
+        return elements;
+    }
+
+    public FieldHistory fields() {
+        return fields;
+    }
 
     public static Expression checked(Expression expression, boolean truth) {
         if (!(expression instanceof MethodCallExpr call)) {
@@ -50,12 +74,20 @@ public final class OptionalPresence {
                 && step.getScope().isPresent()) {
             return implies(Nodes.unwrap(step.getScope().get()), read, depth + 1);
         }
-        if (tested.equals(read) && !(tested instanceof NameExpr)) {
-            return true;
+        if (tested.isArrayAccessExpr() || tested.isMethodCallExpr()) {
+            return elements.sameRead(tested, read) || tested instanceof MethodCallExpr first
+                    && read instanceof MethodCallExpr second && getters.sameRead(first, second, fields);
+        }
+        if (tested.isFieldAccessExpr() || read.isFieldAccessExpr() || LocalTypes.findDeclaration(tested)
+                .flatMap(Node::getParentNode).filter(FieldDeclaration.class::isInstance).isPresent()) {
+            return fields.sameRead(tested, read);
         }
         Set<Node> before = definitions(tested);
         Set<Node> after = definitions(read);
-        if (tested.equals(read) && before.size() == after.size() && before.containsAll(after)) {
+        if (tested instanceof NameExpr && read instanceof NameExpr && tested.equals(read)
+                && LocalTypes.findDeclaration(tested).filter(node -> LocalTypes.findDeclaration(read).orElse(null) == node
+                && (!ConstantValues.isReassigned(node) || !before.isEmpty() && before.size() == after.size()
+                && before.stream().allMatch(site -> after.stream().anyMatch(other -> site == other)))).isPresent()) {
             return true;
         }
         Expression source = singleSource(before);
@@ -137,7 +169,7 @@ public final class OptionalPresence {
             return Set.of();
         }
         return Nodes.enclosingCallable(name)
-                .flatMap(method -> methods.computeIfAbsent(method, ReachingDefinitions::of).definitionsOf(name))
+                .flatMap(method -> methods.computeIfAbsent(method, ReachingDefinitions::forValueReads).definitionsOf(name))
                 .orElse(Set.of());
     }
 

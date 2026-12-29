@@ -422,13 +422,7 @@ public class Types {
             if (MethodReceivers.unresolved(call)) {
                 return Optional.empty();
             }
-            ResolvedMethodDeclaration known = StaticOverloads.lookup(call);
-            if (known != null) {
-                return Optional.of(known);
-            }
-            ResolvedMethodDeclaration selected = call.resolve();
-            StaticOverloads.remember(call, selected);
-            return Optional.of(selected);
+            return Optional.of(CallOverloads.select(call));
         } catch (RuntimeException | StackOverflowError unresolved) {
             return Optional.empty();
         }
@@ -487,9 +481,10 @@ public class Types {
                 return Optional.of(valueType(expression.calculateResolvedType()));
             }
             if (MethodReceivers.resultUnavailable(method)) {
-                return Lombok.resolve(method);
+                return MappedResults.recover(method).or(() -> Lombok.resolve(method));
             }
-            ResolvedType inferred = valueType(concreteSourceResult(method).orElseGet(() -> MethodReceivers.calculate(method)));
+            ResolvedType calculated = valueType(concreteSourceResult(method).orElseGet(() -> MethodReceivers.calculate(method)));
+            ResolvedType inferred = MappedResults.refine(method, calculated);
             if (inferred.isTypeVariable()) {
                 // В цепочках наследования решатель иногда возвращает параметр базового класса
                 // вместо аргумента, подставленного получателем конкретного вызова.
@@ -504,7 +499,7 @@ public class Types {
             }
             return Optional.of(inferred);
         } catch (RuntimeException | StackOverflowError exception) {
-            return Lombok.resolve(expression).or(() -> elementType(expression));
+            return MappedResults.recover(expression).or(() -> Lombok.resolve(expression)).or(() -> elementType(expression));
         }
     }
 

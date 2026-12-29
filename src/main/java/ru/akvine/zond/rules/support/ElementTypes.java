@@ -95,6 +95,11 @@ public class ElementTypes {
         return callbackParameter(call, position, parameters, 0);
     }
 
+    public static Optional<Expression> callbackSource(MethodCallExpr call) {
+        return iteratedBy(call, 1).map(ElementTypes::sourceOf)
+                .filter(source -> source.view() == View.ITSELF).map(Source::expression);
+    }
+
     public static Optional<Type> callbackParameter(MethodCallExpr call, int position, int parameters, int depth) {
         Optional<Expression> iterated = iteratedBy(call, parameters);
         if (iterated.isEmpty()) {

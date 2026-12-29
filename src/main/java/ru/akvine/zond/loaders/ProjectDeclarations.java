@@ -10,15 +10,17 @@ import com.github.javaparser.ast.nodeTypes.NodeWithExtends;
 import com.github.javaparser.ast.nodeTypes.NodeWithImplements;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * Объявления типов проекта по простому имени. По записи в коде находит то, на что она указывает, без решателя
@@ -132,19 +134,89 @@ public final class ProjectDeclarations {
         }
         TypeImports imports = TypeImports.of(unit);
         int separator = name.indexOf(PACKAGE_SEPARATOR);
-        TypeDeclaration<?> best = null;
+        if (separator < 0 && candidates.size() > 1) {
+            Optional<TypeDeclaration<?>> nested = lexical(simpleName, usage);
+            if (nested.isPresent() && candidates.stream().anyMatch(candidate -> candidate.type() == nested.get())) {
+                return nested;
+            }
+        }
+        Declaration best = null;
+        List<Declaration> peers = null;
         int bestRank = Integer.MAX_VALUE;
         for (Declaration candidate : candidates) {
             int rank = candidate.rank(name, separator, unit, imports);
             if (rank < bestRank) {
-                best = candidate.type();
+                best = candidate;
+                peers = null;
                 bestRank = rank;
-                if (rank == 0) {
-                    break;
+            } else if (rank == bestRank && best != null && best.type() != candidate.type()) {
+                if (peers == null) {
+                    peers = new ArrayList<>();
+                    peers.add(best);
                 }
+                peers.add(candidate);
+            }
+        }
+        if (peers == null) {
+            return Optional.ofNullable(best).map(Declaration::type);
+        }
+        String qualifiedName = peers.getFirst().qualifiedName();
+        if (qualifiedName.isEmpty() || peers.stream().anyMatch(peer -> !qualifiedName.equals(peer.qualifiedName()))) {
+            return Optional.empty();
+        }
+        // У фрагментов без путей нет модулей. Для копий одного полного имени сохраняем порядок входных файлов.
+        if (unit.getStorage().isEmpty()) {
+            return Optional.of(peers.getFirst().type());
+        }
+        return nearest(peers, unit, peer -> peer.unit().getStorage().map(CompilationUnit.Storage::getPath).orElse(null))
+                .map(Declaration::type);
+    }
+
+    /** Совпадение имени в нескольких модулях требует единственного ближайшего исходника. */
+    public static <T> Optional<T> nearest(List<T> candidates, CompilationUnit usage, Function<T, Path> file) {
+        Path path = usage.getStorage().map(CompilationUnit.Storage::getPath).orElse(null);
+        if (path == null) {
+            return Optional.empty();
+        }
+        T best = null;
+        int bestLength = -1;
+        for (T candidate : candidates) {
+            Path other = file.apply(candidate);
+            if (other == null) {
+                return Optional.empty();
+            }
+            int length = 0;
+            int limit = Math.min(path.getNameCount(), other.getNameCount());
+            while (length < limit && path.getName(length).equals(other.getName(length))) {
+                length++;
+            }
+            if (length > bestLength) {
+                best = candidate;
+                bestLength = length;
+            } else if (length == bestLength) {
+                best = null;
             }
         }
         return Optional.ofNullable(best);
+    }
+
+    /** Вложенное имя ищем от ближайшего окружающего типа. Соседние классы могут объявлять свои Port и Client. */
+    public static Optional<TypeDeclaration<?>> lexical(String simpleName, Node usage) {
+        Node current = usage;
+        while (current != null) {
+            if (current instanceof TypeDeclaration<?> type) {
+                if (type.getNameAsString().equals(simpleName)) {
+                    return Optional.of(type);
+                }
+                for (Node member : type.getMembers()) {
+                    if (member instanceof TypeDeclaration<?> child && child.getNameAsString().equals(simpleName)) {
+                        return Optional.of(child);
+                    }
+                }
+            }
+            current = current.getParentNode().orElse(null);
+        }
+        return Optional.empty();
     }
 
     /**
@@ -173,7 +245,7 @@ public final class ProjectDeclarations {
             List<AnnotationExpr> known = metaAnnotations.get(declaration.get());
             if (known == null) {
                 known = new ArrayList<>();
-                collectMeta(declaration.get(), MAX_META_DEPTH, new HashSet<>(), known);
+                collectMeta(declaration.get(), MAX_META_DEPTH, Collections.newSetFromMap(new IdentityHashMap<>()), known);
                 metaAnnotations.put(declaration.get(), List.copyOf(known));
             }
             return known;
@@ -190,11 +262,14 @@ public final class ProjectDeclarations {
     }
 
     private List<TypeDeclaration<?>> findAncestors(TypeDeclaration<?> type) {
-        Set<TypeDeclaration<?>> ancestors = new LinkedHashSet<>();
+        List<TypeDeclaration<?>> ancestors = new ArrayList<>();
+        Set<TypeDeclaration<?>> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        seen.add(type);
         List<TypeDeclaration<?>> queue = new ArrayList<>(parents(type));
         for (int index = 0; index < queue.size() && ancestors.size() < MAX_ANCESTORS; index++) {
             TypeDeclaration<?> parent = queue.get(index);
-            if (parent != type && ancestors.add(parent)) {
+            if (seen.add(parent)) {
+                ancestors.add(parent);
                 queue.addAll(parents(parent));
             }
         }

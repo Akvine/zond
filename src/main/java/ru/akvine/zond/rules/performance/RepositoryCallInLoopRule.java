@@ -27,6 +27,7 @@ import ru.akvine.zond.rules.support.MethodReferences;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.ProjectClasses;
 import ru.akvine.zond.rules.support.Repositories;
+import ru.akvine.zond.rules.support.StreamDemand;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -35,6 +36,17 @@ import java.util.OptionalLong;
 
 @Component
 public class RepositoryCallInLoopRule extends AbstractRule implements ProjectRule {
+    private final int targetJava;
+
+    public RepositoryCallInLoopRule() {
+        this(0);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public RepositoryCallInLoopRule(@org.springframework.beans.factory.annotation.Value("${zond.scan.target-java:0}") int targetJava) {
+        this.targetJava = targetJava;
+    }
+
     private static final String BATCH_ADVICE = ". При обработке нескольких элементов возможны отдельные "
             + "запросы к БД (N+1). Проверьте число запросов и возможность пакетной обработки "
             + "через findAllById, saveAll или запрос с IN.";
@@ -73,6 +85,7 @@ public class RepositoryCallInLoopRule extends AbstractRule implements ProjectRul
                     continue;
                 }
                 describe(reference, graph, classes)
+                        .filter(problem -> StreamDemand.mayRepeat(reference, targetJava))
                         .filter(problem -> !lifecycle.isAtStartupOrShutdown(reference) && !DatabaseIterations.fixedTestCases(reference))
                         .ifPresent(problem -> violations.add(violation(sourceFile, reference, problem.text()
                                 + repetitions(reference) + (DatabasePartitions.consumesBatch(reference) ? PARTITION_ADVICE : BATCH_ADVICE))
@@ -91,6 +104,7 @@ public class RepositoryCallInLoopRule extends AbstractRule implements ProjectRul
                     continue;
                 }
                 describe(call, graph)
+                        .filter(problem -> StreamDemand.mayRepeat(call, targetJava))
                         .filter(problem -> !lifecycle.isAtStartupOrShutdown(call) && !DatabaseIterations.fixedTestCases(call))
                         .filter(problem -> problem.chain().isPresent() || !DatabasePartitions.consumesBatch(call)
                                 && !DatabasePartitions.bindsChunk(call))

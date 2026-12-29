@@ -31,7 +31,8 @@ public final class PersonalSites {
             }
             return;
         }
-        if (args.size() == 2 && PAIRS.contains(method) || CredentialApis.isMapFactory(call)) {
+        if (args.size() == 2 && PAIRS.contains(method) && JavaCredentialSites.existingEntry(call) == null
+                || CredentialApis.isMapFactory(call)) {
             for (int i = 0; i < args.size(); i += 2) {
                 String name = JavaCredentialSites.text(args.get(i)).orElse("");
                 binding(name, args.get(i + 1), sink);
@@ -47,6 +48,10 @@ public final class PersonalSites {
     }
 
     public static void literal(Category category, Expression input, BiConsumer<Category, String> consumer) {
+        literal(category, input, null, consumer);
+    }
+
+    public static void literal(Category category, Expression input, InputPaths paths, BiConsumer<Category, String> consumer) {
         if (input.isIntegerLiteralExpr() || input.isLongLiteralExpr()) {
             String digits = input.asLiteralStringValueExpr().getValue().replace("_", "");
             if (digits.endsWith("L") || digits.endsWith("l")) {
@@ -55,6 +60,6 @@ public final class PersonalSites {
             consumer.accept(category, digits);
             return;
         }
-        CredentialText.ofExpression(input).ifPresent(value -> consumer.accept(category, value.text()));
+        CredentialText.alternatives(input, paths).forEach(value -> consumer.accept(category, value.text()));
     }
 }

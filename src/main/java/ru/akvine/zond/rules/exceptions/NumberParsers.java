@@ -8,12 +8,18 @@ import ru.akvine.zond.rules.support.LibrarySymbols;
 import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.text.SwitchValues;
 
 import java.util.Map;
 import java.util.Set;
 
 /** Объединяет только эквивалентные парсеры. Упаковка примитива через valueOf не читает текст. */
 public final class NumberParsers {
+    public static final Set<String> HANDLING_EXCEPTIONS = Set.of(
+            "NumberFormatException", "IllegalArgumentException", "RuntimeException", "Exception", "Throwable");
+    public static final Set<String> NULL_EXCEPTIONS = Set.of(
+            "NullPointerException", "RuntimeException", "Exception", "Throwable");
+
     private static final Map<String, String> PARSERS = Map.of(
             "parseInt", "Integer", "parseLong", "Long", "parseDouble", "Double", "parseFloat", "Float",
             "parseShort", "Short", "parseByte", "Byte", "parseUnsignedInt", "Integer", "parseUnsignedLong", "Long");
@@ -70,9 +76,23 @@ public final class NumberParsers {
         return kind;
     }
 
-    private static boolean stringInput(Expression expression) {
+    public static boolean stringInput(Expression expression) {
+        return stringInput(expression, 8);
+    }
+
+    public static boolean stringInput(Expression expression, int depth) {
+        if (depth <= 0) {
+            return false;
+        }
         Expression value = Nodes.unwrap(expression);
-        if (value.isStringLiteralExpr() || value.isTextBlockLiteralExpr()) {
+        if (value.isStringLiteralExpr() || value.isTextBlockLiteralExpr() || value.isNullLiteralExpr()) {
+            return true;
+        }
+        if (value.isConditionalExpr() && stringInput(value.asConditionalExpr().getThenExpr(), depth - 1)
+                && stringInput(value.asConditionalExpr().getElseExpr(), depth - 1)) {
+            return true;
+        }
+        if (value.isSwitchExpr() && SwitchValues.returnsText(value.asSwitchExpr())) {
             return true;
         }
         if (LocalTypes.typeOf(value).filter("String"::equals).isPresent()
@@ -102,6 +122,12 @@ public final class NumberParsers {
             return type.isEmpty() ? "" : "decode" + type.substring("parse".length());
         }
         return name;
+    }
+
+    /** Для перегрузок CharSequence JDK проверяет ссылку до обращения к символам. */
+    public static boolean nullThrowsNpe(MethodCallExpr call) {
+        String kind = kind(call);
+        return FLOATING.contains(kind) || kind.startsWith("decode") || call.getArguments().size() == 4;
     }
 
     public static boolean unsigned(MethodCallExpr call) {

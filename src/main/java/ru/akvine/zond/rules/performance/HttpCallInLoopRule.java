@@ -19,13 +19,13 @@ import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.CallChains;
 import ru.akvine.zond.rules.support.CallGraph;
 import ru.akvine.zond.rules.support.CodeContexts;
-import ru.akvine.zond.rules.support.DatabasePartitions;
 import ru.akvine.zond.rules.support.HttpCalls;
 import ru.akvine.zond.rules.support.Lifecycle;
 import ru.akvine.zond.rules.support.Loops;
 import ru.akvine.zond.rules.support.MethodReferences;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.ProjectClasses;
+import ru.akvine.zond.rules.support.StreamDemand;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -33,6 +33,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 /**
@@ -41,6 +42,17 @@ import java.util.regex.Pattern;
  */
 @Component
 public class HttpCallInLoopRule extends AbstractRule implements ProjectRule {
+    private final int targetJava;
+
+    public HttpCallInLoopRule() {
+        this(0);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public HttpCallInLoopRule(@org.springframework.beans.factory.annotation.Value("${zond.scan.target-java:0}") int targetJava) {
+        this.targetJava = targetJava;
+    }
+
     private static final RuleParameter MAX_CALL_DEPTH = new RuleParameter(
             "max-call-depth", 3, "На сколько вызовов вглубь от цикла искать HTTP-вызов; 0 - не искать");
 
@@ -74,14 +86,14 @@ public class HttpCallInLoopRule extends AbstractRule implements ProjectRule {
             // ids.stream().map(priceClient::fetch): вызова в коде нет, но запрос уходит на каждый элемент
             for (MethodReferenceExpr reference : sourceFile.nodesOf(MethodReferenceExpr.class)) {
                 Optional<MethodCallExpr> operation = MethodReferences.perElementOperation(reference);
-                if (operation.isEmpty() || DatabasePartitions.consumesBatch(reference)
-                        || CodeContexts.isInCatch(reference) || isConfigurationCode(operation.get())) {
+                if (operation.isEmpty() || CodeContexts.isInCatch(reference) || isConfigurationCode(operation.get())) {
                     continue;
                 }
                 describe(reference, graph, classes)
+                        .filter(problem -> StreamDemand.mayRepeat(reference, targetJava))
                         .filter(problem -> !lifecycle.isAtStartupOrShutdown(reference))
                         .filter(problem -> requests.add(Nodes.outerCall(reference)))
-                        .ifPresent(problem -> violations.add(violation(sourceFile, reference, problem.text() + advice())
+                        .ifPresent(problem -> violations.add(violation(sourceFile, reference, advice(null, problem))
                                 .withEvidence(problem.evidence(reference))
                                 .withConfidence(problem.confidence())));
             }
@@ -93,7 +105,8 @@ public class HttpCallInLoopRule extends AbstractRule implements ProjectRule {
                     continue;
                 }
                 describe(call, graph, classes)
-                        .filter(problem -> !NetworkLoopContext.batch(call) && !NetworkLoopContext.storedTask(call, graph))
+                        .filter(problem -> StreamDemand.mayRepeat(call, targetJava))
+                        .filter(problem -> !NetworkLoopContext.storedTask(call, graph))
                         .filter(problem -> !NetworkLoopContext.simulated(call, problem, graph))
                         .filter(problem -> !lifecycle.isAtStartupOrShutdown(call))
                         .filter(problem -> requests.add(Nodes.outerCall(call)))
@@ -122,7 +135,11 @@ public class HttpCallInLoopRule extends AbstractRule implements ProjectRule {
     private static final Pattern URL_OPENING = Pattern.compile("\\.open(Stream|Connection)$");
 
     private static String advice(MethodCallExpr call, LoopOperation problem) {
-        if (NetworkLoopContext.parallelTask(call)) {
+        if (problem.confidence() == Confidence.SUSPICION) {
+            return problem.text() + ". За запрос передаётся целая группа записей."
+                    + " Проверьте, как растёт число групп и сколько записей обычно приходится на один ключ.";
+        }
+        if (call != null && NetworkLoopContext.parallelTask(call)) {
             return problem.text() + ". Вызов находится в задаче, переданной исполнителю."
                     + " Проверьте лимиты параллелизма, длину очереди и ограничения внешнего сервиса.";
         }
@@ -138,52 +155,83 @@ public class HttpCallInLoopRule extends AbstractRule implements ProjectRule {
         return describe(call, graph, null);
     }
 
-    private Optional<LoopOperation> describe(MethodCallExpr call, CallGraph graph, ProjectClasses classes) {
+    public Optional<LoopOperation> describe(MethodCallExpr call, CallGraph graph, ProjectClasses classes) {
         Optional<String> direct = describeBlocking(call, graph);
         if (direct.isPresent()) {
-            return Optional.of(new LoopOperation("Сетевой вызов '" + direct.get() + "' в цикле", certainty(direct.get())));
+            return direct(call, graph, "Сетевой вызов '" + direct.get() + "' в цикле", certainty(direct.get()));
         }
-
-        // enrich(order) в цикле, а запрос к внешнему сервису - внутри enrich или еще глубже
-        for (MethodDeclaration target : graph.targetsOf(call)) {
-            Optional<CallChains.Found> found = CallChains.operation(
-                    graph, target, value(MAX_CALL_DEPTH), edge -> false, node -> describeBlocking(node, graph)
-                            .filter(operation -> !NetworkLoopContext.mockedTransport(call, target, node)),
-                    classes == null ? node -> false : FreshArgumentGuards.excluded(call, target, classes));
-            if (found.isPresent()) {
-                return Optional.of(new LoopOperation(
-                        "Вызов '" + call.getNameAsString() + "(...)' в цикле может сделать сетевой вызов '"
-                                + found.get().operation() + "' (через вызов " + found.get().chain() + ")",
-                        found.get().conditional() || isLocalOrRemote(found.get().operation())
-                                ? Confidence.PROBABLE
-                                : found.get().confidence(graph.isExact(call)), found));
-            }
+        List<MethodDeclaration> targets = graph.targetsOf(call);
+        if (targets.isEmpty()) {
+            return Optional.empty();
         }
-        return Optional.empty();
+        return delegated(call, graph, targets, classes,
+                "Вызов '" + call.getNameAsString() + "(...)' в цикле");
     }
 
     public Optional<LoopOperation> describe(MethodReferenceExpr reference, CallGraph graph, ProjectClasses classes) {
-        String operation = reference.getParentNode()
-                .filter(parent -> parent instanceof MethodCallExpr)
-                .map(parent -> ((MethodCallExpr) parent).getNameAsString())
-                .orElse("");
+        String operation = reference.getParentNode().filter(MethodCallExpr.class::isInstance)
+                .map(MethodCallExpr.class::cast).map(MethodCallExpr::getNameAsString).orElse("");
         Optional<String> direct = HttpCalls.describeReference(reference, classes);
         if (direct.isPresent()) {
-            return Optional.of(new LoopOperation(
-                    "Сетевой вызов по ссылке '" + direct.get() + "' в операции " + operation + "(...)", Confidence.PROBABLE));
+            return direct(reference, graph, "Сетевой вызов по ссылке '" + direct.get()
+                    + "' в операции " + operation + "(...)", Confidence.PROBABLE);
         }
-        for (MethodDeclaration target : MethodReferences.targets(reference, classes)) {
-            Optional<CallChains.Found> found = CallChains.operation(
-                    graph, target, value(MAX_CALL_DEPTH), edge -> false, node -> describeBlocking(node, graph),
-                    node -> false);
-            if (found.isPresent()) {
-                return Optional.of(new LoopOperation(
-                        "Ссылка на метод '" + Nodes.text(reference) + "' в операции " + operation + "(...) может сделать сетевой вызов '"
-                                + found.get().operation() + "' (через вызов " + found.get().chain() + ")",
-                        Confidence.PROBABLE, found));
+        List<MethodDeclaration> targets = MethodReferences.targets(reference, classes);
+        if (targets.isEmpty()) {
+            return Optional.empty();
+        }
+        return delegated(reference, graph, targets, classes,
+                "Ссылка на метод '" + Nodes.text(reference) + "' в операции " + operation + "(...)");
+    }
+
+    public static Optional<LoopOperation> direct(Node site, CallGraph graph, String text, Confidence confidence) {
+        return switch (NetworkBatches.direct(site, graph)) {
+            case PARTITION -> Optional.empty();
+            case GROUP -> Optional.of(new LoopOperation(text, Confidence.SUSPICION));
+            case INDIVIDUAL -> Optional.of(new LoopOperation(text, confidence));
+        };
+    }
+
+    public Optional<LoopOperation> delegated(Node site, CallGraph graph, List<MethodDeclaration> targets,
+                                              ProjectClasses classes, String text) {
+        LoopOperation grouped = null;
+        for (MethodDeclaration target : targets) {
+            int depth = value(MAX_CALL_DEPTH);
+            NetworkBatches batches = new NetworkBatches(graph, site, target, depth);
+            Predicate<Node> outside = site instanceof MethodCallExpr call && classes != null
+                    ? FreshArgumentGuards.excluded(call, target, classes) : node -> false;
+            Set<Node> groups = Collections.newSetFromMap(new IdentityHashMap<>());
+            Optional<CallChains.Found> individual = CallChains.operation(graph, target, depth, edge -> false,
+                    node -> describeBlocking(node, graph, site)
+                            .filter(operation -> !(site instanceof MethodCallExpr call)
+                                    || !NetworkLoopContext.mockedTransport(call, target, node))
+                            .filter(operation -> switch (batches.classify(node)) {
+                                case INDIVIDUAL -> true;
+                                case PARTITION -> false;
+                                case GROUP -> {
+                                    groups.add(node);
+                                    yield false;
+                                }
+                            }), outside);
+            if (individual.isPresent()) {
+                CallChains.Found path = individual.get();
+                Confidence confidence = site instanceof MethodCallExpr call && !path.conditional()
+                        && !isLocalOrRemote(path.operation()) ? path.confidence(graph.isExact(call)) : Confidence.PROBABLE;
+                return Optional.of(describePath(text, path, confidence));
+            }
+            // Не даём целой группе скрыть соседний запрос к единственной записи в другом обработчике.
+            if (grouped == null && !groups.isEmpty()) {
+                grouped = CallChains.operation(graph, target, depth, edge -> false,
+                                node -> groups.contains(node) ? describeBlocking(node, graph, site) : Optional.empty(), outside)
+                        .map(path -> describePath(text, path, Confidence.SUSPICION)).orElse(null);
             }
         }
-        return Optional.empty();
+        return Optional.ofNullable(grouped);
+    }
+
+    public static LoopOperation describePath(String text, CallChains.Found path, Confidence confidence) {
+        return new LoopOperation(text + " может сделать сетевой вызов '" + path.operation()
+                + "' (через вызов " + path.chain() + ")", confidence, Optional.of(path));
     }
 
     private Confidence certainty(String operation) {
@@ -197,8 +245,12 @@ public class HttpCallInLoopRule extends AbstractRule implements ProjectRule {
     }
 
     public static Optional<String> describeBlocking(Node node, CallGraph graph) {
+        return describeBlocking(node, graph, node);
+    }
+
+    public static Optional<String> describeBlocking(Node node, CallGraph graph, Node site) {
         Optional<String> operation = graph.operations().network(node);
-        if (operation.isEmpty() || node instanceof MethodCallExpr call && !NetworkResponse.blocking(call)) {
+        if (operation.isEmpty() || node instanceof MethodCallExpr call && !NetworkResponse.blocking(call, graph, site)) {
             return Optional.empty();
         }
         return operation;

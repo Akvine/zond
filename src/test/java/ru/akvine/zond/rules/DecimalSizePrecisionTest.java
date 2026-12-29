@@ -55,4 +55,23 @@ public class DecimalSizePrecisionTest {
     public int longest(String pattern) {
         return RegexFacts.analyze(pattern, '/').orElseThrow().runs().longest();
     }
+
+    @Test
+    public void separatorUpperBoundsSurviveAlternativesOptionalFieldsAndNestedRepetition() {
+        assertThat(separators("[0-9]+(/[0-9]+){0,4}")).isEqualTo(4);
+        assertThat(separators("(?:1/2|3/4/5)(?:/6)?")).isEqualTo(3);
+        assertThat(separators("(?:1(?:/2){2}/){3}")).isEqualTo(9);
+        assertThat(separators("[^/]{1,5}[/A-Z]{2}.{2}")).isEqualTo(4);
+        assertThat(separators("1(?:/2){0}")).isZero();
+        assertThat(separators("1(?:/2)*")).isGreaterThan(64);
+        assertThat(separators("(?:(?:/2){100000}){100000}")).isGreaterThan(100000);
+        assertThat(RegexFacts.analyze("1(?:/2)?/3", '/').orElseThrow().fields().complete()).isTrue();
+        for (String pattern : List.of("1(/)?/2", "/1", "1/", "1/2?/3", "[^/]")) {
+            assertThat(RegexFacts.analyze(pattern, '/').orElseThrow().fields().complete()).as(pattern).isFalse();
+        }
+    }
+
+    public int separators(String pattern) {
+        return RegexFacts.analyze(pattern, '/').orElseThrow().maximumSeparators();
+    }
 }

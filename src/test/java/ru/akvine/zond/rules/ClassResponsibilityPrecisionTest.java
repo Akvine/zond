@@ -4,6 +4,8 @@ import org.junit.jupiter.api.Test;
 import ru.akvine.zond.rules.codesmell.BooleanFlagParameterRule;
 import ru.akvine.zond.rules.codesmell.LargeClassRule;
 
+import java.util.List;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 public class ClassResponsibilityPrecisionTest {
@@ -99,5 +101,61 @@ public class ClassResponsibilityPrecisionTest {
         assertThat(RuleTests.lines(flags, source)).isEmpty();
         assertThat(RuleTests.lines(flags, source.replace("query.setParameter(\"enabled\", enabled);",
                 "if (enabled) { send(id); }"))).containsExactly(3, 6);
+    }
+
+    @Test
+    public void modeMayControlTheConsumerThroughAGetterOrAnArray() {
+        String program = """
+                public class Options {
+                    private boolean[] flags;
+                    public Options enabled(Integer key, boolean... values) {
+                        this.flags = values;
+                        return this;
+                    }
+                    public boolean[] values() { return flags; }
+                }
+                public class Extended extends Options {}
+                public class Builder {
+                    public Options configure(int id, boolean enabled) {
+                        return new Extended().enabled(id, false, enabled);
+                    }
+                }
+                public class Runner {
+                    public int process(Options options) {
+                        %s
+                    }
+                }
+                """;
+        for (String action : List.of("if (options.values()[1]) { return 1; } return 0;",
+                "boolean[] local = options.values(); return local[1] ? 1 : 0;",
+                "for (boolean active : options.values()) { if (!active) { return 1; } } return 0;")) {
+            assertThat(RuleTests.lines(flags, program.formatted(action))).as(action).containsExactly(11);
+        }
+        for (String data : List.of("return options.values().length;",
+                "for (boolean value : options.values()) { save(value); } return 0;",
+                "if (options.values() == null) { return 1; } return 0;")) {
+            assertThat(RuleTests.lines(flags, program.formatted(data))).as(data).isEmpty();
+        }
+    }
+
+    @Test
+    public void getterFromAnotherOwnerDoesNotDefineThisFieldAsAMode() {
+        String source = """
+                public class Data {
+                    private Boolean state;
+                    public Data configure(Boolean value) { this.state = value; return this; }
+                    public Boolean getState() { return state; }
+                }
+                public class Options {
+                    private Boolean state;
+                    public Boolean getState() { return state; }
+                }
+                public class Service {
+                    public Data update(int id, Boolean value) { return new Data().configure(value); }
+                    public int status(Options flags) { return Boolean.TRUE.equals(flags.getState()) ? 1 : 0; }
+                }
+                """;
+        assertThat(RuleTests.lines(flags, source)).isEmpty();
+        assertThat(RuleTests.lines(flags, source.replace("status(Options flags)", "status(Data flags)"))).containsExactly(11);
     }
 }

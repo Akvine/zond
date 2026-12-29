@@ -4,6 +4,7 @@ import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.AnnotationExpr;
+import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import com.github.javaparser.ast.type.Type;
 import org.springframework.boot.convert.ApplicationConversionService;
@@ -13,6 +14,7 @@ import ru.akvine.zond.loaders.ProjectDeclarations;
 import ru.akvine.zond.models.ConfigProperty;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.rules.files.ConfigKeys;
+import ru.akvine.zond.rules.support.binding.BinderCall;
 import ru.akvine.zond.rules.support.binding.BindingPath;
 
 import java.beans.Introspector;
@@ -37,7 +39,15 @@ public final class SpringBinding {
     private final BindingPath paths = new BindingPath(this);
     private final ProjectClasses classes;
 
-    public record Binding(Optional<TypeDeclaration<?>> target, Optional<Path> module) {
+    @FunctionalInterface
+    public interface PropertyCheck {
+        public Optional<Problem> check(ConfigProperty property, String path);
+    }
+
+    public record Binding(Optional<Path> module, boolean rootValue, PropertyCheck consumer) {
+    }
+
+    public record Selection(String path, List<Binding> bindings) {
     }
 
     public record Property(String name, Type type) {
@@ -50,10 +60,15 @@ public final class SpringBinding {
         modules = Modules.of(sources);
         classes = ProjectClasses.of(sources);
         for (SourceFile source : sources) {
+            Optional<Path> module = modules.moduleOf(source.path());
+            for (MethodCallExpr call : source.nodesOf(MethodCallExpr.class)) {
+                BinderCall.read(call, classes).ifPresent(reader -> register(reader.prefix(), module, true,
+                        (property, path) -> paths.check(property, reader.target(), path, "Binder")));
+            }
             for (AnnotationExpr annotation : source.nodesOf(AnnotationExpr.class)) {
                 if (annotation.getName().getIdentifier().equals("ConfigurationProperties")
                         && AnnotationOrigin.matches(annotation, "org.springframework.boot.context.properties")) {
-                    register(annotation, modules.moduleOf(source.path()));
+                    register(annotation, module);
                 }
             }
         }
@@ -68,15 +83,19 @@ public final class SpringBinding {
             if (prefix.isBlank() || prefix.startsWith("<")) {
                 continue;
             }
-            Optional<TypeDeclaration<?>> target = Optional.empty();
-            if (annotation.getParentNode().orElse(null) instanceof TypeDeclaration<?> declaration) {
-                target = Optional.of(declaration);
+            if (annotation.getParentNode().orElse(null) instanceof TypeDeclaration<?> owner) {
+                register(prefix, module, false, (property, path) -> paths.check(property, owner, path));
             } else if (annotation.getParentNode().orElse(null) instanceof MethodDeclaration factory) {
-                target = declaration(factory.getType());
+                BinderCall.Target target = BinderCall.Target.value(factory.getType());
+                register(prefix, module, true, (property, path) -> paths.check(property, target, path, "@ConfigurationProperties"));
             }
-            // Несколько потребителей одного префикса могут объявлять разные подмножества ключей.
-            roots.computeIfAbsent(ConfigKeys.normalize(prefix), key -> new ArrayList<>()).add(new Binding(target, module));
         }
+    }
+
+    public void register(String prefix, Optional<Path> module, boolean rootValue, PropertyCheck consumer) {
+        // Несколько потребителей одного префикса могут объявлять разные подмножества ключей.
+        roots.computeIfAbsent(ConfigKeys.normalize(prefix), key -> new ArrayList<>())
+                .add(new Binding(module, rootValue, consumer));
     }
 
     public boolean hasPrefix(String key) {
@@ -84,13 +103,7 @@ public final class SpringBinding {
     }
 
     public boolean hasPrefix(String key, Optional<Path> module) {
-        for (int dot = key.lastIndexOf('.'); dot > 0; dot = key.lastIndexOf('.', dot - 1)) {
-            List<Binding> bindings = roots.get(key.substring(0, dot));
-            if (bindings != null && bindings.stream().anyMatch(binding -> modules.sameApplication(module, binding.module()))) {
-                return true;
-            }
-        }
-        return false;
+        return selection(key, module).isPresent();
     }
 
     public Optional<Problem> check(ConfigProperty property, String key) {
@@ -98,26 +111,42 @@ public final class SpringBinding {
     }
 
     public Optional<Problem> check(ConfigProperty property, String key, Optional<Path> module) {
-        for (int dot = key.lastIndexOf('.'); dot > 0; dot = key.lastIndexOf('.', dot - 1)) {
-            List<Binding> bindings = roots.get(key.substring(0, dot));
-            if (bindings != null && bindings.stream().anyMatch(binding -> modules.sameApplication(module, binding.module()))) {
-                return checkBindings(property, key.substring(dot + 1), bindings, module);
+        return selection(key, module).flatMap(match -> checkBindings(property, match, module));
+    }
+
+    /** У префикса Binder следом может идти индекс, точка или конец ключа. */
+    public Optional<Selection> selection(String key, Optional<Path> module) {
+        if (roots.isEmpty()) {
+            return Optional.empty();
+        }
+        for (int end = key.length(); end > 0; end--) {
+            boolean dotted = end < key.length() && key.charAt(end) == '.';
+            if (!dotted && end < key.length() && key.charAt(end) != '[') {
+                continue;
+            }
+            List<Binding> options = roots.get(key.substring(0, end));
+            if (options == null) {
+                continue;
+            }
+            List<Binding> matches = options.stream().filter(binding -> dotted || binding.rootValue())
+                    .filter(binding -> modules.sameApplication(module, binding.module())).toList();
+            if (!matches.isEmpty()) {
+                return Optional.of(new Selection(key.substring(dotted ? end + 1 : end), matches));
             }
         }
         return Optional.empty();
     }
 
-    private Optional<Problem> checkBindings(ConfigProperty property, String path, List<Binding> bindings,
-                                             Optional<Path> module) {
+    public Optional<Problem> checkBindings(ConfigProperty property, Selection selection, Optional<Path> module) {
+        List<Binding> bindings = selection.bindings();
         boolean local = module.isPresent() && bindings.stream().anyMatch(binding -> binding.module().equals(module));
         boolean accepted = false;
         Problem unknown = null;
         for (Binding binding : bindings) {
-            if (!modules.sameApplication(module, binding.module())
-                    || local && binding.module().isPresent() && !binding.module().equals(module)) {
+            if (local && binding.module().isPresent() && !binding.module().equals(module)) {
                 continue;
             }
-            Optional<Problem> problem = binding.target().flatMap(type -> paths.check(property, type, path));
+            Optional<Problem> problem = binding.consumer().check(property, selection.path());
             if (problem.isEmpty()) {
                 accepted = true;
             } else if (!problem.get().unknownKey()) {
@@ -202,6 +231,10 @@ public final class SpringBinding {
     }
 
     public Optional<Problem> checkElements(ConfigProperty property, Type element) {
+        return checkElements(property, element, "@ConfigurationProperties");
+    }
+
+    public Optional<Problem> checkElements(ConfigProperty property, Type element, String origin) {
         String text = property.value();
         if (text == null || text.isBlank() || text.contains("{") || LocalTypes.typeName(element).equals("String")) {
             return Optional.empty();
@@ -211,7 +244,7 @@ public final class SpringBinding {
             int comma = text.indexOf(',', start);
             int end = comma < 0 ? text.length() : comma;
             ConfigProperty item = new ConfigProperty(property.key(), text.substring(start, end).trim(), property.line());
-            Optional<Problem> problem = checkValue(item, element);
+            Optional<Problem> problem = checkValue(item, element, origin);
             if (problem.isPresent()) {
                 return problem;
             }
@@ -221,6 +254,10 @@ public final class SpringBinding {
     }
 
     public Optional<Problem> checkValue(ConfigProperty property, Type type) {
+        return checkValue(property, type, "@ConfigurationProperties");
+    }
+
+    public Optional<Problem> checkValue(ConfigProperty property, Type type, String origin) {
         String value = property.value();
         if (value == null || value.isBlank() || value.contains("{") || !type.isPrimitiveType()
                 && !type.isClassOrInterfaceType()) {
@@ -257,7 +294,7 @@ public final class SpringBinding {
             return Optional.empty();
         } catch (ConversionException ex) {
             return Optional.of(new Problem(false, "Стандартный конвертер Spring Boot не может преобразовать свойство '"
-                    + property.key() + "' в " + name + " для @ConfigurationProperties."));
+                    + property.key() + "' в " + name + " для " + origin + "."));
         }
     }
 

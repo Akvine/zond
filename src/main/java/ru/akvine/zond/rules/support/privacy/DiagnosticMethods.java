@@ -6,8 +6,11 @@ import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.stmt.ReturnStmt;
-import ru.akvine.zond.loaders.ProjectDeclarations;
+import ru.akvine.zond.rules.support.ConcreteReceiver;
 import ru.akvine.zond.rules.support.ConstantValues;
+import ru.akvine.zond.rules.support.FactoryInputs;
+import ru.akvine.zond.rules.support.LibrarySymbols;
+import ru.akvine.zond.rules.support.MessageArguments;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
@@ -48,6 +51,29 @@ public final class DiagnosticMethods {
         return RECEIVER.contains(name) || ALL.contains(name);
     }
 
+    /** String.join выводит разделитель только между элементами. */
+    public static boolean omitsSeparator(MethodCallExpr method, MessageArguments messages) {
+        if (!method.getNameAsString().equals("join") || method.getArguments().size() > 2
+                || !LibrarySymbols.on(method, "java.lang.String")) {
+            return false;
+        }
+        if (method.getArguments().size() < 2) {
+            return true;
+        }
+        Expression input = method.getArgument(1);
+        if (FactoryInputs.referenceArray(input)) {
+            FactoryInputs contents = messages.snapshot(input);
+            return contents != null && contents.values().size() < 2;
+        }
+        Expression value = LocalTypes.initialExpression(input);
+        if (value instanceof MethodCallExpr call && ContainerValues.kind(value) == ContainerValues.Kind.SEQUENCE) {
+            return FactoryInputs.arguments(call).values().size() < 2;
+        }
+        String type = LocalTypes.typeOf(input).orElse("");
+        return type.equals("String") || type.equals("CharSequence") || type.equals("StringBuilder")
+                || type.equals("StringBuffer") || value.isStringLiteralExpr();
+    }
+
     public static boolean passesFirst(String name) {
         return FIRST.contains(name);
     }
@@ -58,6 +84,16 @@ public final class DiagnosticMethods {
 
     public static boolean constructor(String name) {
         return PASSING_CONSTRUCTORS.contains(name);
+    }
+
+    public static boolean wrapsValue(MethodCallExpr method, RenderFormat format) {
+        String name = method.getNameAsString();
+        if (name.equals("requireNonNull") && !method.getArguments().isEmpty()) {
+            return MethodCalls.isStaticCallOn(method, "java.util.Objects");
+        }
+        return format == RenderFormat.JACKSON && method.getArguments().size() == 1
+                && (name.equals("of") || name.equals("ofNullable"))
+                && MethodCalls.isStaticCallOn(method, "java.util.Optional");
     }
 
     public static Optional<RenderFormat> serializer(MethodCallExpr method) {
@@ -84,12 +120,7 @@ public final class DiagnosticMethods {
         if (scope.isThisExpr()) {
             return enclosing(scope);
         }
-        String type = scope.isObjectCreationExpr() ? scope.asObjectCreationExpr().getType().getNameAsString()
-                : LocalTypes.typeOf(scope).orElseGet(() -> scope.isNameExpr() ? scope.asNameExpr().getNameAsString() : "");
-        if (type.isEmpty()) {
-            return Optional.empty();
-        }
-        return ProjectDeclarations.of(scope).find(type, scope);
+        return ConcreteReceiver.owner(scope);
     }
 
     public static Optional<TypeDeclaration<?>> enclosing(Node node) {

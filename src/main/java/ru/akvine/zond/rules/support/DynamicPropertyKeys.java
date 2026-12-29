@@ -58,7 +58,12 @@ public record DynamicPropertyKeys(List<PropertyKeyPattern> variants) {
         return variants.isEmpty() ? Optional.empty() : Optional.of(new DynamicPropertyKeys(variants));
     }
 
-    private static boolean source(MethodCallExpr call) {
+    public static boolean springEnvironment(MethodCallExpr call) {
+        return call.getScope().flatMap(LocalTypes::typeOf)
+                .filter(name -> !name.equals("Properties") && !name.endsWith("PropertySource")).isPresent();
+    }
+
+    public static boolean source(MethodCallExpr call) {
         return call.getScope().flatMap(LocalTypes::typeOf).filter(SOURCES::contains).isPresent()
                 && !Types.isDeclaredInProject(call);
     }

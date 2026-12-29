@@ -15,6 +15,7 @@ import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.ConditionalExpr;
 import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.FieldAccessExpr;
 import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.NameExpr;
@@ -29,6 +30,9 @@ import com.github.javaparser.ast.stmt.ReturnStmt;
 import com.github.javaparser.ast.stmt.Statement;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.models.SourceFile;
+import ru.akvine.zond.rules.support.privacy.LogMemberInputs;
+import ru.akvine.zond.rules.support.privacy.LogScalars;
+import ru.akvine.zond.rules.support.text.TextSnapshot;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -255,6 +259,7 @@ public final class Taint {
     private final Map<String, TypeDeclaration<?>> types = new HashMap<>();
     // Самый достоверный источник, найденный в этом потоке после последнего запроса уверенности
     private final ThreadLocal<Confidence> found = new ThreadLocal<>();
+    private final ThreadLocal<LogMemberInputs> logMembers = ThreadLocal.withInitial(LogMemberInputs::new);
     // Предел глубины для правила, которое сейчас работает в этом потоке
     private final ThreadLocal<Integer> depthLimit = ThreadLocal.withInitial(() -> DEFAULT_CALL_DEPTH);
     // Куда попадает значение у правила, которое сейчас работает в этом потоке
@@ -355,6 +360,7 @@ public final class Taint {
     // В пуле потоков следующая задача может проверять другой проект или иметь другой предел глубины.
     public void releaseThread() {
         found.remove();
+        logMembers.remove();
         depthLimit.remove();
         sink.remove();
         summarizing.remove();
@@ -459,7 +465,7 @@ public final class Taint {
             return Optional.empty();
         }
         if (LocalTypes.typeOf(value).filter(SAFE_TYPES::contains)
-                .filter(type -> sink.get() != Sink.LOG || !type.equals("char") && !type.equals("Character")).isPresent()) {
+                .filter(type -> sink.get() != Sink.LOG || LogScalars.safe(value, type)).isPresent()) {
             return Optional.empty();
         }
 
@@ -468,6 +474,10 @@ public final class Taint {
         }
         if (value.isMethodCallExpr()) {
             return sourceOfCall(value.asMethodCallExpr(), depth, visited);
+        }
+        if (sink.get() == Sink.LOG && value instanceof FieldAccessExpr field) {
+            Optional<List<Expression>> inputs = logMembers.get().field(field.getScope(), field, field.getNameAsString());
+            return inputs.isPresent() ? firstSource(inputs.get(), depth, visited) : source(field.getScope(), depth, visited);
         }
         if (value.isBinaryExpr() && value.asBinaryExpr().getOperator() == BinaryExpr.Operator.PLUS) {
             return source(value.asBinaryExpr().getLeft(), depth, visited)
@@ -490,7 +500,7 @@ public final class Taint {
             return firstSource(value.asObjectCreationExpr().getArguments(), depth, visited);
         }
         if (value.isArrayAccessExpr()) {
-            if (sink.get() == Sink.LOG && LoggedText.splitPart(value.asArrayAccessExpr())) {
+            if (sink.get() == Sink.LOG && SeparatedText.splitPart(value.asArrayAccessExpr())) {
                 return Optional.empty();
             }
             return source(value.asArrayAccessExpr().getName(), depth, visited);
@@ -523,6 +533,12 @@ public final class Taint {
         Optional<Node> declaration = LocalTypes.findDeclaration(name, name.getNameAsString());
         if (declaration.isEmpty()) {
             return Optional.empty();
+        }
+        if (sink.get() == Sink.LOG && declaration.get() instanceof VariableDeclarator) {
+            Optional<TextSnapshot> text = TextSnapshot.of(name, name, null);
+            if (text.isPresent()) {
+                return firstSource(text.get().inputs(), depth, visited);
+            }
         }
         // Только те присваивания, что доходят до этого места по ходу выполнения метода
         Optional<Set<Node>> reaching = reachingDefinitions(name);
@@ -1100,13 +1116,20 @@ public final class Taint {
     private Optional<Origin> sourceFromCallers(MethodDeclaration method, int index, int depth, Set<Node> visited) {
         for (CallGraph.Call call : graph.callsTo(method)) {
             if (index < call.site().getArguments().size()) {
-                Optional<Origin> passed = source(call.site().getArgument(index), depth + 1, visited);
+                Optional<List<Expression>> projection = logArguments(method, index, call.site());
+                Optional<Origin> passed = projection.isPresent()
+                        ? firstSource(projection.get(), depth + 1, visited)
+                        : source(call.site().getArgument(index), depth + 1, visited);
                 if (passed.isPresent()) {
                     return passed;
                 }
             }
         }
         return Optional.empty();
+    }
+
+    public Optional<List<Expression>> logArguments(MethodDeclaration method, int index, MethodCallExpr site) {
+        return sink.get() == Sink.LOG ? logMembers.get().argument(method, index, site) : Optional.empty();
     }
 
     private Map<Integer, Optional<Origin>> parameterSummary(Parameter parameter) {
@@ -1138,7 +1161,11 @@ public final class Taint {
             if (LoggedText.encodedRequestPart(call)) {
                 return Optional.empty();
             }
-            Optional<List<Expression>> inputs = LoggedText.inputs(call);
+            Optional<TextSnapshot> text = TextSnapshot.method(call);
+            if (text.isPresent()) {
+                return firstSource(text.get().inputs(), depth, visited);
+            }
+            Optional<List<Expression>> inputs = LoggedText.inputs(call).or(() -> logMembers.get().read(call));
             if (inputs.isPresent()) {
                 return firstSource(inputs.get(), depth, visited);
             }
@@ -1146,8 +1173,9 @@ public final class Taint {
         // getHeader(mediaType) без получателя - свой метод класса, а не чтение запроса: кроме обертки над
         // запросом (class XssRequestWrapper extends HttpServletRequestWrapper)
         boolean readsRequest = call.getScope().isPresent() || isRequestWrapper(call);
-        if (REQUEST_METHODS.contains(method) && readsRequest
-                || SERVLET_REQUEST_METHODS.contains(method) && call.getScope().filter(this::isServletRequest).isPresent()) {
+        boolean fromRequest = REQUEST_METHODS.contains(method) && readsRequest
+                || SERVLET_REQUEST_METHODS.contains(method) && call.getScope().filter(this::isServletRequest).isPresent();
+        if (fromRequest && (!log || !LoggedText.projectAccessor(call))) {
             return callable.map(found -> new Origin(call.toString(), found, Kind.REQUEST));
         }
         // Base64.decodeBase64(...), Hex.encodeHex(...) и экранирование не для этого места: значение то же
@@ -1236,7 +1264,8 @@ public final class Taint {
                 List<Expression> arguments = varArgs && index < call.getArguments().size()
                         ? call.getArguments().subList(index, call.getArguments().size())
                         : index < call.getArguments().size() ? List.of(call.getArgument(index)) : List.of();
-                Optional<Origin> passed = firstSource(arguments, depth + 1, visited);
+                List<Expression> inputs = logArguments(target, index, call).orElse(arguments);
+                Optional<Origin> passed = firstSource(inputs, depth + 1, visited);
                 if (passed.isPresent()) {
                     return passed;
                 }
@@ -1529,9 +1558,9 @@ public final class Taint {
     private boolean isRequestParameter(Parameter parameter, MethodDeclaration method) {
         Optional<Handlers.Handler> handler = handlerOf(method);
         Parameter declared = handler.map(found -> found.declared(parameter)).orElse(parameter);
-        // @Pattern проверил значение до входа в метод; значение enum не может быть ничем, кроме своих констант
-        if (Annotations.has(parameter, PATTERN_ANNOTATION) || Annotations.has(declared, PATTERN_ANNOTATION)
-                || isEnum(parameter)) {
+        boolean constrained = sink.get() == Sink.LOG ? LogConstraints.direct(method, parameter, declared)
+                : Annotations.has(parameter, PATTERN_ANNOTATION) || Annotations.has(declared, PATTERN_ANNOTATION);
+        if (constrained || isEnum(parameter)) {
             return false;
         }
         // Объект, собранный из тела запроса, целиком состоит из данных клиента
