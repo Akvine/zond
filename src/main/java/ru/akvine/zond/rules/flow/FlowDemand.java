@@ -29,7 +29,6 @@ record FlowDemand(Set<FlowAnalysis.Kind> kinds) {
             NON_FINITE_ARITHMETIC,
             NULL_DEREFERENCE,
             POSSIBLE_NULL_DEREFERENCE);
-    private static final Set<String> INDEX = Set.of("get", "charAt", "substring");
 
     public static FlowDemand forRules(Set<FlowAnalysis.Kind> requested) {
         return requested.isEmpty() || !SUPPORTED.containsAll(requested) ? ALL : new FlowDemand(Set.copyOf(requested));
@@ -120,7 +119,10 @@ record FlowDemand(Set<FlowAnalysis.Kind> kinds) {
         }
         return method.findFirst(
                         MethodCallExpr.class,
-                        call -> kinds.contains(INDEX_OUT_OF_BOUNDS) && INDEX.contains(call.getNameAsString())
+                        call -> kinds.contains(INDEX_OUT_OF_BOUNDS)
+                                        && (call.getNameAsString().equals("get")
+                                        || StringIndexBounds.OPERATIONS.contains(call.getNameAsString())
+                                        || ArrayRanges.candidate(call))
                                 || kinds.contains(NULL_STREAM_ELEMENT)
                                         && (call.getNameAsString().equals("findFirst")
                                         || call.getNameAsString().equals("findAny"))

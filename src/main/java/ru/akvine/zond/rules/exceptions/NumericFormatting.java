@@ -14,6 +14,7 @@ import com.github.javaparser.ast.stmt.Statement;
 import ru.akvine.zond.rules.support.ConstantOperations;
 import ru.akvine.zond.rules.support.ConstantValues;
 import ru.akvine.zond.rules.support.Guards;
+import ru.akvine.zond.rules.support.LibrarySymbols;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
@@ -27,6 +28,56 @@ public final class NumericFormatting {
             "java.time.LocalDate", "java.time.LocalDateTime", "java.time.OffsetDateTime", "java.time.ZonedDateTime");
 
     private NumericFormatting() {
+    }
+
+    /** Учитывает знак и разрядность представления. Например, toHexString(-1) даёт беззнаковое число. */
+    public static boolean integralText(Expression value, MethodCallExpr parse, int radix) {
+        if (!(value instanceof MethodCallExpr format) || format.getArguments().isEmpty()) {
+            return false;
+        }
+        String method = format.getNameAsString();
+        int base = switch (method) {
+            case "toBinaryString" -> 2;
+            case "toOctalString" -> 8;
+            case "toHexString" -> 16;
+            case "toString", "toUnsignedString" -> formatRadix(format);
+            default -> -1;
+        };
+        if (base != radix || !method.equals("toString") && !method.equals("toUnsignedString")
+                && format.getArguments().size() != 1) {
+            return false;
+        }
+        boolean signed = method.equals("toString");
+        int width;
+        if (LibrarySymbols.on(format, "java.lang.Integer")) {
+            width = Integer.SIZE;
+        } else if (LibrarySymbols.on(format, "java.lang.Long")) {
+            width = Long.SIZE;
+        } else {
+            return false;
+        }
+        return switch (NumberParsers.kind(parse)) {
+            case "parseInt" -> signed && width <= Integer.SIZE;
+            case "parseUnsignedInt" -> !signed && width <= Integer.SIZE;
+            case "parseLong" -> signed || width < Long.SIZE;
+            case "parseUnsignedLong" -> !signed;
+            default -> false;
+        };
+    }
+
+    public static int formatRadix(MethodCallExpr format) {
+        if (format.getArguments().size() == 1) {
+            return 10;
+        }
+        if (format.getArguments().size() != 2) {
+            return -1;
+        }
+        Long base = ConstantOperations.number(format.getArgument(1));
+        if (base == null) {
+            return -1;
+        }
+        // При некорректном основании методы форматирования JDK используют десятичное представление.
+        return base < Character.MIN_RADIX || base > Character.MAX_RADIX ? 10 : base.intValue();
     }
 
     public static boolean safe(Expression value, MethodCallExpr parse) {

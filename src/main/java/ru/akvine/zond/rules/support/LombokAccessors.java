@@ -24,7 +24,8 @@ import java.util.Set;
 public final class LombokAccessors {
     private static final DataKey<LombokAccessors> KEY = new DataKey<>() {};
     private static final LombokAccessors EMPTY = new LombokAccessors();
-    private final Map<String, Type> getters = new HashMap<>();
+    private final Map<String, VariableDeclarator> getters = new HashMap<>();
+    private final Map<String, VariableDeclarator> writes = new HashMap<>();
     private final Set<String> chained = new HashSet<>();
     private final Set<FieldDeclaration> setters = Collections.newSetFromMap(new IdentityHashMap<>());
 
@@ -33,7 +34,7 @@ public final class LombokAccessors {
 
     private LombokAccessors(TypeDeclaration<?> owner) {
         ru.akvine.zond.loaders.GeneratedImplementations.getters(owner).forEach((method, name) ->
-                DeclaredMembers.of(owner).field(name).ifPresent(variable -> getters.put(method, variable.getType())));
+                DeclaredMembers.of(owner).field(name).ifPresent(variable -> getters.put(method, variable)));
         boolean classGetter = enabled(owner, "Getter", has(owner, "Data") || has(owner, "Value"));
         boolean classSetter = enabled(owner, "Setter", has(owner, "Data"));
         Options defaults = Options.forType(owner);
@@ -61,12 +62,14 @@ public final class LombokAccessors {
                 String suffix = hasIs ? name.substring(2) : Character.toUpperCase(name.charAt(0)) + name.substring(1);
                 if (getter) {
                     String method = options.fluent ? name : (primitiveBoolean ? "is" : "get") + suffix;
-                    getters.putIfAbsent(method, type);
+                    getters.putIfAbsent(method, variable);
                 }
                 if (setter) {
                     setters.add(field);
+                    String method = options.fluent ? name : "set" + suffix;
+                    writes.putIfAbsent(method, variable);
                     if (options.chain.orElse(options.fluent)) {
-                        chained.add(options.fluent ? name : "set" + suffix);
+                        chained.add(method);
                     }
                 }
             }
@@ -84,7 +87,15 @@ public final class LombokAccessors {
     }
 
     public Optional<Type> getter(String name) {
-        return Optional.ofNullable(getters.get(name));
+        return Optional.ofNullable(getters.get(name)).map(VariableDeclarator::getType);
+    }
+
+    public Optional<String> readField(String method) {
+        return Optional.ofNullable(getters.get(method)).map(VariableDeclarator::getNameAsString);
+    }
+
+    public Optional<String> writtenField(String method) {
+        return Optional.ofNullable(writes.get(method)).map(VariableDeclarator::getNameAsString);
     }
 
     public boolean chainedSetter(String name) {

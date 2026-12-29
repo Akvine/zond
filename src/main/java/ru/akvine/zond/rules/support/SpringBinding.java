@@ -13,6 +13,7 @@ import ru.akvine.zond.loaders.ProjectDeclarations;
 import ru.akvine.zond.models.ConfigProperty;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.rules.files.ConfigKeys;
+import ru.akvine.zond.rules.support.binding.BindingPath;
 
 import java.beans.Introspector;
 import java.nio.file.Path;
@@ -20,24 +21,20 @@ import java.time.Duration;
 import java.time.Period;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 
 /** Связывает ключ с компонентом record, параметром конструктора или свойством JavaBean. */
 public final class SpringBinding {
-    private static final Pattern INDEX = Pattern.compile("\\[\\d+\\]$");
     private static final Set<String> COLLECTIONS = Set.of("List", "Collection", "Set", "ArrayList", "LinkedList");
     private static final Set<String> MAPS = Set.of("Map", "HashMap", "LinkedHashMap", "SortedMap", "TreeMap",
             "ConcurrentMap", "ConcurrentHashMap", "NavigableMap");
     private final Map<String, List<Binding>> roots = new HashMap<>();
     private final Modules modules;
-    private final Map<TypeDeclaration<?>, Map<String, Property>> schemas = new IdentityHashMap<>();
+    private final BindingPath paths = new BindingPath(this);
     private final ProjectClasses classes;
 
     public record Binding(Optional<TypeDeclaration<?>> target, Optional<Path> module) {
@@ -56,13 +53,17 @@ public final class SpringBinding {
             for (AnnotationExpr annotation : source.nodesOf(AnnotationExpr.class)) {
                 if (annotation.getName().getIdentifier().equals("ConfigurationProperties")
                         && AnnotationOrigin.matches(annotation, "org.springframework.boot.context.properties")) {
-                    register(annotation);
+                    register(annotation, modules.moduleOf(source.path()));
                 }
             }
         }
     }
 
     public void register(AnnotationExpr annotation) {
+        register(annotation, Modules.fileOf(annotation).flatMap(modules::moduleOf));
+    }
+
+    public void register(AnnotationExpr annotation, Optional<Path> module) {
         for (String prefix : AnnotationValues.keys(annotation, Set.of("value", "prefix"), classes)) {
             if (prefix.isBlank() || prefix.startsWith("<")) {
                 continue;
@@ -74,14 +75,18 @@ public final class SpringBinding {
                 target = declaration(factory.getType());
             }
             // Несколько потребителей одного префикса могут объявлять разные подмножества ключей.
-            Optional<Path> module = Modules.fileOf(annotation).flatMap(modules::moduleOf);
             roots.computeIfAbsent(ConfigKeys.normalize(prefix), key -> new ArrayList<>()).add(new Binding(target, module));
         }
     }
 
     public boolean hasPrefix(String key) {
+        return hasPrefix(key, Optional.empty());
+    }
+
+    public boolean hasPrefix(String key, Optional<Path> module) {
         for (int dot = key.lastIndexOf('.'); dot > 0; dot = key.lastIndexOf('.', dot - 1)) {
-            if (roots.containsKey(key.substring(0, dot))) {
+            List<Binding> bindings = roots.get(key.substring(0, dot));
+            if (bindings != null && bindings.stream().anyMatch(binding -> modules.sameApplication(module, binding.module()))) {
                 return true;
             }
         }
@@ -95,23 +100,24 @@ public final class SpringBinding {
     public Optional<Problem> check(ConfigProperty property, String key, Optional<Path> module) {
         for (int dot = key.lastIndexOf('.'); dot > 0; dot = key.lastIndexOf('.', dot - 1)) {
             List<Binding> bindings = roots.get(key.substring(0, dot));
-            if (bindings != null) {
-                return checkBindings(property, key.substring(dot + 1).split("\\."), bindings, module);
+            if (bindings != null && bindings.stream().anyMatch(binding -> modules.sameApplication(module, binding.module()))) {
+                return checkBindings(property, key.substring(dot + 1), bindings, module);
             }
         }
         return Optional.empty();
     }
 
-    private Optional<Problem> checkBindings(ConfigProperty property, String[] path, List<Binding> bindings,
+    private Optional<Problem> checkBindings(ConfigProperty property, String path, List<Binding> bindings,
                                              Optional<Path> module) {
         boolean local = module.isPresent() && bindings.stream().anyMatch(binding -> binding.module().equals(module));
         boolean accepted = false;
         Problem unknown = null;
         for (Binding binding : bindings) {
-            if (local && binding.module().isPresent() && !binding.module().equals(module)) {
+            if (!modules.sameApplication(module, binding.module())
+                    || local && binding.module().isPresent() && !binding.module().equals(module)) {
                 continue;
             }
-            Optional<Problem> problem = binding.target().flatMap(type -> checkPath(property, type, path));
+            Optional<Problem> problem = binding.target().flatMap(type -> paths.check(property, type, path));
             if (problem.isEmpty()) {
                 accepted = true;
             } else if (!problem.get().unknownKey()) {
@@ -124,44 +130,11 @@ public final class SpringBinding {
     }
 
     public Optional<Problem> checkPath(ConfigProperty property, TypeDeclaration<?> owner, String[] path) {
-        for (int i = 0; i < path.length; i++) {
-            Map<String, Property> properties = schemas.computeIfAbsent(owner, this::schema);
-            if (properties.isEmpty()) {
-                return Optional.empty();
-            }
-            String part = INDEX.matcher(path[i]).replaceFirst("");
-            Property field = properties.get(part);
-            if (field == null) {
-                String names = properties.values().stream().map(Property::name).limit(6).collect(Collectors.joining(", "));
-                return Optional.of(new Problem(true, "Ключ '" + property.key() + "' не связывается с "
-                        + owner.getNameAsString() + " через @ConfigurationProperties. Проверьте имена свойств ("
-                        + names + ")."));
-            }
-            Type type = typeArgument(field.type(), Set.of("Optional"), 0).orElse(field.type());
-            if (!part.equals(path[i])) {
-                type = element(type).orElse(null);
-                if (type == null) {
-                    return Optional.empty();
-                }
-            }
-            // Сегмент между именем Map и полем объекта задаёт пользователь. Не сравниваем его с именами полей.
-            Optional<Type> mapValue = typeArgument(type, MAPS, 1);
-            if (mapValue.isPresent()) {
-                if (++i >= path.length || path[i].contains("[") || path[i].contains("]")) {
-                    return Optional.empty();
-                }
-                type = mapValue.get();
-            }
-            if (i == path.length - 1) {
-                return checkValue(property, type);
-            }
-            // Неизвестные внешние типы имеют открытый набор ключей.
-            owner = declaration(type).orElse(null);
-            if (owner == null) {
-                return Optional.empty();
-            }
-        }
-        return Optional.empty();
+        return paths.check(property, owner, String.join(".", path));
+    }
+
+    public Optional<Type> mapValue(Type type) {
+        return typeArgument(type, MAPS, 1);
     }
 
     public Optional<TypeDeclaration<?>> declaration(Type type) {
@@ -194,8 +167,7 @@ public final class SpringBinding {
         Map<String, Property> properties = new LinkedHashMap<>();
         if (owner.isRecordDeclaration()) {
             owner.asRecordDeclaration().getParameters().forEach(p -> addParameter(properties, p));
-        } else if (owner.isClassOrInterfaceDeclaration()
-                && owner.asClassOrInterfaceDeclaration().getExtendedTypes().isEmpty()) {
+        } else if (owner.isClassOrInterfaceDeclaration()) {
             owner.getFields().stream().filter(field -> !field.isStatic())
                     .flatMap(field -> field.getVariables().stream())
                     .forEach(v -> add(properties, v.getNameAsString(), v.getType()));
@@ -204,6 +176,10 @@ public final class SpringBinding {
                 if (name.startsWith("set") && name.length() > 3 && !method.isStatic()
                         && method.getParameters().size() == 1) {
                     add(properties, Introspector.decapitalize(name.substring(3)), method.getParameter(0).getType());
+                } else if (name.startsWith("get") && name.length() > 3 && method.isPublic()
+                        && !method.isStatic() && method.getParameters().isEmpty() && !method.getType().isVoidType()) {
+                    String field = Introspector.decapitalize(name.substring(3));
+                    properties.putIfAbsent(ConfigKeys.normalize(field), new Property(field, method.getType()));
                 }
             }
             if (owner.getConstructors().size() == 1) {
@@ -223,6 +199,25 @@ public final class SpringBinding {
 
     public void add(Map<String, Property> properties, String name, Type type) {
         properties.put(ConfigKeys.normalize(name), new Property(name, type));
+    }
+
+    public Optional<Problem> checkElements(ConfigProperty property, Type element) {
+        String text = property.value();
+        if (text == null || text.isBlank() || text.contains("{") || LocalTypes.typeName(element).equals("String")) {
+            return Optional.empty();
+        }
+        int start = 0;
+        while (start < text.length()) {
+            int comma = text.indexOf(',', start);
+            int end = comma < 0 ? text.length() : comma;
+            ConfigProperty item = new ConfigProperty(property.key(), text.substring(start, end).trim(), property.line());
+            Optional<Problem> problem = checkValue(item, element);
+            if (problem.isPresent()) {
+                return problem;
+            }
+            start = end + 1;
+        }
+        return Optional.empty();
     }
 
     public Optional<Problem> checkValue(ConfigProperty property, Type type) {

@@ -25,7 +25,15 @@ repositories {
 	mavenCentral()
 	if (gradle.startParameter.offline) {
 		mavenLocal {
-			content { includeModule 'com.h2database', 'h2' }
+			content {
+				includeModule 'com.h2database', 'h2'
+				includeModule 'org.apache.maven.resolver', 'maven-resolver-util'
+				includeModule 'org.apache.maven.resolver', 'maven-resolver-api'
+				includeModule 'org.apache.maven.resolver', 'maven-resolver'
+				includeModule 'org.apache.maven', 'maven-parent'
+				includeModule 'org.apache', 'apache'
+				includeModule 'org.junit', 'junit-bom'
+			}
 		}
 	}
 }
@@ -34,6 +42,8 @@ dependencies {
 	implementation 'org.springframework.boot:spring-boot-starter'
 	implementation 'org.yaml:snakeyaml'
 	implementation 'tools.jackson.core:jackson-core'
+	implementation 'org.apache.maven.resolver:maven-resolver-api:1.9.27'
+	implementation 'org.apache.maven.resolver:maven-resolver-util:1.9.27'
 	implementation 'com.github.javaparser:javaparser-core:3.27.0'
 	implementation 'com.github.javaparser:javaparser-symbol-solver-core:3.27.0'
 	implementation 'tools.aqua:z3-turnkey:4.14.1'
@@ -42,6 +52,8 @@ dependencies {
 	annotationProcessor 'org.projectlombok:lombok'
 	testImplementation 'org.springframework.boot:spring-boot-starter-test'
 	testImplementation 'org.springframework:spring-jdbc'
+	testImplementation 'tools.jackson.core:jackson-databind'
+	testImplementation 'com.google.code.gson:gson'
 	testCompileOnly 'org.projectlombok:lombok'
 	testRuntimeOnly 'com.h2database:h2:2.5.252'
 	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'

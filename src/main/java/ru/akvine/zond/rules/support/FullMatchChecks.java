@@ -19,7 +19,7 @@ public record FullMatchChecks(Predicate<String> proof, boolean asciiDigitsOnly) 
         this(proof, false);
     }
 
-    public boolean proven(MethodCallExpr site, Node declared) {
+    public boolean proven(Node site, Node declared) {
         return Guards.isProven(site, (condition, truth) -> truth && condition instanceof MethodCallExpr call
                 && (check(call, declared) || validator(call, declared)), call -> false);
     }

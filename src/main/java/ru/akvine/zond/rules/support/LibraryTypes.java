@@ -121,6 +121,24 @@ public final class LibraryTypes {
                         && !item.getNameAsString().equals(owner));
     }
 
+    /** Подходит и для фрагмента с неполными импортами, если нет явного конфликта с типом проекта. */
+    public static boolean compatible(Type type, String qualifiedName) {
+        if (!type.isClassOrInterfaceType()) {
+            return false;
+        }
+        String written = type.asClassOrInterfaceType().getNameWithScope();
+        if (written.contains(".")) {
+            return written.equals(qualifiedName);
+        }
+        if (!qualifiedName.endsWith("." + written) || ProjectDeclarations.of(type).find(written, type).isPresent()
+                || parameter(type, written).isPresent()) {
+            return false;
+        }
+        return type.findCompilationUnit().stream().flatMap(unit -> unit.getImports().stream())
+                .noneMatch(item -> !item.isAsterisk() && item.getNameAsString().endsWith("." + written)
+                        && !item.getNameAsString().equals(qualifiedName));
+    }
+
     public static boolean isLibrary(String qualifiedName) {
         return qualifiedName.startsWith("java.") || qualifiedName.startsWith("com.google.common.");
     }

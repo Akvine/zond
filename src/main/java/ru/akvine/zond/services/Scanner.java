@@ -23,6 +23,7 @@ import ru.akvine.zond.models.ScanOptions;
 import ru.akvine.zond.models.ScanResult;
 import ru.akvine.zond.models.TextFile;
 import ru.akvine.zond.rules.Rule;
+import ru.akvine.zond.rules.SensitiveResourceRule;
 import ru.akvine.zond.rules.support.ExecutionSources;
 
 @Service
@@ -94,7 +95,8 @@ public class Scanner {
                     root, new ProjectJavaInputs(root, options, includeBuildSources),
                     options.classpath(), options.threadCount(), options.modules());
             ExecutionSources.register(root, loaded.sources(), options);
-            ScanContext context = loadContext(root, loaded, options);
+            RulePlan plan = RulePlan.select(rules, ruleSettings, options);
+            ScanContext context = loadContext(root, loaded, options, plan);
             prepare.accept(context);
             ScanContext local = context.forLocalRules(options);
             MethodStore store = new MethodStore(root, cache, memoryMb);
@@ -102,7 +104,6 @@ public class Scanner {
             analysis.coverage().inputs(loaded, options.missingDependencies());
             analysis.coverage().libraries(options.modules());
 
-            RulePlan plan = RulePlan.select(rules, ruleSettings, options);
             progressListener.onScanStarted(plan.active(), options);
             RulePlan.Result result = plan.run(context, local,
                     new RuleExecutor(progressListener, !quality.isBlank()),
@@ -148,11 +149,19 @@ public class Scanner {
     }
 
     public ScanContext loadContext(Path root, LoadResult loaded, ScanOptions options) {
+        return loadContext(root, loaded, options, RulePlan.select(rules, ruleSettings, options));
+    }
+
+    public ScanContext loadContext(Path root, LoadResult loaded, ScanOptions options, RulePlan plan) {
         List<ConfigFile> configFiles = options.scans(FileKind.CONFIG)
                 ? configLoader.load(root, file -> options.includes(root, file), ConfigNames.of(loaded.sources()))
                 : List.of();
-        List<TextFile> textFiles = textFileLoader.load(root, file -> options.includes(root, file)).stream()
-                .filter(file -> options.scans(file.type().getKind()))
+        boolean extra = options.scans(FileKind.SENSITIVE_FILES)
+                && plan.active().stream().anyMatch(SensitiveResourceRule.class::isInstance);
+        java.util.Set<Path> configs = configFiles.stream().map(ConfigFile::path).collect(java.util.stream.Collectors.toSet());
+        List<TextFile> textFiles = textFileLoader.load(root, file -> options.includes(root, file),
+                        kind -> kind == FileKind.SENSITIVE_FILES ? extra : options.scans(kind))
+                .stream().filter(file -> file.type().getKind() != FileKind.SENSITIVE_FILES || !configs.contains(file.path()))
                 .toList();
         return new ScanContext(root, loaded.sources(), configFiles, textFiles);
     }

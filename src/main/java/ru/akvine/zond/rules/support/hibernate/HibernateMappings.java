@@ -24,6 +24,7 @@ import ru.akvine.zond.rules.support.PerSources;
 import ru.akvine.zond.rules.support.ProjectClasses;
 import ru.akvine.zond.rules.support.Queries;
 import ru.akvine.zond.rules.support.Review;
+import ru.akvine.zond.rules.support.SqlTokens;
 
 /** Разрешает объявления аннотаций и константы в пределах одного проекта. */
 public final class HibernateMappings {
@@ -40,14 +41,35 @@ public final class HibernateMappings {
         classes = ProjectClasses.of(sources);
         entities = classes.all().stream().filter(type -> !type.isInterface() && jpa(type, "Entity").isPresent()).toList();
         for (ClassOrInterfaceDeclaration type : entities) {
-            EntityMapping.tableName(type, classes).map(HibernateMappings::normalize)
-                    .ifPresent(table -> tables.computeIfAbsent(table, key -> new ArrayList<>()).add(type));
+            for (String table : tableNames(type)) {
+                tables.computeIfAbsent(table, key -> new ArrayList<>()).add(type);
+            }
             AnnotationExpr entity = jpa(type, "Entity").orElseThrow();
             String name = stringOr(entity, "name", type.getNameAsString());
             if (!name.isBlank()) {
                 entityNames.computeIfAbsent(name, key -> new ArrayList<>()).add(type);
             }
         }
+    }
+
+    public List<String> tableNames(ClassOrInterfaceDeclaration type) {
+        if (!EntityMapping.hasSingleTable(type)) {
+            return List.of();
+        }
+        AnnotationExpr table = jpa(type, "Table").orElse(null);
+        String name = table != null && Queries.member(table, "name").isPresent()
+                ? normalize(stringOr(table, "name", ""))
+                : EntityMapping.primaryTableName(type, classes).map(HibernateMappings::normalize).orElse("");
+        if (name.isBlank()) {
+            return List.of();
+        }
+        String schema = table == null ? "" : normalize(stringOr(table, "schema", ""));
+        if (schema.isBlank()) {
+            return List.of(name);
+        }
+        String qualified = schema + "." + name;
+        String catalog = normalize(stringOr(table, "catalog", ""));
+        return catalog.isBlank() ? List.of(name, qualified) : List.of(name, qualified, catalog + "." + qualified);
     }
 
     public static HibernateMappings of(Review scan) {
@@ -70,6 +92,18 @@ public final class HibernateMappings {
     public Optional<ClassOrInterfaceDeclaration> byTable(String name) {
         List<ClassOrInterfaceDeclaration> choices = tables.getOrDefault(normalize(name), List.of());
         return choices.size() == 1 ? Optional.of(choices.getFirst()) : Optional.empty();
+    }
+
+    public Optional<ClassOrInterfaceDeclaration> byTable(SqlTokens sql, int first) {
+        int last = sql.qualifiedNameEnd(first);
+        if (!sql.identifier(first) || last - first > 4) {
+            return Optional.empty();
+        }
+        StringBuilder name = new StringBuilder(sql.name(first));
+        for (int i = first + 2; i <= last; i += 2) {
+            name.append('.').append(sql.name(i));
+        }
+        return byTable(name.toString());
     }
 
     public static Optional<AnnotationExpr> hibernate(NodeWithAnnotations<?> target, String name) {

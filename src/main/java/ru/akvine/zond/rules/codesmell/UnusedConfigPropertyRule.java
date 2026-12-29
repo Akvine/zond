@@ -37,6 +37,9 @@ public class UnusedConfigPropertyRule extends AbstractContextRule {
     public record Place(ConfigFile file, ConfigProperty property) {
     }
 
+    public record Setting(Optional<Path> application, String name) {
+    }
+
     @Override
     public String code() {
         return RuleCodes.UNUSED_CONFIG_PROPERTY_RULE_CODE;
@@ -64,13 +67,14 @@ public class UnusedConfigPropertyRule extends AbstractContextRule {
         PropertyReaders readers = new PropertyReaders(context);
         Modules modules = Modules.of(context.sources());
         SpringBinding binding = new SpringBinding(context.sources());
-        Set<String> unknownKeys = new HashSet<>();
-        Map<String, List<Place>> unused = new LinkedHashMap<>();
+        Set<Setting> unknownKeys = new HashSet<>();
+        Map<Setting, List<Place>> unused = new LinkedHashMap<>();
         // Разделы настроек (первое слово ключа), из которых код читает хотя бы одно свойство
-        Set<String> ownSections = new HashSet<>();
+        Set<Setting> ownSections = new HashSet<>();
         boolean testsExcluded = ExecutionSources.testsExcluded(context.sources().getFirst());
         for (ConfigFile configFile : context.configFiles()) {
             Optional<Path> module = modules.moduleOf(configFile.path());
+            Optional<Path> application = modules.applicationOf(configFile.path());
             boolean missingReaders = testsExcluded && (isTestFile(configFile.path())
                     || TEST_DIRECTORY.equalsIgnoreCase(ConfigKeys.profile(configFile.path())));
             for (ConfigProperty property : configFile.properties()) {
@@ -88,7 +92,7 @@ public class UnusedConfigPropertyRule extends AbstractContextRule {
                 }
                 boolean read = readers.reads(key, configFile.path());
                 if (problem != null && !read) {
-                    if (unknownKeys.add(key)) {
+                    if (unknownKeys.add(new Setting(application, key))) {
                         violations.add(violation(configFile.path(), property.line(), problem.message()));
                     }
                     continue;
@@ -96,10 +100,11 @@ public class UnusedConfigPropertyRule extends AbstractContextRule {
                 if (ConfigKeys.isFramework(property.key())) {
                     continue;
                 }
-                if (read || binding.hasPrefix(key)) {
-                    ownSections.add(sectionOf(key));
+                if (read || binding.hasPrefix(key, module)) {
+                    ownSections.add(new Setting(application, sectionOf(key)));
                 } else {
-                    unused.computeIfAbsent(key, name -> new ArrayList<>()).add(new Place(configFile, property));
+                    unused.computeIfAbsent(new Setting(application, key), name -> new ArrayList<>())
+                            .add(new Place(configFile, property));
                 }
             }
         }
@@ -113,7 +118,9 @@ public class UnusedConfigPropertyRule extends AbstractContextRule {
             long others = places.stream().map(place -> place.file().path())
                     .filter(path -> isTestFile(path) == testProperty).distinct().count() - 1;
             // Из этого раздела код не читает ничего: скорее всего, весь раздел принадлежит библиотеке
-            boolean foreignSection = !ownSections.contains(sectionOf(ConfigKeys.normalize(shown.property().key())));
+            Setting section = new Setting(modules.applicationOf(shown.file().path()),
+                    sectionOf(ConfigKeys.normalize(shown.property().key())));
+            boolean foreignSection = !ownSections.contains(section);
             Violation violation = violation(shown.file().path(), shown.property().line(),
                     "Для свойства '" + shown.property().key() + "' не найдено чтение в доступном коде и метаданных"
                             + (others > 0 ? " (задано еще в " + others + " файл(ах) настроек)" : "")

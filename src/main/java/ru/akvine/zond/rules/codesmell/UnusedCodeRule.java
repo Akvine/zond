@@ -1,19 +1,12 @@
 package ru.akvine.zond.rules.codesmell;
 
-import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.ImportDeclaration;
-import com.github.javaparser.ast.Node;
-import com.github.javaparser.ast.PackageDeclaration;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
-import com.github.javaparser.ast.comments.Comment;
-import com.github.javaparser.ast.expr.AnnotationExpr;
-import com.github.javaparser.ast.expr.Name;
-import com.github.javaparser.ast.expr.SimpleName;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
@@ -23,13 +16,13 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Annotations;
+import ru.akvine.zond.rules.support.ImportUses;
 import ru.akvine.zond.rules.support.PrivateMemberUses;
 import ru.akvine.zond.rules.support.TestClasses;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 @Component
 public class UnusedCodeRule extends AbstractRule {
@@ -55,16 +48,12 @@ public class UnusedCodeRule extends AbstractRule {
 
     @Override
     public List<Violation> check(SourceFile sourceFile) {
-        CompilationUnit unit = sourceFile.unit();
         List<Violation> violations = new ArrayList<>();
 
         PrivateMemberUses uses = new PrivateMemberUses(sourceFile);
 
-        for (ImportDeclaration importDeclaration : unit.getImports()) {
-            if (!importDeclaration.isAsterisk() && !isImportUsed(sourceFile, importDeclaration)) {
-                violations.add(violation(sourceFile, importDeclaration,
-                        "Неиспользуемый импорт '" + importDeclaration.getNameAsString() + "'"));
-            }
+        for (ImportDeclaration item : ImportUses.unused(sourceFile)) {
+            violations.add(violation(sourceFile, item, "Неиспользуемый импорт '" + item.getNameAsString() + "'"));
         }
 
         // Аннотация на поле или методе означает, что им пользуется фреймворк, а не код
@@ -144,50 +133,5 @@ public class UnusedCodeRule extends AbstractRule {
         }
         return TestClasses.annotationNames(type).stream().anyMatch(LOMBOK_ANNOTATIONS::contains)
                 || !field.isTransient() && Annotations.hasAny(type, FIELD_BINDINGS);
-    }
-
-    // Импорт используется, если его простое имя встречается в коде либо в комментарии ({@link Type})
-    private boolean isImportUsed(SourceFile sourceFile, ImportDeclaration importDeclaration) {
-        CompilationUnit unit = sourceFile.unit();
-        String name = importDeclaration.getName().getIdentifier();
-
-        boolean usedInCode = sourceFile.nodesOf(SimpleName.class).stream()
-                .anyMatch(simpleName -> simpleName.getIdentifier().equals(name));
-        if (usedInCode || isUsedAsQualifier(sourceFile, name)) {
-            return true;
-        }
-
-        Pattern word = Pattern.compile("\\b" + Pattern.quote(name) + "\\b");
-        return unit.getAllComments().stream().map(Comment::getContent).anyMatch(text -> word.matcher(text).find());
-    }
-
-    // Имена аннотаций и составные имена (Outer.Inner) хранятся как Name, а не SimpleName
-    private boolean isUsedAsQualifier(SourceFile sourceFile, String name) {
-        for (Name qualified : sourceFile.nodesOf(Name.class)) {
-            if (isPartOfHeader(qualified)) {
-                continue;
-            }
-            for (Name part = qualified; part != null; part = part.getQualifier().orElse(null)) {
-                if (part.getIdentifier().equals(name)) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    // Имя самого пакета и импорта - заголовок; аннотация пакета в package-info.java (@NullMarked package ...) - код
-    private boolean isPartOfHeader(Name name) {
-        Node current = name.getParentNode().orElse(null);
-        while (current != null) {
-            if (current instanceof AnnotationExpr) {
-                return false;
-            }
-            if (current instanceof ImportDeclaration || current instanceof PackageDeclaration) {
-                return true;
-            }
-            current = current.getParentNode().orElse(null);
-        }
-        return false;
     }
 }

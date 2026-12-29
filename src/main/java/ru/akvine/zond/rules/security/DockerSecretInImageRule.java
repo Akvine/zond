@@ -10,7 +10,7 @@ import ru.akvine.zond.rules.AbstractContextRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.files.Dockerfiles;
 import ru.akvine.zond.rules.files.TextFiles;
-import ru.akvine.zond.rules.support.Secrets;
+import ru.akvine.zond.rules.support.privacy.CredentialValues;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -26,7 +26,6 @@ public class DockerSecretInImageRule extends AbstractContextRule {
     // NAME=value, NAME="value"; у ENV допустима и запись через пробел: ENV NAME value
     private static final Pattern ASSIGNMENT = Pattern.compile("([A-Za-z_][A-Za-z0-9_]*)=(\"[^\"]*\"|'[^']*'|\\S*)");
     private static final Pattern SPACE_FORM = Pattern.compile("^([A-Za-z_][A-Za-z0-9_]*)\\s+(\\S.*)$");
-    private static final String VARIABLE = "$";
 
     @Override
     public String code() {
@@ -78,7 +77,7 @@ public class DockerSecretInImageRule extends AbstractContextRule {
     private void report(
             TextFile file, Dockerfiles.Instruction instruction, String name, String value, List<Violation> violations) {
         String plain = OUTER_QUOTES.matcher(value).replaceAll("");
-        if (Secrets.isSecretName(name) && !plain.isEmpty() && !plain.contains(VARIABLE)) {
+        if (CredentialValues.forSetting(name, CredentialValues.shell(plain)) != CredentialValues.Kind.ABSENT) {
             violations.add(violation(file.path(), instruction.line(),
                     "Секрет '" + name + "' записан в " + instruction.keyword() + ": значение остается в слоях"
                             + " образа и в его истории, и его увидит каждый, у кого есть образ; передавайте"

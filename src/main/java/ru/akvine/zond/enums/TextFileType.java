@@ -11,6 +11,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 /**
@@ -44,7 +45,8 @@ public enum TextFileType {
     // values.yaml чарта Helm: из него шаблоны собирают манифесты
     HELM_VALUES(FileKind.KUBERNETES),
     GITLAB_CI(FileKind.CI),
-    GITHUB_WORKFLOW(FileKind.CI);
+    GITHUB_WORKFLOW(FileKind.CI),
+    SENSITIVE_RESOURCE(FileKind.SENSITIVE_FILES);
 
     private static final String CQL_SUFFIX = ".cql";
     private static final String PROTO_SUFFIX = ".proto";
@@ -87,19 +89,49 @@ public enum TextFileType {
      * @return true, если файл с таким именем может оказаться проверяемым и его стоит прочитать
      */
     public static boolean isCandidate(Path path) {
+        return isCandidate(path, kind -> true);
+    }
+
+    public static boolean requiresContent(Path path) {
         String name = lowerName(path);
-        return name.endsWith(PROTO_SUFFIX)
-                || name.endsWith(CQL_SUFFIX) || mongoScript(path, name)
-                || name.endsWith(".json")
-                || SQL_NAME.matcher(name).matches()
-                || XML_NAME.matcher(name).matches()
-                || YAML_NAME.matcher(name).matches() && !SPRING_CONFIG_NAME.matcher(name).matches()
-                || GRADLE_NAME.matcher(name).matches()
-                || DOCKERFILE_NAME.matcher(name).matches()
-                || MESSAGES_NAME.matcher(name).matches()
-                || TEST_SETTINGS.equals(name)
-                || FRAMEWORK_PROPERTIES.equals(name)
-                || LOMBOK_NAME.equals(name);
+        if (name.endsWith(".xml")) {
+            return !POM_NAME.equals(name) && !LOGBACK_NAME.matcher(name).matches() && !LOG4J2_NAME.matcher(name).matches();
+        }
+        if (name.endsWith(".yml") || name.endsWith(".yaml")) {
+            return !SPRING_CONFIG_NAME.matcher(name).matches() && !COMPOSE_NAME.matcher(name).matches()
+                    && !GITLAB_CI_NAME.matcher(name).matches() && !isGithubWorkflow(path);
+        }
+        return name.endsWith(".json");
+    }
+
+    /** Для неоднозначных XML, JSON и YAML решение принимается после чтения заголовка. */
+    public static boolean isCandidate(Path path, Predicate<FileKind> allowed) {
+        String name = lowerName(path);
+        if (name.endsWith(".json")) {
+            return allowed.test(FileKind.OPENAPI) || allowed.test(FileKind.KUBERNETES);
+        }
+        if (name.endsWith(".xml")) {
+            if (POM_NAME.equals(name)) {
+                return allowed.test(FileKind.BUILD_FILES);
+            }
+            if (LOGBACK_NAME.matcher(name).matches() || LOG4J2_NAME.matcher(name).matches()) {
+                return allowed.test(FileKind.LOGGING);
+            }
+            return allowed.test(FileKind.SQL) || allowed.test(FileKind.CONFIG);
+        }
+        if (name.endsWith(".yml") || name.endsWith(".yaml")) {
+            if (SPRING_CONFIG_NAME.matcher(name).matches()) {
+                return false;
+            }
+            if (COMPOSE_NAME.matcher(name).matches()) {
+                return allowed.test(FileKind.DOCKER);
+            }
+            if (GITLAB_CI_NAME.matcher(name).matches() || isGithubWorkflow(path)) {
+                return allowed.test(FileKind.CI);
+            }
+            return allowed.test(FileKind.OPENAPI) || allowed.test(FileKind.SQL) || allowed.test(FileKind.KUBERNETES);
+        }
+        return byName(path, name).filter(type -> allowed.test(type.getKind())).isPresent();
     }
 
     /**
@@ -107,15 +139,6 @@ public enum TextFileType {
      */
     public static Optional<TextFileType> of(Path path, List<String> lines) {
         String name = lowerName(path);
-        if (name.endsWith(PROTO_SUFFIX)) {
-            return Optional.of(PROTOBUF);
-        }
-        if (name.endsWith(CQL_SUFFIX)) {
-            return Optional.of(CQL);
-        }
-        if (mongoScript(path, name)) {
-            return Optional.of(MONGODB);
-        }
         if (name.endsWith(".json")) {
             return JsonHeader.of(lines);
         }
@@ -124,6 +147,19 @@ public enum TextFileType {
         }
         if (YAML_NAME.matcher(name).matches()) {
             return SPRING_CONFIG_NAME.matcher(name).matches() ? Optional.empty() : ofYaml(path, name, lines);
+        }
+        return byName(path, name);
+    }
+
+    private static Optional<TextFileType> byName(Path path, String name) {
+        if (name.endsWith(PROTO_SUFFIX)) {
+            return Optional.of(PROTOBUF);
+        }
+        if (name.endsWith(CQL_SUFFIX)) {
+            return Optional.of(CQL);
+        }
+        if (mongoScript(path, name)) {
+            return Optional.of(MONGODB);
         }
         if (SQL_NAME.matcher(name).matches()) {
             return Optional.of(SQL);

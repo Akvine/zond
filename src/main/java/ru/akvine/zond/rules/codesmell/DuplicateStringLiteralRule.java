@@ -31,6 +31,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 @Component
 public class DuplicateStringLiteralRule extends AbstractRule {
@@ -81,8 +82,12 @@ public class DuplicateStringLiteralRule extends AbstractRule {
             }
             uses.removeIf(literal -> isMessage(literal, true));
             if (!uses.isEmpty() && uses.size() >= threshold) {
-                findings.add(violation(sourceFile, uses.getFirst(), "Строка \"" + entry.getKey() + "\" повторяется "
-                        + uses.size() + " раз(а). Если все вхождения имеют общий смысл, дайте значению имя."));
+                String lines = uses.stream().flatMap(literal -> literal.getBegin().stream())
+                        .map(position -> position.line).distinct().limit(5)
+                        .map(String::valueOf).collect(Collectors.joining(", "));
+                findings.add(violation(sourceFile, uses.getFirst(), "Строковый литерал повторяется "
+                        + uses.size() + " раз(а). Строки первых вхождений — " + lines
+                        + ". Если все вхождения имеют общий смысл, дайте значению имя."));
             }
         }
         return findings;

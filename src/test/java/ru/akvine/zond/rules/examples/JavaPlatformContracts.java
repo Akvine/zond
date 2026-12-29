@@ -63,6 +63,9 @@ public final class JavaPlatformContracts {
                         """
                         FROM eclipse-temurin:21
                         ENTRYPOINT ["java","-XX:+UseParallelGC","-XX:-UseParallelGC","-XX:+UseSerialGC","-jar","app.jar"]
-                        """));
+                        """),
+                RuleExample.pair(1288,
+                        "import java.util.Map; class Modes { Object table = Map.of(1, 10, 2 - 1, 20); }",
+                        "import java.util.Map; class Modes { Object table = Map.of(1, 10, 1L, 20); }"));
     }
 }

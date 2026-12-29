@@ -136,6 +136,14 @@ public final class ReachingDefinitions {
         return analysis;
     }
 
+    /** Достигающие записи для сравнения значений. Инкремент и составное присваивание меняют версию переменной. */
+    public static ReachingDefinitions forValueReads(Node callable) {
+        ReachingDefinitions analysis = new ReachingDefinitions(true);
+        analysis.collectTracked(callable);
+        analysis.analyze(callable);
+        return analysis;
+    }
+
     // Для поиска мёртвых записей x++ и x += n читают старое значение,
     // а следующему чтению передают уже новое определение.
     public static ReachingDefinitions forLocalWrites(Node callable, Set<String> names) {

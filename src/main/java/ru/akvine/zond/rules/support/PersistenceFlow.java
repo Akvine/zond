@@ -57,6 +57,10 @@ public final class PersistenceFlow {
             "createNativeQuery",
             "setFlushMode",
             "setHibernateFlushMode");
+    private static final String[] QUERY_READS = {
+            "getResultList", "getSingleResult", "getSingleResultOrNull", "getResultStream", "list", "uniqueResult"
+    };
+    private static final Set<String> QUERY_TERMINALS = Set.of(QUERY_READS);
     private static final Set<String> TO_MANY = Set.of("OneToMany", "ManyToMany", "ElementCollection");
     private static final Set<String> TO_ONE = Set.of("OneToOne", "ManyToOne");
 
@@ -64,13 +68,26 @@ public final class PersistenceFlow {
     private final Kind kind;
     private static final int DEPTH = 6;
     private static final int MAX_FORWARDING_DEPTH = 16;
+    private static final int MAX_TRANSFER_STEPS = 24;
     private static final PerSources<Traversal> TRAVERSALS = new PerSources<>();
 
     public record Traversal(List<MethodDeclaration> roots, Set<MethodDeclaration> routes,
                             Set<MethodDeclaration> observable) {}
 
-    private static final class Budget {
+    public static final class Transfers {
+        private final PersistenceAccessors accessors = new PersistenceAccessors();
+        private final ConstructorFields constructors = new ConstructorFields(accessors);
+        private final PersistenceCopies copies;
+
+        public Transfers(CallGraph graph) {
+            copies = new PersistenceCopies(accessors, graph);
+        }
+    }
+
+    public static final class Budget {
         private final Traversal traversal;
+        private final Transfers transfers;
+        private final Map<Integer, TypeDeclaration<?>> allocatedTypes = new HashMap<>();
         int next;
         // Один и тот же параметр или внедрённый менеджер может впервые встретиться в разных ветвях.
         private final Map<Node, Map<String, Integer>> persistenceContexts = new IdentityHashMap<>();
@@ -82,8 +99,9 @@ public final class PersistenceFlow {
         final Set<Integer> opened = new HashSet<>();
         final Set<MethodDeclaration> stack = Collections.newSetFromMap(new IdentityHashMap<>());
 
-        public Budget(Traversal traversal) {
+        public Budget(Traversal traversal, Transfers transfers) {
             this.traversal = traversal;
+            this.transfers = transfers;
         }
     }
 
@@ -93,6 +111,7 @@ public final class PersistenceFlow {
     private final Set<Node> reported;
     private List<Exit> exits = new ArrayList<>();
     private String receiver = "@root.";
+    private int receiverId;
     private boolean transactionActive;
     private String transactionManager = "";
     private final Map<Integer, List<Step>> history = new HashMap<>();
@@ -130,11 +149,10 @@ public final class PersistenceFlow {
     }
 
     public static void inspect(Review scan, Kind kind) {
-        if (kind.checksPendingChanges()) {
-            String terminal = kind == Kind.REFRESH_BEFORE_FLUSH ? "refresh" : "clear";
-            if (scan.calls(terminal).noneMatch(PersistenceFlow::contextOperation)) {
-                return;
-            }
+        boolean targeted = kind != Kind.ENTITY && kind != Kind.SESSION;
+        List<MethodDeclaration> terminals = targeted ? terminals(scan, kind) : List.of();
+        if (targeted && terminals.isEmpty()) {
+            return;
         }
         boolean transactionBound = scan.setting("spring.jpa.open-in-view")
                 .filter("false"::equalsIgnoreCase)
@@ -151,8 +169,13 @@ public final class PersistenceFlow {
         CallGraph graph = scan.graph();
         Set<Node> reported = Collections.newSetFromMap(new IdentityHashMap<>());
         Map<String, String> managerAliases = repositories ? TransactionFacts.managerAliases(scan) : Map.of();
+        Transfers transfers = new Transfers(graph);
+        Set<MethodDeclaration> relevant = targeted ? graph.callersReaching(terminals) : Set.of();
         for (MethodDeclaration method : traversal.roots) {
-            Budget budget = new Budget(traversal);
+            if (targeted && !relevant.contains(method)) {
+                continue;
+            }
+            Budget budget = new Budget(traversal, transfers);
             budget.transactionBound = transactionBound;
             budget.managerAliases = managerAliases;
             budget.stack.add(method);
@@ -165,6 +188,23 @@ public final class PersistenceFlow {
             }
             root.block(body);
         }
+    }
+
+    /** Только начало пути должно вести к проверяемой операции. Все помощники с побочными
+     * эффектами на таком пути по-прежнему разбираются, в том числе выполняющие flush(). */
+    public static List<MethodDeclaration> terminals(Review scan, Kind kind) {
+        String[] names = switch (kind) {
+            case CLEAR_BEFORE_FLUSH -> new String[]{"clear"};
+            case REFRESH_BEFORE_FLUSH -> new String[]{"refresh"};
+            case DISCARDED_MANAGED_CHANGE -> new String[]{"detach", "evict"};
+            case QUERY_BEFORE_EXPLICIT_FLUSH -> QUERY_READS;
+            default -> new String[0];
+        };
+        return scan.calls(names)
+                .filter(call -> kind == Kind.QUERY_BEFORE_EXPLICIT_FLUSH || contextOperation(call))
+                .map(call -> call.findAncestor(MethodDeclaration.class))
+                .flatMap(Optional::stream)
+                .toList();
     }
 
     private static Traversal traversal(Review scan, boolean repositories) {
@@ -417,6 +457,10 @@ public final class PersistenceFlow {
 
     private boolean block(BlockStmt block) {
         for (Statement statement : block.getStatements()) {
+            if (statement.isEmptyStmt() || statement.isLocalClassDeclarationStmt()
+                    || statement.isLocalRecordDeclarationStmt()) {
+                continue;
+            }
             if (statement instanceof ReturnStmt ret) {
                 return returned(ret);
             }
@@ -484,7 +528,7 @@ public final class PersistenceFlow {
                 intersect(yes);
             } else if (kind.checksPendingChanges() && Nodes.isLoop(statement)) {
                 inspectLoop(statement);
-            } else if (kind.checksPendingChanges() && statement instanceof SynchronizedStmt synchronizedBlock) {
+            } else if (statement instanceof SynchronizedStmt synchronizedBlock) {
                 if (!block(synchronizedBlock.getBody())) {
                     return false;
                 }
@@ -549,6 +593,9 @@ public final class PersistenceFlow {
     }
 
     private boolean body(Statement stmt) {
+        if (stmt.isEmptyStmt()) {
+            return true;
+        }
         if (stmt instanceof BlockStmt block) {
             return block(block);
         }
@@ -653,23 +700,70 @@ public final class PersistenceFlow {
         copy.transactionManager = transactionManager;
         copy.exits = exits;
         copy.receiver = receiver;
+        copy.receiverId = receiverId;
         copy.calls.addAll(calls);
         copy.adopt(this);
         return copy;
     }
 
-    private String reference(Expression e) {
-        if (e instanceof FieldAccessExpr field && field.getScope().isThisExpr()) {
+    /** Чтение ссылки без выполнения выражения, например при проверке em.contains(...). */
+    private String reference(Expression value) {
+        Expression expression = Nodes.unwrap(value);
+        if (expression instanceof FieldAccessExpr field) {
+            Expression scope = Nodes.unwrap(field.getScope());
+            if (scope.isThisExpr()) {
+                return receiver + field.getNameAsString();
+            }
+            String base = reference(scope);
+            int owner = names.getOrDefault(base, 0);
+            return prefix(owner, base) + field.getNameAsString();
+        }
+        if (expression instanceof NameExpr name) {
+            if (LocalTypes.findDeclaration(expression)
+                    .flatMap(Node::getParentNode)
+                    .filter(parent -> parent instanceof FieldDeclaration || parent instanceof RecordDeclaration)
+                    .isPresent()) {
+                return receiver + name.getNameAsString();
+            }
+            return name.getNameAsString();
+        }
+        return expression.toString();
+    }
+
+    private String prefix(int owner, String base) {
+        if (owner != 0) {
+            return "@" + owner + ".";
+        }
+        return (base.startsWith("@") ? base : receiver + base) + ".";
+    }
+
+    private String fieldKey(FieldAccessExpr field, int owner) {
+        if (field.getScope().isThisExpr()) {
             return receiver + field.getNameAsString();
         }
-        if (e.isNameExpr()
-                && LocalTypes.findDeclaration(e)
-                        .flatMap(n -> n.getParentNode())
-                        .filter(FieldDeclaration.class::isInstance)
-                        .isPresent()) {
-            return receiver + e;
+        String base = owner == 0 ? reference(field.getScope()) : "";
+        return prefix(owner, base) + field.getNameAsString();
+    }
+
+    /** В Java получатель поля вычисляется ровно один раз, до правой части присваивания. */
+    private int assign(AssignExpr assignment) {
+        Expression target = assignment.getTarget();
+        String key;
+        int owner;
+        String member;
+        if (target instanceof FieldAccessExpr field) {
+            owner = eval(field.getScope());
+            member = field.getNameAsString();
+            key = fieldKey(field, owner);
+        } else {
+            key = reference(target);
+            owner = key.startsWith(receiver) ? receiverId : 0;
+            member = target.asNameExpr().getNameAsString();
         }
-        return e.toString();
+        int value = eval(assignment.getValue());
+        mutate(owner, member, assignment);
+        names.put(key, value);
+        return value;
     }
 
     private int contextIdentity(Expression expression, String name) {
@@ -700,21 +794,17 @@ public final class PersistenceFlow {
         if (e instanceof AssignExpr assignment
                 && (assignment.getTarget().isNameExpr()
                         || assignment.getTarget().isFieldAccessExpr())) {
-            int id = eval(assignment.getValue());
-            if (assignment.getTarget() instanceof FieldAccessExpr field) {
-                mutate(names.getOrDefault(reference(field.getScope()), 0), field.getNameAsString(), assignment);
-            }
-            names.put(reference(assignment.getTarget()), id);
-            return id;
+            return assign(assignment);
+        }
+        if (e instanceof ThisExpr self && self.getTypeName().isEmpty()) {
+            return receiverId;
         }
         if (e instanceof ObjectCreationExpr object) {
-            int id = ++budget.next;
-            entities.put(id, new Entity(0, object.getType().getNameAsString(), Status.NEW, false));
-            record(id, e, "создание объекта");
-            return id;
+            return create(object);
         }
         if (e instanceof NameExpr || e instanceof FieldAccessExpr) {
-            String name = reference(e);
+            String name = e instanceof FieldAccessExpr field
+                    ? fieldKey(field, eval(field.getScope())) : reference(e);
             if (names.containsKey(name)) {
                 return names.get(name);
             }
@@ -768,14 +858,7 @@ public final class PersistenceFlow {
         }
         Query query = queries.get(owner);
         if (query != null) {
-            if (Set.of(
-                            "getResultList",
-                            "getSingleResult",
-                            "getSingleResultOrNull",
-                            "getResultStream",
-                            "list",
-                            "uniqueResult")
-                    .contains(method)) {
+            if (QUERY_TERMINALS.contains(method)) {
                 boolean deferred = query.deferred != null ? query.deferred : deferredFlush.contains(query.context);
                 if (!deferred) {
                     flushed(query.context);
@@ -826,17 +909,35 @@ public final class PersistenceFlow {
                 return id;
             }
         }
+        List<MethodDeclaration> targets = scan.graph().targetsOf(call);
+        MethodDeclaration target = targets.size() == 1 ? targets.getFirst() : null;
+        boolean callable = target != null && target.getBody().isPresent()
+                && target.getParameters().size() == args.length
+                && !(TransactionScopes.isAsync(target) && TransactionScopes.throughProxy(call, target))
+                && !budget.stack.contains(target);
         Entity entity = entities.get(owner);
-        if (entity != null && method.startsWith("set") && method.length() > 3 && args.length == 1) {
+        PersistenceAccessors.Access effect = callable ? budget.transfers.accessors.find(target).orElse(null) : null;
+        if (targets.isEmpty() && args.length <= 1 && !scan.graph().isLinked(call)) {
+            TypeDeclaration<?> declared = budget.allocatedTypes.get(owner);
+            if (declared != null) {
+                effect = PersistenceAccessors.generated(declared, method, args.length).orElse(null);
+            }
+        }
+        if (entity != null && effect == null && method.startsWith("set") && method.length() > 3 && args.length == 1) {
             mutate(owner, Introspector.decapitalize(method.substring(3)), call);
         }
-        if (entity != null && (method.equals("orElseThrow") || method.equals("get") && args.length == 0)) {
+        if (entity != null && effect == null && (method.equals("orElseThrow")
+                || method.equals("get") && args.length == 0)) {
             return owner;
         }
-        if (entity != null && method.startsWith("get") && method.length() > 3 && args.length == 0) {
-            int relation = access(owner, entity, call);
-            if (relation != 0) {
-                return relation;
+        if (entity != null && args.length == 0) {
+            String field = effect != null && effect.action() == PersistenceAccessors.Action.READ ? effect.field()
+                    : method.startsWith("get") && method.length() > 3 ? Introspector.decapitalize(method.substring(3)) : "";
+            if (!field.isEmpty()) {
+                int relation = access(owner, entity, call, field);
+                if (relation != 0) {
+                    return relation;
+                }
             }
         }
         if (relations.containsKey(owner) && !Set.of("getClass", "getId").contains(method)) {
@@ -873,22 +974,24 @@ public final class PersistenceFlow {
         if (method.equals("unwrap") && contexts.contains(owner)) {
             return owner;
         }
-        List<MethodDeclaration> targets = scan.graph().targetsOf(call);
-        if (targets.size() == 1) {
-            MethodDeclaration target = targets.getFirst();
-            if (target.getBody().isPresent()
-                    && target.getParameters().size() == args.length
-                    && !(TransactionScopes.isAsync(target) && TransactionScopes.throughProxy(call, target))
-                    && !budget.stack.contains(target)) {
-                if (target.getBody().get().getStatements().isEmpty() || !needsInvocation(call, target, owner, args)) {
-                    return 0;
-                }
-                if (budget.stack.size() <= MAX_FORWARDING_DEPTH
-                        && budget.expandedDepth <= DEPTH && budget.calls > 0) {
-                    return invoke(call, target, owner, args);
-                }
-                ru.akvine.zond.models.AnalysisRun.limit(target, "Лимит переходов JPA");
+        if (effect != null) {
+            return transfer(call, owner, args, effect);
+        }
+        if (callable) {
+            if (target.getBody().get().getStatements().isEmpty() || !needsInvocation(call, target, owner, args)) {
+                return 0;
             }
+            if (entity == null || entity.status == Status.NEW) {
+                PersistenceCopies.Copy plan = budget.transfers.copies.find(target).orElse(null);
+                if (plan != null) {
+                    return copyFields(call, owner, plan);
+                }
+            }
+            if (budget.stack.size() <= MAX_FORWARDING_DEPTH && budget.expandedDepth <= DEPTH && budget.calls > 0) {
+                return invoke(call, target, owner, args);
+            }
+            String reason = budget.calls <= 0 ? "число вызовов" : "глубина";
+            ru.akvine.zond.models.AnalysisRun.limit(target, "Лимит переходов JPA · " + reason);
         }
         for (int id : args) {
             if (contexts.contains(id)) {
@@ -935,8 +1038,86 @@ public final class PersistenceFlow {
         if (call.getScope().isEmpty() || TransactionScopes.selfCall(call)) {
             return receiver;
         }
-        return owner == 0 ? receiver + reference(call.getScope().get()) + "." : "@" + owner + ".";
+        return prefix(owner, owner == 0 ? reference(call.getScope().get()) : "");
     }
+
+    private int create(ObjectCreationExpr creation) {
+        creation.getScope().ifPresent(this::eval);
+        int[] arguments = creation.getArguments().stream().mapToInt(this::eval).toArray();
+        int id = ++budget.next;
+        entities.put(id, new Entity(0, creation.getType().getNameAsString(), Status.NEW, false));
+        record(id, creation, "создание объекта");
+        if (creation.getAnonymousClassBody().isPresent()) {
+            return id;
+        }
+        TypeDeclaration<?> type = scan.classes().resolveType(creation.getType()).orElse(null);
+        if (type == null) {
+            return id;
+        }
+        budget.allocatedTypes.put(id, type);
+        if (arguments.length == 0) {
+            return id;
+        }
+        Map<String, Integer> fields = budget.transfers.constructors.of(creation, type);
+        String scope = prefix(id, "");
+        fields.forEach((name, index) -> {
+            if (index >= 0 && arguments[index] != 0) {
+                int value = arguments[index];
+                names.put(scope + name, value);
+                if (traceTransfer(value)) {
+                    record(value, creation, "инициализация поля " + type.getNameAsString() + "." + name);
+                }
+            }
+        });
+        return id;
+    }
+
+    private int copyFields(MethodCallExpr call, int owner, PersistenceCopies.Copy plan) {
+        int copy = ++budget.next;
+        entities.put(copy, new Entity(0, plan.type(), Status.NEW, false));
+        String from = receiverFor(call, owner);
+        String to = prefix(copy, "");
+        for (PersistenceCopies.Move move : plan.moves()) {
+            int stored = names.getOrDefault(from + move.source(), 0);
+            names.put(to + move.destination(), stored);
+            if (traceTransfer(stored)) {
+                record(stored, call, "копирование поля " + move.source() + " в " + move.destination());
+            }
+        }
+        record(copy, call, "создание копии " + plan.type());
+        return copy;
+    }
+
+    // У долгой цепочки DTO ограничиваем только второстепенные шаги. Смена состояния
+    // сущности и завершающая операция остаются в объяснении независимо от длины пути.
+    private boolean traceTransfer(int id) {
+        return id != 0 && scan.explainPaths() && history.getOrDefault(id, List.of()).size() < MAX_TRANSFER_STEPS;
+    }
+
+    private int transfer(MethodCallExpr call, int owner, int[] args, PersistenceAccessors.Access effect) {
+        String scope = receiverFor(call, owner);
+        int instance = owner == 0 && scope.equals(receiver) ? receiverId : owner;
+        int value = switch (effect.action()) {
+            case READ -> names.getOrDefault(scope + effect.field(), 0);
+            case ARGUMENT -> args[0];
+            case SELF -> instance;
+            case EMPTY -> 0;
+            case CLEAR, WRITE -> {
+                int input = effect.action() == PersistenceAccessors.Action.CLEAR ? 0 : args[0];
+                names.put(scope + effect.field(), input);
+                mutate(instance, effect.field(), call);
+                if (traceTransfer(input)) {
+                    record(input, call, "запись в поле " + effect.field());
+                }
+                yield effect.returnsReceiver() ? instance : 0;
+            }
+        };
+        if (traceTransfer(value) && effect.action() != PersistenceAccessors.Action.SELF) {
+            record(value, call, "возврат из " + call.getNameAsString() + "()");
+        }
+        return value;
+    }
+
 
     private int invoke(MethodCallExpr call, MethodDeclaration method, int owner, int[] args) {
         budget.calls--;
@@ -957,6 +1138,7 @@ public final class PersistenceFlow {
         callee.exits = new ArrayList<>();
         callee.names.keySet().removeIf(k -> !k.startsWith("@"));
         callee.receiver = receiverFor(call, owner);
+        callee.receiverId = owner == 0 && callee.receiver.equals(receiver) ? receiverId : owner;
         if (scan.explainPaths()) {
             callee.calls.add(scan.step(call, "вызов " + method.getNameAsString() + "()", 0));
         }
@@ -1337,11 +1519,11 @@ public final class PersistenceFlow {
         }
     }
 
-    private int access(int id, Entity entity, MethodCallExpr call) {
+    private int access(int id, Entity entity, MethodCallExpr call, String name) {
         if (kind != Kind.SESSION || entity.status == Status.NEW) {
             return 0;
         }
-        String name = Introspector.decapitalize(call.getNameAsString().substring(3));
+
         if (name.equals("id") || name.equals("class")) {
             return 0;
         }

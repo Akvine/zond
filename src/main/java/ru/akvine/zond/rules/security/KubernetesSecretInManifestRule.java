@@ -6,15 +6,18 @@ import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.ScanContext;
 import ru.akvine.zond.models.TextFile;
 import ru.akvine.zond.models.Violation;
+import ru.akvine.zond.parsers.PropertyLines;
 import ru.akvine.zond.parsers.YamlNode;
+import ru.akvine.zond.parsers.YamlParser;
 import ru.akvine.zond.rules.AbstractContextRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.files.Kubernetes;
 import ru.akvine.zond.rules.files.TextFiles;
-import ru.akvine.zond.rules.support.Secrets;
+import ru.akvine.zond.rules.support.privacy.CredentialValues;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 @Component
@@ -83,12 +86,53 @@ public class KubernetesSecretInManifestRule extends AbstractContextRule {
                 });
             }
         } else if (CONFIG_MAP.equals(kind)) {
-            document.get("data").entries().forEach((key, value) -> check(file, key, value, violations));
+            document.get("data").entries().forEach((key, value) -> {
+                check(file, key, value, violations);
+                embedded(file, key, value, violations);
+            });
+        }
+    }
+
+    public void embedded(TextFile file, String key, YamlNode value, List<Violation> violations) {
+        String name = key.toLowerCase(Locale.ROOT);
+        if (value.text().isBlank() || value.text().length() > 262_144) {
+            return;
+        }
+        int offset = value.line() - (value.text().contains("\n") ? 0 : 1);
+        if (name.endsWith(".properties") || name.endsWith(".env")) {
+            PropertyLines.parse(value.text().lines().toList(), new ArrayList<>()).forEach(entry ->
+                    checkEmbedded(file, entry.key(), entry.value(), offset + entry.line(), violations));
+        } else if (name.endsWith(".yaml") || name.endsWith(".yml")) {
+            for (YamlNode node : YamlParser.parse(value.text().lines().toList()).orElse(List.of())) {
+                nested(file, node, "", offset, violations);
+            }
+        }
+    }
+
+    public void nested(TextFile file, YamlNode node, String parent, int offset, List<Violation> violations) {
+        node.entries().forEach((name, value) -> {
+            String key = parent.isEmpty() ? name : parent + "." + name;
+            if (value.isScalar()) {
+                checkEmbedded(file, key, value.text(), offset + value.line(), violations);
+            } else {
+                nested(file, value, key, offset, violations);
+            }
+        });
+        for (YamlNode item : node.items()) {
+            nested(file, item, parent, offset, violations);
+        }
+    }
+
+    public void checkEmbedded(TextFile file, String key, String value, int line, List<Violation> violations) {
+        if (CredentialValues.forSetting(key, value) != CredentialValues.Kind.ABSENT) {
+            violations.add(violation(file.path(), line,
+                    "В составе ConfigMap задано открытое значение чувствительной настройки. "
+                            + "Перенесите его в хранилище секретов и передавайте отдельно от конфигурации."));
         }
     }
 
     private void check(TextFile file, String name, YamlNode value, List<Violation> violations) {
-        if (Secrets.isSecretName(name) && isLiteral(value.text()) && Secrets.isSecretValue(value.text())) {
+        if (CredentialValues.deploymentSetting(name, value.text())) {
             violations.add(violation(file.path(), value.line(),
                     "Секрет '" + name + "' записан в манифесте открытым текстом и попадет в репозиторий;"
                             + " вынесите его в Secret и подключите через valueFrom.secretKeyRef"));
@@ -97,6 +141,6 @@ public class KubernetesSecretInManifestRule extends AbstractContextRule {
 
     // Подстановка шаблонизатора (${PASSWORD}, {{ .Values.password }}) - не само значение
     private boolean isLiteral(String value) {
-        return !value.isBlank() && !value.contains("$") && !value.contains("{{");
+        return CredentialValues.classify("password", CredentialValues.shell(value)) != CredentialValues.Kind.ABSENT;
     }
 }

@@ -106,7 +106,7 @@ public class XlsxPrinter implements Printer {
         int row = 0;
         row = writeHeader(sheet, row, styles, "Zond: отчет о сканировании");
         row = writePair(sheet, row, "Версия Zond", ZondVersion.current());
-        row = writePair(sheet, row, "Путь", result.root().toAbsolutePath().normalize().toString());
+        row = writePair(sheet, row, "Путь", ReportFiles.display(result.root().toAbsolutePath().normalize()));
         row = writePair(sheet, row, ReportFormatter.filesLabel(result), result.filesCount());
         row = writePair(sheet, row, "Каталоги test", result.testsSkipped() ? "пропущены" : "проверены");
         if (result.changedFilesCount() != null) {
@@ -235,7 +235,7 @@ public class XlsxPrinter implements Printer {
         Path absoluteRoot = root.toAbsolutePath().normalize();
         Path absoluteFile = file.toAbsolutePath().normalize();
         boolean inside = absoluteFile.startsWith(absoluteRoot) && !absoluteFile.equals(absoluteRoot);
-        return inside ? absoluteRoot.relativize(absoluteFile).toString() : file.toString();
+        return ReportFiles.display(inside ? absoluteRoot.relativize(absoluteFile) : file);
     }
 
     /**

@@ -46,7 +46,7 @@ public final class ProfileReaders {
         }
         for (SourceFile source : context.sources()) {
             Set<String> destination = TestPaths.isTest(source.path()) ? tests : main;
-            for (StringLiterals.LiteralText literal : StringLiterals.findComplete(source.unit())) {
+            for (StringLiterals.LiteralText literal : StringLiterals.findComplete(source)) {
                 String text = literal.text();
                 if (text.startsWith("${")) {
                     text = text.substring(2).split("[:}]", 2)[0];

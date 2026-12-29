@@ -2,6 +2,7 @@ package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.TypeDeclaration;
+import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
@@ -23,7 +24,7 @@ public final class ProtectedProperties {
 
     private static final PerSources<ProtectedProperties> CACHE = new PerSources<>();
 
-    private enum Assigned { PROTECTED, PLAIN, UNKNOWN }
+    public enum Assigned { PROTECTED, PLAIN, UNKNOWN }
 
     /**
      * Сколько раз свойству присвоили защищенное значение и сколько - открытое
@@ -47,7 +48,7 @@ public final class ProtectedProperties {
                 if (call.getArguments().size() == 1 && !TestClasses.isInside(call)) {
                     String property = PropertyAccess.writtenProperty(call.getNameAsString());
                     if (Secrets.isSecretName(property)) {
-                        record(call.getScope().flatMap(PropertyAccess::ownerType), property, classify(call.getArgument(0), property));
+                        record(call.getScope().flatMap(PropertyAccess::ownerType), property, classify(call.getArgument(0)));
                     }
                 }
             }
@@ -59,7 +60,7 @@ public final class ProtectedProperties {
                 if (isOwnField && Secrets.isSecretName(property) && !TestClasses.isInside(assignment)) {
                     Optional<String> type = assignment.findAncestor(TypeDeclaration.class)
                             .map(found -> ((TypeDeclaration<?>) found).getNameAsString());
-                    record(type, property, classify(assignment.getValue(), property));
+                    record(type, property, classify(assignment.getValue()));
                 }
             }
         }
@@ -82,14 +83,9 @@ public final class ProtectedProperties {
      * encryptedPassword, локальная переменная, заданная таким вызовом, либо геттер защищенного свойства
      */
     public boolean isProtectedValue(Expression expression) {
-        Expression value = Nodes.unwrap(expression);
+        Expression value = assignedValue(expression);
         if (SecretExposure.isProtectingCall(value)) {
             return true;
-        }
-        if (value.isNameExpr()) {
-            return LocalTypes.findInitializer(value)
-                    .filter(initializer -> initializer != value && isProtectedValue(initializer))
-                    .isPresent();
         }
         if (value.isMethodCallExpr() && value.asMethodCallExpr().getArguments().isEmpty()) {
             MethodCallExpr getter = value.asMethodCallExpr();
@@ -121,8 +117,25 @@ public final class ProtectedProperties {
         }
     }
 
-    private Assigned classify(Expression argument, String property) {
-        Expression value = Nodes.unwrap(argument);
+    /** Цикл в полях или ошибочном исходнике не должен прерывать анализ всего проекта. */
+    public static Expression assignedValue(Expression argument) {
+        Expression current = Nodes.unwrap(argument);
+        for (int step = 0; current.isNameExpr() && step < 16; step++) {
+            Expression next = LocalTypes.findDeclaration(current)
+                    .filter(VariableDeclarator.class::isInstance)
+                    .map(VariableDeclarator.class::cast)
+                    .filter(variable -> !ConstantValues.isReassigned(variable))
+                    .flatMap(VariableDeclarator::getInitializer).orElse(null);
+            if (next == null || next == current) {
+                break;
+            }
+            current = Nodes.unwrap(next);
+        }
+        return current;
+    }
+
+    public Assigned classify(Expression argument) {
+        Expression value = assignedValue(argument);
         if (value.isNullLiteralExpr()) {
             return Assigned.UNKNOWN;
         }
@@ -134,7 +147,7 @@ public final class ProtectedProperties {
             return Assigned.PROTECTED;
         }
         if (value.isNameExpr()) {
-            return classifyVariable(value.asNameExpr(), property);
+            return classifyVariable(value.asNameExpr());
         }
         // Копирование из другого объекта (entity.setPassword(dto.getPassword())): что там лежит, неизвестно
         boolean isCopy = value.isMethodCallExpr() && value.asMethodCallExpr().getArguments().isEmpty()
@@ -142,11 +155,7 @@ public final class ProtectedProperties {
         return isCopy ? Assigned.UNKNOWN : Assigned.PLAIN;
     }
 
-    private Assigned classifyVariable(NameExpr variable, String property) {
-        Optional<Expression> initializer = LocalTypes.findInitializer(variable);
-        if (initializer.isPresent() && initializer.get() != variable) {
-            return classify(initializer.get(), property);
-        }
+    public Assigned classifyVariable(NameExpr variable) {
         // Параметр сеттера или конструктора (this.password = password): значение приходит от вызывающего
         boolean isParameter = LocalTypes.findDeclaration(variable).filter(Parameter.class::isInstance).isPresent();
         return isParameter ? Assigned.UNKNOWN : Assigned.PLAIN;

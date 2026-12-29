@@ -65,7 +65,11 @@ public final class FlowState {
      *
      * @param names переменные в выражении: после их изменения факт теряет силу
      */
-    public record Fact(FlowValue value, Set<String> names) {}
+    public record Fact(FlowValue value, Set<String> names, boolean retainedOnCall) {
+        public Fact(FlowValue value, Set<String> names) {
+            this(value, names, false);
+        }
+    }
 
     /**
      * Связь: "если variable равна null (либо не равна), то target имеет значение value". Условием может быть
@@ -150,7 +154,7 @@ public final class FlowState {
                                 && target.getParameterByName(bare).isEmpty();
                     });
             if (fieldsOnly) {
-                observations.put(expression, new Fact(CallContext.plain(fact.value()), Set.copyOf(fact.names())));
+                observations.put(expression, new Fact(CallContext.plain(fact.value()), Set.copyOf(fact.names()), fact.retainedOnCall()));
             }
         });
     }
@@ -266,6 +270,16 @@ public final class FlowState {
         return copy == null || copy.names().size() != 1 ? null : values.get(copy.names().iterator().next());
     }
 
+    /** Доказана неизменность ссылки в поле. Присваивание самой переменной по-прежнему отменяет этот факт. */
+    public void learnFinalRead(String expression, FlowValue value, String receiver) {
+        rememberRead(expression, value, Set.of(receiver));
+    }
+
+    /** История чтения сохраняется при вызове, пока не подменён получатель. */
+    public void rememberRead(String expression, FlowValue value, Set<String> names) {
+        facts.put(expression, new Fact(value, names, true));
+    }
+
     public void learn(String expression, FlowValue value, Set<String> names) {
         facts.put(expression, new Fact(value, names));
         if (!value.isConstant(0) && !value.isConstant(1)) {
@@ -316,7 +330,7 @@ public final class FlowState {
 
     private void removeObservations(String receiver) {
         String prefix = receiver + ".";
-        facts.keySet().removeIf(expression -> expression.startsWith(prefix));
+        facts.entrySet().removeIf(entry -> !entry.getValue().retainedOnCall() && entry.getKey().startsWith(prefix));
         implications.removeIf(implication -> implication.variable().startsWith(FACT + prefix));
     }
 

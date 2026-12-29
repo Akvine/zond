@@ -8,6 +8,8 @@ import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.function.Function;
 import java.util.function.UnaryOperator;
 
 /** Граф на уровне операторов. Каждый вид выхода из try проходит свой экземпляр finally. */
@@ -26,6 +28,18 @@ public final class ControlFlow {
         }
 
         public List<Block> next() {
+            return next;
+        }
+
+        /** Для if первым строится переход по true. Порядок рёбер switch и циклов здесь не используется. */
+        public List<Block> successors(Function<Expression, Optional<Boolean>> condition) {
+            if (next.size() == 2 && node instanceof Expression test
+                    && node.getParentNode().orElse(null) instanceof IfStmt branch && branch.getCondition() == test) {
+                Optional<Boolean> known = condition.apply(test);
+                if (known.isPresent()) {
+                    return List.of(next.get(known.get() ? 0 : 1));
+                }
+            }
             return next;
         }
 

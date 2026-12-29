@@ -1,5 +1,6 @@
 package ru.akvine.zond.models;
 
+import ru.akvine.zond.config.RuleSelection;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.DurationUnit;
 import ru.akvine.zond.enums.ErrorLevel;
@@ -134,10 +135,7 @@ public record ScanOptions(
      * @param rules коды или имена правил через запятую: "jr:510, RegexInLoopRule"; пустая строка - все правила
      */
     public ScanOptions withOnlyRules(String rules) {
-        Set<String> only = Arrays.stream(rules.split(SEPARATOR))
-                .filter(rule -> !rule.isBlank())
-                .map(ScanOptions::normalize)
-                .collect(Collectors.toUnmodifiableSet());
+        Set<String> only = RuleSelection.expand(rules);
         return new ScanOptions(
                 disabledRules, minLevel, skipTests, classpath, exclusions, threads, skippedKinds, minConfidence, timeUnit,
                 testRulesOnly, changedFiles, only, missingDependencies, modules);

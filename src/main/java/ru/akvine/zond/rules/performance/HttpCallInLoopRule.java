@@ -44,17 +44,8 @@ public class HttpCallInLoopRule extends AbstractRule implements ProjectRule {
     private static final RuleParameter MAX_CALL_DEPTH = new RuleParameter(
             "max-call-depth", 3, "На сколько вызовов вглубь от цикла искать HTTP-вызов; 0 - не искать");
 
-    // Асинхронный ответ WebClient: Flux.fromIterable(ids).flatMap(id -> webClient...bodyToMono(...)) отправляет
-    // запросы одновременно, и это осознанный выбор. Синхронным его делает только block()
-    private static final Set<String> ASYNC_RESULTS = Set.of("bodyToMono", "bodyToFlux", "exchangeToMono", "exchangeToFlux");
-    private static final Set<String> BLOCKING_WAITS = Set.of("block", "blockFirst", "blockLast", "blockOptional");
     private static final Set<String> CONFIGURATION_ANNOTATIONS = Set.of(
             "Configuration", "EnableWebSecurity", "EnableAuthorizationServer", "EnableResourceServer");
-    // Ответ придет в обработчик: client.execute(action, request, listener) в Elasticsearch, sendAsync, enqueue.
-    // Цикл ответа не ждет - запросы уходят одновременно
-    private static final Pattern LISTENER = Pattern.compile("listener", Pattern.CASE_INSENSITIVE);
-    private static final Pattern ASYNC_METHOD = Pattern.compile(".*Async$|^enqueue$");
-
     @Override
     public List<RuleParameter> parameters() {
         return List.of(MAX_CALL_DEPTH);
@@ -98,7 +89,7 @@ public class HttpCallInLoopRule extends AbstractRule implements ProjectRule {
                 // Цикл повторных попыток повторяет один запрос, catch выполняется только при сбое, а вызов,
                 // после которого цикл кончается, уходит один раз
                 if (!CodeContexts.isRepeatedOverData(call) || CodeContexts.isInCatch(call) || Loops.endsIteration(call)
-                        || isAsyncResponse(call) || isConfigurationCode(call)) {
+                        || isConfigurationCode(call)) {
                     continue;
                 }
                 describe(call, graph, classes)
@@ -205,21 +196,12 @@ public class HttpCallInLoopRule extends AbstractRule implements ProjectRule {
         return URL_OPENING.matcher(operation).find();
     }
 
-    private static Optional<String> describeBlocking(Node node, CallGraph graph) {
-        return node instanceof MethodCallExpr call && isAnsweredByListener(call) ? Optional.empty() : graph.operations().network(node);
-    }
-
-    // projectClient.admin().indices().rolloverIndex(request, listener): обработчик стоит в любом звене цепочки
-    private static boolean isAnsweredByListener(MethodCallExpr call) {
-        Node current = call;
-        while (current instanceof MethodCallExpr step) {
-            if (ASYNC_METHOD.matcher(step.getNameAsString()).matches()
-                    || step.getArguments().stream().anyMatch(argument -> LISTENER.matcher(argument.toString()).find())) {
-                return true;
-            }
-            current = step.getParentNode().filter(parent -> parent instanceof MethodCallExpr).orElse(null);
+    public static Optional<String> describeBlocking(Node node, CallGraph graph) {
+        Optional<String> operation = graph.operations().network(node);
+        if (operation.isEmpty() || node instanceof MethodCallExpr call && !NetworkResponse.blocking(call)) {
+            return Optional.empty();
         }
-        return false;
+        return operation;
     }
 
     // Класс настроек выполняется при запуске: clients.inMemory().withClient(id).additionalInformation(...) -
@@ -229,19 +211,5 @@ public class HttpCallInLoopRule extends AbstractRule implements ProjectRule {
                 .filter(type -> Annotations.hasAny(type, CONFIGURATION_ANNOTATIONS))
                 .isPresent()
                 && Nodes.enclosingCallable(call).filter(callable -> !Nodes.isInNestedScope(call, callable)).isPresent();
-    }
-
-    // Цепочка WebClient, которая возвращает Mono или Flux и не ждет ответа на месте
-    private boolean isAsyncResponse(MethodCallExpr call) {
-        boolean async = false;
-        Node current = call;
-        while (current instanceof MethodCallExpr step) {
-            if (BLOCKING_WAITS.contains(step.getNameAsString())) {
-                return false;
-            }
-            async |= ASYNC_RESULTS.contains(step.getNameAsString());
-            current = step.getParentNode().filter(parent -> parent instanceof MethodCallExpr).orElse(null);
-        }
-        return async;
     }
 }

@@ -28,21 +28,52 @@ import java.util.Set;
 public final class CheckedExceptionPaths {
     private static final int MAX_DEPTH = 8;
     private static final int MAX_DELEGATES = 64;
-    private final Map<MethodDeclaration, List<Exit>> memo = new IdentityHashMap<>();
+    private final Map<MethodDeclaration, Analysis> memo = new IdentityHashMap<>();
+    private final Set<MethodDeclaration> incomplete = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Set<Node> hiddenOwners = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Map<CatchClause, Map<String, Exit>> intercepted = new IdentityHashMap<>();
     private final Set<MethodDeclaration> active = Collections.newSetFromMap(new IdentityHashMap<>());
 
-    public record Exit(String type, boolean checked) {
+    public record Exit(String type, boolean checked, List<String> hierarchy) {
+        public Exit(String type, boolean checked) {
+            this(type, checked, List.of());
+        }
+
+        public Exit {
+            hierarchy = List.copyOf(hierarchy);
+        }
     }
 
-    private CheckedExceptionPaths() {
+    public record Analysis(List<Exit> exits, boolean unresolvedHiddenCall) {
+        public Analysis {
+            exits = List.copyOf(exits);
+        }
+    }
+
+    public CheckedExceptionPaths(List<MethodDeclaration> methods) {
+        for (MethodDeclaration candidate : methods) {
+            if (hidesChecked(candidate)) {
+                candidate.getParentNode().ifPresent(hiddenOwners::add);
+            }
+        }
+    }
+
+    public static boolean hidesChecked(MethodDeclaration method) {
+        return Annotations.find(method, "SneakyThrows")
+                .filter(annotation -> AnnotationOrigin.matches(annotation, "lombok")).isPresent();
+    }
+
+    public boolean candidate(MethodDeclaration method) {
+        return !method.getThrownExceptions().isEmpty() || hiddenOwners.contains(method.getParentNode().orElse(null));
     }
 
     public static List<Exit> escaping(MethodDeclaration method) {
-        return new CheckedExceptionPaths().inspect(method);
+        List<MethodDeclaration> scope = method.getParentNode()
+                .map(owner -> owner.findAll(MethodDeclaration.class)).orElse(List.of(method));
+        return new CheckedExceptionPaths(scope).inspect(method).exits();
     }
 
-    private List<Exit> inspect(MethodDeclaration method) {
+    public Analysis inspect(MethodDeclaration method) {
         if (memo.containsKey(method)) {
             return memo.get(method);
         }
@@ -51,17 +82,17 @@ public final class CheckedExceptionPaths {
                 .filter(type -> method.getTypeParameters().stream().noneMatch(parameter ->
                         parameter.getNameAsString().equals(LocalTypes.typeName(type))))
                 .toList();
-        if (declared.isEmpty()) {
-            return List.of();
+        if (declared.isEmpty() && !hiddenOwners.contains(method.getParentNode().orElse(null))) {
+            return new Analysis(List.of(), false);
         }
         if (method.getBody().isEmpty() || method.getBody().get().getStatements().isEmpty()
                 || active.size() >= MAX_DEPTH || memo.size() >= MAX_DELEGATES || !active.add(method)) {
-            return declared.stream().map(CheckedExceptionPaths::contract).toList();
+            return new Analysis(declared.stream().map(CheckedExceptionPaths::contract).toList(), hidesChecked(method));
         }
         try {
             Map<String, Exit> exits = new LinkedHashMap<>();
-            collect(method, declared, exits);
-            List<Exit> result = List.copyOf(exits.values());
+            collect(method, declared, exits, hidesChecked(method));
+            Analysis result = new Analysis(List.copyOf(exits.values()), incomplete.remove(method));
             memo.put(method, result);
             return result;
         } finally {
@@ -69,7 +100,8 @@ public final class CheckedExceptionPaths {
         }
     }
 
-    private void collect(MethodDeclaration method, List<ReferenceType> declared, Map<String, Exit> exits) {
+    private void collect(MethodDeclaration method, List<ReferenceType> declared, Map<String, Exit> exits,
+                         boolean hiding) {
         Iterator<Node> nodes = method.getBody().orElseThrow().stream().iterator();
         while (nodes.hasNext()) {
             Node site = nodes.next();
@@ -103,13 +135,17 @@ public final class CheckedExceptionPaths {
             } else if (site instanceof MethodCallExpr call) {
                 MethodDeclaration local = localDelegate(call, method);
                 if (local != null) {
-                    for (Exit exit : inspect(local)) {
+                    Analysis delegate = inspect(local);
+                    for (Exit exit : delegate.exits()) {
                         record(call, exit, exits);
+                    }
+                    if (delegate.unresolvedHiddenCall()) {
+                        markUnknown(method, call);
                     }
                     continue;
                 }
                 Optional<Set<String>> specified = Types.thrownBy(call);
-                if (specified.isPresent() && exactContract(specified.get(), declared, call)) {
+                if (specified.isPresent() && (hiding || exactContract(specified.get(), declared, call))) {
                     for (String exception : specified.get().stream().sorted().toList()) {
                         record(call, new Exit(exception, ExceptionKinds.ofName(exception) == ExceptionKinds.Kind.CHECKED), exits);
                     }
@@ -125,6 +161,9 @@ public final class CheckedExceptionPaths {
                 }
                 site = attempt.getTryBlock();
             }
+            if (hiding && declared.isEmpty()) {
+                markUnknown(method, site);
+            }
             for (ReferenceType exception : declared) {
                 if (site instanceof MethodCallExpr call && InvocationEffects.excludes(call, exception)
                         || site instanceof ObjectCreationExpr creation && excludesConstructor(creation, exception)) {
@@ -135,8 +174,15 @@ public final class CheckedExceptionPaths {
         }
     }
 
+    private void markUnknown(MethodDeclaration method, Node site) {
+        if (CodeContexts.catchingClause(site, Set.of("Exception", "Throwable")).isEmpty()) {
+            incomplete.add(method);
+        }
+    }
+
     private static Exit contract(ReferenceType type) {
-        return new Exit(LocalTypes.typeName(type), ExceptionKinds.of(type) == ExceptionKinds.Kind.CHECKED);
+        return new Exit(LocalTypes.typeName(type), ExceptionKinds.of(type) == ExceptionKinds.Kind.CHECKED,
+                ExceptionNames.hierarchy(type));
     }
 
     private boolean rethrow(ThrowStmt thrown, Expression value, Map<String, Exit> exits) {
@@ -171,7 +217,9 @@ public final class CheckedExceptionPaths {
     }
 
     private void record(Node site, Exit actual, Map<String, Exit> exits) {
-        List<String> chain = ExceptionHierarchy.of(site, actual.type());
+        List<String> hierarchy = actual.hierarchy().isEmpty()
+                ? ExceptionNames.hierarchy(site, actual.type()) : actual.hierarchy();
+        List<String> chain = hierarchy.stream().map(ExceptionNames::simpleName).toList();
         if (ExceptionHierarchy.unchecked(chain) || ExceptionKinds.ofName(actual.type()) == ExceptionKinds.Kind.UNCHECKED) {
             return;
         }
@@ -179,24 +227,24 @@ public final class CheckedExceptionPaths {
                 .map(clause -> intercepted.computeIfAbsent(clause, ignored -> new LinkedHashMap<>()))
                 .orElse(exits);
         boolean checked = actual.checked() || chain.contains("Exception");
-        destination.merge(actual.type(), new Exit(actual.type(), checked),
+        String key = hierarchy.isEmpty() ? actual.type() : hierarchy.getFirst();
+        destination.merge(key, new Exit(actual.type(), checked, hierarchy),
                 (old, next) -> old.checked() ? old : next);
     }
 
     // Не подменяем поведением одной реализации вызов через интерфейс или неразрешённую перегрузку.
     private static MethodDeclaration localDelegate(MethodCallExpr call, MethodDeclaration method) {
-        if (call.getScope().filter(scope -> !scope.isThisExpr()).isPresent()
-                || !(method.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration owner)
-                || !owner.getExtendedTypes().isEmpty() || !owner.getImplementedTypes().isEmpty()) {
+        if (!(method.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration owner)) {
             return null;
         }
-        List<MethodDeclaration> candidates = DeclaredMembers.of(owner).methods(call.getNameAsString()).stream()
-                .filter(candidate -> ReturnContracts.accepts(candidate, call.getArguments().size())).toList();
-        if (candidates.size() != 1) {
+        Expression scope = call.getScope().orElse(null);
+        boolean qualified = scope != null && !scope.isThisExpr();
+        if (qualified && !(scope.isNameExpr() && scope.asNameExpr().getNameAsString().equals(owner.getNameAsString())
+                && LocalTypes.findDeclaration(scope).isEmpty())) {
             return null;
         }
-        MethodDeclaration candidate = candidates.getFirst();
-        if (Annotations.has(candidate, "SneakyThrows") || !candidate.isStatic() && !candidate.isPrivate()
+        MethodDeclaration candidate = MethodCalls.findCallee(call, owner).orElse(null);
+        if (candidate == null || qualified && !candidate.isStatic() || !candidate.isStatic() && !candidate.isPrivate()
                 && !candidate.isFinal() && !owner.isFinal()) {
             return null;
         }

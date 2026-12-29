@@ -1,8 +1,8 @@
 package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.ImportDeclaration;
-import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.expr.Name;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.rules.support.architecture.ProjectTypeUses;
 import ru.akvine.zond.rules.support.architecture.ProjectTypeUses.Declaration;
@@ -94,7 +94,7 @@ public final class ReferencedImports {
                 continue;
             }
             String target = item.isAsterisk() ? item.getNameAsString()
-                    : item.getName().getQualifier().map(Node::toString).orElse("");
+                    : item.getName().getQualifier().map(Name::asString).orElse("");
             Declaration owner = index.get(target);
             if (owner == null || !hasMember(owner, name, method)) {
                 continue;
@@ -107,11 +107,17 @@ public final class ReferencedImports {
         return result;
     }
 
-    private boolean hasMember(Declaration owner, String name, boolean method) {
+    public boolean hasMember(Declaration owner, String name, boolean method) {
+        DeclaredMembers declarations = DeclaredMembers.of(owner.type());
         if (method) {
-            return owner.type().getMethodsByName(name).stream().anyMatch(MethodDeclaration::isStatic);
+            for (MethodDeclaration candidate : declarations.methods(name)) {
+                if (candidate.isStatic()) {
+                    return true;
+                }
+            }
+            return false;
         }
-        return owner.type().getFieldByName(name).isPresent() || owner.type().isEnumDeclaration()
+        return declarations.field(name).isPresent() || owner.type().isEnumDeclaration()
                 && owner.type().asEnumDeclaration().getEntries().stream()
                 .anyMatch(entry -> entry.getNameAsString().equals(name));
     }

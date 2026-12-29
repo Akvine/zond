@@ -33,7 +33,11 @@ final class HeapState {
     }
 
     // У ячейки массива и поля может быть скалярное значение и ссылка на другой объект.
-    private record Cell(FlowValue value, SmtFormula.Term term, Set<Ref> targets) {
+    public record Cell(FlowValue value, SmtFormula.Term term, Set<Ref> targets) {
+        public static Cell scalar(FlowValue value) {
+            return new Cell(value, null, Set.of());
+        }
+
         public Cell merge(Cell other) {
             Set<Ref> union = targets;
             if (!targets.equals(other.targets)) {
@@ -464,7 +468,7 @@ final class HeapState {
         return true;
     }
 
-    private Cell read(String name, String property) {
+    public Cell read(String name, String property) {
         Cell result = null;
         for (Ref ref : resolve(name)) {
             Cell value = objects.getOrDefault(ref, Data.EMPTY).properties.get(property);
@@ -504,6 +508,39 @@ final class HeapState {
     public void store(String name, String property, FlowValue value, SmtFormula.Term term, String alias, String type) {
         Set<Ref> targets = alias != null ? ensure(alias) : type == null ? Set.of() : Set.of(new Ref(type, -1));
         put(ensure(name), property, new Cell(value, term, targets), true);
+    }
+
+    public Cell element(FlowValue value, SmtFormula.Term term, String alias) {
+        return new Cell(value, term, alias == null ? Set.of() : ensure(alias));
+    }
+
+    /** Применяет снимок диапазона за одно копирование таблицы, включая пересекающиеся участки массива. */
+    public void writeArray(String name, int start, List<Cell> elements, boolean mutation) {
+        if (elements.isEmpty()) {
+            return;
+        }
+        Set<Ref> refs = ensure(name);
+        for (Ref ref : refs) {
+            if (mutation) {
+                markChanged(ref);
+            }
+            Data previous = objects.getOrDefault(ref, Data.EMPTY);
+            Map<String, Cell> fields = new HashMap<>(previous.properties);
+            for (int i = 0; i < elements.size(); i++) {
+                Cell cell = elements.get(i);
+                linked |= !cell.targets.isEmpty();
+                String key = "[" + (start + i) + "]";
+                Cell old = fields.remove(key);
+                if (fields.size() < MAX_PROPERTIES) {
+                    if (refs.size() == 1) {
+                        fields.put(key, cell);
+                    } else if (old != null) {
+                        fields.put(key, old.merge(cell));
+                    }
+                }
+            }
+            objects.put(ref, new Data(Map.copyOf(fields), previous.sequence));
+        }
     }
 
     private void put(Set<Ref> refs, String property, Cell value, boolean mutation) {

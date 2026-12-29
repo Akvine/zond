@@ -96,7 +96,7 @@ public class PaginationWithoutSortRule extends AbstractRule implements ProjectRu
                             : violation.withConfidence(Confidence.SUSPICION));
                 }
             }
-            for (StringLiterals.LiteralText literal : StringLiterals.findComplete(sourceFile.unit())) {
+            for (StringLiterals.LiteralText literal : StringLiterals.findComplete(sourceFile)) {
                 String text = literal.text();
                 boolean unsorted = SQL_OFFSET.matcher(text).find() && SELECT.matcher(text).find()
                         && !ORDER_BY.matcher(text).find();

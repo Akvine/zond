@@ -1,34 +1,25 @@
 package ru.akvine.zond.rules.streams;
 
-import com.github.javaparser.ast.expr.AssignExpr;
-import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.CompilationUnit;
+import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.expr.MethodCallExpr;
-import com.github.javaparser.ast.expr.UnaryExpr;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
+import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
-import java.util.Set;
-import java.util.regex.Pattern;
+import java.util.Map;
 
 @Component
-public class PeekWithSideEffectRule extends AbstractRule {
-    private static final String PEEK = "peek";
-
-    // Типы не разрешаем, поэтому изменение состояния узнаем по имени метода
-    private static final Set<String> MUTATING_METHODS = Set.of(
-            "add", "addAll", "put", "putAll", "putIfAbsent", "remove", "removeAll", "clear", "push", "offer",
-            "append", "merge", "compute", "computeIfAbsent", "set", "increment", "incrementAndGet",
-            "getAndIncrement", "decrementAndGet", "getAndDecrement", "addAndGet", "getAndAdd");
-
-    // setName, setActive
-    private static final Pattern SETTER = Pattern.compile("^set[A-Z].*");
-
+public class PeekWithSideEffectRule extends AbstractRule implements ProjectRule {
     @Override
     public String code() {
         return RuleCodes.PEEK_WITH_SIDE_EFFECT_RULE_CODE;
@@ -36,20 +27,44 @@ public class PeekWithSideEffectRule extends AbstractRule {
 
     @Override
     public String description() {
-        return "Сканирует код и ищет peek(), который изменяет состояние, а не просто наблюдает за элементами";
+        return "Ищет изменения элементов и внешнего состояния в Stream.peek()";
     }
 
     @Override
-    public List<Violation> check(SourceFile sourceFile) {
-        // peek() без аргументов - это не стрим, а очередь или итератор
-        return sourceFile.nodesOf(MethodCallExpr.class).stream()
-                .filter(call -> PEEK.equals(call.getNameAsString()) && call.getArguments().size() == 1)
-                .filter(call -> changesState(call.getArgument(0)))
-                .map(call -> violation(sourceFile, call,
-                        "'peek(" + call.getArgument(0) + ")' изменяет состояние: peek предназначен для отладки,"
-                                + " может быть пропущен оптимизацией стрима и вызывается в непредсказуемом порядке;"
-                                + " используйте map() или forEach()"))
-                .toList();
+    public List<Violation> checkProject(List<SourceFile> sources) {
+        List<Violation> findings = new ArrayList<>();
+        Map<CompilationUnit, Path> paths = new IdentityHashMap<>();
+        boolean explain = explainPaths();
+        for (SourceFile source : sources) {
+            for (MethodCallExpr call : source.nodesOf(MethodCallExpr.class)) {
+                if (!PeekPipeline.matches(call, sources)) {
+                    continue;
+                }
+                Node write = new PeekEffects(sources).first(call.getArgument(0));
+                if (write == null) {
+                    continue;
+                }
+                String message = "В peek() меняется элемент потока или состояние за пределами обработчика. "
+                        + PeekPipeline.consequence(call)
+                        + " Перенесите необходимое действие в отдельный проход или явную терминальную операцию.";
+                Violation finding = violation(source, call.getName(), message);
+                if (explain) {
+                    if (paths.isEmpty()) {
+                        sources.forEach(file -> paths.put(file.unit(), file.path()));
+                    }
+                    Path destination = write.findCompilationUnit().map(paths::get).orElse(source.path());
+                    finding = finding.withSteps(List.of(
+                            new Violation.Step(source.path(), line(call.getName()), "обработчик Stream.peek()", 0),
+                            new Violation.Step(destination, line(write), "изменение состояния", 0)));
+                }
+                findings.add(finding);
+            }
+        }
+        return findings;
+    }
+
+    public static int line(Node node) {
+        return node.getBegin().map(position -> position.line).orElse(1);
     }
 
     @Override
@@ -60,23 +75,5 @@ public class PeekWithSideEffectRule extends AbstractRule {
     @Override
     public ErrorType errorType() {
         return ErrorType.STREAM;
-    }
-
-    private boolean changesState(Expression action) {
-        // seen::add, user::setActive
-        if (action.isMethodReferenceExpr()) {
-            return isMutatingMethod(action.asMethodReferenceExpr().getIdentifier());
-        }
-
-        boolean assigns = !action.findAll(AssignExpr.class).isEmpty()
-                || action.findAll(UnaryExpr.class).stream()
-                .anyMatch(unary -> unary.getOperator().name().endsWith("INCREMENT")
-                        || unary.getOperator().name().endsWith("DECREMENT"));
-        return assigns || action.findAll(MethodCallExpr.class).stream()
-                .anyMatch(call -> call.getScope().isPresent() && isMutatingMethod(call.getNameAsString()));
-    }
-
-    private boolean isMutatingMethod(String name) {
-        return MUTATING_METHODS.contains(name) || SETTER.matcher(name).matches();
     }
 }

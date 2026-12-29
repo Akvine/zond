@@ -56,7 +56,7 @@ public class MarkdownPrinter implements Printer {
 
     private void appendSummary(StringBuilder markdown, ScanResult result) {
         item(markdown, "Версия Zond", ZondVersion.current());
-        item(markdown, "Путь", code(result.root().toAbsolutePath().normalize().toString()));
+        item(markdown, "Путь", code(ReportFiles.display(result.root().toAbsolutePath().normalize())));
         result.insights().summary().forEach(s -> item(markdown, "Анализ", code(s)));
         item(markdown, ReportFormatter.filesLabel(result),
                 result.filesCount() + (result.testsSkipped() ? " (каталоги test пропущены)" : ""));

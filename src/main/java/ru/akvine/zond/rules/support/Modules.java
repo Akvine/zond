@@ -4,6 +4,7 @@ import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
+import ru.akvine.zond.loaders.FileSystemSourceLoader;
 import ru.akvine.zond.models.SourceFile;
 
 import java.nio.file.Files;
@@ -39,6 +40,7 @@ public final class Modules {
     // Каталог -> его модуль: файлы одного каталога спрашивают об этом много раз
     private final Map<Path, Optional<Path>> moduleByDirectory = new HashMap<>();
     private final Set<Path> applications = new HashSet<>();
+    private final Map<Path, Set<Path>> related = new HashMap<>();
 
     private Modules() {
     }
@@ -57,10 +59,29 @@ public final class Modules {
             boolean application = source.unit().getTypes().stream()
                     .anyMatch(type -> isApplicationEntry(type) && !TestClasses.isTestClass(type));
             if (application) {
-                modules.moduleOf(source.path()).ifPresent(modules.applications::add);
+                modules.moduleOf(source.path()).ifPresent(module -> modules.register(module, source.unit()));
             }
         }
+        modules.related.replaceAll((module, dependencies) -> Set.copyOf(dependencies));
         return modules;
+    }
+
+    private void register(Path module, CompilationUnit source) {
+        applications.add(module);
+        if (!source.containsData(FileSystemSourceLoader.SOURCE_DEPENDENCIES)) {
+            return;
+        }
+        for (Path path : source.getData(FileSystemSourceLoader.SOURCE_DEPENDENCIES)) {
+            Path dependency = path.toAbsolutePath().normalize();
+            if (!dependency.equals(module)) {
+                related.computeIfAbsent(module, ignored -> new HashSet<>()).add(dependency);
+                related.computeIfAbsent(dependency, ignored -> new HashSet<>()).add(module);
+            }
+        }
+    }
+
+    public Set<Path> relatedModules(Path application) {
+        return related.getOrDefault(application, Set.of());
     }
 
     private static boolean isApplicationEntry(TypeDeclaration<?> type) {
@@ -94,8 +115,7 @@ public final class Modules {
         }
         Optional<Path> one = moduleOf(first);
         Optional<Path> other = moduleOf(second);
-        return one.isPresent() && other.isPresent() && !one.equals(other)
-                && applications.contains(one.get()) && applications.contains(other.get());
+        return !sameApplication(one, other);
     }
 
     /**
@@ -119,6 +139,17 @@ public final class Modules {
      */
     public boolean hasSeveralApplications() {
         return applications.size() > 1;
+    }
+
+    /** Пустая область относится к общей библиотеке или к проекту с одним приложением. */
+    public Optional<Path> applicationOf(Path file) {
+        return hasSeveralApplications() ? moduleOf(file).filter(this::isApplication) : Optional.empty();
+    }
+
+    public boolean sameApplication(Optional<Path> first, Optional<Path> second) {
+        return !hasSeveralApplications() || first.equals(second)
+                || first.filter(this::isApplication).isEmpty() || second.filter(this::isApplication).isEmpty()
+                || relatedModules(first.get()).contains(second.get());
     }
 
     /**

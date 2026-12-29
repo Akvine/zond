@@ -3,33 +3,23 @@ package ru.akvine.zond.rules.performance;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.VariableDeclarator;
-import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
+import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.CheckThenAdd;
-import ru.akvine.zond.rules.support.LinearSources;
-import ru.akvine.zond.rules.support.LocalTypes;
-import ru.akvine.zond.rules.support.Nodes;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
-import java.util.Set;
 
 @Component
-public class ListContainsInLoopRule extends AbstractRule {
-    private static final String CONTAINS = "contains";
-    private static final Set<String> LITERAL_FACTORIES = Set.of("of", "asList", "listOf");
-    // map.values().contains(x) и map.containsValue(x): значения Map не индексированы, поиск по ним - перебор
-    private static final String VALUES = "values";
-    private static final String CONTAINS_VALUE = "containsValue";
-
+public class ListContainsInLoopRule extends AbstractRule implements ProjectRule {
     @Override
     public String code() {
         return RuleCodes.LIST_CONTAINS_IN_LOOP_RULE_CODE;
@@ -37,80 +27,69 @@ public class ListContainsInLoopRule extends AbstractRule {
 
     @Override
     public String description() {
-        return "Сканирует код и ищет List.contains(), map.values().contains() и map.containsValue() в цикле";
+        return "Ищет повторный линейный поиск в списках и среди значений Map в циклах и потоках";
     }
 
     @Override
-    public List<Violation> check(SourceFile sourceFile) {
-        List<Violation> violations = new ArrayList<>();
-        for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
-            if (call.getArguments().size() == 1 && isMapValueSearch(call)) {
-                violations.add(violation(sourceFile, call,
-                        "'" + call + "' в цикле: значения Map не индексированы, поиск по ним перебирает всю карту,"
-                                + " в худшем случае это O(N×M). Сложите значения в HashSet перед циклом либо"
-                                + " храните обратную карту"));
-                continue;
+    public List<Violation> checkProject(List<SourceFile> sources) {
+        List<Violation> findings = new ArrayList<>();
+        MembershipSources inputs = new MembershipSources(sources);
+        for (SourceFile source : sources) {
+            for (MethodCallExpr call : source.nodesOf(MethodCallExpr.class)) {
+                if (!search(call.getNameAsString())) {
+                    continue;
+                }
+                MembershipSources.Repeated match = inputs.repeated(call);
+                if (match != null && CheckThenAdd.listAddition(call).isEmpty()) {
+                    findings.add(finding(source, call.getName(), match));
+                }
             }
-            if (!CONTAINS.equals(call.getNameAsString()) || call.getArguments().size() != 1 || call.getScope().isEmpty()) {
-                continue;
-            }
-
-            Expression list = Nodes.unwrap(call.getScope().get());
-            if (LinearSources.repeatedSource(call, list).isEmpty() || !LinearSources.isList(list)) {
-                continue;
-            }
-
-            Optional<Node> declaration = LocalTypes.findDeclaration(list);
-            // О проверке на повтор перед добавлением сообщает ContainsBeforeAddRule: там совет точнее -
-            // проверять результат Set.add
-            if (declaration.isPresent() && CheckThenAdd.addAfter(call).isEmpty()
-                    && !isBuiltFromVarargs(declaration.get())) {
-                violations.add(violation(sourceFile, call,
-                        "'" + call + "' в цикле: поиск по списку линейный, в худшем случае это O(N×M)."
-                                + " Сложите элементы в HashSet перед циклом"));
+            for (MethodReferenceExpr reference : source.nodesOf(MethodReferenceExpr.class)) {
+                if (!search(reference.getIdentifier())) {
+                    continue;
+                }
+                MembershipSources.Repeated match = inputs.repeated(reference);
+                if (match != null) {
+                    findings.add(finding(source, reference, match));
+                }
             }
         }
-        return violations;
+        return findings;
     }
 
-    // map.values().contains(x), map.containsValue(x) в цикле - у карты, объявленной до него
-    private boolean isMapValueSearch(MethodCallExpr call) {
-        Optional<Expression> map;
-        if (CONTAINS_VALUE.equals(call.getNameAsString())) {
-            map = call.getScope();
-        } else if (CONTAINS.equals(call.getNameAsString())) {
-            map = call.getScope().map(Nodes::unwrap)
-                    .filter(scope -> scope.isMethodCallExpr() && VALUES.equals(scope.asMethodCallExpr().getNameAsString())
-                            && scope.asMethodCallExpr().getArguments().isEmpty())
-                    .flatMap(scope -> scope.asMethodCallExpr().getScope());
-        } else {
-            return false;
-        }
-        if (map.isEmpty()) {
-            return false;
-        }
-        return LinearSources.repeatedSource(call, Nodes.unwrap(map.get())).isPresent()
-                && LinearSources.isMap(map.get());
+    public static boolean search(String method) {
+        return method.equals("contains") || method.equals("containsValue");
     }
 
-    // void copy(Object bean, String... ignored) { List<String> skip = new ArrayList<>(Arrays.asList(ignored)); ... }:
-    // элементы перечисляют прямо в вызове метода, их единицы
-    private boolean isBuiltFromVarargs(Node declaration) {
-        if (!(declaration instanceof VariableDeclarator variable) || variable.getInitializer().isEmpty()) {
-            return false;
+    public Violation finding(SourceFile source, Node site, MembershipSources.Repeated match) {
+        Node origin = match.origin().declaration();
+        String name = origin instanceof VariableDeclarator variable ? variable.getNameAsString()
+                : ((Parameter) origin).getNameAsString();
+        String cost = match.origin().mapValues()
+                ? "Поиск по значениям " + name + " может перебирать всю карту для каждого элемента."
+                : searchLabel(site, name) + " может перебирать всю коллекцию для каждого элемента.";
+        Violation risk = violation(source, site, cost + " В худшем случае это O(N×M). Для стабильных данных"
+                + " подготовьте множество перед обходом, если оно сохраняет нужные правила сравнения.");
+        if (!explainPaths()) {
+            return risk;
         }
-        Expression initializer = Nodes.unwrap(variable.getInitializer().get());
-        if (initializer.isObjectCreationExpr() && initializer.asObjectCreationExpr().getArguments().size() == 1) {
-            initializer = Nodes.unwrap(initializer.asObjectCreationExpr().getArgument(0));
+        return risk.withSteps(List.of(
+                new Violation.Step(source.path(), line(origin), "источник для поиска", 0),
+                new Violation.Step(source.path(), line(match.loop()), "повторная обработка элементов", 0),
+                new Violation.Step(source.path(), line(site), "линейный поиск", 0)));
+    }
+
+    public static String searchLabel(Node site, String name) {
+        if (site.getParentNode().orElse(null) instanceof MethodCallExpr call
+                && call.getScope().filter(scope -> scope.isNameExpr()
+                && scope.asNameExpr().getNameAsString().equals(name)).isPresent()) {
+            return "Поиск " + name + ".contains()";
         }
-        if (!initializer.isMethodCallExpr() || initializer.asMethodCallExpr().getArguments().size() != 1
-                || !LITERAL_FACTORIES.contains(initializer.asMethodCallExpr().getNameAsString())) {
-            return false;
-        }
-        Expression source = Nodes.unwrap(initializer.asMethodCallExpr().getArgument(0));
-        return source.isNameExpr() && LocalTypes.findDeclaration(source)
-                .filter(found -> found instanceof Parameter parameter && parameter.isVarArgs())
-                .isPresent();
+        return "Проверка contains() по данным из " + name;
+    }
+
+    public static int line(Node node) {
+        return node.getBegin().map(position -> position.line).orElse(1);
     }
 
     @Override

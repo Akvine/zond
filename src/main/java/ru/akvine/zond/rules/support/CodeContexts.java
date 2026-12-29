@@ -590,9 +590,15 @@ public class CodeContexts {
      * лямбде, и это не цикл повторных попыток
      */
     public boolean isRepeatedOverData(Node node) {
+        return isRepeatedOverData(node, loop -> false);
+    }
+
+    public boolean isRepeatedOverData(Node node, Predicate<ForStmt> readsByIndex) {
         Optional<Node> iteration = Loops.enclosingIteration(node);
         while (iteration.isPresent()) {
-            if (!isRetryLoop(iteration.get()) && !isPagingLoop(iteration.get()) && !isChainWalk(iteration.get())) {
+            Node current = iteration.get();
+            if (!isRetryLoop(current) && (!isPagingLoop(current) || current instanceof ForStmt loop && readsByIndex.test(loop))
+                    && !isChainWalk(current)) {
                 return true;
             }
             iteration = Loops.enclosingIteration(iteration.get());

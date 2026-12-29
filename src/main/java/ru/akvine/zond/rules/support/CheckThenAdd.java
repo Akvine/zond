@@ -1,51 +1,82 @@
 package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
-import lombok.experimental.UtilityClass;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
-/**
- * Проверка на повтор перед добавлением: {@code if (!items.contains(x)) items.add(x)}.
- * О такой паре сообщает одно правило (jr:410), поэтому правилу о contains в цикле нужно ее узнавать.
- */
-@UtilityClass
-public class CheckThenAdd {
-    private final static String CONTAINS = "contains";
-    private final static String ADD = "add";
-    private final static String THIS_PREFIX = "this.";
+/** Дедупликация есть только тогда, когда вставка зависит от отсутствия того же элемента. */
+public final class CheckThenAdd {
+    private static final Set<String> WRITES = Set.of("add", "addAll", "addFirst", "addLast", "set", "remove",
+            "removeIf", "removeAll", "retainAll", "clear", "replaceAll", "removeFirst", "removeLast");
 
-    /**
-     * @param contains вызов {@code коллекция.contains(элемент)}
-     * @return добавление того же элемента в ту же коллекцию, которое стоит в этом же методе после проверки
-     */
-    public Optional<MethodCallExpr> addAfter(MethodCallExpr contains) {
-        if (!isCall(contains, CONTAINS)) {
+    private CheckThenAdd() {
+    }
+
+    public record ListAddition(MethodCallExpr add, boolean repeated) {
+    }
+
+    /** Одна точка выбора между общим поиском и более точным советом по удалению повторов. */
+    public static Optional<ListAddition> listAddition(MethodCallExpr contains) {
+        Expression receiver = contains.getScope().orElse(null);
+        if (receiver == null || !contains.getNameAsString().equals("contains")
+                || !LinearSources.isList(receiver) || TestClasses.isInside(contains)) {
             return Optional.empty();
         }
-        String receiver = receiver(contains);
-        String element = contains.getArgument(0).toString();
-        return Nodes.enclosingCallable(contains).flatMap(callable -> callable.findAll(MethodCallExpr.class).stream()
-                .filter(call -> isCall(call, ADD))
-                .filter(call -> receiver(call).equals(receiver) && call.getArgument(0).toString().equals(element))
-                .filter(call -> isAfter(call, contains))
-                .findFirst());
+        Node declared = LocalTypes.aliasRoot(receiver).orElse(null);
+        if (declared == null || LinearSources.isSmall(declared)) {
+            return Optional.empty();
+        }
+        boolean field = declared.getParentNode().orElse(null) instanceof FieldDeclaration;
+        boolean repeated = LinearSources.repeatedDeclaration(contains, declared).isPresent();
+        if (!repeated && !field) {
+            return Optional.empty();
+        }
+        return addAfter(contains).map(add -> new ListAddition(add, repeated));
     }
 
-    private boolean isCall(MethodCallExpr call, String name) {
-        return name.equals(call.getNameAsString()) && call.getArguments().size() == 1 && call.getScope().isPresent();
+    public static Optional<MethodCallExpr> addAfter(MethodCallExpr contains) {
+        if (!contains.getNameAsString().equals("contains") || contains.getArguments().size() != 1
+                || contains.getScope().isEmpty()) {
+            return Optional.empty();
+        }
+        Node scope = SharedState.execution(contains);
+        if (scope == null || ConstantValues.isUnreachable(contains, scope)) {
+            return Optional.empty();
+        }
+        MapAccess pair = new MapAccess(contains);
+        List<MethodCallExpr> writes = new ArrayList<>();
+        for (MethodCallExpr call : scope.findAll(MethodCallExpr.class)) {
+            if (WRITES.contains(call.getNameAsString()) && call.getScope().isPresent()
+                    && SharedState.execution(call) == scope && Evidence.before(contains, call)
+                    && !ConstantValues.isUnreachable(call, scope)) {
+                writes.add(call);
+            }
+        }
+        for (MethodCallExpr candidate : writes) {
+            if (candidate.getNameAsString().equals("add") && candidate.getArguments().size() == 1
+                    && Guards.guardedByBranch(candidate, (part, truth) -> !truth && part == contains)
+                    && pair.sameEntry(candidate) && unchanged(pair, contains, candidate, writes)) {
+                return Optional.of(candidate);
+            }
+        }
+        return Optional.empty();
     }
 
-    // items и this.items - одна и та же коллекция
-    private String receiver(MethodCallExpr call) {
-        String scope = call.getScope().map(Expression::toString).orElse("");
-        return scope.startsWith(THIS_PREFIX) ? scope.substring(THIS_PREFIX.length()) : scope;
-    }
-
-    private boolean isAfter(Node later, Node earlier) {
-        return later.getBegin().isPresent() && earlier.getBegin().isPresent()
-                && later.getBegin().get().isAfter(earlier.getBegin().get());
+    public static boolean unchanged(MapAccess pair, MethodCallExpr contains, MethodCallExpr candidate,
+                                    List<MethodCallExpr> writes) {
+        Expression receiver = contains.getScope().orElseThrow();
+        for (MethodCallExpr write : writes) {
+            if (write != candidate && Evidence.before(write, candidate)
+                    && pair.same(receiver, write.getScope().orElseThrow())) {
+                return false;
+            }
+        }
+        return true;
     }
 }

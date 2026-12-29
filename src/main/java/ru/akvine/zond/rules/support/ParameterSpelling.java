@@ -29,7 +29,7 @@ public final class ParameterSpelling {
         return Optional.ofNullable(best);
     }
 
-    private static boolean oneEdit(String left, String right) {
+    public static boolean oneEdit(String left, String right) {
         if (Math.abs(left.length() - right.length()) > 1 || left.equals(right)) {
             return false;
         }

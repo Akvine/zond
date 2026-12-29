@@ -1,14 +1,12 @@
 package ru.akvine.zond.rules.logical;
 
 import com.github.javaparser.ast.Node;
-import com.github.javaparser.ast.body.CallableDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
-import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.ast.stmt.ReturnStmt;
-import com.github.javaparser.ast.stmt.TryStmt;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
@@ -23,15 +21,20 @@ import ru.akvine.zond.rules.support.ConstantValues;
 import ru.akvine.zond.rules.support.ElementTypes;
 import ru.akvine.zond.rules.support.ExecutionSources;
 import ru.akvine.zond.rules.support.Guards;
+import ru.akvine.zond.rules.support.LibrarySymbols;
+import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.OptionalFailures;
 import ru.akvine.zond.rules.support.OptionalPresence;
+import ru.akvine.zond.rules.support.OptionalSelection;
+import ru.akvine.zond.rules.support.StreamCardinality;
+import ru.akvine.zond.rules.support.StreamPresence;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 @Component
 public class OptionalMisuseRule extends AbstractRule {
@@ -39,27 +42,19 @@ public class OptionalMisuseRule extends AbstractRule {
     private static final String GET = "get";
     private static final String IS_PRESENT = "isPresent";
     private static final String IS_EMPTY = "isEmpty";
-    private static final String FILTER = "filter";
     private static final String ANY_MATCH = "anyMatch";
     private static final Set<String> IF_PRESENT = Set.of("ifPresent", "ifPresentOrElse");
     private static final Set<String> LIST_WRITES = Set.of("add", "addAll", "set", "replaceAll");
-    private static final Set<String> FIND_METHODS = Set.of("findFirst", "findAny");
 
     // Методы, которые возвращают Optional: вызов get() сразу после них ничем не защищен
     private static final Set<String> OPTIONAL_SOURCES = Set.of("findFirst", "findAny", "findById", "ofNullable");
     // Операции Optional, после которых значение есть, только если оно было и до них
     private static final Set<String> PRESERVING = Set.of("map", "flatMap", "filter");
-    private static final Set<String> NON_EMPTY_TERMINALS = Set.of("min", "max", "findFirst", "findAny", "average");
     // OptionalInt, OptionalLong, OptionalDouble: итоги числовых стримов
     private static final Set<String> PRIMITIVE_GETS = Set.of("getAsInt", "getAsLong", "getAsDouble");
     private static final Set<String> PRIMITIVE_SOURCES = Set.of("max", "min", "average", "findFirst", "findAny", "reduce");
-    private static final Set<String> SIZE_PRESERVING = Set.of(
-            "map", "mapToInt", "mapToLong", "mapToDouble", "mapToObj", "boxed", "sorted", "distinct", "peek", "parallel",
-            "sequential", "unordered");
     private static final String STREAM = "stream";
-    private static final Set<String> EMPTINESS_CHECKS = Set.of("isEmpty", "size", "isNotEmpty", "isNullOrEmpty");
-    private static final Set<String> ADDS = Set.of("add", "addAll", "push", "offer");
-    private static final Set<String> CATCHING = Set.of("NoSuchElementException", "RuntimeException", "Exception", "Throwable");
+    private static final Set<String> OPTIONAL_TYPES = Set.of("Optional", "OptionalInt", "OptionalLong", "OptionalDouble");
 
     @Override
     public String code() {
@@ -77,7 +72,7 @@ public class OptionalMisuseRule extends AbstractRule {
         OptionalPresence presence = new OptionalPresence();
 
         for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
-            if (!OPTIONAL.equals(LocalTypes.typeName(method.getType()))) {
+            if (!OPTIONAL_TYPES.contains(LocalTypes.typeName(method.getType()))) {
                 continue;
             }
             for (ReturnStmt returnStmt : method.findAll(ReturnStmt.class)) {
@@ -90,15 +85,21 @@ public class OptionalMisuseRule extends AbstractRule {
             }
         }
 
+        for (MethodReferenceExpr reference : sourceFile.nodesOf(MethodReferenceExpr.class)) {
+            if (OptionalSelection.unchecked(reference, presence)) {
+                Violation finding = access(sourceFile, reference, "Ссылка '" + Nodes.text(reference)
+                        + "' читает значение при обработке потока. Пустой Optional приведёт к NoSuchElementException."
+                        + " Отберите заполненные элементы или используйте flatMap с Optional::stream.");
+                violations.add(ExecutionSources.test(sourceFile) ? finding.withConfidence(Confidence.SUSPICION) : finding);
+            }
+        }
         for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
-            if (isUncheckedPrimitiveGet(call)) {
-                violations.add(access(sourceFile, call,
-                        "'" + call.getNameAsString() + "()' без проверки сразу после '"
-                                + call.getScope()
-                                .map(scope -> Nodes.unwrap(scope).asMethodCallExpr().getNameAsString())
-                                .orElse("")
-                                + "()': у пустого стрима итога нет, и вызов закончится NoSuchElementException;"
-                                + " используйте orElse(...), orElseThrow(...) либо ifPresent(...)"));
+            if (PRIMITIVE_GETS.contains(call.getNameAsString())) {
+                if (isUncheckedPrimitiveGet(call, presence)) {
+                    Violation finding = access(sourceFile, call, primitiveAdvice(call));
+                    violations.add(ExecutionSources.test(sourceFile) ? finding.withConfidence(Confidence.SUSPICION) : finding);
+                }
+                continue;
             }
             if (!GET.equals(call.getNameAsString()) || !call.getArguments().isEmpty() || call.getScope().isEmpty()) {
                 continue;
@@ -107,8 +108,7 @@ public class OptionalMisuseRule extends AbstractRule {
             Expression scope = Nodes.unwrap(call.getScope().get());
             // get() внутри try, который ловит NoSuchElementException, - отсутствие значения уже обработано
             if ((isUncheckedSource(scope) && !presence.alwaysPresent(scope)
-                    || isUncheckedVariable(scope, call, presence)) && !isCaught(call)
-                    && !isOverNonEmptyCollection(scope, call) && !isMatchedBefore(scope, call)) {
+                    || isUncheckedVariable(scope, call, presence)) && !OptionalFailures.handled(call)) {
                 if (ExecutionSources.test(sourceFile)) {
                     violations.add(access(sourceFile, call, "Optional.get() в тесте без проверки наличия значения."
                             + " При пустом результате NoSuchElementException затруднит диагностику."
@@ -124,7 +124,7 @@ public class OptionalMisuseRule extends AbstractRule {
         return violations;
     }
 
-    private Violation access(SourceFile file, MethodCallExpr call, String message) {
+    public Violation access(SourceFile file, Node call, String message) {
         return violation(file, call, message)
                 .withEvidence(FindingEvidence.at(call, FindingEvidence.Kind.RULE, List.of()));
     }
@@ -139,111 +139,55 @@ public class OptionalMisuseRule extends AbstractRule {
         return ErrorType.LOGICAL;
     }
 
-    // values.stream().mapToInt(...).max().getAsInt(): пустой ли стрим, перед вызовом никто не проверил
-    private boolean isUncheckedPrimitiveGet(MethodCallExpr call) {
-        if (!PRIMITIVE_GETS.contains(call.getNameAsString()) || !call.getArguments().isEmpty() || call.getScope().isEmpty()) {
+    public String primitiveAdvice(MethodCallExpr call) {
+        String type = primitiveType(call.getNameAsString());
+        String operation = call.getScope().map(Nodes::unwrap).flatMap(Expression::toMethodCallExpr)
+                .map(source -> " сразу после '" + source.getNameAsString() + "()'").orElse("");
+        return "'" + call.getNameAsString() + "()' без проверки" + operation + ". Если " + type
+                + " пуст, возникнет NoSuchElementException. Проверьте isPresent() или используйте orElse(...).";
+    }
+
+    public String primitiveType(String method) {
+        return switch (method) {
+            case "getAsInt" -> "OptionalInt";
+            case "getAsLong" -> "OptionalLong";
+            case "getAsDouble" -> "OptionalDouble";
+            default -> "";
+        };
+    }
+
+    public boolean isUncheckedPrimitiveGet(MethodCallExpr call, OptionalPresence presence) {
+        if (!call.getArguments().isEmpty() || call.getScope().isEmpty()) {
             return false;
         }
         Expression scope = Nodes.unwrap(call.getScope().get());
-        // reduce(начальное значение, операция) возвращает само значение, а не OptionalInt
-        boolean source = scope.isMethodCallExpr() && PRIMITIVE_SOURCES.contains(scope.asMethodCallExpr().getNameAsString())
-                && scope.asMethodCallExpr().getArguments().size() <= 1;
-        return source && !isCaught(call) && !isOverNonEmptyCollection(scope, call);
-    }
-
-    private boolean isCaught(Node node) {
-        Node child = node;
-        Node current = node.getParentNode().orElse(null);
-        while (current != null && !(current instanceof CallableDeclaration<?>)) {
-            if (current instanceof TryStmt tryStatement && tryStatement.getTryBlock() == child
-                    && tryStatement.getCatchClauses().stream()
-                    .anyMatch(clause -> CATCHING.stream().anyMatch(clause.getParameter().getType().asString()::contains))) {
-                return true;
-            }
-            child = current;
-            current = current.getParentNode().orElse(null);
-        }
-        return false;
-    }
-
-    /**
-     * list.stream().min(...).get() внутри if (!list.isEmpty()) либо сразу после list.add(...): у потока непустой
-     * коллекции min, max, findFirst и findAny значение есть. filter и подобные по дороге могут его отнять
-     */
-    private boolean isOverNonEmptyCollection(Expression scope, MethodCallExpr call) {
-        if (!scope.isMethodCallExpr() || !NON_EMPTY_TERMINALS.contains(scope.asMethodCallExpr().getNameAsString())) {
+        String type = primitiveType(call.getNameAsString());
+        String declared = LocalTypes.typeOf(scope).orElse("");
+        boolean terminal = scope instanceof MethodCallExpr source
+                && (PRIMITIVE_SOURCES.contains(source.getNameAsString())
+                && source.getArguments().size() <= 1 && StreamCardinality.streamReceiver(source)
+                || source.getNameAsString().equals("empty") && LibrarySymbols.on(source, "java.util." + type));
+        if ((!type.equals(declared) && !(terminal && declared.isEmpty()))
+                || !LibraryTypes.compatible(scope, type, "java.util." + type)
+                || presence.alwaysPresent(scope) || OptionalFailures.handled(call)
+                || isInsideOwnChain(call, scope, presence) || OptionalSelection.selected(scope, presence)) {
             return false;
         }
-        Expression current = scope.asMethodCallExpr().getScope().map(Nodes::unwrap).orElse(null);
-        while (current instanceof MethodCallExpr step && !STREAM.equals(step.getNameAsString())) {
-            if (!SIZE_PRESERVING.contains(step.getNameAsString())) {
-                return false;
-            }
-            current = step.getScope().map(Nodes::unwrap).orElse(null);
-        }
-        if (!(current instanceof MethodCallExpr stream) || stream.getScope().isEmpty()) {
-            return false;
-        }
-        String collection = Nodes.unwrap(stream.getScope().get()).toString();
-        return Guards.isGuarded(call, check -> isEmptinessCheck(check, collection)) || isFilledBefore(call, collection);
-    }
-
-    /**
-     * boolean exists = items.stream().anyMatch(условие);
-     * if (exists) { items.stream().filter(условие).findFirst().get() }: тем же условием уже проверено, что
-     * подходящий элемент есть
-     */
-    private boolean isMatchedBefore(Expression scope, MethodCallExpr call) {
-        if (!scope.isMethodCallExpr() || !FIND_METHODS.contains(scope.asMethodCallExpr().getNameAsString())) {
-            return false;
-        }
-        Optional<String> condition = scope.asMethodCallExpr().getScope()
-                .map(Nodes::unwrap)
-                .filter(Expression::isMethodCallExpr)
-                .map(Expression::asMethodCallExpr)
-                .filter(step -> FILTER.equals(step.getNameAsString()) && step.getArguments().size() == 1)
-                .map(step -> normalized(step.getArgument(0)));
-        return condition.isPresent() && Guards.isGuarded(call, check -> check.isMethodCallExpr()
-                && ANY_MATCH.equals(check.asMethodCallExpr().getNameAsString())
-                && check.asMethodCallExpr().getArguments().size() == 1
-                && normalized(check.asMethodCallExpr().getArgument(0)).equals(condition.get()));
-    }
-
-    // Условие без пробелов и с единым именем параметра: item -> item.isActive() и it -> it.isActive() - одно и то же
-    private String normalized(Expression condition) {
-        String text = condition.toString();
-        if (condition.isLambdaExpr() && condition.asLambdaExpr().getParameters().size() == 1) {
-            String parameter = condition.asLambdaExpr().getParameter(0).getNameAsString();
-            text = condition.asLambdaExpr().getBody().toString()
-                    .replaceAll("\\b" + Pattern.quote(parameter) + "\\b", "_");
-        }
-        return text.replaceAll("\\s+", "");
-    }
-
-    // list.isEmpty(), list.size(), CollectionUtils.isNotEmpty(list)
-    private boolean isEmptinessCheck(Expression expression, String collection) {
-        if (!expression.isMethodCallExpr() || !EMPTINESS_CHECKS.contains(expression.asMethodCallExpr().getNameAsString())) {
-            return false;
-        }
-        MethodCallExpr check = expression.asMethodCallExpr();
-        return check.getScope().map(scope -> Nodes.unwrap(scope).toString()).filter(collection::equals).isPresent()
-                || check.getArguments().stream().anyMatch(argument -> Nodes.unwrap(argument).toString().equals(collection));
-    }
-
-    // matchedFileNames.add(name); ... matchedFileNames.stream().findFirst().get()
-    private boolean isFilledBefore(MethodCallExpr call, String collection) {
-        int line = call.getBegin().map(position -> position.line).orElse(0);
-        return Nodes.enclosingCallable(call).stream()
-                .flatMap(callable -> callable.findAll(MethodCallExpr.class).stream())
-                .filter(add -> ADDS.contains(add.getNameAsString()))
-                .filter(add -> add.getBegin().map(position -> position.line).orElse(Integer.MAX_VALUE) < line)
-                .anyMatch(add -> add.getScope().map(scope -> Nodes.unwrap(scope).toString()).filter(collection::equals)
-                        .isPresent());
+        return !Guards.isProven(call, (check, truth) -> presence.proves(check, truth, scope),
+                assertion -> AssertedValues.provesPresent(assertion, scope));
     }
 
     // stream.findFirst().get(), repository.findById(id).get()
     private boolean isUncheckedSource(Expression scope) {
-        return scope.isMethodCallExpr() && OPTIONAL_SOURCES.contains(scope.asMethodCallExpr().getNameAsString());
+        if (!(scope instanceof MethodCallExpr source)) {
+            return false;
+        }
+        String method = source.getNameAsString();
+        if (OPTIONAL_SOURCES.contains(method)) {
+            return LocalTypes.typeOf(source).filter(type -> !type.equals(OPTIONAL)).isEmpty();
+        }
+        return (method.equals("reduce") || method.equals("min") || method.equals("max"))
+                && source.getArguments().size() == 1 && StreamCardinality.streamReceiver(source);
     }
 
     // Переменная типа Optional, до get() которой выполнение доходит без isPresent() / isEmpty(),
@@ -253,10 +197,10 @@ public class OptionalMisuseRule extends AbstractRule {
                 .filter(read -> GET.equals(read.getNameAsString()) && read.getArguments().size() == 1)
                 .flatMap(MethodCallExpr::getScope);
         if (LocalTypes.typeOf(scope).or(() -> list.flatMap(ElementTypes::listElement).map(LocalTypes::typeName))
-                .filter(OPTIONAL::equals).isEmpty()) {
+                .filter(OPTIONAL::equals).isEmpty() || !LibraryTypes.compatible(scope, OPTIONAL, "java.util.Optional")) {
             return false;
         }
-        if (presence.alwaysPresent(scope) || isInsideOwnChain(call, scope, presence) || isFilteredByPresence(scope)) {
+        if (presence.alwaysPresent(scope) || isInsideOwnChain(call, scope, presence) || OptionalSelection.selected(scope, presence)) {
             return false;
         }
         return !Guards.isProven(call, (check, truth) -> presence.proves(check, truth, scope)
@@ -282,68 +226,6 @@ public class OptionalMisuseRule extends AbstractRule {
                 .filter(write -> LIST_WRITES.contains(write.getNameAsString()) && write.getScope().filter(list::equals).isPresent())
                 .noneMatch(write -> write.getBegin().filter(at -> check.getBegin().filter(at::isAfter).isPresent()
                         && usage.getBegin().filter(at::isBefore).isPresent()).isPresent());
-    }
-
-    // filter(p -> p.email().isPresent()).map(user -> user.email().get()): имена параметров могут отличаться.
-    private boolean isFilteredByPresence(Expression scope) {
-        Expression receiver = scope;
-        while (receiver instanceof MethodCallExpr getter && getter.getArguments().isEmpty()
-                && getter.getScope().isPresent()) {
-            receiver = Nodes.unwrap(getter.getScope().get());
-        }
-        if (!receiver.isNameExpr()) {
-            return false;
-        }
-        String suffix = scope.toString().substring(receiver.toString().length());
-        List<MethodCallExpr> steps = LocalTypes.findDeclaration(receiver)
-                .map(ElementTypes::passedBy).orElse(List.of());
-        if (hasPresenceFilter(steps, suffix)) {
-            return true;
-        }
-        // List<T> selected = stream.filter(...).toList(); selected.stream().allMatch(...)
-        return !steps.isEmpty() && steps.getLast().getScope().flatMap(LocalTypes::findDeclaration)
-                .filter(variable -> variable instanceof VariableDeclarator && !ConstantValues.isReassigned(variable))
-                .flatMap(variable -> ((VariableDeclarator) variable).getInitializer())
-                .flatMap(Expression::toMethodCallExpr)
-                .filter(end -> "toList".equals(end.getNameAsString()) && end.getArguments().isEmpty())
-                .flatMap(MethodCallExpr::getScope)
-                .filter(stream -> hasPresenceFilter(ElementTypes.stepsBefore(stream), suffix)).isPresent();
-    }
-
-    private boolean hasPresenceFilter(List<MethodCallExpr> steps, String suffix) {
-        return steps.stream()
-                .filter(step -> FILTER.equals(step.getNameAsString()) && step.getArguments().size() == 1)
-                .anyMatch(step -> isPresenceFilter(step.getArgument(0), suffix));
-    }
-
-    // Optional::isPresent, value -> value.isPresent(), value -> !value.isEmpty()
-    private boolean isPresenceFilter(Expression condition, String suffix) {
-        if (condition.isMethodReferenceExpr()) {
-            return suffix.isEmpty() && IS_PRESENT.equals(condition.asMethodReferenceExpr().getIdentifier());
-        }
-        if (!(condition instanceof LambdaExpr lambda) || lambda.getParameters().size() != 1) {
-            return false;
-        }
-        Set<String> parameter = Set.of(lambda.getParameter(0).getNameAsString() + suffix);
-        return lambda.getExpressionBody().filter(body -> Guards.implies(body, true,
-                (check, truth) -> provesPresence(check, truth, parameter))).isPresent();
-    }
-
-    private boolean provesPresence(Expression check, boolean truth, Set<String> names) {
-        Expression tested = OptionalPresence.checked(check, truth);
-        return tested != null && (names.contains(tested.toString()) || optionalRoot(tested).filter(names::contains).isPresent());
-    }
-
-    // table.flatMap(...).filter(...).map(...) -> table; пусто, если выражение - не такая цепочка
-    private Optional<String> optionalRoot(Expression expression) {
-        Expression current = Nodes.unwrap(expression);
-        boolean chained = false;
-        while (current.isMethodCallExpr() && PRESERVING.contains(current.asMethodCallExpr().getNameAsString())
-                && current.asMethodCallExpr().getScope().isPresent()) {
-            current = Nodes.unwrap(current.asMethodCallExpr().getScope().get());
-            chained = true;
-        }
-        return chained ? Optional.of(current.toString()) : Optional.empty();
     }
 
     // block.flatMap(...).filter(parent -> block.get()...): лямбда вызывается, только когда значение есть

@@ -1,5 +1,6 @@
 package ru.akvine.zond.cli;
 
+import ru.akvine.zond.config.RuleSelection;
 import lombok.RequiredArgsConstructor;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
@@ -17,7 +18,6 @@ import ru.akvine.zond.services.RuleCatalog;
 import ru.akvine.zond.ui.UiServer;
 
 import java.nio.file.Path;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 
@@ -44,7 +44,6 @@ public class ScanRunner implements ApplicationRunner, ExitCodeGenerator {
     private static final String UI_OPTION = "ui";
     private static final String UI_PORT_OPTION = "ui-port";
     private static final String RULES_SEPARATOR = ",";
-    private static final String ONLY_SEPARATOR = "[,;\\s]+";
     private static final String TRUE = "true";
     private static final String FALSE = "false";
 
@@ -177,9 +176,7 @@ public class ScanRunner implements ApplicationRunner, ExitCodeGenerator {
         if (rules == null) {
             return "";
         }
-        List<String> unknown = Arrays.stream(rules.split(ONLY_SEPARATOR))
-                .filter(rule -> !rule.isBlank() && ruleCatalog.findCode(rule).isEmpty())
-                .toList();
+        List<String> unknown = RuleSelection.unknown(rules, rule -> ruleCatalog.findCode(rule).isPresent());
         if (!unknown.isEmpty()) {
             throw new IllegalArgumentException("В --only названы правила, которых нет: " + String.join(", ", unknown));
         }

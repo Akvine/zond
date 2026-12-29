@@ -1,11 +1,9 @@
 package ru.akvine.zond.rules.logical;
 
-import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.expr.ArrayAccessExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.NameExpr;
-import com.github.javaparser.ast.stmt.Statement;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
@@ -17,31 +15,28 @@ import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.exceptions.NumericGuardFlow;
 import ru.akvine.zond.rules.exceptions.NumericValidationPaths;
+import ru.akvine.zond.rules.support.CallerGuards;
 import ru.akvine.zond.rules.support.CodeContexts;
 import ru.akvine.zond.rules.support.ConstantOperations;
+import ru.akvine.zond.rules.support.ConstantValues;
 import ru.akvine.zond.rules.support.InclusiveArrayBound;
-import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.TestClasses;
 
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashSet;
-import java.util.IdentityHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 @Component
 public class IndexWithoutLengthCheckRule extends AbstractRule implements ProjectRule {
-    private static final String STRING = "String";
-    private static final String SPLIT = "split";
-    private static final Set<String> POSITION_METHODS = Set.of(
-            "charAt", "codePointAt", "codePointBefore", "substring", "subSequence");
     // Код вокруг уже ждет, что позиции в строке или части в массиве может не оказаться
-    private static final Set<String> INDEX_FAILURES = Set.of(
-            "Exception", "RuntimeException", "Throwable", "IndexOutOfBoundsException",
-            "StringIndexOutOfBoundsException", "ArrayIndexOutOfBoundsException");
+    private static final Set<String> ARRAY_FAILURES = Set.of("Exception", "RuntimeException", "Throwable",
+            "IndexOutOfBoundsException", "ArrayIndexOutOfBoundsException");
+    private static final Set<String> TEXT_FAILURES = Set.of("Exception", "RuntimeException", "Throwable",
+            "IndexOutOfBoundsException", "StringIndexOutOfBoundsException");
+    private static final Set<String> RANGE_FAILURES = Set.of("Exception", "RuntimeException", "Throwable",
+            "IndexOutOfBoundsException");
 
     @Override
     public String code() {
@@ -73,12 +68,12 @@ public class IndexWithoutLengthCheckRule extends AbstractRule implements Project
         return findings;
     }
 
-    private List<Violation> check(SourceFile sourceFile, NumericValidationPaths paths) {
+    public List<Violation> check(SourceFile sourceFile, NumericValidationPaths paths) {
         List<Violation> violations = new ArrayList<>();
-        checkPositions(sourceFile, violations);
+        checkPositions(sourceFile, violations, paths.guards());
         checkSplitParts(sourceFile, violations, paths);
         for (ArrayAccessExpr access : sourceFile.nodesOf(ArrayAccessExpr.class)) {
-            if (InclusiveArrayBound.permitsEnd(access) && !CodeContexts.isCaught(access, INDEX_FAILURES)) {
+            if (InclusiveArrayBound.permitsEnd(access) && !CallerGuards.caught(access, ARRAY_FAILURES)) {
                 violations.add(violation(sourceFile, access, "Проверка допускает выход за верхнюю границу массива '"
                         + access.getName() + "'. Значение '" + access.getIndex() + "' должно быть строго меньше длины"));
             }
@@ -97,80 +92,99 @@ public class IndexWithoutLengthCheckRule extends AbstractRule implements Project
         return ErrorType.LOGICAL;
     }
 
-    // text.charAt(0), text.substring(0, 10)
-    private void checkPositions(SourceFile sourceFile, List<Violation> violations) {
-        // name.charAt(0) + name.substring(1) - одна и та же непроверенная строка: сообщаем о ней один раз на оператор
-        Map<Node, Set<String>> reported = new IdentityHashMap<>();
+    public static Set<String> failures(MethodCallExpr call) {
+        return call.getNameAsString().equals("codePointCount") ? RANGE_FAILURES : TEXT_FAILURES;
+    }
+
+    public void checkPositions(SourceFile sourceFile, List<Violation> violations, CallerGuards guards) {
+        TextPositions positions = new TextPositions();
         for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
-            if (call.getScope().isEmpty() || !POSITION_METHODS.contains(call.getNameAsString())
-                    || CodeContexts.isCaught(call, INDEX_FAILURES)) {
+            if (call.getScope().isPresent() && TextWindow.POSITIONS.contains(call.getNameAsString())
+                    && !CallerGuards.caught(call, failures(call)) && !TestClasses.isInside(call)
+                    && !CodeContexts.isDeclaredToFail(call) && !ConstantValues.isUnreachable(call, null)) {
+                positions.inspect(call);
+            }
+        }
+        for (TextPositions.Problem problem : positions.problems()) {
+            if (guards.proven(problem.call(), problem.receiver(), failures(problem.call()), problem::safeAt)) {
                 continue;
             }
-            Expression scope = Nodes.unwrap(call.getScope().get());
-            if (scope instanceof NameExpr name && LocalTypes.typeOf(scope).filter(STRING::equals).isPresent()
-                    && !TestClasses.isInside(call) && !CodeContexts.isDeclaredToFail(call)) {
-                long required = MinimumLength.required(call);
-                if (required == 0 || KnownTextLength.sufficient(name, required)
-                        || new MinimumLength(name, required, false).proven(call)
-                        || !reported.computeIfAbsent(statementOf(call), key -> new HashSet<>()).add(name.getNameAsString())) {
-                    continue;
-                }
-                violations.add(violation(sourceFile, call,
-                        "Для '" + call + "' требуется длина строки не менее " + required
-                                + ". При меньшей длине возможно StringIndexOutOfBoundsException."));
-            }
+            Violation finding = violation(sourceFile, problem.call(), problem.message());
+            violations.add(problem.confirmed()
+                    ? finding.withLevel(ErrorLevel.MAJOR).confirmedBySyntax(problem.fact()) : finding);
         }
     }
 
-    // String[] parts = line.split(","); parts[1]
-    private void checkSplitParts(SourceFile sourceFile, List<Violation> violations, NumericValidationPaths paths) {
+    public void checkSplitParts(SourceFile sourceFile, List<Violation> violations, NumericValidationPaths paths) {
+        SplitSources sources = new SplitSources();
         for (ArrayAccessExpr access : sourceFile.nodesOf(ArrayAccessExpr.class)) {
-            if (!access.getIndex().isIntegerLiteralExpr() || TestClasses.isInside(access)) {
+            Expression name = Nodes.unwrap(access.getName());
+            if (!name.isNameExpr() && !name.isMethodCallExpr() || TestClasses.isInside(access)) {
                 continue;
             }
             Long index = ConstantOperations.number(access.getIndex());
-            Expression name = Nodes.unwrap(access.getName());
-            Expression initializer = name.isNameExpr() ? LocalTypes.findInitializer(name).map(Nodes::unwrap).orElse(null) : name;
-            if (!(initializer instanceof MethodCallExpr split) || !SPLIT.equals(split.getNameAsString())
-                    || index == null || index <= 0 || name.isNameExpr() && isArrayLengthChecked(access)
-                    || CodeContexts.isDeclaredToFail(access) || CodeContexts.isCaught(access, INDEX_FAILURES)
-                    || SplitChecks.proven(split, index)) {
+            if (index == null || index < 0 || index > Integer.MAX_VALUE) {
                 continue;
             }
-            String evidence = "";
-            if (access.getParentNode().orElse(null) instanceof MethodCallExpr parse
-                    && parse.getNameAsString().startsWith("parse")) {
-                NumericValidationPaths.Validation validation = paths.assess(parse);
-                if (validation == NumericValidationPaths.Validation.PROVEN) {
+            SplitOperation operation = sources.resolve(name);
+            if (operation == null || CodeContexts.isDeclaredToFail(access) || CallerGuards.caught(access, ARRAY_FAILURES)
+                    || ConstantValues.isUnreachable(access, null)
+                    || name instanceof NameExpr ref && new MinimumLength(ref, index + 1, true).proven(access)) {
+                continue;
+            }
+            int size = operation.exactSize();
+            if (size >= 0 && index < size) {
+                continue;
+            }
+            String label = name.isNameExpr() ? name.asNameExpr().getNameAsString() + "[" + index + "]"
+                    : "элемента с индексом " + index;
+            String message = "Для " + label + " нужно не менее " + (index + 1) + " частей после "
+                    + operation.call().getNameAsString() + ".";
+            if (size >= 0 || operation.exceedsLimit(index)) {
+                String fact = size >= 0 ? "Размер полученного массива равен " + size + "."
+                        : "Параметр limit ограничивает размер массива. Индекс " + index + " недостижим.";
+                violations.add(violation(sourceFile, access, message + " " + fact)
+                        .withLevel(ErrorLevel.MAJOR).confirmedBySyntax(fact));
+                continue;
+            }
+            // Для неизвестной строки нулевого элемента нет только в частном случае полного удаления хвоста.
+            if (index == 0 || SplitChecks.proven(access, operation, index, sources)) {
+                continue;
+            }
+            if (!operation.compiled() && !operation.includeDelimiters()) {
+                String evidence = validation(access, operation.call(), index, paths);
+                if (evidence == null) {
                     continue;
                 }
-                if (validation == NumericValidationPaths.Validation.POSSIBLE) {
-                    evidence = "В вызывающем коде ранее разбирают ту же часть строки."
-                            + " Проверьте остальные пути и неизменность ввода после валидации.";
+                if (!evidence.isEmpty()) {
+                    violations.add(violation(sourceFile, access, message + " " + evidence)
+                            .withLevel(ErrorLevel.INFO).withConfidence(Confidence.SUSPICION));
+                    continue;
                 }
             }
-            if (evidence.isEmpty() && SplitValidationBranches.validated(split, index)) {
-                evidence = "Для выбранного формата в вызывающем коде есть проверка шаблона."
-                        + " Проверьте, сохраняется ли формат при повторном чтении и преобразовании поля.";
-            }
-            if (!evidence.isEmpty()) {
-                violations.add(violation(sourceFile, access, "Для '" + access + "' нужно не менее " + (index + 1)
-                        + " частей. " + evidence).withLevel(ErrorLevel.INFO).withConfidence(Confidence.SUSPICION));
-                continue;
-            }
-            violations.add(violation(sourceFile, access, "Для '" + access + "' нужно не менее " + (index + 1)
-                    + " частей после split. При меньшем числе частей возникает ArrayIndexOutOfBoundsException."
-                    + " Учтите, что split без ограничения отбрасывает пустые части в конце строки."));
+            String tail = Long.valueOf(0).equals(operation.limit())
+                    ? " При нулевом limit пустые части в конце строки отбрасываются." : "";
+            violations.add(violation(sourceFile, access, message
+                    + " При меньшем числе частей возникает ArrayIndexOutOfBoundsException." + tail));
         }
     }
 
-    private Node statementOf(MethodCallExpr call) {
-        return call.findAncestor(Statement.class).map(statement -> (Node) statement).orElse(call);
-    }
-
-    private boolean isArrayLengthChecked(ArrayAccessExpr access) {
-        Long index = ConstantOperations.number(access.getIndex());
-        return index != null && index >= 0
-                && new MinimumLength(Nodes.unwrap(access.getName()).asNameExpr(), index + 1, true).proven(access);
+    public String validation(ArrayAccessExpr access, MethodCallExpr split, long index, NumericValidationPaths paths) {
+        if (access.getParentNode().orElse(null) instanceof MethodCallExpr parse
+                && parse.getNameAsString().startsWith("parse")) {
+            NumericValidationPaths.Validation validation = paths.assess(parse);
+            if (validation == NumericValidationPaths.Validation.PROVEN) {
+                return null;
+            }
+            if (validation == NumericValidationPaths.Validation.POSSIBLE) {
+                return "В вызывающем коде ранее разбирают ту же часть строки."
+                        + " Проверьте остальные пути и неизменность ввода после валидации.";
+            }
+        }
+        if (SplitValidationBranches.validated(split, index)) {
+            return "Для выбранного формата в вызывающем коде есть проверка шаблона."
+                    + " Проверьте, сохраняется ли формат при повторном чтении и преобразовании поля.";
+        }
+        return "";
     }
 }

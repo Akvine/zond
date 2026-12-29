@@ -35,20 +35,9 @@ public final class EqualityState {
         return Optional.empty();
     }
 
-    // Несколько уровней наследования и вычисляемые части equals требуют анализа всей цепочки.
+    /** Проверяет только прямого родителя без дополнительного наследования. */
     public static boolean fixedLombokParent(ClassOrInterfaceDeclaration parent, ClassOrInterfaceDeclaration child) {
-        if (!parent.getExtendedTypes().isEmpty() || firstDifference(parent).isPresent()) {
-            return false;
-        }
-        for (MethodDeclaration method : parent.getMethods()) {
-            if (method.getAnnotations().stream().anyMatch(annotation ->
-                    annotation.getNameAsString().endsWith("EqualsAndHashCode.Include"))) {
-                return false;
-            }
-        }
-        return parent.getFields().stream().filter(field -> !field.isStatic())
-                .flatMap(field -> field.getVariables().stream())
-                .noneMatch(variable -> hasCustomAccessor(child, variable));
+        return parent.getExtendedTypes().isEmpty() && GeneratedEquality.difference(parent, child, false).isEmpty();
     }
 
     /** Идентификатор трассировки создаётся вместе с ответом и обычно не входит в его содержимое. */
@@ -93,7 +82,7 @@ public final class EqualityState {
         return false;
     }
 
-    private static boolean fixed(VariableDeclarator variable) {
+    public static boolean fixed(VariableDeclarator variable) {
         Expression value = variable.getInitializer().map(Nodes::unwrap).orElse(null);
         if (value == null) {
             return false;

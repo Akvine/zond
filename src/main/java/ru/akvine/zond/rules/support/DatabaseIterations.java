@@ -3,9 +3,6 @@ package ru.akvine.zond.rules.support;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
-import com.github.javaparser.ast.expr.AssignExpr;
-import com.github.javaparser.ast.expr.BinaryExpr;
-import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.MethodReferenceExpr;
@@ -58,8 +55,12 @@ public final class DatabaseIterations {
                 return true;
             }
         }
-        return Loops.enclosingIteration(node).filter(ForStmt.class::isInstance)
-                .map(ForStmt.class::cast).filter(DatabaseIterations::partitioned).isPresent();
+        return false;
+    }
+
+    /** Переменная offset может быть индексом списка. Важнее фактический доступ к данным, чем её имя. */
+    public static boolean overData(Node operation) {
+        return CodeContexts.isRepeatedOverData(operation, BatchSlice::indexesList);
     }
 
     private static boolean registeredGauge(LambdaExpr lambda) {
@@ -70,25 +71,8 @@ public final class DatabaseIterations {
                 .filter(GAUGES::contains).isPresent();
     }
 
-    // for (int first = 0; first < size; first += step) { ... subList(first, min(first + step, size)) ... }
     public static boolean partitioned(ForStmt loop) {
-        for (Expression update : loop.getUpdate()) {
-            if (!(update instanceof AssignExpr step) || step.getOperator() != AssignExpr.Operator.PLUS
-                    || !step.getTarget().isNameExpr() || Long.valueOf(1).equals(ConstantOperations.number(step.getValue()))) {
-                continue;
-            }
-            String counter = step.getTarget().asNameExpr().getNameAsString();
-            if (loop.getBody().findFirst(MethodCallExpr.class, call -> call.getNameAsString().equals("subList")
-                    && call.getArguments().size() == 2 && call.getArgument(0).isNameExpr()
-                    && call.getArgument(0).asNameExpr().getNameAsString().equals(counter)
-                    && call.getArgument(1).findFirst(BinaryExpr.class, addition ->
-                            addition.getOperator() == BinaryExpr.Operator.PLUS
-                            && addition.getLeft().equals(step.getTarget())
-                            && addition.getRight().equals(step.getValue())).isPresent()).isPresent()) {
-                return true;
-            }
-        }
-        return false;
+        return BatchSlice.of(loop).filter(BatchSlice::multiple).isPresent();
     }
 
     public static boolean batchCursor(MethodCallExpr call, CallGraph graph) {

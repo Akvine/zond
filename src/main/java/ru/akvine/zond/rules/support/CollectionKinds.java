@@ -3,6 +3,7 @@ package ru.akvine.zond.rules.support;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.MethodCallExpr;
 import lombok.experimental.UtilityClass;
 
 import java.util.Optional;
@@ -14,8 +15,12 @@ import java.util.Set;
  */
 @UtilityClass
 public class CollectionKinds {
-    private final static String COLLECTIONS = "Collections";
-    private final static String SYNCHRONIZED_PREFIX = "synchronized";
+    private static final Set<String> SYNCHRONIZED = Set.of(
+            "Vector", "Stack", "Hashtable", "Properties", "StringBuffer", "DelayQueue", "TransferQueue",
+            "LinkedTransferQueue", "SynchronousQueue", "PriorityBlockingQueue");
+    private static final Set<String> WRAPPERS = Set.of(
+            "synchronizedList", "synchronizedCollection", "synchronizedSet", "synchronizedMap",
+            "synchronizedSortedSet", "synchronizedSortedMap", "synchronizedNavigableMap", "synchronizedNavigableSet");
 
     private final static Set<String> CONCURRENT_MAP_TYPES =
             Set.of("ConcurrentHashMap", "ConcurrentMap", "ConcurrentSkipListMap", "ConcurrentNavigableMap");
@@ -45,31 +50,50 @@ public class CollectionKinds {
      * @return true для Concurrent*, CopyOnWrite*, блокирующих очередей и Collections.synchronized*
      */
     public boolean isThreadSafeDeclaration(Node declaration) {
-        boolean isSynchronizedWrapper = initializer(declaration)
-                .filter(Expression::isMethodCallExpr)
-                .map(Expression::asMethodCallExpr)
-                .filter(call -> call.getNameAsString().startsWith(SYNCHRONIZED_PREFIX)
-                        && call.getScope().filter(type -> MethodCalls.isType(type, COLLECTIONS)).isPresent())
-                .isPresent();
-        return isSynchronizedWrapper || implementation(declaration)
-                .filter(CollectionKinds::isThreadSafeType)
-                .isPresent();
+        return initializer(declaration).map(LocalTypes::initialExpression)
+                .filter(CollectionKinds::threadSafeFactory).isPresent()
+                || implementation(declaration).filter(CollectionKinds::isThreadSafeType).isPresent();
     }
 
-    private boolean isThreadSafeType(String type) {
-        return type.startsWith("Concurrent") || type.startsWith("CopyOnWrite")
+    public boolean threadSafeFactory(Expression value) {
+        if (value.isObjectCreationExpr()) {
+            return isThreadSafeType(value.asObjectCreationExpr().getType().getNameAsString());
+        }
+        if (!(value instanceof MethodCallExpr call)) {
+            return false;
+        }
+        String method = call.getNameAsString();
+        if (WRAPPERS.contains(method)) {
+            return LibrarySymbols.on(call, "java.util.Collections");
+        }
+        if (method.equals("newKeySet")) {
+            return LibrarySymbols.on(call, "java.util.concurrent.ConcurrentHashMap");
+        }
+        if (method.equals("newSetFromMap") && call.getArguments().size() == 1
+                && LibrarySymbols.on(call, "java.util.Collections")) {
+            Expression backing = LocalTypes.initialExpression(call.getArgument(0));
+            if (backing.isObjectCreationExpr()) {
+                return CONCURRENT_MAP_TYPES.contains(backing.asObjectCreationExpr().getType().getNameAsString());
+            }
+            return isConcurrentMap(backing);
+        }
+        return false;
+    }
+
+    public boolean isThreadSafeType(String type) {
+        return SYNCHRONIZED.contains(type) || type.startsWith("Concurrent") || type.startsWith("CopyOnWrite")
                 || type.endsWith("BlockingQueue") || type.endsWith("BlockingDeque");
     }
 
     // Класс из new ...(), а если инициализатора нет - объявленный тип
-    private Optional<String> implementation(Node declaration) {
+    public Optional<String> implementation(Node declaration) {
         Optional<String> created = initializer(declaration)
                 .filter(Expression::isObjectCreationExpr)
                 .map(value -> value.asObjectCreationExpr().getType().getNameAsString());
         return created.or(() -> LocalTypes.declaredType(declaration));
     }
 
-    private Optional<Expression> initializer(Node declaration) {
+    public Optional<Expression> initializer(Node declaration) {
         return Optional.of(declaration)
                 .filter(node -> node instanceof VariableDeclarator)
                 .flatMap(node -> ((VariableDeclarator) node).getInitializer())

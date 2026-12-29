@@ -1,12 +1,14 @@
 package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.CompilationUnit;
+import com.github.javaparser.ast.ImportDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import lombok.experimental.UtilityClass;
+import ru.akvine.zond.loaders.ProjectDeclarations;
 
 import java.util.List;
 import java.util.Optional;
@@ -33,12 +35,17 @@ public class MethodCalls {
         if (LocalTypes.findDeclaration(scope).isPresent()) {
             return false;
         }
-        return call.findCompilationUnit().filter(unit -> unit.findAll(TypeDeclaration.class).stream()
-                        .noneMatch(type -> type.getNameAsString().equals(simpleName)))
-                .filter(unit -> unit.getImports().stream()
-                        .noneMatch(item -> item.getNameAsString().endsWith("." + simpleName)
-                                && !item.getNameAsString().equals(qualifiedName)))
-                .isPresent();
+        CompilationUnit unit = call.findCompilationUnit().orElse(null);
+        if (unit == null || ProjectDeclarations.of(unit).declaresIn(unit, simpleName)) {
+            return false;
+        }
+        for (ImportDeclaration item : unit.getImports()) {
+            if (!item.isAsterisk() && item.getName().getIdentifier().equals(simpleName)
+                    && !item.getNameAsString().equals(qualifiedName)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     public boolean isObjectsEquality(MethodCallExpr call) {

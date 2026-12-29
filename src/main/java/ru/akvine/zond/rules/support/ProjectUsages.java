@@ -1,6 +1,7 @@
 package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.CompilationUnit;
+import com.github.javaparser.ast.ImportDeclaration;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.AnnotationDeclaration;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
@@ -8,7 +9,6 @@ import com.github.javaparser.ast.body.InitializerDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.AnnotationExpr;
-import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.ast.expr.Name;
@@ -24,6 +24,7 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.TestPaths;
 import ru.akvine.zond.rules.support.jpms.NamedModules;
 
+import java.beans.Introspector;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
@@ -59,7 +60,6 @@ import java.util.stream.Stream;
  */
 public final class ProjectUsages {
     private static final Pattern LINE_COMMENT = Pattern.compile("#.*");
-    private static final Pattern IDENTIFIER = Pattern.compile("[A-Za-z_$][A-Za-z0-9_$]*");
     private static final String MAIN = "main";
     private static final String SOURCE_DIRECTORY = "src";
     private static final Path SERVICES_DIRECTORY = Path.of("src", "main", "resources", "META-INF", "services");
@@ -92,6 +92,7 @@ public final class ProjectUsages {
             "FieldDefaults", "Slf4j", "Log4j2", "Log", "CommonsLog");
 
     // Бин, который контейнер только создает: сам по себе @Component ничего не вызывает
+    private static final Set<String> INJECTION_METHODS = Set.of("Autowired", "Inject", "Resource");
     private static final Set<String> PLAIN_STEREOTYPES = Set.of("Component", "Service");
     // Аннотации класса и его членов, по которым Spring не вызывает код сам: внедрение, обертки над вызовом,
     // условия создания. Все остальные (@Scheduled, @EventListener, @PostConstruct, @Bean, слушатели очередей)
@@ -99,7 +100,7 @@ public final class ProjectUsages {
     private static final Set<String> PASSIVE_ANNOTATIONS = Set.of(
             "Override", "Autowired", "Inject", "Resource", "Qualifier", "Lazy", "Primary", "Order", "Scope",
             "Profile", "Transactional", "Validated", "Valid", "SneakyThrows", "Synchronized", "Cacheable",
-            "CacheEvict", "CachePut", "Async", "Retryable", "Recover", "Timed", "PreAuthorize", "PostAuthorize",
+            "CacheEvict", "CachePut", "Async", "Retryable", "Timed", "PreAuthorize", "PostAuthorize",
             "Secured");
 
     // getName(), setName(...), isActive(): их вызывают по имени свойства Jackson, JPA, шаблоны и Spring
@@ -114,8 +115,7 @@ public final class ProjectUsages {
             "equals", "hashCode", "toString", "compareTo", "clone", "finalize", "close",
             "readObject", "writeObject", "readResolve", "writeReplace", "valueOf", "values");
 
-    // Имя -> все места в проекте, где оно записано
-    private final Map<String, List<Node>> identifiers = new HashMap<>();
+    // Только подтверждённые или возможные ссылки на объявленные в проекте типы.
     private final Map<TypeDeclaration<?>, List<Node>> references = new IdentityHashMap<>();
     private final ProjectClasses classes;
     private final UsageReferences resolver;
@@ -126,12 +126,7 @@ public final class ProjectUsages {
     // Слова из строк: Class.forName("demo.Report"), @PreAuthorize("@access.check(#id)")
     private static final Set<String> NAME_REFERENCES = Set.of(
             "MethodSource", "Bean", "Qualifier", "Resource", "Value", "ContextConfiguration", "SpringBootTest");
-    private final Set<String> stringWords = new HashSet<>();
-    private final Set<String> productionWords = new HashSet<>();
-    // Слово из строки -> классы приложения, в коде которых стоит эта строка; у слова из шаблона или файла настроек
-    // владелец пустой. Упоминание класса в его собственном сообщении ("OrderMapper: unknown mode") и в строке
-    // теста - не использование в приложении
-    private final Map<String, Set<String>> stringWordOwners = new HashMap<>();
+    private final UsageText words;
     private final Set<CompilationUnit> testUnits = identitySet();
     // Модуль файла - путь до каталога src: activiti-core/activiti-engine, bitcoinj/core
     private final Map<CompilationUnit, String> moduleOf = new IdentityHashMap<>();
@@ -208,25 +203,17 @@ public final class ProjectUsages {
                 sampleUnits.add(source.unit());
             }
             moduleOf.put(source.unit(), moduleOf(source.path()));
-            for (Node node : source.nodesOf(Node.class)) {
-                index(node);
-            }
+            indexDeclarations(source);
         }
+        words = new UsageText(typesByName.keySet(), methodsByName.keySet(), types);
         for (SourceFile source : sources) {
-            for (Node node : source.nodesOf(Node.class)) {
-                collectCalls(node, graph);
-            }
+            indexUses(source, graph);
         }
-        for (TypeDeclaration<?> type : types) {
-            List<Node> matches = identifiers.getOrDefault(type.getNameAsString(), List.of()).stream()
-                    .filter(use -> use != type.getName() && !Nodes.isInside(use, type) && resolver.pointsTo(use, type))
-                    .toList();
-            references.put(type, matches);
+        for (String module : new HashSet<>(moduleOf.values())) {
+            readServiceRegistrations(module);
+            readConfiguredClasses(module);
+            readViewWords(module);
         }
-        identifiers.clear();
-        new HashSet<>(moduleOf.values()).forEach(this::readServiceRegistrations);
-        new HashSet<>(moduleOf.values()).forEach(this::readConfiguredClasses);
-        new HashSet<>(moduleOf.values()).forEach(this::readViewWords);
         // Приложение из примеров (activiti-examples/DemoApplication) библиотеку приложением не делает
         types.stream()
                 .filter(type -> !isInTests(type) && !isInSamples(type) && isApplication(type))
@@ -330,6 +317,7 @@ public final class ProjectUsages {
     public boolean isIdleBean(TypeDeclaration<?> type) {
         if (library || dynamicBeanLookup || !(type instanceof ClassOrInterfaceDeclaration bean)
                 || bean.isInterface() || bean.isAbstract() || bean.getMethods().stream().anyMatch(ApplicationEntrypoints::registered)
+                || bean.getMethods().stream().anyMatch(method -> Annotations.hasAny(method, INJECTION_METHODS))
                 || isInTests(type) || isInSamples(type) || referencesTo(type).stream().anyMatch(use -> !isInTests(use))) {
             return false;
         }
@@ -342,7 +330,7 @@ public final class ProjectUsages {
         if (!plain || !bean.getExtendedTypes().isEmpty() || !bean.getImplementedTypes().isEmpty()) {
             return false;
         }
-        String beanName = Character.toLowerCase(bean.getNameAsString().charAt(0)) + bean.getNameAsString().substring(1);
+        String beanName = Introspector.decapitalize(bean.getNameAsString());
         boolean passiveMembers = bean.getMembers().stream()
                 .allMatch(member -> member.getAnnotations().stream()
                         .allMatch(annotation -> isPassive(annotation.getName().getIdentifier())));
@@ -352,7 +340,7 @@ public final class ProjectUsages {
                 && bean.getMembers().stream().noneMatch(member -> member instanceof InitializerDeclaration)
                 && bean.getFields().stream().filter(field -> !field.isStatic())
                 .noneMatch(field -> field.findFirst(ThisExpr.class).isPresent());
-        return passiveMembers && quietCreation && !productionWords.contains(beanName)
+        return passiveMembers && quietCreation && !words.contains(beanName, true)
                 && bean.getMethods().stream().anyMatch(method -> !method.isPrivate());
     }
 
@@ -390,95 +378,92 @@ public final class ProjectUsages {
         return names;
     }
 
-    private void index(Node node) {
-        if (node instanceof TypeDeclaration<?> type) {
+    public void indexDeclarations(SourceFile source) {
+        for (TypeDeclaration<?> type : source.nodesOf(TypeDeclaration.class)) {
             types.add(type);
-            typesByName.computeIfAbsent(type.getNameAsString(), name -> new ArrayList<>()).add(type);
-        } else if (node instanceof MethodDeclaration method) {
-            methodsByName.computeIfAbsent(method.getNameAsString(), name -> new ArrayList<>()).add(method);
-        } else if (node instanceof SimpleName name) {
-            identifiers.computeIfAbsent(name.getIdentifier(), key -> new ArrayList<>()).add(name);
-        } else if (node instanceof Name name) {
-            identifiers.computeIfAbsent(name.getIdentifier(), key -> new ArrayList<>()).add(name);
-        } else if (node instanceof MethodCallExpr call) {
-            if (ReflectiveMethodUses.enumeratesMethods(call)) {
-                List<MethodDeclaration> registered = ReflectiveMethodUses.targets(call, classes);
-                if (!registered.isEmpty()) {
-                    link(call, registered);
-                }
-            }
-            UsageReferences.lookupName(call).filter(argument -> isInTests(call))
-                    .ifPresent(argument -> indexLookup(call, argument));
-        } else if (node instanceof StringLiteralExpr literal) {
-            List<MethodDeclaration> targets = resolver.reflection(literal);
-            if (!targets.isEmpty()) {
-                link(literal, targets);
-            } else if (isApplicationReference(literal)) {
-                collectWords(literal.getValue(), literal);
-            }
-        } else if (node instanceof TextBlockLiteralExpr literal && isApplicationReference(literal)) {
-            collectWords(literal.getValue(), literal);
+            typesByName.computeIfAbsent(type.getNameAsString(), ignored -> new ArrayList<>()).add(type);
+        }
+        for (MethodDeclaration method : source.nodesOf(MethodDeclaration.class)) {
+            methodsByName.computeIfAbsent(method.getNameAsString(), ignored -> new ArrayList<>()).add(method);
         }
     }
 
-    private boolean isApplicationReference(Node literal) {
-        return !isInTests(literal) || literal.findAncestor(AnnotationExpr.class)
-                .filter(annotation -> NAME_REFERENCES.contains(annotation.getName().getIdentifier())).isPresent();
+    /** Не храним все имена программы. Ссылки нужны только для объявленных в ней типов. */
+    public void indexUses(SourceFile source, CallGraph graph) {
+        Set<ImportDeclaration> unused = null;
+        for (ImportDeclaration item : source.unit().getImports()) {
+            if (!item.isStatic()) {
+                continue;
+            }
+            if (unused == null) {
+                unused = identitySet();
+                unused.addAll(ImportUses.unused(source));
+            }
+            if (unused.contains(item)) {
+                continue;
+            }
+            for (Name name = item.getName(); name != null; name = name.getQualifier().orElse(null)) {
+                reference(name, name.getIdentifier());
+            }
+        }
+        for (SimpleName name : source.nodesOf(SimpleName.class)) {
+            reference(name, name.getIdentifier());
+        }
+        ReflectiveCalls lookups = ReflectiveCalls.of(source);
+        for (MethodCallExpr call : source.nodesOf(MethodCallExpr.class)) {
+            indexLookup(call, lookups.targets(call));
+            collectCalls(call, graph);
+        }
+        for (MethodReferenceExpr reference : source.nodesOf(MethodReferenceExpr.class)) {
+            collectCalls(reference, graph);
+        }
+        for (StringLiteralExpr literal : source.nodesOf(StringLiteralExpr.class)) {
+            if (!lookups.bound(literal) && isApplicationReference(literal)) {
+                words.add(literal.getValue(), literal, !isInTests(literal));
+            }
+        }
+        for (TextBlockLiteralExpr literal : source.nodesOf(TextBlockLiteralExpr.class)) {
+            if (isApplicationReference(literal)) {
+                words.add(literal.getValue(), literal, !isInTests(literal));
+            }
+        }
     }
 
-    private void indexLookup(MethodCallExpr call, Expression argument) {
-        if (argument instanceof StringLiteralExpr literal && !resolver.reflection(literal).isEmpty()) {
-            // Точный вызов по классу и сигнатуре уже учитывает index. Не активируем все перегрузки.
+    public void reference(Node use, String name) {
+        List<TypeDeclaration<?>> candidates = typesByName.get(name);
+        if (candidates == null) {
             return;
         }
-        ConstantValues.evaluate(argument).filter(String.class::isInstance).map(String.class::cast)
-                .ifPresent(name -> collectWords(name, call));
-    }
-
-    private void collectWords(String text, Node literal) {
-        Matcher matcher = IDENTIFIER.matcher(text);
-        String owner = null;
-        boolean production = !isInTests(literal);
-        while (matcher.find()) {
-            String word = matcher.group();
-            stringWords.add(word);
-            if (production) {
-                productionWords.add(word);
-            }
-            // Имя класса начинается с заглавной буквы: остальные слова владельца не запоминают
-            if (Character.isUpperCase(word.charAt(0))) {
-                Set<String> owners = stringWordOwners.computeIfAbsent(word, key -> new HashSet<>());
-                // Строка из теста коду приложения ничего не доказывает: ее владелец не запоминается
-                if (production) {
-                    if (owner == null) {
-                        owner = outermostTypeName(literal);
-                    }
-                    owners.add(owner);
-                }
+        for (TypeDeclaration<?> type : candidates) {
+            if (use != type.getName() && !Nodes.isInside(use, type) && resolver.pointsTo(use, type)) {
+                references.computeIfAbsent(type, ignored -> new ArrayList<>(2)).add(use);
             }
         }
     }
 
-    private String outermostTypeName(Node node) {
-        String name = "";
-        Node current = node.getParentNode().orElse(null);
-        while (current != null) {
-            if (current instanceof TypeDeclaration<?> type) {
-                name = type.getNameAsString();
-            }
-            current = current.getParentNode().orElse(null);
+    public void indexLookup(MethodCallExpr call, List<MethodDeclaration> targets) {
+        if (!targets.isEmpty()) {
+            link(call, targets);
+            return;
         }
-        return name;
+        if (ReflectiveMethodUses.enumeratesMethods(call)) {
+            List<MethodDeclaration> registered = ReflectiveMethodUses.targets(call, classes);
+            if (!registered.isEmpty()) {
+                link(call, registered);
+            }
+        }
+        UsageReferences.lookupName(call)
+                .filter(argument -> !argument.isStringLiteralExpr() || isInTests(call))
+                .flatMap(ConstantValues::evaluate).filter(String.class::isInstance).map(String.class::cast)
+                .ifPresent(name -> words.add(name, call, !isInTests(call)));
     }
 
-    // Имя класса встретилось в строке не только в его собственном коде: рефлексия, SpEL, файл настроек
-    private boolean isNamedElsewhere(TypeDeclaration<?> type) {
-        String name = type.getNameAsString();
-        if (!stringWords.contains(name)) {
-            return false;
+    public boolean isApplicationReference(Node literal) {
+        if (isInTests(literal)) {
+            return literal.findAncestor(AnnotationExpr.class)
+                    .filter(annotation -> NAME_REFERENCES.contains(annotation.getName().getIdentifier())).isPresent();
         }
-        String self = outermostTypeName(type.getName());
-        return stringWordOwners.getOrDefault(name, Set.of()).stream().anyMatch(owner -> !owner.equals(self));
+        return !UsageText.diagnostic(literal);
     }
 
     public void link(Node site, List<MethodDeclaration> targets) {
@@ -490,13 +475,17 @@ public final class ProjectUsages {
 
     private void collectCalls(Node node, CallGraph graph) {
         if (node instanceof MethodReferenceExpr reference) {
-            List<MethodDeclaration> targets = MethodReferences.targets(reference, classes);
-            if (targets.isEmpty()) {
+            List<MethodDeclaration> declarations = MethodReferences.ownerOf(reference, classes)
+                    .map(owner -> MethodReferences.declarations(reference, owner)).orElse(List.of());
+            if (declarations.isEmpty()) {
                 callsAt(node).possibleNames().add(reference.getIdentifier());
             } else {
-                link(reference, targets);
-                MethodReferences.ownerOf(reference, classes).ifPresent(owner ->
-                        callsAt(node).targets().addAll(DeclaredMembers.of(owner).methods(reference.getIdentifier())));
+                link(reference, declarations);
+                for (MethodDeclaration declared : declarations) {
+                    if (!declared.isPrivate() && !declared.isStatic()) {
+                        link(reference, graph.overrides(declared));
+                    }
+                }
             }
             return;
         }
@@ -555,12 +544,12 @@ public final class ProjectUsages {
         Set<TypeDeclaration<?>> tests = identitySet();
         for (TypeDeclaration<?> type : types) {
             boolean entry = isEntryType(type);
-            if (entry || stringWords.contains(type.getNameAsString())) {
+            if (entry || words.contains(type.getNameAsString(), false)) {
                 liveTypes.add(type);
             }
             if (isInTests(type)) {
                 tests.add(type);
-            } else if (entry || isNamedElsewhere(type)) {
+            } else if (entry || words.outside(type)) {
                 productionTypes.add(type);
             }
             for (Node use : referencesTo(type)) {
@@ -768,13 +757,13 @@ public final class ProjectUsages {
         return owner instanceof AnnotationDeclaration
                 || ApplicationEntrypoints.registered(method)
                 || isInTests(method)
-                || isFrameworkEntry(method)
+                || isFrameworkEntry(method) && !MethodAdvice.onlyAdvice(method)
                 || isMain(method)
                 || ACCESSOR.matcher(name).matches()
                 || STANDARD_METHODS.contains(name)
                 || isFxmlHandler(method)
                 || isStaplerWebMethod(method)
-                || (productionOnly ? productionWords : stringWords).contains(name)
+                || words.contains(name, productionOnly)
                 || javaModules.factory(owner) && name.equals("provider") && method.isStatic()
                         && method.isPublic() && method.getParameters().isEmpty() && !method.getType().isVoidType()
                 || (library || javaModules.exported(owner))
@@ -916,27 +905,10 @@ public final class ProjectUsages {
             try (Stream<Path> files = Files.walk(views)) {
                 files.filter(path -> VIEW_FILE.matcher(path.getFileName().toString()).matches())
                         .limit(MAX_VIEW_FILES)
-                        .forEach(this::readWords);
+                        .forEach(words::read);
             } catch (IOException | UncheckedIOException exception) {
                 // Шаблоны не прочитались - о методах судим по коду, как раньше
             }
-        }
-    }
-
-    private void readWords(Path file) {
-        try {
-            Matcher matcher = IDENTIFIER.matcher(Files.readString(file, StandardCharsets.ISO_8859_1));
-            while (matcher.find()) {
-                String word = matcher.group();
-                stringWords.add(word);
-                productionWords.add(word);
-                // Слово из шаблона или файла настроек: классу оно заведомо не принадлежит
-                if (Character.isUpperCase(word.charAt(0))) {
-                    stringWordOwners.computeIfAbsent(word, key -> new HashSet<>()).add("");
-                }
-            }
-        } catch (IOException exception) {
-            // Один шаблон не прочитался - остальные все равно пригодятся
         }
     }
 

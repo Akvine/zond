@@ -18,16 +18,20 @@ import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.CallChains;
 import ru.akvine.zond.rules.support.CallGraph;
 import ru.akvine.zond.rules.support.CodeContexts;
+import ru.akvine.zond.rules.support.ConstantValues;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.MethodReferences;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.ParallelPipelines;
 import ru.akvine.zond.rules.support.ProjectClasses;
 import ru.akvine.zond.rules.support.Repositories;
-import ru.akvine.zond.rules.support.StreamChains;
+import ru.akvine.zond.rules.support.SpringContexts;
 import ru.akvine.zond.rules.support.TransactionScopes;
 import ru.akvine.zond.rules.support.TransactionalAnnotations;
 
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
+import java.util.Map;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -41,7 +45,6 @@ public class TransactionalWithAsyncRule extends AbstractRule implements ProjectR
 
     // Запускают работу в другом потоке
     private static final Set<String> ASYNC_STARTS = Set.of("submit", "schedule", "runAsync", "supplyAsync");
-    private static final Set<String> PARALLEL = Set.of("parallelStream", "parallel");
     // На сколько вызовов вглубь от лямбды искать обращение к репозиторию
     private static final int CALL_DEPTH = 3;
 
@@ -61,8 +64,16 @@ public class TransactionalWithAsyncRule extends AbstractRule implements ProjectR
         CallGraph graph = CallGraph.of(sourceFiles);
         ProjectClasses classes = ProjectClasses.of(sourceFiles);
         List<Violation> violations = new ArrayList<>();
-        for (SourceFile sourceFile : sourceFiles) {
-            check(sourceFile, graph, classes, violations);
+        Map<MethodCallExpr, ParallelPipelines.Pipeline> pipelines = new IdentityHashMap<>();
+        for (SourceFile source : sourceFiles) {
+            for (ParallelPipelines.Pipeline pipeline : ParallelPipelines.of(source).pipelines()) {
+                pipelines.put(pipeline.terminal(), pipeline);
+            }
+        }
+        for (SpringContexts.Candidate candidate : graph.contexts().transactionalMethods(sourceFiles)) {
+            if (candidate.context().entry() != SpringContexts.Scope.TEST) {
+                check(candidate, graph, classes, pipelines, violations);
+            }
         }
         return violations;
     }
@@ -77,100 +88,94 @@ public class TransactionalWithAsyncRule extends AbstractRule implements ProjectR
         return ErrorType.CONCURRENCY;
     }
 
-    private void check(SourceFile sourceFile, CallGraph graph, ProjectClasses classes, List<Violation> violations) {
-        for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
-            // На приватных методах @Transactional не работает в принципе, это ловит отдельное правило
-            if (TransactionalAnnotations.transactionOf(method).isEmpty()) {
+    public void check(SpringContexts.Candidate candidate, CallGraph graph, ProjectClasses classes,
+                      Map<MethodCallExpr, ParallelPipelines.Pipeline> pipelines, List<Violation> violations) {
+        MethodDeclaration method = candidate.method();
+        SourceFile sourceFile = candidate.file();
+        String boundary = TransactionalAnnotations.transactionOf(method).isPresent()
+                ? "@Transactional-метода" : "транзакции метода";
+        if (candidate.context().entry().established() && Annotations.has(method, ASYNC)) {
+            violations.add(violation(sourceFile, method,
+                    "@Transactional вместе с @Async на методе '" + method.getNameAsString() + "': метод"
+                            + " выполнится в другом потоке и в собственной транзакции - транзакция вызывающего"
+                            + " кода на него не распространяется, ее откат этот метод не затронет"));
+        }
+
+        for (Node node : graph.operations().sitesOf(method)) {
+            if (!(node instanceof MethodCallExpr call) || ConstantValues.isUnreachable(call, method)
+                    || !candidate.context().at(call).established()) {
                 continue;
             }
-
-            if (Annotations.has(method, ASYNC)) {
-                violations.add(violation(sourceFile, method,
-                        "@Transactional вместе с @Async на методе '" + method.getNameAsString() + "': метод"
-                                + " выполнится в другом потоке и в собственной транзакции - транзакция вызывающего"
-                                + " кода на него не распространяется, ее откат этот метод не затронет"));
+            ParallelPipelines.Pipeline pipeline = pipelines.get(call);
+            Optional<String> storage = pipeline == null ? Optional.empty() : storageInParallel(pipeline, graph, classes);
+            if (storage.isPresent()) {
+                violations.add(violation(sourceFile, pipeline.mode().getName(),
+                        "Параллельный стрим внутри " + boundary + " '" + method.getNameAsString()
+                                + "' обращается к базе ('" + storage.get() + "'). Обработчик может выполняться"
+                                + " в другом потоке без транзакции вызывающего метода. Откат не затронет"
+                                + " уже зафиксированную там запись, а чтение ленивой связи может вызвать"
+                                + " LazyInitializationException. Обрабатывайте данные последовательно"
+                                + " или явно разделяйте транзакции"));
+                continue;
             }
-
-            for (MethodCallExpr call : method.findAll(MethodCallExpr.class)) {
-                if (Nodes.enclosingCallable(call).orElse(null) != method || CodeContexts.isDeferred(call)) {
-                    continue;
-                }
-                Optional<String> storage = isParallelStart(call) ? storageInParallel(call, graph, classes) : Optional.empty();
-                if (storage.isPresent()) {
-                    violations.add(violation(sourceFile, call.getName(),
-                            "Параллельный стрим внутри @Transactional-метода '" + method.getNameAsString()
-                                    + "' обращается к базе ('" + storage.get() + "'): транзакция и контекст"
-                                    + " персистентности привязаны к потоку, а элементы обрабатываются в потоках"
-                                    + " общего пула - транзакции там нет. Запись из них фиксируется сразу и не"
-                                    + " откатится вместе с методом, а ленивые связи бросят"
-                                    + " LazyInitializationException; уберите parallel либо работайте с базой"
-                                    + " последовательно"));
-                    continue;
-                }
-                if (isAsyncStart(call)) {
-                    violations.add(violation(sourceFile, call,
-                            "Асинхронный запуск '" + call.getNameAsString() + "(...)' внутри @Transactional-метода '"
-                                    + method.getNameAsString() + "': транзакция привязана к потоку и в задачу не"
-                                    + " передается - задача не увидит незафиксированных изменений и не откатится"
-                                    + " вместе с транзакцией; запускайте ее после фиксации"));
-                    continue;
-                }
-                asyncTarget(call, graph).ifPresent(target -> violations.add(violation(sourceFile, call,
-                        "Вызов @Async-метода '" + call.getScope().map(scope -> scope + ".").orElse("")
-                                + call.getNameAsString() + "(...)' внутри @Transactional-метода '"
-                                + method.getNameAsString() + "': транзакция на него не распространяется - он"
-                                + " выполнится в другом потоке, не увидит незафиксированных изменений (например,"
-                                + " только что сохраненную запись) и не откатится вместе с транзакцией, а его"
-                                + " ошибка ее не откатит; запускайте его после фиксации:"
-                                + " @TransactionalEventListener(phase = AFTER_COMMIT) либо"
-                                + " TransactionSynchronization.afterCommit()")
-                        .withConfidence(graph.isExact(call) ? Confidence.CONFIRMED : Confidence.PROBABLE)));
+            if (isAsyncStart(call)) {
+                violations.add(violation(sourceFile, call,
+                        "Асинхронный запуск '" + call.getNameAsString() + "(...)' внутри " + boundary + " '"
+                                + method.getNameAsString() + "': транзакция привязана к потоку и в задачу не"
+                                + " передается - задача не увидит незафиксированных изменений и не откатится"
+                                + " вместе с транзакцией; запускайте ее после фиксации"));
+                continue;
             }
+            asyncTarget(call, graph).ifPresent(target -> violations.add(violation(sourceFile, call,
+                    "Вызов @Async-метода '" + call.getScope().map(scope -> scope + ".").orElse("")
+                            + call.getNameAsString() + "(...)' внутри " + boundary + " '"
+                            + method.getNameAsString() + "': транзакция на него не распространяется - он"
+                            + " выполнится в другом потоке, не увидит незафиксированных изменений (например,"
+                            + " только что сохраненную запись) и не откатится вместе с транзакцией, а его"
+                            + " ошибка ее не откатит; запускайте его после фиксации:"
+                            + " @TransactionalEventListener(phase = AFTER_COMMIT) либо"
+                            + " TransactionSynchronization.afterCommit()")
+                    .withConfidence(graph.isExact(call) ? Confidence.CONFIRMED : Confidence.PROBABLE)));
         }
-    }
-
-    // orders.parallelStream()..., orders.stream().parallel()...
-    private boolean isParallelStart(MethodCallExpr call) {
-        return PARALLEL.contains(call.getNameAsString()) && call.getArguments().isEmpty() && call.getScope().isPresent();
     }
 
     /**
      * @return обращение к репозиторию в операциях параллельного стрима: в лямбде, по ссылке на метод либо в
      * методе, который из лямбды вызывают
      */
-    private Optional<String> storageInParallel(MethodCallExpr parallel, CallGraph graph, ProjectClasses classes) {
-        for (MethodCallExpr operation : StreamChains.callsAfter(parallel)) {
-            for (Expression argument : operation.getArguments()) {
-                // orderRepository::save либо this::enrich, где enrich сам ходит в репозиторий
-                Optional<String> reference = argument.findAll(MethodReferenceExpr.class).stream()
-                        .map(found -> Repositories.isRepositoryReference(found)
-                                ? Optional.of(Nodes.text(found))
-                                : MethodReferences.targets(found, classes).stream()
-                                .map(target -> CallChains.find(graph, target, CALL_DEPTH, skipped -> false, this::describeStorage))
-                                .flatMap(Optional::stream)
-                                .map(CallChains.Found::operation)
-                                .findFirst())
-                        .flatMap(Optional::stream)
-                        .findFirst();
-                if (reference.isPresent()) {
-                    return reference;
-                }
-                for (MethodCallExpr inner : argument.findAll(MethodCallExpr.class)) {
-                    Optional<String> found = describeStorage(inner).or(() -> graph.targetsOf(inner).stream()
+    public Optional<String> storageInParallel(ParallelPipelines.Pipeline pipeline, CallGraph graph,
+                                              ProjectClasses classes) {
+        for (ParallelPipelines.Callback callback : pipeline.callbacks()) {
+            Expression argument = callback.action();
+            // orderRepository::save либо this::enrich, где enrich сам ходит в репозиторий
+            Optional<String> reference = argument.findAll(MethodReferenceExpr.class).stream()
+                    .map(found -> Repositories.isRepositoryReference(found)
+                            ? Optional.of(Nodes.text(found))
+                            : MethodReferences.targets(found, classes).stream()
                             .map(target -> CallChains.find(graph, target, CALL_DEPTH, skipped -> false, this::describeStorage))
                             .flatMap(Optional::stream)
                             .map(CallChains.Found::operation)
-                            .findFirst());
-                    if (found.isPresent()) {
-                        return found;
-                    }
+                            .findFirst())
+                    .flatMap(Optional::stream)
+                    .findFirst();
+            if (reference.isPresent()) {
+                return reference;
+            }
+            for (MethodCallExpr inner : argument.findAll(MethodCallExpr.class)) {
+                Optional<String> found = describeStorage(inner).or(() -> graph.targetsOf(inner).stream()
+                        .map(target -> CallChains.find(graph, target, CALL_DEPTH, skipped -> false, this::describeStorage))
+                        .flatMap(Optional::stream)
+                        .map(CallChains.Found::operation)
+                        .findFirst());
+                if (found.isPresent()) {
+                    return found;
                 }
             }
         }
         return Optional.empty();
     }
 
-    private Optional<String> describeStorage(Node node) {
+    public Optional<String> describeStorage(Node node) {
         return node instanceof MethodCallExpr call && Repositories.isRepositoryCall(call)
                 ? Optional.of(call.getScope().map(scope -> Nodes.text(scope) + ".").orElse("") + call.getNameAsString())
                 : Optional.empty();
@@ -180,7 +185,7 @@ public class TransactionalWithAsyncRule extends AbstractRule implements ProjectR
      * @return @Async-метод другого бина, который вызывают отсюда. Вызов своего же метода идет мимо прокси и
      * выполняется в том же потоке - о нем сообщает отдельное правило
      */
-    private Optional<MethodDeclaration> asyncTarget(MethodCallExpr call, CallGraph graph) {
+    public Optional<MethodDeclaration> asyncTarget(MethodCallExpr call, CallGraph graph) {
         Optional<Expression> scope = call.getScope().map(Nodes::unwrap);
         if (scope.isEmpty() || scope.get().isThisExpr() || scope.get().isSuperExpr()) {
             return Optional.empty();
@@ -192,7 +197,7 @@ public class TransactionalWithAsyncRule extends AbstractRule implements ProjectR
         return async ? Optional.of(targets.get(0)) : Optional.empty();
     }
 
-    private boolean isAsyncStart(MethodCallExpr call) {
+    public boolean isAsyncStart(MethodCallExpr call) {
         String name = call.getNameAsString();
         if (ASYNC_STARTS.contains(name)) {
             return call.getScope().isPresent() && !call.getArguments().isEmpty();

@@ -57,6 +57,19 @@ public final class ConstantOperations {
         return v.getInitializer().orElse(null);
     }
 
+    /** Цепочка неизменяемых локальных ссылок и полей. */
+    public static Expression stableSource(Expression written) {
+        Expression current = Nodes.unwrap(written);
+        for (int step = 0; step < 8; step++) {
+            Expression initial = stable(current);
+            if (initial == null) {
+                break;
+            }
+            current = Nodes.unwrap(initial);
+        }
+        return current;
+    }
+
     public static Long number(Expression expression) {
         if (expression == null) {
             return null;

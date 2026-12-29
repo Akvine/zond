@@ -179,7 +179,7 @@ public final class Taint {
      * значение кладут как проверенное сервером: экранирование для HTML или SQL этого не дает
      */
     public enum Sink {
-        ANY, SQL, HTML, PATH, COMMAND, SESSION, PARSE
+        ANY, SQL, HTML, PATH, COMMAND, SESSION, PARSE, LOG
     }
 
     /**
@@ -458,7 +458,8 @@ public final class Taint {
         if (value.isLiteralExpr() || !visited.add(value) || isOverBudget()) {
             return Optional.empty();
         }
-        if (LocalTypes.typeOf(value).filter(SAFE_TYPES::contains).isPresent()) {
+        if (LocalTypes.typeOf(value).filter(SAFE_TYPES::contains)
+                .filter(type -> sink.get() != Sink.LOG || !type.equals("char") && !type.equals("Character")).isPresent()) {
             return Optional.empty();
         }
 
@@ -489,6 +490,9 @@ public final class Taint {
             return firstSource(value.asObjectCreationExpr().getArguments(), depth, visited);
         }
         if (value.isArrayAccessExpr()) {
+            if (sink.get() == Sink.LOG && LoggedText.splitPart(value.asArrayAccessExpr())) {
+                return Optional.empty();
+            }
             return source(value.asArrayAccessExpr().getName(), depth, visited);
         }
         // String[] args = {"sh", "-c", command}: массив несет то же, что его элементы
@@ -513,7 +517,7 @@ public final class Taint {
 
     private Optional<Origin> sourceOfVariable(NameExpr name, int depth, Set<Node> visited) {
         // Значение проверено на пути к этому месту: if (!ALLOWED.contains(sort)) throw ...
-        if (isValidated(name)) {
+        if (sink.get() == Sink.LOG ? LineBreakGuards.singleLine(name) : isValidated(name)) {
             return Optional.empty();
         }
         Optional<Node> declaration = LocalTypes.findDeclaration(name, name.getNameAsString());
@@ -1126,6 +1130,19 @@ public final class Taint {
     private Optional<Origin> sourceOfCall(MethodCallExpr call, int depth, Set<Node> visited) {
         String method = call.getNameAsString();
         Optional<Node> callable = Nodes.enclosingCallable(call);
+        boolean log = sink.get() == Sink.LOG;
+        if (log) {
+            if (LoggedText.decodedRequest(call)) {
+                return callable.map(found -> new Origin("URLDecoder.decode(...)", found, Kind.REQUEST));
+            }
+            if (LoggedText.encodedRequestPart(call)) {
+                return Optional.empty();
+            }
+            Optional<List<Expression>> inputs = LoggedText.inputs(call);
+            if (inputs.isPresent()) {
+                return firstSource(inputs.get(), depth, visited);
+            }
+        }
         // getHeader(mediaType) без получателя - свой метод класса, а не чтение запроса: кроме обертки над
         // запросом (class XssRequestWrapper extends HttpServletRequestWrapper)
         boolean readsRequest = call.getScope().isPresent() || isRequestWrapper(call);
@@ -1135,10 +1152,10 @@ public final class Taint {
         }
         // Base64.decodeBase64(...), Hex.encodeHex(...) и экранирование не для этого места: значение то же
         boolean reversible = TaintLibrary.containsWord(REVERSIBLE_ENCODING_WORDS, method);
-        if (isSanitizer(method) && !protects(method) || reversible) {
+        if (!log && (isSanitizer(method) && !protects(method) || reversible)) {
             return firstSource(call.getArguments(), depth, visited);
         }
-        if (isSanitizer(method) || isConversion(call) || sink.get() == Sink.PATH && isExtensionOnly(call)) {
+        if (!log && isSanitizer(method) || isConversion(call) || sink.get() == Sink.PATH && isExtensionOnly(call)) {
             return Optional.empty();
         }
         Optional<Optional<Origin>> keyed = sourceOfKeyedRead(call, depth, visited);
@@ -1155,7 +1172,7 @@ public final class Taint {
             boolean isHttpCall = EXTERNAL_CALLS.contains(method)
                     || EXCHANGE.equals(method) && scopeType.filter(HTTP_CLIENT_TYPES::contains).isPresent();
             if (isHttpCall) {
-                return callable.map(found -> new Origin(method + "(...)", found, Kind.EXTERNAL));
+                return log ? Optional.empty() : callable.map(found -> new Origin(method + "(...)", found, Kind.EXTERNAL));
             }
             // dto.getName(), где dto - тело запроса
             if (method.startsWith(GETTER_PREFIX) && isRequestBody(scope)) {
@@ -1168,7 +1185,7 @@ public final class Taint {
             }
             // order.getComment(), если где-то в проекте было order.setComment(<данные извне>). Объект, который
             // выше проверили целиком - downloadFileDtoValidator.validate(dto), - уже не несет непроверенных данных
-            if (scope instanceof NameExpr owner && sink.get() != Sink.PARSE && isValidatedObject(owner)) {
+            if (scope instanceof NameExpr owner && !log && sink.get() != Sink.PARSE && isValidatedObject(owner)) {
                 return Optional.empty();
             }
             Optional<Origin> written = sourceOfProperty(call, scopeType, depth, visited);
@@ -1187,10 +1204,11 @@ public final class Taint {
                     ? source(call.getArgument(1), depth, visited)
                     : Optional.empty();
         }
-        if (PASSING_METHODS.contains(method)) {
+        if (PASSING_METHODS.contains(method) || log && (isSanitizer(method) || reversible)
+                && graph.targetsOf(call).stream().noneMatch(target -> target.getBody().isPresent())) {
             return firstSource(call.getArguments(), depth, visited);
         }
-        boolean isOpaqueMapping = MAPPING_METHOD.matcher(method).matches() && !call.getArguments().isEmpty()
+        boolean isOpaqueMapping = !log && MAPPING_METHOD.matcher(method).matches() && !call.getArguments().isEmpty()
                 && graph.targetsOf(call).stream().noneMatch(target -> target.getBody().isPresent());
         return isOpaqueMapping
                 ? firstSource(call.getArguments(), depth, visited)
@@ -1392,6 +1410,11 @@ public final class Taint {
         if (local.isPresent()) {
             return local.get().map(origin -> new Origin(
                     origin.text() + " через " + ownerType.get() + "." + property.get(), origin.callable(), origin.kind()));
+        }
+        // Для журнала интересует непосредственный ввод. Глобальное совпадение поля могло относиться
+        // к другому экземпляру и не должно обрывать поиск по остальным вызовам и аргументам.
+        if (sink.get() == Sink.LOG) {
+            return Optional.empty();
         }
         for (String name : names) {
             String key = ownerType.get() + "." + name;

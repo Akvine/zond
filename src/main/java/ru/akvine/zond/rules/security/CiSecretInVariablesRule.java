@@ -10,7 +10,7 @@ import ru.akvine.zond.parsers.YamlNode;
 import ru.akvine.zond.rules.AbstractContextRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.files.CiFiles;
-import ru.akvine.zond.rules.support.Secrets;
+import ru.akvine.zond.rules.support.privacy.CredentialValues;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -66,7 +66,7 @@ public class CiSecretInVariablesRule extends AbstractContextRule {
         // $DB_PASSWORD и ${{ secrets.TOKEN }} - значение хранится в настройках CI, в репозитории его нет
         // persist-credentials: false - флаг; server-password: MAVEN_REPO_API_KEY - имя переменной окружения,
         // из которой setup-java возьмет пароль
-        if (Secrets.isSecretName(name) && !value.contains("$") && Secrets.isSecretValue(value)
+        if (CredentialValues.deploymentSetting(name, value)
                 && !FLAG.matcher(value).matches() && !ENVIRONMENT_NAME.matcher(value).matches()) {
             violations.add(violation(file.path(), variable.line(),
                     "Секрет '" + name + "' записан в файле CI открытым текстом: его видит каждый, у кого есть"

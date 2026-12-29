@@ -14,28 +14,8 @@ import java.util.Optional;
 /** Какая часть данных действительно попадает в текст записи. */
 public final class LogValues {
     private static final String AMQP_MESSAGE = "org.springframework.amqp.core.Message";
-    private static final String MULTIPART_FILE = "org.springframework.web.multipart.MultipartFile";
 
     private LogValues() {
-    }
-
-    public static boolean omitted(MethodCallExpr log, int index, String type) {
-        if (index == 0 || !Loggers.isSlf4j(log)) {
-            return false;
-        }
-        // Последний Throwable может попасть в стек даже при отсутствии свободной подстановки.
-        Expression argument = log.getArgument(index);
-        if (!type.equals("String") && !contentType(argument)) {
-            return false;
-        }
-        return StringLiterals.textOf(log.getArgument(0))
-                .filter(message -> index > Loggers.placeholders(message)).isPresent();
-    }
-
-    private static boolean contentType(Expression value) {
-        return value instanceof MethodCallExpr call && call.getNameAsString().equals("getContentType")
-                && call.getArguments().isEmpty()
-                && call.getScope().filter(scope -> LibraryTypes.isType(scope, MULTIPART_FILE)).isPresent();
     }
 
     public static boolean plainEnum(Expression value, String name) {

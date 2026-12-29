@@ -19,6 +19,12 @@ import java.util.Set;
 /** Сопоставление объявления метода предка с реализацией, в том числе без classpath проекта. */
 @UtilityClass
 public class MethodSignatures {
+    public static boolean acceptsArity(MethodDeclaration method, int count) {
+        return count < 0 || count == method.getParameters().size()
+                || method.getParameters().getLast().filter(Parameter::isVarArgs).isPresent()
+                        && count >= method.getParameters().size() - 1;
+    }
+
     /** Ищет сигнатуру, которую нельзя изменить в одной реализации без изменения контракта. */
     public boolean inherited(MethodDeclaration method) {
         if (method.isPrivate() || method.isStatic()
@@ -35,7 +41,7 @@ public class MethodSignatures {
         return false;
     }
 
-    private boolean visibleFrom(MethodDeclaration parent, TypeDeclaration<?> child) {
+    public boolean visibleFrom(MethodDeclaration parent, TypeDeclaration<?> child) {
         return parent.isPublic() || parent.isProtected()
                 || parent.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration type && type.isInterface()
                 || parent.findCompilationUnit().map(TypeImports::of).map(TypeImports::packageName)
@@ -106,7 +112,7 @@ public class MethodSignatures {
         return parameter.getType().getArrayLevel() + (parameter.isVarArgs() ? 1 : 0);
     }
 
-    private Optional<String> qualifiedName(ClassOrInterfaceType type) {
+    public Optional<String> qualifiedName(ClassOrInterfaceType type) {
         String name = type.getNameWithScope();
         if (type.getScope().isPresent()) {
             return ProjectDeclarations.of(type).find(name, type).flatMap(TypeDeclaration::getFullyQualifiedName)

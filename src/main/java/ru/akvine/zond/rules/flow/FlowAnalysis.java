@@ -408,7 +408,7 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
             String name = annotation.getName().getIdentifier();
             if (NULLABLE_ANNOTATIONS.contains(name)) {
                 if (CollectionContracts.returnsCollection(method)) {
-                    return FlowValue.notNull("все пути возвращают коллекцию из стандартного Collectors", method);
+                    return FlowValue.notNull("все варианты возврата создают коллекцию или массив из потока JDK", method);
                 }
                 return FlowValue.maybeNull("метод помечен @Nullable", method);
             }

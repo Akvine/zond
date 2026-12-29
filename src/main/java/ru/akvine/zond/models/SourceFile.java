@@ -8,11 +8,13 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 import java.util.function.Predicate;
 
 /**
@@ -28,6 +30,7 @@ public final class SourceFile {
 
     // Все узлы файла в том порядке, в каком их обходит unit.findAll(...)
     private volatile NodeIndex index;
+    private Map<SourceIndexes.Key<?>, SourceIndexes.Slot<?>> analyses;
     // Текст занимает память, сравнимую с самим файлом: когда ее не хватает, он освобождается и печатается заново
     private volatile SoftReference<String> text = new SoftReference<>(null);
 
@@ -42,6 +45,21 @@ public final class SourceFile {
 
     public CompilationUnit unit() {
         return unit;
+    }
+
+    /** Ленивый индекс для правил, которым нужны одни и те же вычисления только по этому неизменяемому файлу. */
+    public <T> T indexed(SourceIndexes.Key<T> key, Function<SourceFile, T> builder) {
+        SourceIndexes.Slot<T> slot;
+        synchronized (this) {
+            if (analyses == null) {
+                analyses = new IdentityHashMap<>(2);
+            }
+            @SuppressWarnings("unchecked")
+            SourceIndexes.Slot<T> cached = (SourceIndexes.Slot<T>) analyses.computeIfAbsent(key,
+                    ignored -> new SourceIndexes.Slot<>());
+            slot = cached;
+        }
+        return slot.get(() -> IndexProfile.name(builder.getClass().getNestHost()), () -> builder.apply(this));
     }
 
     /**

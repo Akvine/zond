@@ -88,4 +88,60 @@ public class CollectionFlowPrecisionTest {
                 .map(issue -> issue.finding().node().findAncestor(MethodDeclaration.class).orElseThrow().getNameAsString())
                 .toList();
     }
+
+    @Test
+    public void nullableOnPrivatePipelineDoesNotOverrideKnownNonNullCollectors() {
+        for (String expression : List.of(
+                "input.filter(Objects::nonNull).collect(Collectors.toList())",
+                "input.sorted().collect(Collectors.toSet())",
+                "input.map(String::trim).toList()",
+                "input.collect(Collectors.toMap(String::trim, String::length))",
+                "input.collect(Collectors.toConcurrentMap(String::trim, String::length, Integer::sum))",
+                "input.collect(Collectors.toUnmodifiableMap(String::trim, String::length))",
+                "input.collect(Collectors.partitioningBy(String::isEmpty))",
+                "input.collect(Collectors.groupingByConcurrent(String::length, Collectors.toList()))",
+                "input.collect(Collectors.groupingBy(String::length))",
+                "input.collect(Collectors.toCollection(ArrayList::new))",
+                "input.collect(Collectors.mapping(String::trim, Collectors.toList()))",
+                "input.toArray()", "input.toArray(String[]::new)",
+                "Stream.of(1,2).collect(Collectors.toUnmodifiableSet())",
+                "Arrays.stream(new int[]{1,2}).toArray()")) {
+            String model = """
+                    import java.util.*;
+                    import java.util.stream.*;
+                    class Usage {
+                        @Nullable private Object prepare(Stream<String> input, boolean skip) {
+                            %s
+                            return %s;
+                        }
+                        public void use(Stream<String> values, boolean skip) { prepare(values, skip).toString(); }
+                    }
+                    """;
+            assertThat(warnings(model.formatted("", expression))).as(expression).isEmpty();
+            assertThat(warnings(model.formatted("if (skip) { return null; }", expression)))
+                    .as(expression).containsExactly("use");
+        }
+    }
+
+    @Test
+    public void customFactoryAndForeignCollectorRemainNullable() {
+        String model = """
+                import java.util.*;
+                import java.util.stream.*;
+                class Usage {
+                    @Nullable private Object prepare(Stream<String> input) { return %s; }
+                    public void use(Stream<String> values) { prepare(values).toString(); }
+                }
+                """;
+        for (String expression : List.of("input.collect(Collectors.toCollection(() -> null))",
+                "input.collect(Collectors.collectingAndThen(Collectors.toList(), list -> null))",
+                "input.collect(Collectors.toMap(String::trim, String::length, Integer::sum, () -> null))")) {
+            assertThat(warnings(model.formatted(expression))).as(expression).containsExactly("use");
+        }
+        String collector = model.replace("import java.util.*;", "import other.Collectors;")
+                .formatted("input.collect(Collectors.toList())");
+        assertThat(warnings(collector)).containsExactly("use");
+        assertThat(warnings(model.replace("import java.util.*;", "import other.Stream;")
+                .formatted("input.filter(x -> true).toList()"))).containsExactly("use");
+    }
 }

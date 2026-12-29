@@ -14,11 +14,13 @@ import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.FieldAccessExpr;
+import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.expr.TypePatternExpr;
 import com.github.javaparser.ast.expr.VariableDeclarationExpr;
 import com.github.javaparser.ast.stmt.ExpressionStmt;
 import com.github.javaparser.ast.stmt.ReturnStmt;
+import com.github.javaparser.ast.stmt.Statement;
 import com.github.javaparser.ast.type.Type;
 import lombok.experimental.UtilityClass;
 
@@ -26,7 +28,6 @@ import ru.akvine.zond.loaders.ProjectDeclarations;
 import ru.akvine.zond.loaders.TypeImports;
 
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -156,14 +157,26 @@ public class LocalTypes {
         return lookup(usage, name, true);
     }
 
-    private Optional<Node> nearest(Node usage, List<Node> candidates) {
-        return candidates.stream()
-                .filter(candidate -> candidate instanceof Parameter || candidate.getBegin().isEmpty()
-                        || usage.getBegin().isEmpty() || !candidate.getBegin().get().isAfter(usage.getBegin().get()))
-                .filter(candidate -> candidate instanceof TypePatternExpr pattern
-                        ? PatternScopes.visible(pattern, usage)
-                        : scopeOf(candidate).filter(scope -> Nodes.isInside(usage, scope)).isPresent())
-                .max(Comparator.comparingInt(candidate -> depth(scopeOf(candidate).orElseThrow())));
+    public Optional<Node> nearest(Node usage, List<Node> candidates) {
+        Node nearest = null;
+        Node nearestScope = null;
+        for (Node candidate : candidates) {
+            if (!(candidate instanceof Parameter) && candidate.getBegin().isPresent() && usage.getBegin().isPresent()
+                    && candidate.getBegin().get().isAfter(usage.getBegin().get())) {
+                continue;
+            }
+            Node scope = scopeOf(candidate).orElse(null);
+            if (scope == null) {
+                continue;
+            }
+            boolean visible = candidate instanceof TypePatternExpr pattern
+                    ? PatternScopes.visible(pattern, usage) : Nodes.isInside(usage, scope);
+            if (visible && (nearestScope == null || depth(scope) > depth(nearestScope))) {
+                nearest = candidate;
+                nearestScope = scope;
+            }
+        }
+        return Optional.ofNullable(nearest);
     }
 
     /**
@@ -357,6 +370,33 @@ public class LocalTypes {
                 .filter(variable -> !ConstantValues.isReassigned(variable));
     }
 
+    /** До непосредственного чтения изменяемый массив или список не передавался другому коду. */
+    public static boolean isolatedInitializer(Expression initial, Expression usage) {
+        return isolatedInitializer(initial, usage, usage);
+    }
+
+    /** Для ленивого потока данные могут измениться между созданием представления и collect. */
+    public static boolean isolatedInitializer(Expression initial, Expression usage, Expression observation) {
+        Expression read = Nodes.unwrap(usage);
+        if (read == initial || Nodes.isInside(initial, read)) {
+            return true;
+        }
+        VariableDeclarator local = stableLocal(read).orElse(null);
+        if (local == null || !Nodes.isInside(initial, local)) {
+            return false;
+        }
+        Node scope = Nodes.localBindingScope(local).orElse(null);
+        if (scope == null) {
+            return false;
+        }
+        Statement boundary = Nodes.enclosingLoop(observation).isEmpty() && !Nodes.isInNestedScope(observation, scope)
+                ? observation.findAncestor(Statement.class).orElse(null) : null;
+        return scope.findFirst(NameExpr.class, name -> name != read
+                && name.getNameAsString().equals(local.getNameAsString())
+                && (boundary == null || !Evidence.before(boundary, name))
+                && findDeclaration(name).orElse(null) == local).isEmpty();
+    }
+
     /** Первое выражение, стоящее за цепочкой неизменяемых локальных ссылок. Не заходит в поля. */
     public static Expression initialExpression(Expression source) {
         Expression current = Nodes.unwrap(source);
@@ -372,7 +412,12 @@ public class LocalTypes {
 
     /** Следует только по локальным ссылкам без переприсваиваний. Вызов метода может вернуть копию. */
     public Optional<Node> aliasRoot(Expression value) {
-        Expression current = value;
+        return findDeclaration(aliasReference(value));
+    }
+
+    /** Сохраняет точку чтения исходной переменной, чтобы можно было отличить её значение до и после записи. */
+    public Expression aliasReference(Expression value) {
+        Expression current = Nodes.unwrap(value);
         for (int step = 0; step < 8; step++) {
             Expression initial = stableLocal(current)
                     .flatMap(VariableDeclarator::getInitializer).map(Nodes::unwrap).orElse(null);
@@ -382,7 +427,7 @@ public class LocalTypes {
             }
             current = initial;
         }
-        return findDeclaration(current);
+        return current;
     }
 
     public Optional<String> declaredType(Node declaration) {

@@ -4,6 +4,7 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.AnnotationExpr;
+import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import ru.akvine.zond.loaders.ProjectDeclarations;
 
@@ -44,8 +45,8 @@ public final class ProxyAnnotations {
     private ProxyAnnotations() {
     }
 
-    public record SelfInvocation(MethodDeclaration caller, MethodCallExpr call,
-                                 MethodDeclaration callee, AnnotationExpr annotation) {
+    public record SelfInvocation(MethodDeclaration caller, Expression call,
+                                 MethodDeclaration callee, AnnotationExpr annotation, boolean deferred) {
     }
 
     /** Сначала сопоставляем контракты с реализациями, затем разрешаем вызовы с учётом всех перегрузок. */
@@ -61,20 +62,39 @@ public final class ProxyAnnotations {
                 advice(method, type, names, ancestors).ifPresent(a -> advised.put(method, a));
             }
         }
+        for (TypeDeclaration<?> parent : ancestors) {
+            if (!(parent instanceof ClassOrInterfaceDeclaration ancestor)) {
+                continue;
+            }
+            for (MethodDeclaration method : ancestor.getMethods()) {
+                if (SelfDispatch.inherited(method, type)) {
+                    advice(method, ancestor, names, ProjectDeclarations.of(ancestor).ancestors(ancestor))
+                            .ifPresent(annotation -> advised.put(method, annotation));
+                }
+            }
+        }
         if (advised.isEmpty()) {
             return List.of();
         }
         List<SelfInvocation> calls = new ArrayList<>();
-        Map<String, List<MethodDeclaration>> candidates = methods.stream().filter(advised::containsKey)
-                .collect(Collectors.groupingBy(MethodDeclaration::getNameAsString));
+        Set<String> candidates = advised.keySet().stream().map(MethodDeclaration::getNameAsString)
+                .collect(Collectors.toSet());
         for (MethodDeclaration caller : methods) {
             for (MethodCallExpr call : caller.findAll(MethodCallExpr.class)) {
-                if (Nodes.enclosingCallable(call).orElse(null) != caller || !TransactionScopes.selfCall(call)) {
+                if (!candidates.contains(call.getNameAsString()) || Nodes.enclosingCallable(call).orElse(null) != caller
+                        || !TransactionScopes.selfCall(call) && call.getScope().filter(Expression::isSuperExpr).isEmpty()
+                        || LazyPipeline.insideDormantCallback(call)
+                        || ConstantValues.isUnreachable(call, caller)) {
                     continue;
                 }
-                List<MethodDeclaration> named = candidates.getOrDefault(call.getNameAsString(), List.of());
-                MethodCalls.findCallee(call, named).ifPresent(callee ->
-                        calls.add(new SelfInvocation(caller, call, callee, advised.get(callee))));
+                SelfDispatch.resolve(type, call).filter(advised::containsKey).ifPresent(callee ->
+                        calls.add(new SelfInvocation(caller, call, callee, advised.get(callee), false)));
+            }
+            for (SelfReferences.Invocation reference : SelfReferences.of(type, caller)) {
+                AnnotationExpr advice = advised.get(reference.target());
+                if (advice != null) {
+                    calls.add(new SelfInvocation(caller, reference.site(), reference.target(), advice, reference.deferred()));
+                }
             }
         }
         return calls;

@@ -1,5 +1,6 @@
 package ru.akvine.zond.rules.support;
 
+import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.BinaryExpr;
@@ -7,6 +8,7 @@ import com.github.javaparser.ast.expr.ConditionalExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.UnaryExpr;
+import com.github.javaparser.ast.expr.VariableDeclarationExpr;
 
 import java.util.List;
 import java.util.Optional;
@@ -25,6 +27,10 @@ public final class ConstantEvaluator {
 
     public static ConstantEvaluator unbound() {
         return UNBOUND;
+    }
+
+    public static ConstantEvaluator bound(Parameter parameter, Object value) {
+        return new ConstantEvaluator(parameter, value);
     }
 
     public static ConstantEvaluator indexed(Parameter parameter, int index) {
@@ -81,6 +87,9 @@ public final class ConstantEvaluator {
         if (value.isStringLiteralExpr()) {
             return Optional.of(value.asStringLiteralExpr().asString());
         }
+        if (value.isTextBlockLiteralExpr()) {
+            return Optional.of(value.asTextBlockLiteralExpr().asString());
+        }
         if (value.isUnaryExpr()) {
             return unary(value.asUnaryExpr(), depth);
         }
@@ -114,33 +123,80 @@ public final class ConstantEvaluator {
         if (type.isEmpty()) {
             return known;
         }
-        if (type.get().equals("int") && charResult(selected, other, depth)) {
-            return known.map(value -> ConstantArithmetic.convert("char", value));
-        }
-        return known.map(value -> ConstantArithmetic.convert(type.get(), value));
+        String result = type.get().equals("int") ? integralResult(selected, other, depth) : type.get();
+        return known.map(value -> ConstantArithmetic.convert(result, value));
     }
 
-    // В паре char и int типом всего выражения остаётся char, только если int —
-    // константа времени компиляции и представима без потерь.
-    private boolean charResult(Expression selected, Expression other, int depth) {
-        String first = LocalTypes.typeOf(selected).orElse("");
-        String second = LocalTypes.typeOf(other).orElse("");
-        if (first.equals("char") && second.equals("char")) {
+    /** В тернарном операторе узкий тип сохраняется для представимой в нём целочисленной константы. */
+    public String integralResult(Expression first, Expression second, int depth) {
+        String left = unboxed(first);
+        String right = unboxed(second);
+        if (left.equals(right)) {
+            return left;
+        }
+        if (left.equals("byte") && right.equals("short") || left.equals("short") && right.equals("byte")) {
+            return "short";
+        }
+        Expression wide = left.equals("int") ? first : second;
+        String narrow = left.equals("int") ? right : left;
+        if (!LocalTypes.typeOf(wide).filter("int"::equals).isPresent()
+                || !compileTimeNumber(Nodes.unwrap(wide), depth + 1)) {
+            return "int";
+        }
+        Object value = evaluate(wide, depth + 1).orElse(null);
+        if (!(value instanceof Integer number)) {
+            return "int";
+        }
+        return switch (narrow) {
+            case "byte" -> number >= Byte.MIN_VALUE && number <= Byte.MAX_VALUE ? "byte" : "int";
+            case "short" -> number >= Short.MIN_VALUE && number <= Short.MAX_VALUE ? "short" : "int";
+            case "char" -> number >= Character.MIN_VALUE && number <= Character.MAX_VALUE ? "char" : "int";
+            default -> "int";
+        };
+    }
+
+    public static String unboxed(Expression input) {
+        return switch (LocalTypes.typeOf(input).orElse("")) {
+            case "Byte", "byte" -> "byte";
+            case "Short", "short" -> "short";
+            case "Character", "char" -> "char";
+            default -> "int";
+        };
+    }
+
+    public static boolean compileTimeNumber(Expression input, int depth) {
+        if (depth > MAX_DEPTH) {
+            return false;
+        }
+        Expression current = Nodes.unwrap(input);
+        if (current.isLiteralExpr()) {
             return true;
         }
-        Expression integer;
-        if (first.equals("char") && second.equals("int")) {
-            integer = other;
-        } else if (first.equals("int") && second.equals("char")) {
-            integer = selected;
-        } else {
+        if (current instanceof UnaryExpr unary) {
+            return compileTimeNumber(unary.getExpression(), depth + 1);
+        }
+        if (current instanceof BinaryExpr binary) {
+            return compileTimeNumber(binary.getLeft(), depth + 1)
+                    && compileTimeNumber(binary.getRight(), depth + 1);
+        }
+        if (current.isCastExpr() && current.asCastExpr().getType().isPrimitiveType()) {
+            return compileTimeNumber(current.asCastExpr().getExpression(), depth + 1);
+        }
+        if (current.isFieldAccessExpr() && JdkConstants.read(current.asFieldAccessExpr()).isPresent()) {
+            return true;
+        }
+        if (!current.isFieldAccessExpr() && !current.isNameExpr()) {
             return false;
         }
-        if (!Nodes.unwrap(integer).isIntegerLiteralExpr()) {
+        VariableDeclarator constant = ConstantDeclarations.variable(current).orElse(null);
+        if (constant == null || !constant.getType().isPrimitiveType() || constant.getInitializer().isEmpty()) {
             return false;
         }
-        return evaluate(integer, depth + 1).filter(value -> value instanceof Integer n
-                && n >= Character.MIN_VALUE && n <= Character.MAX_VALUE).isPresent();
+        boolean immutable = constant.getParentNode().filter(parent ->
+                parent instanceof VariableDeclarationExpr local && local.isFinal()
+                        || parent instanceof FieldDeclaration
+                        && ConstantDeclarations.stable(constant)).isPresent();
+        return immutable && compileTimeNumber(constant.getInitializer().orElseThrow(), depth + 1);
     }
 
     private Optional<Object> unary(UnaryExpr unary, int depth) {
@@ -222,6 +278,12 @@ public final class ConstantEvaluator {
         if (variable.getType().isPrimitiveType()) {
             String type = variable.getType().asPrimitiveType().getType().asString();
             return initial.map(value -> ConstantArithmetic.convert(type, value));
+        }
+        if (variable.getType().isClassOrInterfaceType()) {
+            String type = variable.getType().asClassOrInterfaceType().getNameAsString();
+            if (type.equals("Byte") || type.equals("Short") || type.equals("Character")) {
+                return initial.map(value -> ConstantArithmetic.convert(unboxed(name), value));
+            }
         }
         return initial;
     }

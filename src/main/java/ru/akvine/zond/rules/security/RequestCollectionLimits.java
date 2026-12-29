@@ -1,6 +1,5 @@
 package ru.akvine.zond.rules.security;
 
-import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
@@ -8,11 +7,9 @@ import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
-import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.stmt.IfStmt;
 import com.github.javaparser.ast.stmt.Statement;
 import ru.akvine.zond.models.SourceFile;
-import ru.akvine.zond.rules.support.AnnotationValues;
 import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.CallGraph;
 import ru.akvine.zond.rules.support.ConstantOperations;
@@ -37,7 +34,6 @@ import java.util.function.Predicate;
  */
 public final class RequestCollectionLimits {
     private static final int MAX_STEPS = 8;
-    private static final Set<String> MAX = Set.of("max");
     private final ProjectClasses classes;
     private final CallGraph.Incoming graph;
     private final Predicate<MethodDeclaration> handler;
@@ -62,33 +58,6 @@ public final class RequestCollectionLimits {
             }
         }
         return limits.checked;
-    }
-
-    public static boolean annotated(ClassOrInterfaceDeclaration type, FieldDeclaration field, VariableDeclarator member) {
-        if (hasMaximum(field.getAnnotations()) || hasMaximum(member.getType().getAnnotations())) {
-            return true;
-        }
-        String name = member.getNameAsString();
-        String getter = "get" + Character.toUpperCase(name.charAt(0)) + name.substring(1);
-        return type.getMethodsByName(getter).stream()
-                .filter(method -> !method.isStatic() && method.getParameters().isEmpty())
-                .anyMatch(method -> hasMaximum(method.getAnnotations())
-                        || hasMaximum(method.getType().getAnnotations()));
-    }
-
-    private static boolean hasMaximum(List<AnnotationExpr> annotations) {
-        return annotations.stream().filter(annotation -> annotation.getName().getIdentifier().equals("Size"))
-                .flatMap(annotation -> AnnotationValues.expressions(annotation, MAX).stream())
-                .anyMatch(RequestCollectionLimits::finite);
-    }
-
-    private static boolean finite(Expression value) {
-        Long n = ConstantOperations.number(value);
-        if (n != null) {
-            return n >= 0 && n < Integer.MAX_VALUE;
-        }
-        String text = Nodes.unwrap(value).toString();
-        return !text.equals("MAX_VALUE") && !text.endsWith(".MAX_VALUE");
     }
 
     private static boolean rejects(Statement statement) {
@@ -127,7 +96,7 @@ public final class RequestCollectionLimits {
 
     private boolean isLimit(Expression value) {
         if (ConstantOperations.number(value) != null) {
-            return finite(value);
+            return RequestSizeConstraints.finite(value);
         }
         if (value instanceof MethodCallExpr call) {
             String method = call.getNameAsString();

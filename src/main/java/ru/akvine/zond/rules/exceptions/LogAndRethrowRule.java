@@ -11,7 +11,6 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.support.Loggers;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -34,8 +33,7 @@ public class LogAndRethrowRule extends AbstractRule {
         List<Violation> violations = new ArrayList<>();
         for (CatchClause clause : sourceFile.nodesOf(CatchClause.class)) {
             if (clause.getBody().findFirst(ThrowStmt.class).isEmpty()
-                    || clause.getBody().findFirst(MethodCallExpr.class, call ->
-                            Loggers.isEnabledLevel(call) && Loggers.isLogCall(call)).isEmpty()) {
+                    || clause.getBody().findFirst(MethodCallExpr.class, ExceptionLog::enabled).isEmpty()) {
                 continue;
             }
             String caught = clause.getParameter().getNameAsString();

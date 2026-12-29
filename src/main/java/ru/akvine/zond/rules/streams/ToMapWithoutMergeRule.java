@@ -12,8 +12,10 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractContextRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.CodeContexts;
+import ru.akvine.zond.rules.support.ConstantValues;
 import ru.akvine.zond.rules.support.NullInputs;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -29,8 +31,6 @@ public class ToMapWithoutMergeRule extends AbstractContextRule {
     private static final int ARGUMENTS_WITHOUT_MERGE = 2;
     private static final Set<String> IDENTIFIER_GETTERS = Set.of("getId", "getUuid", "id", "uuid");
     private static final Pattern OWN_IDENTIFIER = Pattern.compile("get(\\w+?)(Id|Uuid)");
-    private static final Set<String> ENUM_KEYS = Set.of("name", "ordinal");
-    private static final Pattern ENUM_SOURCE = Pattern.compile("\\.values\\(\\)|getEnumConstants\\(\\)|EnumSet\\.allOf");
 
     @Override
     public String code() {
@@ -55,29 +55,32 @@ public class ToMapWithoutMergeRule extends AbstractContextRule {
     }
 
     private List<Violation> check(SourceFile sourceFile, DatabaseStreamKeys keys) {
-        // Collectors.toMap(...) либо toMap(...) через статический импорт; mapper.toMap(a, b) сюда не попадает
-        return sourceFile.nodesOf(MethodCallExpr.class).stream()
-                .filter(call -> TO_MAP_METHODS.contains(call.getNameAsString()))
-                .filter(call -> call.getArguments().size() == ARGUMENTS_WITHOUT_MERGE)
-                .filter(NullInputs::collector)
-                // При запуске повтор ключа - ошибка настройки (два обработчика одного типа, два значения
-                // перечисления с одним кодом): падение сразу и есть нужное поведение
-                .filter(call -> !CodeContexts.isStartup(call))
-                .filter(call -> !uniqueKey(call, keys))
-                // Имена констант перечисления различны по определению: Arrays.stream(Type.values()), Enum::name
-                .filter(call -> !(keyGetter(call).filter(ENUM_KEYS::contains).isPresent() && isOverEnumConstants(call)))
-                .map(call -> report(sourceFile, call))
-                .toList();
+        List<Violation> findings = new ArrayList<>();
+        for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
+            if (!TO_MAP_METHODS.contains(call.getNameAsString())
+                    || call.getArguments().size() != ARGUMENTS_WITHOUT_MERGE || !NullInputs.collector(call)
+                    || ConstantValues.isUnreachable(call, null) || StreamCardinality.unique(call)
+                    || StreamUniqueness.proves(call) || IntegralStreamKeys.proves(call)) {
+                continue;
+            }
+            StreamValues.Equality equality = ConstantStreamKeys.equality(call);
+            if (equality == StreamValues.Equality.REPEATED) {
+                findings.add(violation(sourceFile, call, call.getNameAsString()
+                        + "(...) без функции слияния получает повторяющиеся ключи. При сборке карты возникнет"
+                        + " IllegalStateException (Duplicate key). Устраните повтор или задайте функцию слияния.")
+                        .confirmedBySyntax("В конечном потоке как минимум два элемента дают одинаковый ключ."));
+            } else if (equality == StreamValues.Equality.UNKNOWN && !CodeContexts.isStartup(call)
+                    && !uniqueDatabaseKey(call, keys)) {
+                findings.add(report(sourceFile, call));
+            }
+        }
+        return findings;
     }
 
-    private boolean uniqueKey(MethodCallExpr collector, DatabaseStreamKeys keys) {
-        if (StreamCardinality.unique(collector)) {
-            return true;
-        }
+    public boolean uniqueDatabaseKey(MethodCallExpr collector, DatabaseStreamKeys keys) {
         Expression key = collector.getArgument(0);
         return StreamKeySource.of(collector)
-                .filter(input -> input.uniqueByConstruction(key)
-                        || StreamKeySource.getter(key).filter(getter -> keys.proves(input.source(), getter)).isPresent())
+                .filter(input -> StreamKeySource.getter(key).filter(getter -> keys.proves(input, getter)).isPresent())
                 .isPresent();
     }
 
@@ -98,14 +101,6 @@ public class ToMapWithoutMergeRule extends AbstractContextRule {
         Matcher getter = OWN_IDENTIFIER.matcher(key.asMethodReferenceExpr().getIdentifier());
         String owner = key.asMethodReferenceExpr().getScope().toString().toLowerCase(Locale.ROOT);
         return getter.matches() && owner.endsWith(getter.group(1).toLowerCase(Locale.ROOT));
-    }
-
-    private boolean isOverEnumConstants(MethodCallExpr toMap) {
-        return toMap.getParentNode()
-                .filter(parent -> parent instanceof MethodCallExpr)
-                .flatMap(parent -> ((MethodCallExpr) parent).getScope())
-                .filter(source -> ENUM_SOURCE.matcher(source.toString()).find())
-                .isPresent();
     }
 
     // Order::getId либо order -> order.getId()

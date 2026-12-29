@@ -10,16 +10,16 @@ import com.github.javaparser.ast.expr.EnclosedExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.NameExpr;
-import com.github.javaparser.ast.stmt.AssertStmt;
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
+import ru.akvine.zond.models.FindingEvidence;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.streams.StreamCardinality;
-import ru.akvine.zond.rules.support.Guards;
 import ru.akvine.zond.rules.support.LibrarySymbols;
 import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.LocalTypes;
@@ -42,16 +42,8 @@ public class NarrowingCastRule extends AbstractRule {
     // Запись числа заданной ширины в буфер или поток: ByteBuf.writeIntLE, ByteBuffer.putShort, DataOutput.writeByte
     private static final Pattern BUFFER_WRITES =
             Pattern.compile("(write|put|set)(Int|Short|Byte|Medium|UnsignedInt|UnsignedShort|UnsignedByte)(LE|BE)?");
-    private static final String MATH = "Math";
-    private static final String MIN = "min";
-    private static final String MAX_VALUE = "MAX_VALUE";
-    private static final String MIN_VALUE = "MIN_VALUE";
     private static final String BETWEEN = "between";
     private static final String COUNT = "count";
-    private static final Set<String> NARROW_BOUNDS = Set.of("int", "Integer", "short", "Short", "byte", "Byte");
-    private static final Set<BinaryExpr.Operator> RELATIONS = Set.of(
-            BinaryExpr.Operator.LESS, BinaryExpr.Operator.LESS_EQUALS,
-            BinaryExpr.Operator.GREATER, BinaryExpr.Operator.GREATER_EQUALS);
     private static final String STREAM = "stream";
     private static final Pattern EXPANDING = Pattern.compile("flatMap\\w*|mapMulti\\w*");
     private static final Set<BinaryExpr.Operator> SUMS = Set.of(BinaryExpr.Operator.PLUS, BinaryExpr.Operator.MINUS);
@@ -101,42 +93,27 @@ public class NarrowingCastRule extends AbstractRule {
                 .filter(cast -> NARROW_TYPES.contains(cast.getType().asString()))
                 .filter(cast -> isLong(Nodes.unwrap(cast.getExpression())) && !TestClasses.isInside(cast))
                 .filter(cast -> !NarrowingRanges.fits(cast.getExpression(), cast.getTypeAsString()))
-                // (int) Math.min(size, limit): значение перед приведением обрезано до предела
-                .filter(cast -> !cast.getTypeAsString().equals("int") || !isClamped(Nodes.unwrap(cast.getExpression())) && !isRangeChecked(cast)
-                        && !isSmallUnit(Nodes.unwrap(cast.getExpression()))
+                .filter(cast -> !NarrowingGuards.checked(cast))
+                .filter(cast -> !cast.getTypeAsString().equals("int") || !isSmallUnit(Nodes.unwrap(cast.getExpression()))
                         && !isCollectionCount(cast.getExpression(), cast))
                 .filter(cast -> !isHashing(cast) && !isWrittenToBuffer(cast))
-                .map(cast -> violation(sourceFile, cast,
-                        "'" + Nodes.text(cast) + "': long приводится к " + cast.getType() + " без проверки - значение,"
-                                + " которое не помещается, молча обрежется и станет другим числом, возможно"
-                                + " отрицательным; используйте Math.toIntExact(...) либо проверьте диапазон"))
+                .map(cast -> reportCast(sourceFile, cast))
                 .toList();
     }
 
-    // if (sum > Integer.MAX_VALUE) return Integer.MAX_VALUE; return (int) sum;
-    // assert indexIsInt(index); return (int) index: предел проверяет assert, как бы он ни был записан
-    private boolean isRangeChecked(CastExpr cast) {
-        String value = Nodes.unwrap(cast.getExpression()).toString();
-        return Guards.isGuarded(cast, check -> {
-            String text = check.toString();
-            return text.contains(value) && (text.contains(MAX_VALUE) || text.contains(MIN_VALUE)
-                    || check.findAncestor(AssertStmt.class).isPresent()) || isComparedWithInt(check, value);
-        });
-    }
-
-    // blob.length() > maxSize ? maxSize : (int) blob.length(): значение уже сравнили с пределом типа int
-    private boolean isComparedWithInt(Expression check, String value) {
-        if (!check.isBinaryExpr() || !RELATIONS.contains(check.asBinaryExpr().getOperator())) {
-            return false;
+    public Violation reportCast(SourceFile source, CastExpr cast) {
+        Violation risk = violation(source, cast,
+                "'" + Nodes.text(cast) + "' приводит long к " + cast.getType()
+                        + " без проверки диапазона. При переполнении старшие биты потеряются."
+                        + (cast.getTypeAsString().equals("int") ? " Используйте Math.toIntExact(...) либо проверьте диапазон."
+                        : " Проверьте границы целевого типа перед приведением."));
+        if (Nodes.unwrap(cast.getExpression()) instanceof MethodCallExpr call
+                && DataSizeConversion.of(call).filter(DataSizeConversion::approximate).isPresent()) {
+            return risk.withConfidence(Confidence.SUSPICION).withEvidence(risk.evidence().withReason(
+                    FindingEvidence.Kind.PARTIAL, "Тип DataSize указан в сигнатуре метода из предположительно подходящей"
+                            + " версии библиотеки. Проверьте версию зависимости."));
         }
-        Expression left = Nodes.unwrap(check.asBinaryExpr().getLeft());
-        Expression right = Nodes.unwrap(check.asBinaryExpr().getRight());
-        return left.toString().equals(value) && isIntBound(right) || right.toString().equals(value) && isIntBound(left);
-    }
-
-    // Литерал пределом не считаем: count > 0 проверяет знак, а не то, что число помещается в int
-    private boolean isIntBound(Expression bound) {
-        return !bound.isLiteralExpr() && LocalTypes.typeOf(bound).filter(NARROW_BOUNDS::contains).isPresent();
+        return risk;
     }
 
     // Число дней или часов в int помещается с запасом: Duration.between(...).toDays(), ChronoUnit.DAYS.between(...)
@@ -212,10 +189,6 @@ public class NarrowingCastRule extends AbstractRule {
                 && BUFFER_WRITES.matcher(call.getNameAsString()).matches();
     }
 
-    private boolean isClamped(Expression expression) {
-        return expression.isMethodCallExpr() && MethodCalls.isCallOn(expression.asMethodCallExpr(), MATH, MIN);
-    }
-
     @Override
     public ErrorLevel errorLevel() {
         return ErrorLevel.MINOR;
@@ -259,7 +232,8 @@ public class NarrowingCastRule extends AbstractRule {
                 return call.findAncestor(TypeDeclaration.class)
                         .flatMap(owner -> MethodCalls.findCallee(call, owner)).map(MethodDeclaration::getTypeAsString);
             }
-            if (NarrowingLibraryCalls.isTimeConversion(call)) {
+            if (NarrowingLibraryCalls.isTimeConversion(call) || DataSizeConversion.of(call).isPresent()
+                    || JdbcLobLength.matches(call)) {
                 return Optional.of("long");
             }
         }

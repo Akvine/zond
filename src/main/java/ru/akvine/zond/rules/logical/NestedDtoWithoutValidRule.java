@@ -1,9 +1,8 @@
 package ru.akvine.zond.rules.logical;
 
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
-import com.github.javaparser.ast.body.FieldDeclaration;
-import com.github.javaparser.ast.body.VariableDeclarator;
-import com.github.javaparser.ast.type.ClassOrInterfaceType;
+import com.github.javaparser.ast.body.RecordDeclaration;
+import com.github.javaparser.ast.body.TypeDeclaration;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
@@ -14,8 +13,8 @@ import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Annotations;
-import ru.akvine.zond.rules.support.ProjectClasses;
 import ru.akvine.zond.rules.support.TestClasses;
+import ru.akvine.zond.rules.support.ValidationProperty;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -31,35 +30,35 @@ public class NestedDtoWithoutValidRule extends AbstractRule implements ProjectRu
 
     @Override
     public String description() {
-        return "Сканирует проект и ищет вложенные объекты с ограничениями, на поле которых нет @Valid";
+        return "Ищет вложенные объекты, до которых не доходит каскадная валидация @Valid";
     }
 
     @Override
     public List<Violation> checkProject(List<SourceFile> sourceFiles) {
-        ProjectClasses classes = ProjectClasses.of(sourceFiles);
         ValidationRoots roots = new ValidationRoots(sourceFiles);
         ManualDtoChecks manual = new ManualDtoChecks(sourceFiles);
         List<Violation> violations = new ArrayList<>();
         for (SourceFile source : sourceFiles) {
-            for (ClassOrInterfaceDeclaration type : source.nodesOf(ClassOrInterfaceDeclaration.class)) {
+            List<TypeDeclaration<?>> types = new ArrayList<>(source.nodesOf(ClassOrInterfaceDeclaration.class));
+            types.addAll(source.nodesOf(RecordDeclaration.class));
+            for (TypeDeclaration<?> type : types) {
                 if (!roots.candidate(type) || Annotations.has(type, ENTITY) || TestClasses.isInside(type)) {
                     continue;
                 }
-                for (FieldDeclaration field : type.getFields()) {
-                    if (field.isStatic()) {
-                        continue;
-                    }
-                    for (VariableDeclarator member : field.getVariables()) {
-                        for (ClassOrInterfaceType target : member.getType().findAll(ClassOrInterfaceType.class)) {
-                            ClassOrInterfaceDeclaration nested = classes.resolve(target).orElse(null);
-                            if (nested == null || !ValidationRoots.constrained(nested)
-                                    || ValidationRoots.cascaded(type, field, member, target)
-                                    || manual.covers(roots.entries(type), type, member.getNameAsString(), nested)) {
-                                continue;
-                            }
-                            violations.add(finding(source, field, member, type, nested, roots.conditional(type)));
-                            break;
+                for (ValidationProperty property : roots.properties(type)) {
+                    for (ValidationProperty.Target target : roots.targets(property)) {
+                        if (target.cascaded()) {
+                            continue;
                         }
+                        ValidationRoots.Route route = roots.affected(property, target);
+                        TypeDeclaration<?> nested = target.declaration();
+                        if (route == null || type instanceof ClassOrInterfaceDeclaration owner
+                                && nested instanceof ClassOrInterfaceDeclaration child
+                                && manual.covers(roots.entries(type), owner, property.name(), child)) {
+                            continue;
+                        }
+                        violations.add(finding(source, property, target, !route.active()));
+                        break;
                     }
                 }
             }
@@ -67,18 +66,20 @@ public class NestedDtoWithoutValidRule extends AbstractRule implements ProjectRu
         return violations;
     }
 
-    private Violation finding(SourceFile source, FieldDeclaration field, VariableDeclarator member,
-                              ClassOrInterfaceDeclaration type, ClassOrInterfaceDeclaration nested, boolean conditional) {
-        String description = "Поле '" + member.getNameAsString() + "' класса '" + type.getNameAsString()
-                + "' без @Valid, в '" + nested.getNameAsString() + "' есть ограничения. ";
+    public Violation finding(SourceFile source, ValidationProperty property,
+                             ValidationProperty.Target target, boolean conditional) {
+        TypeDeclaration<?> type = property.owner();
+        String description = "Для поля '" + property.name() + "' класса '" + type.getNameAsString()
+                + "' не задана каскадная проверка, в '" + target.declaration().getNameAsString()
+                + "' есть ограничения. ";
         if (conditional) {
             String advice = Annotations.has(type, "JmixEntity")
                     ? "Проверьте границы валидации связи с учётом загрузки сущностей."
                     : "Сначала проверьте, включена ли валидация внешнего объекта и всех промежуточных полей.";
-            return violation(source, field, description + advice).withConfidence(Confidence.SUSPICION);
+            return violation(source, property.location(), description + advice).withConfidence(Confidence.SUSPICION);
         }
-        return violation(source, field, description + "При валидации внешнего объекта вложенные ограничения"
-                + " автоматически не проверяются. Укажите @Valid, если их нужно применить.");
+        return violation(source, property.location(), description + "Добавьте @Valid к " + property.position(target)
+                + ", если эти ограничения нужно применять при проверке внешнего объекта.");
     }
 
     @Override

@@ -33,28 +33,36 @@ public class MethodReferences {
      * @return операция, которая вызывает метод по ссылке для каждого элемента: map в {@code stream().map(a::b)}
      */
     public Optional<MethodCallExpr> perElementOperation(MethodReferenceExpr reference) {
+        return elementOperation(reference)
+                .filter(operation -> !IterationBounds.singleInvocation(operation)
+                        || CodeContexts.isRepeatedOverData(operation));
+    }
+
+    /** Для ошибок исполнения достаточно одного элемента. Ограничение количества нужно только анализу затрат. */
+    public Optional<MethodCallExpr> elementOperation(MethodReferenceExpr reference) {
+        return callbackOperation(reference);
+    }
+
+    public static Optional<MethodCallExpr> callbackOperation(Expression reference) {
         return reference.getParentNode()
                 .filter(parent -> parent instanceof MethodCallExpr)
                 .map(parent -> (MethodCallExpr) parent)
                 .filter(operation -> operation.getArguments().stream().anyMatch(argument -> argument == reference))
                 .filter(operation -> PER_ELEMENT.contains(operation.getNameAsString())
                         || SHARED_WITH_OPTIONAL.contains(operation.getNameAsString()) && isOnStream(operation))
-                .filter(operation -> !LazyPipeline.dormant(operation) && !LazyPipeline.insideDormantCallback(operation))
-                .filter(operation -> !IterationBounds.singleInvocation(operation)
-                        || CodeContexts.isRepeatedOverData(operation));
+                .filter(operation -> !LazyPipeline.dormant(operation) && !LazyPipeline.insideDormantCallback(operation));
     }
 
     /**
      * @return методы проекта, на которые указывает ссылка: для {@code priceClient::fetch} - метод fetch класса,
-     * которым объявлено поле priceClient, а если это интерфейс - его реализации. Пусто, если метод перегружен:
-     * какую из перегрузок выберет компилятор, по одной ссылке не понять
+     * которым объявлено поле priceClient, а если это интерфейс - его реализации. При неоднозначной перегрузке оставляем список пустым
      */
     public List<MethodDeclaration> targets(MethodReferenceExpr reference, ProjectClasses classes) {
         Optional<ClassOrInterfaceDeclaration> owner = ownerOf(reference, classes);
         if (owner.isEmpty()) {
             return List.of();
         }
-        List<MethodDeclaration> named = DeclaredMembers.of(owner.get()).methods(reference.getIdentifier());
+        List<MethodDeclaration> named = declarations(reference, owner.get());
         if (named.size() != 1) {
             return List.of();
         }
@@ -67,8 +75,12 @@ public class MethodReferences {
                 .filter(type -> type.getImplementedTypes().stream()
                         .anyMatch(implemented -> implemented.getNameAsString().equals(contract)))
                 .flatMap(type -> DeclaredMembers.of(type).methods(reference.getIdentifier()).stream())
-                .filter(method -> method.getBody().isPresent())
+                .filter(method -> method.getBody().isPresent() && MethodSignatures.overrides(method, named.getFirst()))
                 .toList();
+    }
+
+    public static List<MethodDeclaration> declarations(MethodReferenceExpr reference, ClassOrInterfaceDeclaration owner) {
+        return ReferenceOverloads.select(reference, DeclaredMembers.of(owner).methods(reference.getIdentifier()));
     }
 
     /**

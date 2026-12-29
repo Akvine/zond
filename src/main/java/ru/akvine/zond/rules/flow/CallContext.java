@@ -27,7 +27,7 @@ record CallContext(
         List<Relation> relations,
         SmtPath path,
         HeapState.Slice objects) {
-    private static final List<String> OBSERVATIONS = List.of(".length", ".size()", ".isEmpty()", ".isPresent()");
+    private static final List<String> OBSERVATIONS = List.of(".length", ".length()", ".size()", ".isEmpty()", ".isPresent()");
     private static final int MAX_RELATED_ARGUMENTS = 8;
     private static final String THIS = "this.";
 
@@ -71,6 +71,13 @@ record CallContext(
             Expression actual = Nodes.unwrap(call.getArgument(i));
             String symbol = FlowInterpreter.symbol(actual, state);
             String name = formal.getNameAsString();
+            if (formal.getType().isClassOrInterfaceType()
+                    && formal.getType().asClassOrInterfaceType().getNameAsString().equals("String")) {
+                FlowValue length = StringIndexBounds.literalLength(arguments.get(i));
+                if (length != null) {
+                    facts.put(name + ".length()", new FlowState.Fact(length, Set.of(name)));
+                }
+            }
             if (stable && !formal.getType().isPrimitiveType()) {
                 String type = actual.isObjectCreationExpr()
                                 && actual.asObjectCreationExpr()

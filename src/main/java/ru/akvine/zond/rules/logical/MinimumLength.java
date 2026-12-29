@@ -2,6 +2,7 @@ package ru.akvine.zond.rules.logical;
 
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.CallableDeclaration;
+import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.ArrayAccessExpr;
 import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.ConditionalExpr;
@@ -16,9 +17,13 @@ import com.github.javaparser.ast.stmt.IfStmt;
 import com.github.javaparser.ast.stmt.Statement;
 import ru.akvine.zond.rules.support.ConstantOperations;
 import ru.akvine.zond.rules.support.ConstantValues;
+import ru.akvine.zond.rules.support.FullMatchChecks;
 import ru.akvine.zond.rules.support.Guards;
+import ru.akvine.zond.rules.support.InclusiveArrayBound;
+import ru.akvine.zond.rules.support.LibrarySymbols;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.RegexFacts;
 import ru.akvine.zond.rules.support.ShiftBounds;
 import ru.akvine.zond.rules.support.text.TextPredicates;
 import ru.akvine.zond.rules.support.text.TextSearch;
@@ -28,58 +33,52 @@ import java.util.Set;
 import java.util.function.Predicate;
 
 /** Число элементов, необходимое для конкретного доступа к строке или массиву. */
-public record MinimumLength(NameExpr value, long needed, boolean array) {
+public record MinimumLength(Expression value, long needed, boolean array) {
     private static final Set<String> NON_EMPTY = Set.of("hasText", "hasLength", "isNotBlank", "isNotEmpty");
     private static final Set<String> EMPTY = Set.of("isBlank", "isEmpty");
     private static final Set<String> FRAGMENTS = Set.of("startsWith", "endsWith", "contains", "equals");
 
     public static long required(MethodCallExpr call) {
-        if (call.getArguments().isEmpty() || call.getArguments().size() > 2 || call.getScope().isEmpty()) {
-            return 0;
-        }
-        Expression text = call.getScope().get();
-        boolean character = call.getNameAsString().equals("charAt") || call.getNameAsString().equals("codePointAt");
-        boolean preceding = call.getNameAsString().equals("codePointBefore");
-        long required = 0;
-        long from = 0;
-        for (int i = 0; i < call.getArguments().size(); i++) {
-            Expression position = LocalTypes.initialExpression(call.getArgument(i));
-            Long literal = ConstantOperations.number(position);
-            if (literal != null && literal >= 0 && literal <= Integer.MAX_VALUE) {
-                required = Math.max(required, literal + (character ? 1 : 0));
-                if (i == 0) {
-                    from = literal;
-                }
-                continue;
-            }
-            Long delta = distanceFromEnd(position, text);
-            if (delta != null && delta >= 0) {
-                // substring(3, length - 2) требует минимум пять символов, включая пустой результат.
-                required = Math.max(required, from + delta + (preceding ? 1 : 0));
-            }
-        }
-        return required;
+        return TextWindow.forCall(call).minimum();
     }
 
-    private static Long distanceFromEnd(Expression position, Expression text) {
-        Expression size = position;
-        Long delta = 0L;
-        if (position instanceof BinaryExpr offset && offset.getOperator() == BinaryExpr.Operator.MINUS) {
-            size = LocalTypes.initialExpression(offset.getLeft());
-            delta = ConstantOperations.number(offset.getRight());
+    public boolean atMost(Node access, long maximum) {
+        return maximum >= Integer.MAX_VALUE || Guards.isProven(access, (condition, truth) ->
+                condition instanceof BinaryExpr comparison && atMost(comparison, truth, maximum), check -> false);
+    }
+
+    public boolean atMost(BinaryExpr comparison, boolean truth, long maximum) {
+        BinaryExpr.Operator operator = truth ? comparison.getOperator() : ShiftBounds.negate(comparison.getOperator());
+        Expression other = comparison.getRight();
+        if (!length(Nodes.unwrap(comparison.getLeft()))) {
+            if (!length(Nodes.unwrap(other))) {
+                return false;
+            }
+            operator = ShiftBounds.reverse(operator);
+            other = comparison.getLeft();
         }
-        if (size instanceof MethodCallExpr call && call.getNameAsString().equals("length")
-                && call.getArguments().isEmpty() && call.getScope().filter(scope -> TextValues.same(scope, text)).isPresent()) {
-            return delta;
+        Long bound = ConstantOperations.number(other);
+        if (bound == null) {
+            return false;
         }
-        return null;
+        return switch (operator) {
+            case LESS -> bound <= maximum + 1;
+            case LESS_EQUALS, EQUALS -> bound <= maximum;
+            default -> false;
+        };
     }
 
     public boolean proven(Node access) {
         if (needed <= 0) {
             return false;
         }
-        return Guards.isProven(access, this::sufficient, call -> false) || earlierAccess(access);
+        if (Guards.isProven(access, this::sufficient, this::checkedBounds) || earlierAccess(access)) {
+            return true;
+        }
+        Node declared = array ? null : LocalTypes.findDeclaration(value).orElse(null);
+        return InclusiveArrayBound.stable(declared)
+                && new FullMatchChecks(regex -> RegexFacts.analyze(regex, '\0')
+                .filter(facts -> facts.length() >= needed).isPresent()).proven(access, declared);
     }
 
     private boolean sufficient(Expression check, boolean truth) {
@@ -107,7 +106,8 @@ public record MinimumLength(NameExpr value, long needed, boolean array) {
         if (truth && receiver && FRAGMENTS.contains(operation) && call.getArguments().size() == 1) {
             return ConstantValues.evaluate(call.getArgument(0))
                     .filter(text -> text instanceof String literal && (literal.length() >= needed
-                            || operation.equals("startsWith") && TextPredicates.withSuffix(value, literal, needed))).isPresent();
+                            || operation.equals("startsWith") && value instanceof NameExpr name
+                            && TextPredicates.withSuffix(name, literal, needed))).isPresent();
         }
         if (needed != 1 || !(truth ? NON_EMPTY : EMPTY).contains(operation)) {
             return false;
@@ -139,19 +139,55 @@ public record MinimumLength(NameExpr value, long needed, boolean array) {
         };
     }
 
-    private boolean length(Expression expression) {
-        Expression size = LocalTypes.stableLocal(expression)
-                .flatMap(variable -> variable.getInitializer()).map(Nodes::unwrap).orElse(expression);
-        if (array) {
-            return size instanceof FieldAccessExpr field && field.getNameAsString().equals("length")
-                    && sameValue(field.getScope());
+    public boolean checkedBounds(MethodCallExpr check) {
+        String method = check.getNameAsString();
+        int count = check.getArguments().size();
+        if (!(count == 2 && method.equals("checkIndex") || count == 3 && method.equals("checkFromToIndex"))
+                || !LibrarySymbols.on(check, "java.util.Objects") || !length(check.getArgument(count - 1))) {
+            return false;
         }
+        Long position = ConstantOperations.number(check.getArgument(count - 2));
+        return position != null && position >= needed - (count == 2 ? 1 : 0);
+    }
+
+    public boolean length(Expression expression) {
+        if (array) {
+            Expression measured = measuredArray(expression);
+            return measured != null && sameValue(measured);
+        }
+        Expression size = LocalTypes.initialExpression(expression);
         return size instanceof MethodCallExpr call && call.getNameAsString().equals("length")
                 && call.getArguments().isEmpty() && call.getScope().filter(this::sameValue).isPresent();
     }
 
-    private boolean sameValue(Expression expression) {
-        return TextValues.same(expression, value);
+    public static Expression measuredArray(Expression expression) {
+        Expression size = LocalTypes.initialExpression(expression);
+        if (size instanceof FieldAccessExpr field && field.getNameAsString().equals("length")) {
+            return field.getScope();
+        }
+        if (!(size instanceof MethodCallExpr call)) {
+            return null;
+        }
+        if (call.getNameAsString().equals("getLength") && call.getArguments().size() == 1
+                && LibrarySymbols.qualified(call, "java.lang.reflect.Array")) {
+            return call.getArgument(0);
+        }
+        // Примитивный массив в asList превращается в один элемент.
+        if (call.getNameAsString().equals("size") && call.getArguments().isEmpty()
+                && call.getScope().orElse(null) instanceof MethodCallExpr view && view.getNameAsString().equals("asList")
+                && view.getTypeArguments().isEmpty() && view.getArguments().size() == 1
+                && LibrarySymbols.on(view, "java.util.Arrays")) {
+            Expression candidate = view.getArgument(0);
+            if (LocalTypes.findDeclaration(candidate).orElse(null) instanceof VariableDeclarator local
+                    && local.getType().isArrayType() && !local.getType().asArrayType().getComponentType().isPrimitiveType()) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    public boolean sameValue(Expression expression) {
+        return array ? TextValues.same(expression, value) : TextTransform.same(expression, value);
     }
 
     private boolean earlierAccess(Node access) {
@@ -186,7 +222,7 @@ public record MinimumLength(NameExpr value, long needed, boolean array) {
                     && reachesIndex(previous.getIndex()) && alwaysEvaluated(previous, root)).isPresent();
         }
         return root.findFirst(MethodCallExpr.class, previous ->
-                (previous.getNameAsString().equals("charAt") || previous.getNameAsString().equals("substring"))
+                TextWindow.POSITIONS.contains(previous.getNameAsString())
                         && previous.getScope().filter(this::sameValue).isPresent() && required(previous) >= needed
                         && alwaysEvaluated(previous, root)).isPresent();
     }

@@ -27,7 +27,7 @@ public class SelectStarRule extends AbstractRule {
 
     @Override
     public List<Violation> check(SourceFile sourceFile) {
-        return StringLiterals.findComplete(sourceFile.unit()).stream()
+        return StringLiterals.findComplete(sourceFile).stream()
                 .filter(literal -> selectsAll(literal.text()))
                 .filter(literal -> !TestClasses.isInside(literal.node()))
                 .map(literal -> violation(sourceFile, literal.node(),

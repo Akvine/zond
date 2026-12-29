@@ -30,17 +30,21 @@ public final class KnownTextLength {
     private KnownTextLength() {
     }
 
-    public static boolean sufficient(NameExpr text, long required) {
+    public static boolean sufficient(Expression text, long required) {
         if (required <= 0) {
             return false;
         }
         if (literalLength(text) >= required) {
             return true;
         }
-        Expression source = LocalTypes.stableLocal(text).flatMap(VariableDeclarator::getInitializer)
-                .map(Nodes::unwrap).orElse(null);
+        Expression source = LocalTypes.initialExpression(text);
         if (!(source instanceof MethodCallExpr call)) {
             return false;
+        }
+        if (call.getNameAsString().equals("substring") && call.getArguments().size() == 2) {
+            Long start = ConstantOperations.number(call.getArgument(0));
+            Long end = ConstantOperations.number(call.getArgument(1));
+            return start != null && end != null && start >= 0 && end <= Integer.MAX_VALUE && end - start >= required;
         }
         if (call.getArguments().size() == 1 && (call.getNameAsString().equals("toString")
                 || call.getNameAsString().equals("valueOf"))

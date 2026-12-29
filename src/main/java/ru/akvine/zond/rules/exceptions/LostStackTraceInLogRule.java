@@ -18,10 +18,8 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.support.CodeContexts;
 import ru.akvine.zond.rules.support.Guards;
 import ru.akvine.zond.rules.support.LocalTypes;
-import ru.akvine.zond.rules.support.Loggers;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.ProjectClasses;
 
@@ -38,8 +36,6 @@ public class LostStackTraceInLogRule extends AbstractRule implements ProjectRule
     private static final Pattern EXPECTED_FAILURE = Pattern.compile("(?i).*(BadCredentials|Disabled|Locked"
             + "|AccessDenied|Authentication|UsernameNotFound|Unauthorized|Forbidden|Validation|ConstraintViolation"
             + "|BindException|MethodArgumentNotValid|NumberFormat|DateTimeParse|Expired)Exception");
-    // Вместо самого исключения в лог попадает только его текст
-    private static final Set<String> TEXT_METHODS = Set.of("getMessage", "getLocalizedMessage", "toString");
     private static final String EXCEPTION_SUFFIX = "Exception";
 
     @Override
@@ -80,21 +76,13 @@ public class LostStackTraceInLogRule extends AbstractRule implements ProjectRule
     private void check(SourceFile sourceFile, Predicate<CatchClause> isPlainFailure, List<Violation> violations) {
         for (CatchClause clause : sourceFile.nodesOf(CatchClause.class)) {
             String caught = clause.getParameter().getNameAsString();
-            // Исключение выбрасывается дальше - стек уходит с ним и будет записан там, где его обработают.
-            // У InterruptedException стек ничего не говорит: это просьба остановиться, а не ошибка
-            // Исключение целиком отдано дальше - logAndPersist("onStop", e), callback.onFailure(e): стек сохранит тот,
-            // кто его получил
-            if (CodeContexts.rethrowsWithCause(clause) || handsOver(clause, caught)
-                    || INTERRUPTED.equals(clause.getParameter().getType().asString())
-                    || isExpectedFailure(clause) || isPlainFailure.test(clause)) {
+            if (INTERRUPTED.equals(clause.getParameter().getType().asString())
+                    || isExpectedFailure(clause) || isPlainFailure.test(clause)
+                    || clause.getBody().findFirst(MethodCallExpr.class, ExceptionLog::enabled).isEmpty()) {
                 continue;
             }
-            for (MethodCallExpr call : clause.getBody().findAll(MethodCallExpr.class)) {
-                if (Loggers.isLogCall(call)
-                        && Loggers.isEnabledLevel(call)
-                        && logsOnlyText(call, caught)
-                        && !passesException(call, caught)
-                        && !isClassified(call, caught)) {
+            for (MethodCallExpr call : new ExceptionCauses(clause).incompleteLogs()) {
+                if (!isClassified(call, caught)) {
                     violations.add(report(sourceFile, call, caught));
                 }
             }
@@ -151,15 +139,7 @@ public class LostStackTraceInLogRule extends AbstractRule implements ProjectRule
         return node.findAncestor(CatchClause.class).isPresent();
     }
 
-    // e.getMessage() где-либо в аргументах
-    private boolean logsOnlyText(MethodCallExpr logCall, String caught) {
-        return logCall.getArguments().stream()
-                .flatMap(argument -> argument.findAll(MethodCallExpr.class).stream())
-                .anyMatch(call -> TEXT_METHODS.contains(call.getNameAsString())
-                        && call.getScope().filter(scope -> scope.toString().equals(caught)).isPresent());
-    }
-
-    private Violation report(SourceFile file, MethodCallExpr log, String caught) {
+    public Violation report(SourceFile file, MethodCallExpr log, String caught) {
         for (Expression argument : log.getArguments()) {
             if (!(Nodes.unwrap(argument) instanceof MethodCallExpr detail) || !detail.getArguments().isEmpty()
                     || detail.getScope().filter(scope -> named(scope, caught)).isEmpty()) {
@@ -193,19 +173,5 @@ public class LostStackTraceInLogRule extends AbstractRule implements ProjectRule
 
     private boolean named(Expression expression, String caught) {
         return Nodes.unwrap(expression) instanceof NameExpr name && name.getNameAsString().equals(caught);
-    }
-
-    // logAndPersist("onStop", e): исключение целиком ушло в свой метод, а не в логгер
-    private boolean handsOver(CatchClause clause, String caught) {
-        return clause.getBody().findAll(MethodCallExpr.class).stream()
-                .filter(call -> !Loggers.isLogCall(call))
-                .anyMatch(call -> passesException(call, caught));
-    }
-
-    // Само исключение передано отдельным аргументом
-    private boolean passesException(MethodCallExpr logCall, String caught) {
-        return logCall.getArguments().stream()
-                .map(Nodes::unwrap)
-                .anyMatch(argument -> argument.isNameExpr() && argument.asNameExpr().getNameAsString().equals(caught));
     }
 }

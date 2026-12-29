@@ -4,20 +4,18 @@ import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
-import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.SimpleName;
 import com.github.javaparser.ast.expr.UnaryExpr;
 import com.github.javaparser.ast.nodeTypes.NodeWithAnnotations;
-import com.github.javaparser.ast.nodeTypes.NodeWithSimpleName;
 import com.github.javaparser.ast.stmt.DoStmt;
 import com.github.javaparser.ast.stmt.ForStmt;
 import com.github.javaparser.ast.stmt.IfStmt;
 import com.github.javaparser.ast.stmt.Statement;
-import com.github.javaparser.ast.stmt.SynchronizedStmt;
 import com.github.javaparser.ast.stmt.WhileStmt;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.Confidence;
@@ -29,7 +27,11 @@ import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.CodeContexts;
+import ru.akvine.zond.rules.support.BeanLocks;
 import ru.akvine.zond.rules.support.BeanScopes;
+import ru.akvine.zond.rules.support.ConstantValues;
+import ru.akvine.zond.rules.support.LazyPipeline;
+import ru.akvine.zond.rules.support.ParallelPipelines;
 import ru.akvine.zond.rules.support.Guards;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Lifecycle;
@@ -40,10 +42,8 @@ import ru.akvine.zond.rules.support.TestClasses;
 
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -105,13 +105,15 @@ public class MutableStateInSingletonBeanRule implements ProjectRule {
         return violations;
     }
 
-    private void checkFile(SourceFile sourceFile, Map<String, List<MethodCallExpr>> setterCalls, Lifecycle lifecycle,
+    public void checkFile(SourceFile sourceFile, Map<String, List<MethodCallExpr>> setterCalls, Lifecycle lifecycle,
                            ThreadReach reach, List<Violation> violations) {
         for (ClassOrInterfaceDeclaration type : sourceFile.nodesOf(ClassOrInterfaceDeclaration.class)) {
             if (!isSingletonBean(type)) {
                 continue;
             }
 
+            ParallelPipelines streams = ParallelPipelines.of(sourceFile);
+            BeanLocks locks = new BeanLocks(type, streams, false);
             for (FieldDeclaration field : type.getFields()) {
                 if (field.isStatic() || field.isFinal() || field.isVolatile() || isContainerManaged(field)) {
                     continue;
@@ -119,7 +121,7 @@ public class MutableStateInSingletonBeanRule implements ProjectRule {
 
                 for (VariableDeclarator variable : field.getVariables()) {
                     boolean loopFlag = isLoopFlag(type, variable.getNameAsString());
-                    Set<String> writers = findWriters(type, variable.getNameAsString(), loopFlag, lifecycle, setterCalls);
+                    Set<String> writers = findWriters(type, variable, loopFlag, lifecycle, setterCalls, locks, streams);
                     // Сеттера в коде нет, но Lombok его создаст - и поле сможет поменять любой, у кого есть бин.
                     // Если его вызывают только при запуске (из @PostConstruct другого бина) либо не вызывают
                     // вовсе, поле во время работы не меняется
@@ -144,7 +146,7 @@ public class MutableStateInSingletonBeanRule implements ProjectRule {
                             sourceFile.path(),
                             variable.getBegin().map(position -> position.line).orElse(0),
                             "Поле '" + variable.getNameAsString() + "' singleton-бина '" + type.getNameAsString()
-                                    + "' изменяется без синхронизации в методе " + String.join(", ", writers)
+                                    + "' изменяется без общей синхронизации с другими обращениями в методе " + String.join(", ", writers)
                                     + problem + (singleThread ? SINGLE_THREAD_NOTE : ""));
                     violations.add(singleThread ? violation.withConfidence(Confidence.SUSPICION) : violation);
                 }
@@ -164,7 +166,7 @@ public class MutableStateInSingletonBeanRule implements ProjectRule {
 
     // @Scope("prototype"), @RequestScope, @StepScope - у каждого запроса или шага свой экземпляр
     // Все методы, которые пишут в поле, вызываются только из однопоточного кода: main, запуск, операция JMX
-    private boolean isWrittenBySingleThread(ClassOrInterfaceDeclaration type, Set<String> writers, ThreadReach reach) {
+    public boolean isWrittenBySingleThread(ClassOrInterfaceDeclaration type, Set<String> writers, ThreadReach reach) {
         if (writers.stream().anyMatch(writer -> writer.endsWith(LOMBOK_SETTER))) {
             return false;
         }
@@ -174,7 +176,7 @@ public class MutableStateInSingletonBeanRule implements ProjectRule {
         return !methods.isEmpty() && methods.stream().allMatch(method -> reach.of(method) == ThreadReach.Reach.SINGLE);
     }
 
-    private boolean isSingletonBean(ClassOrInterfaceDeclaration type) {
+    public boolean isSingletonBean(ClassOrInterfaceDeclaration type) {
         Set<String> annotations = annotationNames(type);
         return annotations.stream().anyMatch(BEAN_ANNOTATIONS::contains)
                 && !annotations.contains(CONFIGURATION_PROPERTIES)
@@ -182,7 +184,7 @@ public class MutableStateInSingletonBeanRule implements ProjectRule {
     }
 
     // Все вызовы set*(...) проекта по имени метода: сеттеры от Lombok в коде не объявлены, их ищут по вызовам
-    private Map<String, List<MethodCallExpr>> setterCalls(List<SourceFile> sourceFiles) {
+    public Map<String, List<MethodCallExpr>> setterCalls(List<SourceFile> sourceFiles) {
         Map<String, List<MethodCallExpr>> calls = new HashMap<>();
         for (SourceFile sourceFile : sourceFiles) {
             for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
@@ -195,7 +197,7 @@ public class MutableStateInSingletonBeanRule implements ProjectRule {
     }
 
     // Вызов сеттера этого бина вне запуска и остановки. Объект, тип которого не определить, считается этим бином
-    private boolean isCalledAtRuntime(ClassOrInterfaceDeclaration type, String setter,
+    public boolean isCalledAtRuntime(ClassOrInterfaceDeclaration type, String setter,
                                       Map<String, List<MethodCallExpr>> setterCalls, Lifecycle lifecycle) {
         String typeName = type.getNameAsString();
         return setterCalls.getOrDefault(setter, List.of()).stream()
@@ -209,13 +211,13 @@ public class MutableStateInSingletonBeanRule implements ProjectRule {
                 .anyMatch(call -> !lifecycle.isAtStartupOrShutdown(call));
     }
 
-    private boolean isInTestOnlyMethod(Node node) {
+    public boolean isInTestOnlyMethod(Node node) {
         return node.findAncestor(MethodDeclaration.class)
                 .filter(method -> Annotations.hasAny(method, TEST_ONLY_ANNOTATIONS))
                 .isPresent();
     }
 
-    private boolean isStopMethod(MethodDeclaration method) {
+    public boolean isStopMethod(MethodDeclaration method) {
         return Annotations.has(method, PRE_DESTROY) || STOP_METHOD.matcher(method.getNameAsString()).matches();
     }
 
@@ -223,7 +225,7 @@ public class MutableStateInSingletonBeanRule implements ProjectRule {
      * Флаг цикла: {@code while (running)} в другом потоке читает поле, а остановка его меняет. Без volatile
      * запись при остановке - ошибка, даже если больше поле никто не трогает
      */
-    private boolean isLoopFlag(ClassOrInterfaceDeclaration type, String fieldName) {
+    public boolean isLoopFlag(ClassOrInterfaceDeclaration type, String fieldName) {
         Stream<Expression> conditions = Stream.concat(
                 Stream.concat(type.findAll(WhileStmt.class).stream().map(WhileStmt::getCondition),
                         type.findAll(DoStmt.class).stream().map(DoStmt::getCondition)),
@@ -234,7 +236,7 @@ public class MutableStateInSingletonBeanRule implements ProjectRule {
                         && part.asFieldAccessExpr().getNameAsString().equals(fieldName)));
     }
 
-    private boolean isContainerManaged(NodeWithAnnotations<?> node) {
+    public boolean isContainerManaged(NodeWithAnnotations<?> node) {
         return annotationNames(node).stream().anyMatch(CONTAINER_MANAGED_ANNOTATIONS::contains);
     }
 
@@ -242,12 +244,12 @@ public class MutableStateInSingletonBeanRule implements ProjectRule {
      * @return имена методов, в которых полю присваивается значение; конструкторы сюда не попадают
      */
     // name -> setName
-    private String setterName(String fieldName) {
+    public String setterName(String fieldName) {
         return SETTER + Character.toUpperCase(fieldName.charAt(0)) + fieldName.substring(1);
     }
 
     // Тело из одного присваивания полю значения параметра; проверка аргумента перед ним (Assert.notNull) не мешает
-    private boolean isPlainSetter(MethodDeclaration method, String fieldName) {
+    public boolean isPlainSetter(MethodDeclaration method, String fieldName) {
         if (!method.getNameAsString().equals(setterName(fieldName)) || method.getParameters().size() != 1
                 || method.getBody().isEmpty()) {
             return false;
@@ -267,73 +269,59 @@ public class MutableStateInSingletonBeanRule implements ProjectRule {
                 && Nodes.unwrap(assignment.getValue()).toString().equals(parameter);
     }
 
-    private Set<String> findWriters(ClassOrInterfaceDeclaration type, String fieldName, boolean loopFlag,
-                                    Lifecycle lifecycle, Map<String, List<MethodCallExpr>> setterCalls) {
-        Set<String> writers = new LinkedHashSet<>();
+    public Set<String> findWriters(ClassOrInterfaceDeclaration type, VariableDeclarator field, boolean loopFlag,
+                                   Lifecycle lifecycle, Map<String, List<MethodCallExpr>> setterCalls,
+                                   BeanLocks locks, ParallelPipelines streams) {
+        String fieldName = field.getNameAsString();
+        List<BeanLocks.Access> accesses = new ArrayList<>();
         for (MethodDeclaration method : type.getMethods()) {
-            // Методы запуска (@EventListener(ApplicationReadyEvent.class), CommandLineRunner.run, setApplicationContext)
-            // выполняются один раз, пока бин еще не обслуживает запросы
-            if (method.isStatic() || method.isSynchronized() || CodeContexts.isStartupMethod(method)
-                    || isContainerManaged(method) && !(loopFlag && Annotations.has(method, PRE_DESTROY))) {
+            if (method.isStatic() || Annotations.hasAny(method, TEST_ONLY_ANNOTATIONS)
+                    || method.findFirst(SimpleName.class, name -> name.getIdentifier().equals(fieldName)).isEmpty()) {
                 continue;
             }
-
-            // Метод только для тестов: в рабочем приложении его никто не вызывает
-            if (Annotations.hasAny(method, TEST_ONLY_ANNOTATIONS)) {
-                continue;
-            }
-            boolean shadowed = isShadowed(method, fieldName);
-            boolean writes = writeTargets(method)
-                    .filter(target -> !isInsideSynchronizedBlock(target, method))
-                    .filter(target -> !CodeContexts.isUnderExplicitLock(target))
-                    .filter(target -> !isLazyInitialization(target, fieldName))
-                    .anyMatch(target -> isField(target, fieldName, shadowed));
-            // void setClock(Clock clock) { this.clock = clock; } - простой сеттер зависимости или настройки. Как и
-            // сеттер от Lombok, он опасен, только если его вызывают во время работы, а не в тестах и не при запуске
-            if (writes && isPlainSetter(method, fieldName)
+            boolean lifecycleOnly = (isContainerManaged(method) || lifecycle.isLifecycleOnly(method))
+                    && !(loopFlag && isStopMethod(method));
+            if (isPlainSetter(method, fieldName)
                     && !isCalledAtRuntime(type, method.getNameAsString(), setterCalls, lifecycle)) {
                 continue;
             }
-            // Запись при запуске и остановке не страшна. Кроме флага цикла: его сбрасывают как раз при остановке,
-            // пока цикл еще крутится в другом потоке
-            boolean skipped = writes && lifecycle.isLifecycleOnly(method)
-                    && !(loopFlag && isStopMethod(method));
-            if (writes && !skipped) {
-                writers.add("'" + method.getNameAsString() + "'");
+            for (Expression site : method.findAll(Expression.class)) {
+                if (!references(site, field) || Nodes.enclosingCallable(site).orElse(null) != method
+                        || lifecycleOnly && !CodeContexts.isDeferred(site) && streams.enclosing(site).isEmpty()
+                        || streams.skipped(site) || LazyPipeline.insideDormantCallback(site)
+                        || ConstantValues.isUnreachable(site, method)) {
+                    continue;
+                }
+                boolean write = writes(site);
+                if (write && isLazyInitialization(site, fieldName)) {
+                    continue;
+                }
+                accesses.add(locks.access(method, site, write));
             }
         }
-        return writers;
+        return BeanLocks.unsafeWriters(accesses);
     }
 
-    // x = ..., x += ..., x++, --x
-    private Stream<Expression> writeTargets(MethodDeclaration method) {
-        Stream<Expression> assigned = method.findAll(AssignExpr.class).stream().map(AssignExpr::getTarget);
-        Stream<Expression> incremented = method.findAll(UnaryExpr.class).stream()
-                .filter(unary -> unary.getOperator().name().endsWith("INCREMENT")
-                        || unary.getOperator().name().endsWith("DECREMENT"))
-                .map(UnaryExpr::getExpression);
-        return Stream.concat(assigned, incremented);
+    public static boolean references(Expression site, VariableDeclarator field) {
+        String name = field.getNameAsString();
+        return (site.isNameExpr() && site.asNameExpr().getNameAsString().equals(name)
+                || site.isFieldAccessExpr() && site.asFieldAccessExpr().getNameAsString().equals(name))
+                && LocalTypes.findDeclaration(site).orElse(null) == field;
     }
 
-    // this.x - всегда поле; просто x - поле, только если в методе нет одноименной переменной или параметра
-    private boolean isField(Expression target, String fieldName, boolean shadowed) {
-        if (target.isFieldAccessExpr()) {
-            return target.asFieldAccessExpr().getScope().isThisExpr()
-                    && target.asFieldAccessExpr().getNameAsString().equals(fieldName);
+    public static boolean writes(Expression site) {
+        Node node = site;
+        while (node.getParentNode().orElse(null) instanceof Expression parent && parent.isEnclosedExpr()) {
+            node = parent;
         }
-        return !shadowed && target.isNameExpr() && target.asNameExpr().getNameAsString().equals(fieldName);
-    }
-
-    private boolean isShadowed(MethodDeclaration method, String fieldName) {
-        Stream<String> variables = method.findAll(VariableDeclarator.class).stream()
-                .map(NodeWithSimpleName::getNameAsString);
-        Stream<String> parameters = method.findAll(Parameter.class).stream()
-                .map(NodeWithSimpleName::getNameAsString);
-        return Stream.concat(variables, parameters).anyMatch(fieldName::equals);
+        Node parent = node.getParentNode().orElse(null);
+        return parent instanceof AssignExpr assignment && assignment.getTarget() == node
+                || parent instanceof UnaryExpr unary && (unary.getOperator().name().endsWith("INCREMENT")
+                        || unary.getOperator().name().endsWith("DECREMENT"));
     }
 
     // if (cache == null) { cache = ... } - ленивая инициализация: о ней сообщает jr:175, дважды об одном не говорим
-    private boolean isLazyInitialization(Expression target, String fieldName) {
+    public boolean isLazyInitialization(Expression target, String fieldName) {
         return target.findAncestor(IfStmt.class)
                 .filter(branch -> Guards.isNullCheck(branch.getCondition(), fieldName)
                         || branch.getCondition().findAll(BinaryExpr.class).stream()
@@ -341,19 +329,8 @@ public class MutableStateInSingletonBeanRule implements ProjectRule {
                 .isPresent();
     }
 
-    private boolean isInsideSynchronizedBlock(Node node, MethodDeclaration method) {
-        Optional<Node> current = node.getParentNode();
-        while (current.isPresent() && current.get() != method) {
-            if (current.get() instanceof SynchronizedStmt) {
-                return true;
-            }
-            current = current.get().getParentNode();
-        }
-        return false;
-    }
-
     // Сравниваем по простому имени, чтобы поймать и короткую, и полную запись аннотации
-    private Set<String> annotationNames(NodeWithAnnotations<?> node) {
+    public Set<String> annotationNames(NodeWithAnnotations<?> node) {
         return node.getAnnotations().stream()
                 .map(annotation -> annotation.getName().getIdentifier())
                 .collect(Collectors.toSet());

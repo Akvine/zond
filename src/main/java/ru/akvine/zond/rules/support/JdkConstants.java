@@ -10,9 +10,9 @@ import java.util.Optional;
 /** Значения стандартных констант без загрузки и выполнения классов проверяемого проекта. */
 public final class JdkConstants {
     private static final Map<String, Map<String, Object>> VALUES = Map.of(
-            "Byte", Map.of("MIN_VALUE", (int) Byte.MIN_VALUE, "MAX_VALUE", (int) Byte.MAX_VALUE,
+            "Byte", Map.of("MIN_VALUE", Byte.MIN_VALUE, "MAX_VALUE", Byte.MAX_VALUE,
                     "SIZE", Byte.SIZE, "BYTES", Byte.BYTES),
-            "Short", Map.of("MIN_VALUE", (int) Short.MIN_VALUE, "MAX_VALUE", (int) Short.MAX_VALUE,
+            "Short", Map.of("MIN_VALUE", Short.MIN_VALUE, "MAX_VALUE", Short.MAX_VALUE,
                     "SIZE", Short.SIZE, "BYTES", Short.BYTES),
             "Integer", Map.of("MIN_VALUE", Integer.MIN_VALUE, "MAX_VALUE", Integer.MAX_VALUE,
                     "SIZE", Integer.SIZE, "BYTES", Integer.BYTES),

@@ -158,10 +158,14 @@ final class TheoryProbe {
             SeqExpr<CharSort> text = string(call.getScope().orElseThrow(Unsupported::new));
             BitVecExpr length = z.mkInt2BV(32, z.mkLength(text));
             BitVecExpr start = integer(call.getArgument(0));
-            if (call.getNameAsString().equals("charAt")) {
+            String operation = call.getNameAsString();
+            if (operation.equals("charAt") || operation.equals("codePointAt")) {
                 return z.mkNot(z.mkBVULT(start, length));
             }
-            if (!call.getNameAsString().equals("substring")) {
+            if (operation.equals("codePointBefore")) {
+                return z.mkNot(z.mkAnd(z.mkBVULT(z.mkBV(0, 32), start), z.mkBVULE(start, length)));
+            }
+            if (!operation.equals("substring") && !operation.equals("subSequence")) {
                 throw new Unsupported();
             }
             BitVecExpr end = call.getArguments().size() == 2 ? integer(call.getArgument(1)) : length;

@@ -38,6 +38,8 @@ public class RepositoryCallInLoopRule extends AbstractRule implements ProjectRul
     private static final String BATCH_ADVICE = ". При обработке нескольких элементов возможны отдельные "
             + "запросы к БД (N+1). Проверьте число запросов и возможность пакетной обработки "
             + "через findAllById, saveAll или запрос с IN.";
+    private static final String PARTITION_ADVICE = ". Цикл обрабатывает пакеты. Для этой операции не удалось "
+            + "подтвердить передачу текущего пакета целиком. Сверьте её аргументы и количество запросов на пакет.";
     private static final RuleParameter MAX_CALL_DEPTH = new RuleParameter(
             "max-call-depth", 3, "На сколько вызовов вглубь от цикла искать обращение к репозиторию; 0 - не искать");
 
@@ -72,7 +74,8 @@ public class RepositoryCallInLoopRule extends AbstractRule implements ProjectRul
                 }
                 describe(reference, graph, classes)
                         .filter(problem -> !lifecycle.isAtStartupOrShutdown(reference) && !DatabaseIterations.fixedTestCases(reference))
-                        .ifPresent(problem -> violations.add(violation(sourceFile, reference, problem.text() + repetitions(reference) + BATCH_ADVICE)
+                        .ifPresent(problem -> violations.add(violation(sourceFile, reference, problem.text()
+                                + repetitions(reference) + (DatabasePartitions.consumesBatch(reference) ? PARTITION_ADVICE : BATCH_ADVICE))
                                 .withEvidence(problem.evidence(reference))
                                 .withConfidence(problem.confidence())));
             }
@@ -82,13 +85,15 @@ public class RepositoryCallInLoopRule extends AbstractRule implements ProjectRul
                 // Загрузка справочников при запуске выполняется один раз, в том числе из start(), который вызывает
                 // @PostConstruct другого бина; вызов, за которым цикл кончается, - тоже
                 // Задача, которую в цикле только ставят в расписание, выполняется позже и не по числу элементов
-                if (!CodeContexts.isRepeatedOverData(call) || CodeContexts.isInCatch(call) || Loops.endsIteration(call)
-                        || DatabaseIterations.excluded(call) || DatabaseIterations.batchCursor(call, graph)) {
+                if (!DatabaseIterations.overData(call) || CodeContexts.isInCatch(call) || Loops.endsIteration(call)
+                        || DatabaseIterations.excluded(call) || DatabaseIterations.batchCursor(call, graph)
+                        || BatchQueries.covers(call, graph)) {
                     continue;
                 }
                 describe(call, graph)
                         .filter(problem -> !lifecycle.isAtStartupOrShutdown(call) && !DatabaseIterations.fixedTestCases(call))
-                        .filter(problem -> problem.chain().isPresent() || !DatabasePartitions.consumesBatch(call))
+                        .filter(problem -> problem.chain().isPresent() || !DatabasePartitions.consumesBatch(call)
+                                && !DatabasePartitions.bindsChunk(call))
                         .ifPresent(problem -> violations.add(report(sourceFile, call, problem)));
             }
         }
@@ -105,6 +110,9 @@ public class RepositoryCallInLoopRule extends AbstractRule implements ProjectRul
         } else if (DatabaseIterations.insideTestAssertion(call)) {
             confidence = Confidence.SUSPICION;
             advice = ". Запрос выполняется внутри тестовой проверки. Оцените число итераций на тестовых данных.";
+        } else if (DatabasePartitions.sourceOf(call) != null) {
+            confidence = confidence == Confidence.CONFIRMED ? Confidence.PROBABLE : confidence;
+            advice = PARTITION_ADVICE;
         } else if (problem.chain().filter(CallChains.Found::conditional).isPresent()) {
             confidence = confidence == Confidence.CONFIRMED ? Confidence.PROBABLE : confidence;
             advice = ". Путь к операции зависит от ветвления или вызова обработчика."
@@ -154,8 +162,7 @@ public class RepositoryCallInLoopRule extends AbstractRule implements ProjectRul
 
         // enrich(order) в цикле, а запрос к БД - внутри enrich или еще глубже
         for (MethodDeclaration target : graph.targetsOf(call)) {
-            Optional<CallChains.Found> found = CallChains.operation(graph, target, value(MAX_CALL_DEPTH), edge -> false,
-                    node -> describeRepositoryCall(node, graph), DatabaseIterations::excluded);
+            Optional<CallChains.Found> found = findOperation(graph, call, target);
             if (found.isPresent()) {
                 return Optional.of(new LoopOperation(
                         "Вызов '" + call.getNameAsString() + "(...)' в цикле приводит к операции с БД '"
@@ -178,8 +185,7 @@ public class RepositoryCallInLoopRule extends AbstractRule implements ProjectRul
                     Confidence.PROBABLE));
         }
         for (MethodDeclaration target : targets) {
-            Optional<CallChains.Found> found = CallChains.operation(graph, target, value(MAX_CALL_DEPTH), edge -> false,
-                    node -> describeRepositoryCall(node, graph), DatabaseIterations::excluded);
+            Optional<CallChains.Found> found = findOperation(graph, reference, target);
             if (found.isPresent()) {
                 return Optional.of(new LoopOperation(
                         "Ссылка на метод '" + Nodes.text(reference) + "' в операции " + operation + "(...) обращается к"
@@ -188,6 +194,15 @@ public class RepositoryCallInLoopRule extends AbstractRule implements ProjectRul
             }
         }
         return Optional.empty();
+    }
+
+    public Optional<CallChains.Found> findOperation(CallGraph graph, Node site, MethodDeclaration target) {
+        int depth = value(MAX_CALL_DEPTH);
+        ForwardedBatches batches = new ForwardedBatches(graph, site, target, depth);
+        return CallChains.operation(graph, target, depth, edge -> BatchQueries.covers(edge.site(), graph),
+                node -> describeRepositoryCall(node, graph).filter(operation -> !batches.covers(node)
+                        && !(node instanceof MethodCallExpr call && BatchQueries.covers(call, graph))),
+                DatabaseIterations::excluded);
     }
 
     private Optional<String> describeRepositoryCall(Node node, CallGraph graph) {
@@ -201,7 +216,7 @@ public class RepositoryCallInLoopRule extends AbstractRule implements ProjectRul
         return graph.operations().executesSql(call) ? "Операция с БД" : "Обращение к репозиторию";
     }
 
-    private String describeCall(MethodCallExpr call) {
-        return call.getScope().get() + "." + call.getNameAsString();
+    public String describeCall(MethodCallExpr call) {
+        return call.getScope().map(receiver -> Nodes.text(receiver) + ".").orElse("") + call.getNameAsString();
     }
 }

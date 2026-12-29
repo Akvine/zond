@@ -52,7 +52,7 @@ public class QueryTexts {
                 continue;
             }
             Set<Node> otherSources = null;
-            for (StringLiterals.LiteralText literal : StringLiterals.findComplete(source.unit())) {
+            for (StringLiterals.LiteralText literal : StringLiterals.findComplete(source)) {
                 if (!QUERY.matcher(literal.text()).matches() || TestClasses.isInside(literal.node())
                         || SqlSources.usedFragment(literal.node())) {
                     continue;

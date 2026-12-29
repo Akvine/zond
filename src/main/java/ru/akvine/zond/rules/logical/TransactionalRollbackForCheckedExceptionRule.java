@@ -9,12 +9,12 @@ import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
-import ru.akvine.zond.rules.Rule;
+import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.CheckedExceptionPaths;
-import ru.akvine.zond.rules.support.TestTransactions;
 import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.RollbackDefaults;
+import ru.akvine.zond.rules.support.TestTransactions;
 import ru.akvine.zond.rules.support.TransactionalAnnotations;
 
 import java.util.ArrayList;
@@ -23,8 +23,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 @Component
-public class TransactionalRollbackForCheckedExceptionRule implements Rule {
-    private static final String SNEAKY_THROWS = "SneakyThrows";
+public class TransactionalRollbackForCheckedExceptionRule implements ProjectRule {
     // Методы этих интерфейсов проверяемых исключений не бросают: @SneakyThrows над runnable.run() ничего не прячет
     private static final Set<String> SAFE_FUNCTIONAL_TYPES = Set.of(
             "Runnable", "Supplier", "Consumer", "BiConsumer", "Function", "BiFunction", "Predicate", "BiPredicate",
@@ -54,10 +53,20 @@ public class TransactionalRollbackForCheckedExceptionRule implements Rule {
     }
 
     @Override
-    public List<Violation> check(SourceFile sourceFile) {
+    public List<Violation> checkProject(List<SourceFile> sources) {
+        RollbackDefaults defaults = new RollbackDefaults(sources);
         List<Violation> violations = new ArrayList<>();
-        for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
-            if (method.isPrivate() || method.getThrownExceptions().isEmpty() && !Annotations.has(method, SNEAKY_THROWS)) {
+        for (SourceFile source : sources) {
+            inspect(source, defaults, violations);
+        }
+        return violations;
+    }
+
+    public void inspect(SourceFile sourceFile, RollbackDefaults defaults, List<Violation> violations) {
+        List<MethodDeclaration> methods = sourceFile.nodesOf(MethodDeclaration.class);
+        CheckedExceptionPaths paths = new CheckedExceptionPaths(methods);
+        for (MethodDeclaration method : methods) {
+            if (method.isPrivate() || !paths.candidate(method)) {
                 continue;
             }
             AnnotationExpr transaction = TransactionalAnnotations.transactionOf(method).orElse(null);
@@ -65,30 +74,42 @@ public class TransactionalRollbackForCheckedExceptionRule implements Rule {
                     || TestTransactions.completion(method) != TestTransactions.Completion.APPLICATION) {
                 continue;
             }
-            List<CheckedExceptionPaths.Exit> exits = CheckedExceptionPaths.escaping(method);
+            boolean allExceptions = defaults.allExceptions(sourceFile);
+            CheckedExceptionPaths.Analysis analysis = paths.inspect(method);
+            List<CheckedExceptionPaths.Exit> exits = analysis.exits();
             if (exits.isEmpty()) {
-                if (Annotations.has(method, SNEAKY_THROWS) && !callsOnlySafeFunctions(method)
+                if (!allExceptions && analysis.unresolvedHiddenCall() && !callsOnlySafeFunctions(method)
                         && !TransactionalAnnotations.hasRollbackRule(transaction)) {
-                    violations.add(violation(sourceFile, method, "@SneakyThrows на @Transactional-методе '"
+                    String prefix = CheckedExceptionPaths.hidesChecked(method)
+                            ? "@SneakyThrows на @Transactional-методе '"
+                            : "Вызов помощника с @SneakyThrows из @Transactional-метода '";
+                    violations.add(violation(sourceFile, method, prefix
                             + method.getNameAsString() + "' может пробросить проверяемое исключение без throws."
                             + " Задайте rollbackFor для исключений, при которых требуется откат"));
                 }
                 continue;
             }
             List<CheckedExceptionPaths.Exit> uncovered = exits.stream()
-                    .filter(exit -> !TransactionalAnnotations.coversChecked(transaction, method, exit.type()))
+                    .filter(exit -> !TransactionalAnnotations.coversChecked(transaction, exit.hierarchy(), allExceptions))
                     .toList();
             if (uncovered.isEmpty()) {
                 continue;
             }
             boolean known = uncovered.stream().anyMatch(CheckedExceptionPaths.Exit::checked);
             String names = uncovered.stream().map(CheckedExceptionPaths.Exit::type).collect(Collectors.joining(", "));
-            Violation finding = violation(sourceFile, method, "@Transactional без подходящего rollbackFor над методом '"
-                    + method.getNameAsString() + "', который может бросить checked-исключение " + names
-                    + ". При таком выходе Spring по умолчанию не откатит транзакцию" + (known ? "" : UNKNOWN_NOTE));
-            violations.add(known ? finding : finding.withConfidence(Confidence.SUSPICION));
+            boolean explicit = uncovered.stream().allMatch(exit ->
+                    TransactionalAnnotations.rollbackDecision(transaction, exit.hierarchy())
+                            == TransactionalAnnotations.RollbackDecision.EXCLUDE);
+            String message = explicit
+                    ? "Метод '" + method.getNameAsString() + "' может выбросить " + names
+                            + ". Правило noRollbackFor или dontRollbackOn исключает откат при таком выходе."
+                            + " Проверьте, что изменения следует сохранить"
+                    : "@Transactional без подходящего rollbackFor над методом '" + method.getNameAsString()
+                            + "', который может бросить checked-исключение " + names
+                            + ". При таком выходе Spring по умолчанию не откатит транзакцию";
+            Violation finding = violation(sourceFile, method, message + (known ? "" : UNKNOWN_NOTE));
+            violations.add(known && !explicit ? finding : finding.withConfidence(Confidence.SUSPICION));
         }
-        return violations;
     }
 
     @Override
@@ -101,13 +122,13 @@ public class TransactionalRollbackForCheckedExceptionRule implements Rule {
         return ErrorType.LOGICAL;
     }
 
-    private Violation violation(SourceFile sourceFile, MethodDeclaration method, String message) {
+    public Violation violation(SourceFile sourceFile, MethodDeclaration method, String message) {
         return new Violation(errorLevel(), errorType(), code(), name(), sourceFile.path(),
                 method.getBegin().map(position -> position.line).orElse(0), message);
     }
 
     // execute(Runnable task) { task.run(); }: все вызовы в теле - методы функциональных интерфейсов из параметров
-    private boolean callsOnlySafeFunctions(MethodDeclaration method) {
+    public boolean callsOnlySafeFunctions(MethodDeclaration method) {
         Set<String> safeParameters = method.getParameters().stream()
                 .filter(parameter -> SAFE_FUNCTIONAL_TYPES.contains(LocalTypes.typeName(parameter.getType())))
                 .map(parameter -> parameter.getNameAsString())

@@ -78,6 +78,22 @@ public final class FlowAccessPaths {
         return candidate;
     }
 
+    /** Только непосредственное чтение поля. Вычисляемый геттер может возвращать новое значение при каждом вызове. */
+    public static String returnedField(MethodDeclaration getter) {
+        if (getter == null || getter.isStatic() || !getter.getParameters().isEmpty() || getter.getBody().isEmpty()) {
+            return null;
+        }
+        BlockStmt body = getter.getBody().get();
+        if (body.getStatements().size() != 1 || !(body.getStatement(0) instanceof ReturnStmt ret)) {
+            return null;
+        }
+        Expression value = ret.getExpression().map(Nodes::unwrap).orElse(null);
+        if (value instanceof NameExpr name) {
+            return name.getNameAsString();
+        }
+        return value instanceof FieldAccessExpr access && access.getScope().isThisExpr() ? access.getNameAsString() : null;
+    }
+
     public static String heapName(Expression expression, FlowState state) {
         Expression current = Nodes.unwrap(expression);
         String suffix = "";
@@ -96,17 +112,7 @@ public final class FlowAccessPaths {
                 MethodDeclaration getter = beanGetter
                         ? Types.declaration(call).orElseGet(() -> localGetter(call))
                         : state.accessorTarget(call);
-                if (getter == null || getter.isStatic() || getter.getBody().isEmpty()) {
-                    return null;
-                }
-                BlockStmt body = getter.getBody().get();
-                if (body.getStatements().size() != 1 || !(body.getStatement(0) instanceof ReturnStmt ret)) {
-                    return null;
-                }
-                Expression value = ret.getExpression().orElse(null);
-                String field = value instanceof NameExpr n
-                        ? n.getNameAsString()
-                        : value instanceof FieldAccessExpr f && f.getScope().isThisExpr() ? f.getNameAsString() : null;
+                String field = returnedField(getter);
                 if (field == null
                         || !(getter.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration c)
                         || !beanGetter && !getter.isFinal() && !getter.isPrivate() && !c.isFinal()

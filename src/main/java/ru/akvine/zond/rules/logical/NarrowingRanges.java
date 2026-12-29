@@ -38,6 +38,7 @@ public final class NarrowingRanges {
     private static final IntegralRange UNKNOWN = IntegralRange.full(true);
 
     private final Map<Node, IntegralRange> arguments = new IdentityHashMap<>();
+    private final Map<Node, ReachingDefinitions> definitions = new IdentityHashMap<>();
     private final Set<Node> active = Collections.newSetFromMap(new IdentityHashMap<>());
     private int remaining = MAX_EXPRESSIONS;
 
@@ -93,7 +94,10 @@ public final class NarrowingRanges {
         if (declared instanceof VariableDeclarator variable) {
             return convert(variable(value, variable), variable.getTypeAsString());
         }
-        if (declared instanceof Parameter parameter && !ConstantValues.isReassigned(parameter)) {
+        if (declared instanceof Parameter parameter) {
+            if (ConstantValues.isReassigned(parameter)) {
+                return convert(assigned(value, parameter), parameter.getTypeAsString());
+            }
             IntegralRange known = arguments.get(parameter);
             return convert(known != null ? known : incoming(parameter), parameter.getTypeAsString());
         }
@@ -107,23 +111,31 @@ public final class NarrowingRanges {
         if (!ConstantValues.isReassigned(variable)) {
             return variable.getInitializer().map(this::evaluate).orElse(UNKNOWN);
         }
+        return assigned(value, variable);
+    }
+
+    public Set<Node> writes(Expression value) {
         if (!(value instanceof NameExpr name)) {
-            return UNKNOWN;
+            return Set.of();
         }
-        Set<Node> writes = Nodes.enclosingCallable(name).flatMap(method ->
-                ReachingDefinitions.of(method).definitionsOf(name)).orElse(Set.of());
+        return Nodes.enclosingCallable(name).flatMap(method -> definitions
+                .computeIfAbsent(method, ReachingDefinitions::forValueReads).definitionsOf(name)).orElse(Set.of());
+    }
+
+    public IntegralRange assigned(Expression value, Node declaration) {
         IntegralRange merged = null;
-        for (Node write : writes) {
-            Expression source;
-            if (write == variable && variable.getInitializer().isPresent()) {
-                source = variable.getInitializer().get();
+        for (Node write : writes(value)) {
+            IntegralRange part;
+            if (write == declaration && write instanceof VariableDeclarator variable && variable.getInitializer().isPresent()) {
+                part = evaluate(variable.getInitializer().get());
+            } else if (write == declaration && write instanceof Parameter parameter) {
+                part = arguments.containsKey(parameter) ? arguments.get(parameter) : incoming(parameter);
             } else if (write instanceof AssignExpr assignment && assignment.getOperator() == AssignExpr.Operator.ASSIGN
-                    && LocalTypes.findDeclaration(assignment.getTarget()).orElse(null) == variable) {
-                source = assignment.getValue();
+                    && LocalTypes.findDeclaration(assignment.getTarget()).orElse(null) == declaration) {
+                part = evaluate(assignment.getValue());
             } else {
                 return UNKNOWN;
             }
-            IntegralRange part = evaluate(source);
             merged = merged == null ? part : merged.union(part);
         }
         return merged == null ? UNKNOWN : merged;
@@ -159,6 +171,23 @@ public final class NarrowingRanges {
     }
 
     private IntegralRange result(MethodCallExpr call) {
+        if (JdbcLobLength.matches(call)) {
+            return IntegralRange.of(0, Long.MAX_VALUE, true);
+        }
+        if (call.getArguments().size() == 2 && (call.getNameAsString().equals("min")
+                || call.getNameAsString().equals("max")) && LibrarySymbols.on(call, "java.lang.Math")) {
+            IntegralRange left = evaluate(call.getArgument(0));
+            IntegralRange right = evaluate(call.getArgument(1));
+            boolean wide = left.wide() || right.wide();
+            if (call.getNameAsString().equals("min")) {
+                return IntegralRange.of(Math.min(left.min(), right.min()), Math.min(left.max(), right.max()), wide);
+            }
+            return IntegralRange.of(Math.max(left.min(), right.min()), Math.max(left.max(), right.max()), wide);
+        }
+        DataSizeConversion size = DataSizeConversion.of(call).orElse(null);
+        if (size != null) {
+            return size.range(this);
+        }
         long count = StreamCardinality.countLimit(call);
         if (count >= 0) {
             return IntegralRange.of(0, count, true);

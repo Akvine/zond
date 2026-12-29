@@ -72,6 +72,10 @@ public class ElementTypes {
      * не определить
      */
     public Optional<Type> of(Parameter parameter) {
+        return of(parameter, 0);
+    }
+
+    public static Optional<Type> of(Parameter parameter, int depth) {
         if (!parameter.getType().isUnknownType()
                 || !(parameter.getParentNode().orElse(null) instanceof LambdaExpr lambda)
                 || !(lambda.getParentNode().orElse(null) instanceof MethodCallExpr call)) {
@@ -83,6 +87,15 @@ public class ElementTypes {
                 && call.getArguments().getLast().orElse(null) == lambda) {
             return mapParameter(call, position, parameters);
         }
+        return callbackParameter(call, position, parameters, depth);
+    }
+
+    /** Позиция одинакова для ссылки на метод и явной лямбды. */
+    public static Optional<Type> callbackParameter(MethodCallExpr call, int position, int parameters) {
+        return callbackParameter(call, position, parameters, 0);
+    }
+
+    public static Optional<Type> callbackParameter(MethodCallExpr call, int position, int parameters, int depth) {
         Optional<Expression> iterated = iteratedBy(call, parameters);
         if (iterated.isEmpty()) {
             return Optional.empty();
@@ -90,7 +103,9 @@ public class ElementTypes {
         Source source = sourceOf(iterated.get());
         boolean pairOfMap = FOR_EACH.equals(call.getNameAsString()) && parameters == PAIR;
         return writtenType(source.expression())
-                .flatMap(type -> elementOf(type, source.view(), pairOfMap ? position : -1));
+                .flatMap(type -> elementOf(type, source.view(), pairOfMap ? position : -1))
+                .or(() -> source.view() == View.ITSELF && !pairOfMap
+                        ? FactoryElements.of(source.expression(), depth) : Optional.empty());
     }
 
     public static Optional<Type> mapParameter(MethodCallExpr call, int position, int parameters) {
@@ -122,7 +137,8 @@ public class ElementTypes {
             return Optional.empty();
         }
         Source source = sourceOf(loop.get().getIterable());
-        return writtenType(source.expression()).flatMap(type -> elementOf(type, source.view(), -1));
+        return writtenType(source.expression()).flatMap(type -> elementOf(type, source.view(), -1))
+                .or(() -> source.view() == View.ITSELF ? FactoryElements.of(source.expression(), 0) : Optional.empty());
     }
 
     /** Тип значения list.get(index), если он записан в объявлении списка. */
@@ -208,7 +224,7 @@ public class ElementTypes {
                     && (VALUES.equals(method) || KEY_SET.equals(method));
             if (ofMap) {
                 view = VALUES.equals(method) ? View.VALUES : View.KEYS;
-            } else if (!SAME_ELEMENT_METHODS.contains(method)) {
+            } else if (!SAME_ELEMENT_METHODS.contains(method) || method.equals("stream") && !call.getArguments().isEmpty()) {
                 break;
             }
             current = Nodes.unwrap(call.getScope().get());

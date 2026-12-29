@@ -40,6 +40,7 @@ public class FileSystemSourceLoader implements SourceLoader {
      * Решатель типов, с которым разобран файл: по нему правила находят класс по его имени
      */
     public static final DataKey<TypeSolver> TYPE_SOLVER = new DataKey<>() {};
+    public static final DataKey<List<Path>> SOURCE_DEPENDENCIES = new DataKey<>() {};
 
     private final IncrementalJava cache = new IncrementalJava();
 
@@ -135,6 +136,7 @@ public class FileSystemSourceLoader implements SourceLoader {
                 unit.setData(SpringPropertyMetadata.KEY, properties);
                 unit.setData(Node.SYMBOL_RESOLVER_KEY, symbols);
                 unit.setData(TYPE_SOLVER, resolver.solver());
+                unit.setData(SOURCE_DEPENDENCIES, scope.sources());
                 attach(unit, contracts, implementations, declarations);
             }
         }

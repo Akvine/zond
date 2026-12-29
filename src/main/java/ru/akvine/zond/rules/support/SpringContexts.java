@@ -42,7 +42,7 @@ public final class SpringContexts {
             return at(site, inherited ? Scope.DECLARATIVE : Scope.NONE).established();
         }
 
-        private Scope at(Node site, Scope initial) {
+        public Scope at(Node site, Scope initial) {
             if (initial == Scope.TEST && !boundaries.isEmpty()) {
                 initial = switch (ManualTransactions.at(site, boundaries, true)) {
                     case ACTIVE -> Scope.TEST;
@@ -104,17 +104,16 @@ public final class SpringContexts {
         if (ready != null) {
             return ready;
         }
-        Context context = inspect(method);
+        Context context = inspect(method, operations.sitesOf(method));
         Context existing = contexts.putIfAbsent(method, context);
         return existing == null ? context : existing;
     }
 
-    private Context inspect(MethodDeclaration method) {
+    public static Context inspect(MethodDeclaration method, List<Node> sites) {
         if (method.getBody().isEmpty()) {
             return NONE;
         }
         Scope entry = entryScope(method);
-        List<Node> sites = operations.sitesOf(method);
         TransactionTemplates templates = TransactionTemplates.inspect(method, sites);
         List<ManualTransactions.Boundary> manual =
                 entry.established() && entry != Scope.TEST ? List.of() : ManualTransactions.collect(sites, entry == Scope.TEST);

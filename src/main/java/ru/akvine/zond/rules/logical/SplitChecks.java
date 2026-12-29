@@ -1,76 +1,44 @@
 package ru.akvine.zond.rules.logical;
 
 import com.github.javaparser.ast.Node;
-import com.github.javaparser.ast.body.VariableDeclarator;
-import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
-import ru.akvine.zond.rules.support.ConstantOperations;
 import ru.akvine.zond.rules.support.FullMatchChecks;
 import ru.akvine.zond.rules.support.Guards;
 import ru.akvine.zond.rules.support.InclusiveArrayBound;
 import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.LocalTypes;
-import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.RegexArguments;
 import ru.akvine.zond.rules.support.RegexFacts;
-import ru.akvine.zond.rules.support.text.TextSearch;
 
 import java.util.Optional;
-import java.util.Set;
 
 public record SplitChecks(char delimiter, long index, boolean keepTail, boolean required) {
-    private static final Set<String> CONTAINS = Set.of("contains", "startsWith", "endsWith");
-
-    public static boolean proven(MethodCallExpr split, long index) {
-        if (!RegexArguments.firstIsPattern(split) || index < 0 || split.getScope().isEmpty()) {
+    public static boolean proven(Node access, SplitOperation operation, long index, SplitSources sources) {
+        if (operation.limit() == null || operation.delimiter() == null || operation.exceedsLimit(index) || index < 0) {
             return false;
         }
-        Long limit = split.getArguments().size() == 1 ? Long.valueOf(0) : ConstantOperations.number(split.getArgument(1));
-        if (limit == null || limit > 0 && limit <= index) {
-            return false;
-        }
-        Expression text = Nodes.unwrap(split.getScope().get());
-        String pattern = string(split.getArgument(0)).orElse("");
-        Character separator = separator(pattern);
-        if (separator == null) {
-            return false;
-        }
-        if (index == 1 && separator == '.' && text instanceof MethodCallExpr call && decimalPart(call, split)) {
+        MethodCallExpr split = operation.call();
+        Expression text = operation.text();
+        String literal = operation.delimiter().text();
+        long needed = operation.separators(index);
+        if (needed == 1 && literal.equals(".") && text instanceof MethodCallExpr call && decimalPart(call, split)) {
             return true;
         }
-        String fixed = string(text).orElse(null);
-        if (fixed != null) {
-            int length = fixed.length();
-            if (limit == 0) {
-                while (length > 0 && fixed.charAt(length - 1) == separator) {
-                    length--;
-                }
-            }
-            return length > 0 && fixed.substring(0, length).chars().filter(c -> c == separator).count() >= index;
+        SplitGuards guards = new SplitGuards(access, operation, index, sources);
+        if (guards.proven()) {
+            return true;
         }
         Node declared = LocalTypes.findDeclaration(text).orElse(null);
-        if (!InclusiveArrayBound.stable(declared)) {
+        if (literal.length() != 1 || !InclusiveArrayBound.stable(declared)) {
             return false;
         }
-        boolean contains = Guards.isProven(split, (condition, truth) -> {
-            if (condition instanceof BinaryExpr comparison) {
-                TextSearch found = TextSearch.successful(comparison, truth);
-                return found != null && found.contains(text, separator);
-            }
-            return truth && condition instanceof MethodCallExpr call
-                && CONTAINS.contains(call.getNameAsString()) && call.getArguments().size() == 1
-                && call.getScope().flatMap(LocalTypes::findDeclaration).orElse(null) == declared
-                && string(call.getArgument(0)).filter(value -> value.indexOf(separator) >= 0).isPresent();
-        }, call -> false);
-        if (contains && limit != 0 && index == 1) {
-            return true;
-        }
-        SplitChecks test = new SplitChecks(separator, index, limit != 0, contains);
-        return new FullMatchChecks(test::sufficient).proven(split, declared);
+        boolean contains = Guards.isProven(access, (test, truth) -> guards.matches(test, truth, true), call -> false);
+        SplitChecks test = new SplitChecks(literal.charAt(0), needed, operation.keepsTail(index), contains);
+        return new FullMatchChecks(test::sufficient).proven(access, declared);
     }
 
-    private static boolean decimalPart(MethodCallExpr text, MethodCallExpr split) {
+    public static boolean decimalPart(MethodCallExpr text, MethodCallExpr split) {
         if (!text.getNameAsString().equals("toPlainString") || !text.getArguments().isEmpty()
                 || text.getScope().filter(scope -> LibraryTypes.isType(scope, "java.math.BigDecimal")).isEmpty()) {
             return false;

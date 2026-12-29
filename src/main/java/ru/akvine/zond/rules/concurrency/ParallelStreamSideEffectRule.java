@@ -1,6 +1,9 @@
 package ru.akvine.zond.rules.concurrency;
 
+import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.MethodReferenceExpr;
+import com.github.javaparser.ast.nodeTypes.NodeWithSimpleName;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
@@ -10,9 +13,11 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.CollectionKinds;
-import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.ConstantValues;
 import ru.akvine.zond.rules.support.Nodes;
-import ru.akvine.zond.rules.support.StreamChains;
+import ru.akvine.zond.rules.support.ParallelPipelines;
+import ru.akvine.zond.rules.support.SharedCollections;
+import ru.akvine.zond.rules.support.SharedLocks;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -21,10 +26,7 @@ import java.util.Set;
 
 @Component
 public class ParallelStreamSideEffectRule extends AbstractRule {
-    private static final Set<String> PARALLEL_METHODS = Set.of("parallelStream", "parallel");
-    private static final Set<String> FOR_EACH_METHODS = Set.of("forEach", "forEachOrdered", "peek", "map", "filter");
-    private static final Set<String> MUTATING_METHODS =
-            Set.of("add", "addAll", "put", "putAll", "remove", "push", "offer", "append", "merge");
+    private static final Set<String> SEQUENCES = Set.of("StringBuilder", "StringJoiner", "StringBuffer");
 
     @Override
     public String code() {
@@ -39,18 +41,14 @@ public class ParallelStreamSideEffectRule extends AbstractRule {
     @Override
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
-        for (MethodCallExpr parallel : sourceFile.nodesOf(MethodCallExpr.class)) {
-            if (!PARALLEL_METHODS.contains(parallel.getNameAsString()) || !parallel.getArguments().isEmpty()) {
-                continue;
-            }
-
-            StreamChains.callsAfter(parallel).stream()
-                    .filter(operation -> FOR_EACH_METHODS.contains(operation.getNameAsString()))
-                    .flatMap(operation -> operation.getArguments().stream())
+        for (ParallelPipelines.Pipeline pipeline : ParallelPipelines.of(sourceFile).pipelines()) {
+            pipeline.callbacks().stream()
+                    .filter(ParallelPipelines.Callback::concurrent)
+                    .map(ParallelPipelines.Callback::action)
                     .map(this::findSharedCollection)
                     .flatMap(Optional::stream)
                     .findFirst()
-                    .ifPresent(collection -> violations.add(violation(sourceFile, parallel,
+                    .ifPresent(collection -> violations.add(violation(sourceFile, pipeline.mode(),
                             "Параллельный стрим пишет в '" + collection + "' из нескольких потоков: обычная"
                                     + " коллекция к этому не готова - элементы теряются, возможно"
                                     + " ArrayIndexOutOfBoundsException; собирайте результат через collect(...)")));
@@ -71,30 +69,40 @@ public class ParallelStreamSideEffectRule extends AbstractRule {
     /**
      * @return коллекция, в которую пишет действие стрима, если она не рассчитана на несколько потоков
      */
-    private Optional<String> findSharedCollection(Expression action) {
-        // results::add - парсер хранит results как тип, поэтому переменную ищем по имени
-        if (action.isMethodReferenceExpr()) {
-            Expression scope = action.asMethodReferenceExpr().getScope();
-            if (!MUTATING_METHODS.contains(action.asMethodReferenceExpr().getIdentifier())) {
-                return Optional.empty();
-            }
-            String name = scope.isTypeExpr() ? LocalTypes.typeName(scope.asTypeExpr().getType()) : scope.toString();
-            return LocalTypes.findDeclaration(action, name)
-                    .filter(declaration -> !CollectionKinds.isThreadSafeDeclaration(declaration))
-                    .map(declaration -> name);
+    public Optional<String> findSharedCollection(Expression action) {
+        if (action instanceof MethodReferenceExpr reference) {
+            return shared(SharedCollections.root(reference), reference.getIdentifier(), action);
         }
+        for (MethodCallExpr call : action.findAll(MethodCallExpr.class)) {
+            String method = call.getNameAsString();
+            boolean algorithm = SharedCollections.algorithm(call);
+            if (!algorithm && !SharedCollections.writes(method) && !method.equals("append")
+                    || ConstantValues.isUnreachable(call, action) || SharedLocks.serializes(call, action)) {
+                continue;
+            }
+            Expression receiver = algorithm ? call.getArgument(0) : call.getScope().orElse(null);
+            if (receiver != null) {
+                Optional<String> value = shared(SharedCollections.root(receiver), algorithm ? "add" : method, action);
+                if (value.isPresent()) {
+                    return value;
+                }
+            }
+        }
+        return Optional.empty();
+    }
 
-        // item -> results.add(item); коллекция должна быть объявлена вне лямбды и не быть потокобезопасной
-        return action.findAll(MethodCallExpr.class).stream()
-                .filter(call -> MUTATING_METHODS.contains(call.getNameAsString()))
-                .map(MethodCallExpr::getScope)
-                .flatMap(Optional::stream)
-                .filter(scope -> scope.isNameExpr() || scope.isFieldAccessExpr())
-                .filter(scope -> LocalTypes.findDeclaration(scope)
-                        .filter(declaration -> !Nodes.isInside(declaration, action))
-                        .isPresent())
-                .filter(scope -> !CollectionKinds.isThreadSafe(scope))
-                .map(Expression::toString)
-                .findFirst();
+    public Optional<String> shared(Node declared, String method, Expression action) {
+        if (!(declared instanceof NodeWithSimpleName<?> name) || Nodes.isInside(declared, action)
+                || CollectionKinds.isThreadSafeDeclaration(declared)) {
+            return Optional.empty();
+        }
+        String type = CollectionKinds.implementation(declared).orElse("");
+        boolean sequence = SEQUENCES.contains(type) && (method.equals("append") || method.equals("add"));
+        boolean container = type.endsWith("List") || type.endsWith("Set") || type.endsWith("Queue")
+                || type.endsWith("Deque") || type.endsWith("Map") || type.equals("Collection");
+        if (sequence || container && SharedCollections.writes(method)) {
+            return Optional.of(name.getNameAsString());
+        }
+        return Optional.empty();
     }
 }

@@ -1,7 +1,6 @@
 package ru.akvine.zond.rules.streams;
 
 import com.github.javaparser.ast.expr.Expression;
-import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import ru.akvine.zond.rules.support.ConstantOperations;
 import ru.akvine.zond.rules.support.ConstantValues;
@@ -12,7 +11,6 @@ import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.NonEmptyLists;
 import ru.akvine.zond.rules.support.text.CharacterValue;
 
-import java.util.HashSet;
 import java.util.Set;
 
 /** Верхняя граница размера потока. Непонятный оператор, включая flatMap, прерывает доказательство. */
@@ -39,12 +37,7 @@ public final class StreamCardinality {
                 || call.getArgument(0) != collector || call.getScope().isEmpty()) {
             return false;
         }
-        Expression stream = call.getScope().get();
-        if (atMostOne(stream)) {
-            return true;
-        }
-        Expression key = Nodes.unwrap(collector.getArgument(0));
-        return (StreamKeySource.identity(key) || stringIdentity(key)) && distinctStrings(stream);
+        return atMostOne(call.getScope().orElseThrow());
     }
 
     public static boolean atMostOne(Expression stream) {
@@ -90,7 +83,7 @@ public final class StreamCardinality {
                 LibraryTypes.matches(source, COLLECTIONS) || LibraryTypes.matches(source, OPTIONALS)).isPresent();
     }
 
-    private static long rangeSize(MethodCallExpr call) {
+    public static long rangeSize(MethodCallExpr call) {
         Long start = ConstantOperations.number(call.getArgument(0));
         Long end = ConstantOperations.number(call.getArgument(1));
         if (start == null || end == null) {
@@ -194,39 +187,5 @@ public final class StreamCardinality {
         }
         String type = LocalTypes.typeOf(argument).orElse("");
         return type.isBlank() || type.endsWith("[]") ? UNKNOWN : 1;
-    }
-
-    private static boolean distinctStrings(Expression input) {
-        Expression current = input;
-        for (int step = 0; step < LIMIT; step++) {
-            if (!(LocalTypes.initialExpression(current) instanceof MethodCallExpr method)) {
-                return false;
-            }
-            if (method.getNameAsString().equals("of") && LibrarySymbols.qualified(method, STREAM)) {
-                Set<String> seen = new HashSet<>();
-                for (Expression value : method.getArguments()) {
-                    if (!value.isStringLiteralExpr() || !seen.add(value.asStringLiteralExpr().asString())) {
-                        return false;
-                    }
-                }
-                return true;
-            }
-            if (!SAME_OR_FEWER.contains(method.getNameAsString()) || method.getScope().isEmpty()) {
-                return false;
-            }
-            current = method.getScope().get();
-        }
-        return false;
-    }
-
-    private static boolean stringIdentity(Expression key) {
-        if (!(key instanceof LambdaExpr lambda) || lambda.getParameters().size() != 1
-                || !(lambda.getExpressionBody().orElse(null) instanceof MethodCallExpr call)
-                || !call.getNameAsString().equals("valueOf") || call.getArguments().size() != 1
-                || !LibrarySymbols.qualified(call, "java.lang.String")) {
-            return false;
-        }
-        Expression input = Nodes.unwrap(call.getArgument(0));
-        return input.isNameExpr() && input.asNameExpr().getNameAsString().equals(lambda.getParameter(0).getNameAsString());
     }
 }

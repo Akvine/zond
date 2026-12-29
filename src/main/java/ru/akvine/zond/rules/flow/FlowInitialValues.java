@@ -17,6 +17,7 @@ import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.IntegerLiteralExpr;
 import com.github.javaparser.ast.expr.LiteralExpr;
 import com.github.javaparser.ast.expr.LongLiteralExpr;
+import com.github.javaparser.ast.expr.StringLiteralExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.type.Type;
@@ -72,6 +73,9 @@ public final class FlowInitialValues {
             return FlowValue.maybeNull("поле помечено @Nullable", variable);
         }
         boolean nonNull = hasAnnotation(field.getAnnotations(), NON_NULL_ANNOTATIONS);
+        if (field.isFinal() && variable.getInitializer().orElse(null) instanceof StringLiteralExpr literal) {
+            return FlowValue.notNull("поле задано строковым литералом", literal);
+        }
         if (field.isFinal() && variable.getType().isArrayType()) {
             long length = initialArrayLength(variable.getInitializer().orElse(null));
             if (length >= 0) {

@@ -55,7 +55,7 @@ public abstract class AbstractSqlWithoutWhereRule extends AbstractRule {
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> findings = new ArrayList<>();
         Set<String> declarations = new HashSet<>();
-        for (StringLiterals.LiteralText literal : StringLiterals.findComplete(sourceFile.unit())) {
+        for (StringLiterals.LiteralText literal : StringLiterals.findComplete(sourceFile)) {
             if (isSqlContext(literal.node()) && !isJavaMigration(literal.node()) && unrestricted(literal.text())
                     && !SqlSources.usedFragment(literal.node()) && !TestDataSources.inMemory(sourceFile, literal.node())) {
                 findings.add(violation(sourceFile, literal.node(), message(normalize(literal.text()))));

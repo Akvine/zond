@@ -4,39 +4,31 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** Ссылки на параметры в запросах Spring Data и их SpEL-выражениях. */
-public record RepositoryBindings(String masked, List<QueryParameters.Token> tokens, Set<String> names,
-                                 Set<String> positions) {
+public record RepositoryBindings(String masked, List<QueryParameters.Token> tokens, QueryExpressionReferences expressions) {
     private static final Pattern EXPRESSION = Pattern.compile("[:?][#$]\\{");
-    private static final Pattern EXPRESSION_REFERENCE = Pattern.compile("#([\\p{L}_$][\\p{L}\\d_$]*)|\\[(\\d+)\\]");
     private static final Pattern NUMBER = Pattern.compile("\\?(\\d+)");
 
     public static RepositoryBindings parse(String query) {
         QueryParameters parameters = QueryParameters.parse(query);
         Matcher expression = EXPRESSION.matcher(parameters.masked());
+        QueryExpressionReferences references = new QueryExpressionReferences();
         if (!expression.find()) {
-            return new RepositoryBindings(parameters.masked(), parameters.tokens(), Set.of(), Set.of());
+            return new RepositoryBindings(parameters.masked(), parameters.tokens(), references);
         }
         List<QueryParameters.Token> tokens = new ArrayList<>();
-        Set<String> names = new LinkedHashSet<>();
-        Set<String> positions = new LinkedHashSet<>();
         int nextToken = 0;
         int end;
         do {
             end = expressionEnd(parameters.masked(), expression.end());
-            Matcher reference = EXPRESSION_REFERENCE.matcher(parameters.masked()).region(expression.end(), end);
-            while (reference.find()) {
-                if (reference.group(1) != null) {
-                    names.add(reference.group(1));
-                } else {
-                    positions.add(reference.group(2));
-                }
+            if (query.charAt(expression.start() + 1) == '#') {
+                boolean closed = end > expression.end() && query.charAt(end - 1) == '}';
+                references.inspect(closed ? query.substring(expression.end(), end - 1) : "");
             }
             // Внутри SpEL двоеточие относится к тернарному оператору или литералу Map.
             while (nextToken < parameters.tokens().size() && parameters.tokens().get(nextToken).offset() < end) {
@@ -47,7 +39,7 @@ public record RepositoryBindings(String masked, List<QueryParameters.Token> toke
             }
         } while (expression.find(end));
         tokens.addAll(parameters.tokens().subList(nextToken, parameters.tokens().size()));
-        return new RepositoryBindings(parameters.masked(), List.copyOf(tokens), names, positions);
+        return new RepositoryBindings(parameters.masked(), List.copyOf(tokens), references);
     }
 
     public static int expressionEnd(String text, int start) {
@@ -61,10 +53,6 @@ public record RepositoryBindings(String masked, List<QueryParameters.Token> toke
             }
         }
         return text.length();
-    }
-
-    public boolean references(String name, int position) {
-        return names.contains(name) || positions.contains(Integer.toString(position));
     }
 
     public boolean containsZero() {

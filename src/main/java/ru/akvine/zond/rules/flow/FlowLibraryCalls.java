@@ -33,7 +33,6 @@ public final class FlowLibraryCalls {
             "Path");
     // ArrayList, HashMap, LinkedHashSet, ConcurrentLinkedQueue и массивы
     private static final Pattern SIZED_SUFFIX = Pattern.compile("(List|Set|Map|Queue|Deque|Collection|\\[])$");
-    private static final Set<String> INDEX_CONSUMERS = Set.of("charAt", "substring");
     private static final String OR_ELSE = "orElse";
     // throwNotFound(id), rethrow(e), sneakyThrow(e): метод только бросает исключение (но не throwIfInvalid(x))
     private static final Pattern THROWING_HELPER =
@@ -144,7 +143,7 @@ public final class FlowLibraryCalls {
                 && hasSizeContract(call.getScope().get())) {
             return Result.returned(FlowValue.number(0, FlowValue.MAX));
         }
-        if (INDEX_CONSUMERS.contains(method)
+        if (StringIndexBounds.OPERATIONS.contains(method)
                 && !arguments.isEmpty()
                 && call.getScope().isPresent()) {
             return Result.action(Action.CHECK_INDEX);

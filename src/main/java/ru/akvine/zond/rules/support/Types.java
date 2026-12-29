@@ -35,6 +35,7 @@ import com.github.javaparser.resolution.model.SymbolReference;
 import com.github.javaparser.resolution.model.typesystem.ReferenceTypeImpl;
 import com.github.javaparser.resolution.types.ResolvedReferenceType;
 import com.github.javaparser.resolution.types.ResolvedType;
+import com.github.javaparser.symbolsolver.javaparsermodel.declarations.JavaParserFieldDeclaration;
 import com.github.javaparser.symbolsolver.javaparsermodel.declarations.JavaParserParameterDeclaration;
 import com.github.javaparser.symbolsolver.javaparsermodel.declarations.JavaParserVariableDeclaration;
 import lombok.experimental.UtilityClass;
@@ -114,6 +115,20 @@ public class Types {
 
         // false, если какого-то предка разрешить не удалось и список может быть неполным
         private boolean complete = true;
+
+        public boolean containsLibrary(Set<String> candidates) {
+            for (String candidate : candidates) {
+                if (libraryNames.contains(candidate)) {
+                    return true;
+                }
+                if (candidate.indexOf(PACKAGE_SEPARATOR) >= 0 && visited.contains(candidate)
+                        && sources.stream().noneMatch(source ->
+                        source.getFullyQualifiedName().filter(candidate::equals).isPresent())) {
+                    return true;
+                }
+            }
+            return false;
+        }
     }
 
     /**
@@ -284,6 +299,7 @@ public class Types {
     /**
      * Является ли тип одним из библиотечных либо их наследником. Собственный класс проекта с таким же именем
      * (свой Scanner, свой Files) не подходит, а его наследник от библиотечного - подходит.
+     * Принимает простые имена и полные имена известных классов. Для полных имён пакет должен совпадать.
      *
      * @return true - является; false - все предки известны и среди них таких нет; пусто - тип неизвестен
      * либо известен не полностью
@@ -403,7 +419,16 @@ public class Types {
 
     public synchronized Optional<ResolvedMethodDeclaration> resolveDirectly(MethodCallExpr call) {
         try {
-            return MethodReceivers.unresolved(call) ? Optional.empty() : Optional.of(call.resolve());
+            if (MethodReceivers.unresolved(call)) {
+                return Optional.empty();
+            }
+            ResolvedMethodDeclaration known = StaticOverloads.lookup(call);
+            if (known != null) {
+                return Optional.of(known);
+            }
+            ResolvedMethodDeclaration selected = call.resolve();
+            StaticOverloads.remember(call, selected);
+            return Optional.of(selected);
         } catch (RuntimeException | StackOverflowError unresolved) {
             return Optional.empty();
         }
@@ -458,27 +483,56 @@ public class Types {
             if (expression.isFieldAccessExpr()) {
                 return Optional.of(valueType(expression.asFieldAccessExpr().resolve().getType()));
             }
-            if (expression instanceof MethodCallExpr call && MethodReceivers.unresolved(call)) {
-                return Lombok.resolve(call);
+            if (!(expression instanceof MethodCallExpr method)) {
+                return Optional.of(valueType(expression.calculateResolvedType()));
             }
-            ResolvedType inferred = valueType(expression.calculateResolvedType());
-            if (inferred.isTypeVariable() && expression instanceof MethodCallExpr call) {
+            if (MethodReceivers.resultUnavailable(method)) {
+                return Lombok.resolve(method);
+            }
+            ResolvedType inferred = valueType(concreteSourceResult(method).orElseGet(() -> MethodReceivers.calculate(method)));
+            if (inferred.isTypeVariable()) {
                 // В цепочках наследования решатель иногда возвращает параметр базового класса
                 // вместо аргумента, подставленного получателем конкретного вызова.
-                return GenericSignatures.of(call)
+                return GenericSignatures.of(method)
                         .map(GenericSignatures.Signature::result)
                         .filter(ResolvedType::isReferenceType)
                         .or(() -> Optional.of(inferred));
             }
-            if (expression instanceof MethodCallExpr call
-                    && call.getParentNode().orElse(null) instanceof MethodCallExpr next
-                    && next.getScope().orElse(null) == call) {
-                return GenericSignatures.fluentResult(call, inferred).or(() -> Optional.of(inferred));
+            if (method.getParentNode().orElse(null) instanceof MethodCallExpr next
+                    && next.getScope().orElse(null) == method) {
+                return GenericSignatures.fluentResult(method, inferred).or(() -> Optional.of(inferred));
             }
             return Optional.of(inferred);
         } catch (RuntimeException | StackOverflowError exception) {
             return Lombok.resolve(expression).or(() -> elementType(expression));
         }
+    }
+
+    /** Только точное объявление в исходниках и результат без подстановки переменных типа. */
+    public synchronized Optional<ResolvedType> concreteSourceResult(MethodCallExpr call) {
+        if (!call.containsData(CALL_TARGET) || call.getTypeArguments().isPresent()
+                || call.getScope().filter(scope -> !scope.isNameExpr() && !scope.isThisExpr()).isPresent()) {
+            return Optional.empty();
+        }
+        CallTarget target = call.getData(CALL_TARGET);
+        if (!(target.declaration().orElse(null) instanceof MethodDeclaration declaration)
+                || !declaration.getTypeParameters().isEmpty() || target.method().isEmpty()) {
+            return Optional.empty();
+        }
+        Type written = declaration.getType();
+        if (!written.isPrimitiveType() && (!written.isClassOrInterfaceType()
+                || written.asClassOrInterfaceType().getTypeArguments().isPresent())) {
+            return Optional.empty();
+        }
+        try {
+            ResolvedType result = target.method().get().getReturnType();
+            if (result.isPrimitive() || result.isReferenceType() && result.asReferenceType().typeParametersValues().isEmpty()) {
+                return Optional.of(result);
+            }
+        } catch (RuntimeException | StackOverflowError unavailable) {
+            // Отсутствие типа в сигнатуре не исключает вывода по выражению.
+        }
+        return Optional.empty();
     }
 
     // Первый запрос всегда проходит через JavaParser. У обычных параметров и локальных переменных
@@ -498,12 +552,18 @@ public class Types {
             }
         }
 
+        ResolvedType fieldType = FieldBindings.lookup(usage);
+        if (fieldType != null) {
+            return fieldType;
+        }
         ResolvedValueDeclaration declaration = usage.resolve();
         ResolvedType type = valueType(declaration.getType());
         if (declaration instanceof JavaParserParameterDeclaration parameter) {
             rememberLocalType(parameter.getWrappedNode(), usage, type);
         } else if (declaration instanceof JavaParserVariableDeclaration local) {
             rememberLocalType(local.getWrappedNode(), usage, type);
+        } else if (declaration instanceof JavaParserFieldDeclaration field) {
+            FieldBindings.remember(usage, field.getVariableDeclarator(), type);
         }
         return type;
     }
@@ -666,7 +726,7 @@ public class Types {
         }
 
         Hierarchy hierarchy = hierarchy(usage, type);
-        if (hierarchy.libraryNames.stream().anyMatch(libraryTypes::contains)) {
+        if (hierarchy.containsLibrary(libraryTypes)) {
             return Optional.of(true);
         }
         return hierarchy.complete ? Optional.of(false) : Optional.empty();
@@ -750,6 +810,13 @@ public class Types {
             ancestors.addAll(type.getAncestors(true));
         } catch (RuntimeException | StackOverflowError exception) {
             hierarchy.complete = false;
+        }
+
+        // У некоторых перечислений JavaParser возвращает в getAncestors только интерфейсы.
+        if (type.isEnum() && ancestors.stream().noneMatch(parent -> parent.getQualifiedName().equals("java.lang.Enum"))) {
+            hierarchy.names.add("Enum");
+            hierarchy.libraryNames.add("Enum");
+            hierarchy.visited.add("java.lang.Enum");
         }
 
         // Имена из extends / implements берем и текстом: предок из неподключенной библиотеки решателю неизвестен

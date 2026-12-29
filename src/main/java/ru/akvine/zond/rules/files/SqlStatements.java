@@ -7,6 +7,7 @@ import ru.akvine.zond.rules.support.SqlLexer;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BiConsumer;
 import java.util.function.IntConsumer;
 import java.util.regex.Pattern;
 
@@ -26,7 +27,7 @@ public class SqlStatements {
             Pattern.compile("^\\s*(--\\s*changeset\\b.*|go\\s*)$", Pattern.CASE_INSENSITIVE);
 
     /**
-     * @param text команда без комментариев, пробелы и переводы строк сведены к одному пробелу
+     * @param text команда без комментариев. Обычный разбор сводит пробельные символы к одному пробелу.
      * @param line строка, с которой команда начинается
      */
     public record Statement(String text, int line) {
@@ -48,6 +49,16 @@ public class SqlStatements {
 
     /** Директивы Liquibase учитываются только за пределами строк, комментариев и тела функции. */
     public List<Statement> parse(List<String> lines, IntConsumer onChangeSet) {
+        return parse(lines, onChangeSet, false, null);
+    }
+
+    /** Сохраняет физические строки литералов и передаёт однострочные комментарии отдельно от исполняемого SQL. */
+    public List<Statement> withLines(List<String> lines, BiConsumer<Integer, String> comments) {
+        return parse(lines, null, true, comments);
+    }
+
+    public List<Statement> parse(List<String> lines, IntConsumer onChangeSet, boolean preserveLines,
+                                  BiConsumer<Integer, String> comments) {
         List<Statement> statements = new ArrayList<>();
         StringBuilder current = new StringBuilder();
         ScriptCursor cursor = new ScriptCursor();
@@ -58,7 +69,7 @@ public class SqlStatements {
                 line = line.substring(1);
             }
             if (cursor.inSql() && BATCH_SEPARATOR.matcher(line).matches()) {
-                add(statements, current, startLine);
+                add(statements, current, startLine, preserveLines);
                 if (onChangeSet != null && line.stripLeading().startsWith(LINE_COMMENT)) {
                     onChangeSet.accept(lineIndex + 1);
                 }
@@ -66,15 +77,24 @@ public class SqlStatements {
             }
             // В PostgreSQL # внутри выражения является оператором. Учитываем комментарий MySQL в начале строки.
             if (cursor.inSql() && line.stripLeading().startsWith(HASH_COMMENT)) {
+                if (comments != null) {
+                    comments.accept(lineIndex + 1, line);
+                }
+                if (preserveLines && !current.isEmpty()) {
+                    current.append('\n');
+                }
                 continue;
             }
             for (int index = 0; index < line.length(); index++) {
                 char symbol = line.charAt(index);
                 if (cursor.inSql() && symbol == ';') {
-                    add(statements, current, startLine);
+                    add(statements, current, startLine, preserveLines);
                     continue;
                 }
                 if (cursor.inSql() && line.startsWith(LINE_COMMENT, index)) {
+                    if (comments != null) {
+                        comments.accept(lineIndex + 1, line.substring(index));
+                    }
                     break;
                 }
                 if (cursor.inSql() && current.isEmpty()) {
@@ -86,10 +106,10 @@ public class SqlStatements {
                 index = cursor.consume(line, index, current);
             }
             if (!current.isEmpty()) {
-                current.append(' ');
+                current.append(preserveLines ? '\n' : ' ');
             }
         }
-        add(statements, current, startLine);
+        add(statements, current, startLine, preserveLines);
         return statements;
     }
 
@@ -162,8 +182,8 @@ public class SqlStatements {
         }
     }
 
-    private void add(List<Statement> statements, StringBuilder current, int line) {
-        String text = SPACES.matcher(current.toString().trim()).replaceAll(" ");
+    public void add(List<Statement> statements, StringBuilder current, int line, boolean preserveLines) {
+        String text = preserveLines ? current.toString().stripTrailing() : SPACES.matcher(current.toString().trim()).replaceAll(" ");
         if (!text.isEmpty()) {
             statements.add(new Statement(text, line));
         }

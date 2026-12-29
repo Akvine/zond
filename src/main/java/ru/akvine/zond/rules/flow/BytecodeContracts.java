@@ -123,6 +123,34 @@ public final class BytecodeContracts {
         this.libraryForClass = libraryForClass;
     }
 
+    public record DeclaredReturn(String type, boolean exactLibrary) {
+    }
+
+    /** Дескриптор доступен даже при отсутствии JAR с возвращаемым классом. Для обобщений он даёт только стирание. */
+    public static Optional<DeclaredReturn> declaredReturn(MethodCallExpr call) {
+        try {
+            String owner;
+            String descriptor;
+            synchronized (Types.class) {
+                if (!(Types.bytecodeMethod(call).orElse(null) instanceof JavassistMethodDeclaration method)
+                        || method.getNumberOfParams() != call.getArguments().size()) {
+                    return Optional.empty();
+                }
+                owner = method.declaringType().getQualifiedName();
+                descriptor = method.toDescriptor();
+            }
+            Type result = Type.getReturnType(descriptor);
+            if (result.getSort() != Type.OBJECT) {
+                return Optional.empty();
+            }
+            boolean exact = call.findCompilationUnit().flatMap(unit -> unit.findData(KEY))
+                    .flatMap(contracts -> contracts.libraryForClass.apply(owner)).isPresent();
+            return Optional.of(new DeclaredReturn(result.getClassName(), exact));
+        } catch (RuntimeException | StackOverflowError unavailable) {
+            return Optional.empty();
+        }
+    }
+
     /** Только чтение обязательного строкового столбца без вычислений или ветвлений. */
     public boolean readsRequiredColumn(String qualifiedName, String getter) {
         String file = qualifiedName.replace('.', '/') + ".class";

@@ -44,8 +44,15 @@ public final class SpringDataTypes {
         }
         ProjectDeclarations declarations = ProjectDeclarations.of(usage);
         TypeDeclaration<?> declared = declarations.find(usage.getNameWithScope(), usage).orElse(null);
-        return declared != null && (inheritsContract(declared)
-                || declarations.ancestors(declared).stream().anyMatch(SpringDataTypes::inheritsContract));
+        return declared != null && repository(declared);
+    }
+
+    public static boolean repository(TypeDeclaration<?> declaration) {
+        return inheritsContract(declaration)
+                || ProjectDeclarations.of(declaration).ancestors(declaration).stream().anyMatch(SpringDataTypes::inheritsContract)
+                || Annotations.find(declaration, "RepositoryDefinition")
+                        .filter(annotation -> AnnotationOrigin.matches(annotation, "org.springframework.data.repository"))
+                        .isPresent();
     }
 
     public static boolean contract(ClassOrInterfaceType usage) {
@@ -72,7 +79,7 @@ public final class SpringDataTypes {
                 || usage.getTypeArguments().filter(arguments -> arguments.size() == 2).isPresent();
     }
 
-    private static boolean inheritsContract(TypeDeclaration<?> declaration) {
+    public static boolean inheritsContract(TypeDeclaration<?> declaration) {
         return ProjectDeclarations.declaredParents(declaration).stream().anyMatch(SpringDataTypes::contract);
     }
 }

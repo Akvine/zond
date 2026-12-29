@@ -15,7 +15,7 @@ import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.DataObjects;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
-import ru.akvine.zond.rules.support.StreamChains;
+import ru.akvine.zond.rules.support.ParallelPipelines;
 import ru.akvine.zond.rules.support.Types;
 
 import java.util.ArrayList;
@@ -26,7 +26,6 @@ import java.util.regex.Pattern;
 
 @Component
 public class ParallelStreamWithIoRule extends AbstractRule {
-    private static final Set<String> PARALLEL_METHODS = Set.of("parallelStream", "parallel");
 
     // Ввод-вывод узнаем по именам: типа получателя вызова (а если тип определить не удалось - самого получателя),
     // метода или создаваемого класса
@@ -56,18 +55,13 @@ public class ParallelStreamWithIoRule extends AbstractRule {
     @Override
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
-        for (MethodCallExpr parallel : sourceFile.nodesOf(MethodCallExpr.class)) {
-            if (!PARALLEL_METHODS.contains(parallel.getNameAsString()) || !parallel.getArguments().isEmpty()) {
-                continue;
-            }
-
-            // Смотрим лямбды и ссылки на методы во всех операциях после parallelStream()
-            StreamChains.callsAfter(parallel).stream()
-                    .flatMap(operation -> operation.getArguments().stream())
+        for (ParallelPipelines.Pipeline pipeline : ParallelPipelines.of(sourceFile).pipelines()) {
+            pipeline.callbacks().stream()
+                    .map(ParallelPipelines.Callback::action)
                     .map(this::findIo)
                     .flatMap(Optional::stream)
                     .findFirst()
-                    .ifPresent(io -> violations.add(violation(sourceFile, parallel,
+                    .ifPresent(io -> violations.add(violation(sourceFile, pipeline.mode(),
                             "Ввод-вывод '" + io + "' в параллельном стриме: блокирующие операции занимают потоки"
                                     + " общего ForkJoinPool, от которого зависят все параллельные стримы"
                                     + " приложения; используйте обычный стрим или отдельный пул потоков")));
@@ -88,7 +82,7 @@ public class ParallelStreamWithIoRule extends AbstractRule {
     /**
      * @return текст первой найденной операции ввода-вывода в аргументе
      */
-    private Optional<String> findIo(Expression argument) {
+    public Optional<String> findIo(Expression argument) {
         List<Node> nodes = new ArrayList<>(argument.findAll(Node.class));
         for (Node node : nodes) {
             if (node instanceof MethodCallExpr call && isIoCall(call)) {

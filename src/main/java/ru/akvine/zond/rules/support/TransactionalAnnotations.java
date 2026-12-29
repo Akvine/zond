@@ -141,45 +141,70 @@ public class TransactionalAnnotations {
 
     /** Проверяем область действия rollbackFor отдельно для каждого объявленного исключения. */
     public boolean coversChecked(AnnotationExpr annotation, MethodDeclaration method, String name) {
-        if (!hasRollbackRule(annotation)) {
-            return false;
+        return coversChecked(annotation, ExceptionNames.hierarchy(method, name));
+    }
+
+    public boolean coversChecked(AnnotationExpr annotation, List<String> names) {
+        return coversChecked(annotation, names, false);
+    }
+
+    public boolean coversChecked(AnnotationExpr annotation, List<String> names, boolean allExceptions) {
+        return switch (rollbackDecision(annotation, names)) {
+            case INCLUDE, UNRESOLVED -> true;
+            case EXCLUDE -> false;
+            case DEFAULT -> allExceptions && (names.contains("java.lang.Exception")
+                    || !names.contains("java.lang.Throwable"));
+        };
+    }
+
+    public enum RollbackDecision {
+        INCLUDE, EXCLUDE, DEFAULT, UNRESOLVED
+    }
+
+    public RollbackDecision rollbackDecision(AnnotationExpr annotation, List<String> names) {
+        if (!annotation.isNormalAnnotationExpr()) {
+            return RollbackDecision.DEFAULT;
         }
-        List<String> hierarchy = new ArrayList<>(ExceptionHierarchy.of(method, name));
-        if (!hierarchy.contains("Exception") && !hierarchy.contains("Throwable")) {
-            hierarchy.add("Exception");
-            hierarchy.add("Throwable");
+        List<String> hierarchy = new ArrayList<>(names);
+        if (!hierarchy.contains("java.lang.Throwable")) {
+            if (!hierarchy.contains("java.lang.Exception")) {
+                hierarchy.add("java.lang.Exception");
+            }
+            hierarchy.add("java.lang.Throwable");
         }
         List<Expression> include = AnnotationValues.expressions(annotation, ROLLBACK_ATTRIBUTES);
         List<Expression> exclude = AnnotationValues.expressions(
                 annotation, Set.of("noRollbackFor", "noRollbackForClassName", "dontRollbackOn"));
         for (String parent : hierarchy) {
-            if (matches(parent, exclude)) {
-                return false;
-            }
+            // Spring добавляет положительные правила первыми. При одинаковой глубине побеждает первое.
             if (matches(parent, include)) {
-                return true;
+                return RollbackDecision.INCLUDE;
+            }
+            if (matches(parent, exclude)) {
+                return RollbackDecision.EXCLUDE;
             }
         }
-        // Неразрешённое выражение аннотации не позволяет утверждать, что отката не будет.
-        return include.stream().anyMatch(e -> !e.isClassExpr() && !e.isStringLiteralExpr());
+        if (include.stream().anyMatch(rule -> !rule.isClassExpr() && pattern(rule).isEmpty())) {
+            return RollbackDecision.UNRESOLVED;
+        }
+        return RollbackDecision.DEFAULT;
+    }
+
+    public Optional<String> pattern(Expression expression) {
+        return ConstantValues.evaluate(expression).filter(String.class::isInstance).map(String.class::cast);
     }
 
     public boolean matches(String type, List<Expression> rules) {
         for (Expression rule : rules) {
-            if (rule.isClassExpr()
-                    && rule.asClassExpr().getType().isClassOrInterfaceType()
-                    && rule.asClassExpr()
-                            .getType()
-                            .asClassOrInterfaceType()
-                            .getNameAsString()
-                            .equals(type)) {
-                return true;
-            }
-            if (rule.isStringLiteralExpr()) {
-                String pattern = rule.asStringLiteralExpr().asString();
-                if (type.contains(pattern.substring(pattern.lastIndexOf('.') + 1))) {
+            String actual = type.contains(".") ? type : ExceptionNames.qualified(rule, type);
+            if (rule.isClassExpr() && rule.asClassExpr().getType().isClassOrInterfaceType()) {
+                String written = rule.asClassExpr().getType().asClassOrInterfaceType().getNameWithScope();
+                String expected = ExceptionNames.qualified(rule, written);
+                if (expected.equals(actual)) {
                     return true;
                 }
+            } else if (pattern(rule).filter(actual::contains).isPresent()) {
+                return true;
             }
         }
         return false;

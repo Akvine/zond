@@ -10,6 +10,7 @@ import java.util.Map.Entry;
 import ru.akvine.zond.models.*;
 import ru.akvine.zond.models.ScanInsights.Detail;
 import ru.akvine.zond.rules.Rule;
+import ru.akvine.zond.rules.support.privacy.PrivateText;
 
 /** Сравниваем только сопоставимые снимки. Сдвиг строк выше метода не меняет идентификатор. */
 final class FindingsReview {
@@ -91,7 +92,7 @@ final class FindingsReview {
             ScanOptions options,
             boolean parsed,
             String settings) {
-        List<String> coverage = run.coverage().summary();
+        List<String> coverage = run.coverage().summary().stream().map(PrivateText::mask).toList();
         if (!enabled && baseline.isBlank() && save.isBlank()) {
             return coverage.isEmpty() ? ScanInsights.EMPTY : new ScanInsights(coverage, Map.of(), List.of(), true);
         }
@@ -167,7 +168,7 @@ final class FindingsReview {
             String file = relative(context.root(), v.file());
             String basis = hash(v.ruleCode() + "\n" + file + "\n" + owner + "\n" + line);
             String id = hash(basis + ":" + occurrences.merge(basis, 1, Integer::sum));
-            snapshot.add(id + " " + v.ruleCode() + " " + file);
+            snapshot.add(id + " " + v.ruleCode() + " " + PrivateText.mask(file));
             String state = "";
             if (old != null) {
                 if (old.remove(snapshot.getLast())) {
@@ -213,7 +214,7 @@ final class FindingsReview {
             }
         }
         return new ScanInsights(
-                List.copyOf(summary),
+                summary.stream().map(PrivateText::mask).toList(),
                 Collections.unmodifiableMap(details),
                 old != null && full ? List.copyOf(old) : List.of(),
                 !parsed);

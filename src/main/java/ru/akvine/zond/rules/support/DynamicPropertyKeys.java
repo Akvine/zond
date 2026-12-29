@@ -2,33 +2,47 @@ package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
-import com.github.javaparser.ast.body.VariableDeclarator;
-import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
-import com.github.javaparser.ast.expr.VariableDeclarationExpr;
 import com.github.javaparser.ast.stmt.ReturnStmt;
-import ru.akvine.zond.rules.files.ConfigKeys;
+import ru.akvine.zond.rules.support.binding.PropertyKeyExpression;
+import ru.akvine.zond.rules.support.binding.PropertyKeyPattern;
 
-import java.util.ArrayList;
+import java.util.NavigableSet;
+import java.util.function.Consumer;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
-/** Ключ вида PREFIX + tenant + ".timeout". Неизвестной части сопоставляется ровно один сегмент. */
-public record DynamicPropertyKeys(String prefix, String suffix) {
+/** Чтение одного из допустимых вариантов полного ключа, без поиска подстрок. */
+public record DynamicPropertyKeys(List<PropertyKeyPattern> variants) {
     private static final Set<String> SOURCES = Set.of("Environment", "ConfigurableEnvironment", "StandardEnvironment",
             "StandardServletEnvironment", "ConfigurableWebEnvironment", "PropertyResolver", "ConfigurablePropertyResolver",
             "Properties", "PropertySource", "MapPropertySource");
-    private static final int MAX_PARTS = 12;
 
     public boolean matches(String key) {
-        if (!key.startsWith(prefix) || !key.endsWith(suffix)) {
-            return false;
+        return variants.stream().anyMatch(pattern -> pattern.matches(key));
+    }
+
+    /** Перебираем только ключи с подходящим началом. Обычно это несколько строк профиля. */
+    public void matchCandidates(NavigableSet<String> candidates, Consumer<String> found) {
+        for (PropertyKeyPattern variant : variants) {
+            String prefix = variant.prefix();
+            if (variant.parts().size() == 1) {
+                if (candidates.contains(prefix)) {
+                    found.accept(prefix);
+                }
+                continue;
+            }
+            for (String key : candidates.tailSet(prefix, true)) {
+                if (!key.startsWith(prefix)) {
+                    break;
+                }
+                if (variant.matches(key)) {
+                    found.accept(key);
+                }
+            }
         }
-        int end = key.length() - suffix.length();
-        int separator = key.indexOf('.', prefix.length());
-        return end > prefix.length() && (separator == -1 || separator >= end);
     }
 
     public static Optional<DynamicPropertyKeys> read(MethodCallExpr call, ProjectClasses classes) {
@@ -40,33 +54,8 @@ public record DynamicPropertyKeys(String prefix, String suffix) {
             return Optional.empty();
         }
         Expression key = Nodes.unwrap(call.getArgument(index));
-        if (key.isNameExpr() && LocalTypes.findDeclaration(key).orElse(null) instanceof VariableDeclarator local
-                && local.getParentNode().orElse(null) instanceof VariableDeclarationExpr
-                && !ConstantValues.isReassigned(local)) {
-            key = local.getInitializer().map(Nodes::unwrap).orElse(key);
-        }
-        List<Expression> parts = new ArrayList<>();
-        if (!split(key, parts, MAX_PARTS) || parts.size() < 2) {
-            return Optional.empty();
-        }
-        StringBuilder prefix = new StringBuilder();
-        StringBuilder suffix = new StringBuilder();
-        boolean hole = false;
-        for (Expression part : parts) {
-            Optional<String> value = ConstantValues.evaluate(part).filter(String.class::isInstance)
-                    .map(String.class::cast).or(() -> AnnotationValues.text(part, classes));
-            if (value.isPresent()) {
-                (hole ? suffix : prefix).append(ConfigKeys.normalize(value.get()));
-            } else if (hole) {
-                return Optional.empty();
-            } else {
-                hole = true;
-            }
-        }
-        if (!hole || !prefix.toString().endsWith(".") || !suffix.isEmpty() && suffix.charAt(0) != '.') {
-            return Optional.empty();
-        }
-        return Optional.of(new DynamicPropertyKeys(prefix.toString(), suffix.toString()));
+        List<PropertyKeyPattern> variants = new PropertyKeyExpression(classes).patterns(key);
+        return variants.isEmpty() ? Optional.empty() : Optional.of(new DynamicPropertyKeys(variants));
     }
 
     private static boolean source(MethodCallExpr call) {
@@ -94,17 +83,5 @@ public record DynamicPropertyKeys(String prefix, String suffix) {
             }
         }
         return -1;
-    }
-
-    private static boolean split(Expression expression, List<Expression> parts, int depth) {
-        if (depth <= 0 || parts.size() >= MAX_PARTS) {
-            return false;
-        }
-        Expression value = Nodes.unwrap(expression);
-        if (value instanceof BinaryExpr binary && binary.getOperator() == BinaryExpr.Operator.PLUS) {
-            return split(binary.getLeft(), parts, depth - 1) && split(binary.getRight(), parts, depth - 1);
-        }
-        parts.add(value);
-        return true;
     }
 }

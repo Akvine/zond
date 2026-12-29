@@ -3,7 +3,6 @@ package ru.akvine.zond.rules.support;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
-import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AnnotationExpr;
@@ -112,11 +111,22 @@ public final class PrivateMemberUses {
                 field(access, access.getNameAsString(), receiver(access.getScope(), access));
             }
         }
+        ReflectiveCalls lookups = ReflectiveCalls.of(file);
         for (MethodCallExpr call : file.nodesOf(MethodCallExpr.class)) {
             if (methods.containsKey(call.getNameAsString())) {
                 method(call, call.getNameAsString(), receiver(call.getScope().orElse(null), call), call.getArguments().size());
             }
-            reflection(call);
+            List<MethodDeclaration> targets = lookups.targets(call);
+            if (targets.isEmpty()) {
+                reflection(call);
+            } else {
+                for (MethodDeclaration target : targets) {
+                    if (candidate(target) && target.findCompilationUnit().orElse(null) == file.unit()) {
+                        externalSignature.add(target);
+                        link(call, target);
+                    }
+                }
+            }
         }
         for (MethodReferenceExpr reference : file.nodesOf(MethodReferenceExpr.class)) {
             Expression scope = reference.getScope();
@@ -148,8 +158,9 @@ public final class PrivateMemberUses {
     }
 
     public static boolean candidate(MethodDeclaration method) {
-        return method.isPrivate() && method.getAnnotations().isEmpty() && !SERIALIZATION.contains(method.getNameAsString())
-                && !ApplicationEntrypoints.registered(method);
+        return method.isPrivate() && (method.getAnnotations().isEmpty() || MethodAdvice.onlyAdvice(method))
+                && !SERIALIZATION.contains(method.getNameAsString())
+                && !ApplicationEntrypoints.registered(method) && !ReflectiveCalls.external(method);
     }
 
     public static boolean shadowedByPattern(NameExpr use) {
@@ -314,7 +325,7 @@ public final class PrivateMemberUses {
 
     public void method(Node site, String name, String type, int arity) {
         List<MethodDeclaration> candidates = methods.getOrDefault(name, List.of()).stream()
-                .filter(method -> accepts(method, arity))
+                .filter(method -> MethodSignatures.acceptsArity(method, arity))
                 .filter(method -> type == null || type.equals(owner(method))).toList();
         if (type == null && site instanceof MethodCallExpr call && call.getScope().isEmpty()
                 && call.getNameAsString().equals(name)) {
@@ -336,6 +347,9 @@ public final class PrivateMemberUses {
                 candidates = exact;
             }
         }
+        if (site instanceof MethodReferenceExpr reference && type != null) {
+            candidates = ReferenceOverloads.select(reference, candidates);
+        }
         for (MethodDeclaration target : candidates) {
             if (!candidate(target)) {
                 continue;
@@ -345,12 +359,6 @@ public final class PrivateMemberUses {
             }
             link(site, target);
         }
-    }
-
-    public static boolean accepts(MethodDeclaration method, int count) {
-        return count < 0 || count == method.getParameters().size()
-                || method.getParameters().getLast().filter(Parameter::isVarArgs).isPresent()
-                        && count >= method.getParameters().size() - 1;
     }
 
     public static boolean exactTypes(MethodCallExpr call, MethodDeclaration method) {

@@ -2,6 +2,7 @@ package ru.akvine.zond.rules.exceptions;
 
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import ru.akvine.zond.rules.support.ConstantOperations;
 import ru.akvine.zond.rules.support.ConstantValues;
 import ru.akvine.zond.rules.support.LibrarySymbols;
 import ru.akvine.zond.rules.support.LibraryTypes;
@@ -105,6 +106,37 @@ public final class NumberParsers {
 
     public static boolean unsigned(MethodCallExpr call) {
         return call.getNameAsString().startsWith("parseUnsigned");
+    }
+
+    /** Два вызова проверяют один формат только при совпадении типа, знака, системы счисления и среза. */
+    public record Contract(String kind, int radix, int begin, int end) {
+    }
+
+    public static Contract contract(MethodCallExpr call) {
+        int size = call.getArguments().size();
+        if (size == 1) {
+            return new Contract(kind(call), 10, -1, -1);
+        }
+        if (size != 2 && size != 4) {
+            return null;
+        }
+        Long radix = ConstantOperations.number(call.getArgument(size - 1));
+        if (radix == null || radix < Character.MIN_RADIX || radix > Character.MAX_RADIX) {
+            return null;
+        }
+        if (size == 2) {
+            return new Contract(kind(call), radix.intValue(), -1, -1);
+        }
+        // Перегрузка CharSequence принимает также изменяемые буферы.
+        if (LocalTypes.typeOf(call.getArgument(0)).filter("String"::equals).isEmpty()) {
+            return null;
+        }
+        Long begin = ConstantOperations.number(call.getArgument(1));
+        Long end = ConstantOperations.number(call.getArgument(2));
+        if (begin == null || end == null || begin < 0 || end <= begin || end > Integer.MAX_VALUE) {
+            return null;
+        }
+        return new Contract(kind(call), radix.intValue(), begin.intValue(), end.intValue());
     }
 
     public static String limit(MethodCallExpr call) {

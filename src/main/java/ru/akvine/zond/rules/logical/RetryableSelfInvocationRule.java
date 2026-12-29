@@ -6,6 +6,10 @@ import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.rules.AbstractSelfInvocationRule;
 import ru.akvine.zond.rules.RuleCodes;
 
+import ru.akvine.zond.rules.support.ProxyAnnotations.SelfInvocation;
+import ru.akvine.zond.rules.support.SelfTransactions;
+
+import java.util.Optional;
 import java.util.Set;
 
 @Component
@@ -32,12 +36,12 @@ public class RetryableSelfInvocationRule extends AbstractSelfInvocationRule {
     }
 
     @Override
-    protected Set<String> annotations() {
+    public Set<String> annotations() {
         return Set.of("Retryable");
     }
 
     @Override
-    protected String consequence(String annotation) {
-        return "повторных попыток не будет, первая же ошибка уйдет вызывающему коду";
+    public Optional<String> consequence(SelfInvocation invocation, SelfTransactions transactions) {
+        return Optional.of("повторных попыток не будет, первая же ошибка уйдет вызывающему коду");
     }
 }

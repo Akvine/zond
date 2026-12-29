@@ -187,7 +187,8 @@ class ScanRunnerTest {
                 "zond.scan.ci=true",
                 "zond.scan.protobuf=true",
                 "zond.scan.nosql=true",
-                "zond.scan.openapi=true");
+                "zond.scan.openapi=true",
+                "zond.scan.sensitive-files=true");
         // Единственное правило отключено - проблем нет, отчет лежит в новой папке
         assertThat(reports.resolve("old.xlsx")).exists();
         assertThat(runner.getExitCode()).isZero();
@@ -259,6 +260,16 @@ class ScanRunnerTest {
 
         // Единственное правило названо в --only: прогон заканчивается так же, как без параметра
         assertThat(selected.getExitCode()).isEqualTo(everything.getExitCode());
+    }
+
+    @Test
+    public void privacyAcceptsAdditionalChecksAndRejectsMistypedNames() {
+        ScanRunner selected = runner("");
+        selected.run(new DefaultApplicationArguments("--path=" + dir, "--only=privacy,jr:1"));
+        assertThat(selected.getExitCode()).isEqualTo(1);
+        ScanRunner unknown = runner("");
+        unknown.run(new DefaultApplicationArguments("--path=" + dir, "--only=privacy,misprinted"));
+        assertThat(unknown.getExitCode()).isEqualTo(ScanExecutor.EXIT_ERROR);
     }
 
     @Test

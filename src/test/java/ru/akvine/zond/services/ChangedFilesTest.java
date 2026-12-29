@@ -116,17 +116,19 @@ class ChangedFilesTest {
         write("src/main/java/Edited.java", "class Edited {}");
         write("src/main/java/Removed.java", "class Removed {}");
         write("src/main/resources/application.yml", "server:\n  port: 8080\n");
-        // Каталоги сборки и служебные, а также файлы, которые zond не проверяет, в сравнении не участвуют
+        // Текстовые заметки проверяются на чувствительные данные и участвуют в сравнении.
+        write("notes.txt", "заметки");
+        // Каталоги сборки, служебные файлы и неподдерживаемые форматы не участвуют.
         write("build/generated/Generated.java", "class Generated {}");
         write(".idea/workspace.xml", "<project/>");
-        write("notes.txt", "заметки");
+        write("notes.bin", "данные");
 
         // Прошлой проверки не было: измененным считается все, что проверяется
         HashChangedFiles.Changes first = hashes.find(dir, file -> true);
         assertThat(first.previous()).isNull();
         assertThat(names(first.files())).containsExactlyInAnyOrder(
                 "src/main/java/Kept.java", "src/main/java/Edited.java", "src/main/java/Removed.java",
-                "src/main/resources/application.yml");
+                "src/main/resources/application.yml", "notes.txt");
         // Пока хеши не запомнены, точки отсчета по-прежнему нет
         assertThat(hashes.find(dir, file -> true).previous()).isNull();
         assertThat(hashes.remember(first.current())).isEqualTo(hashes.fileOf(dir)).isRegularFile();

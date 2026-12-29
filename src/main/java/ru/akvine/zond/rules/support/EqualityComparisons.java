@@ -5,6 +5,8 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.ObjectCreationExpr;
+import com.github.javaparser.ast.nodeTypes.NodeWithType;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import com.github.javaparser.ast.type.Type;
 import ru.akvine.zond.loaders.ProjectDeclarations;
@@ -14,7 +16,6 @@ import ru.akvine.zond.models.Violation;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -25,16 +26,10 @@ public final class EqualityComparisons {
     private static final Set<String> TEST_CALLS = Set.of("assertEquals", "assertNotEquals", "isEqualTo", "isNotEqualTo",
             "containsExactly", "containsExactlyInAnyOrder");
     private static final Set<String> COLLECTION_CALLS = Set.of(
-            "contains", "containsKey", "containsValue", "indexOf", "lastIndexOf", "remove", "add",
-            "put", "putIfAbsent", "get", "getOrDefault", "computeIfAbsent", "compute", "merge");
-    private static final Set<String> MAP_CALLS = Set.of("put", "putIfAbsent", "get", "getOrDefault",
+            "contains", "containsKey", "containsValue", "indexOf", "lastIndexOf", "remove",
+            "computeIfPresent", "put", "putIfAbsent", "get", "getOrDefault", "computeIfAbsent", "compute", "merge");
+    private static final Set<String> MAP_CALLS = Set.of("computeIfPresent", "put", "putIfAbsent", "get", "getOrDefault",
             "computeIfAbsent", "compute", "merge", "containsKey", "containsValue");
-    private static final Set<String> ORDERED_OR_IDENTITY = Set.of("TreeMap", "TreeSet", "IdentityHashMap",
-            "ConcurrentSkipListSet", "ConcurrentSkipListMap");
-    private static final Set<String> KEEP_TYPE = Set.of("filter", "peek", "limit", "skip", "sorted", "sequential",
-            "parallel", "unordered", "takeWhile", "dropWhile");
-    private static final Set<String> STREAM = Set.of("stream", "parallelStream");
-    private static final Set<String> SET_COLLECTORS = Set.of("toSet", "toUnmodifiableSet");
     private static final Set<String> CONTAINERS = Set.of("Collection", "Map", "Set", "List", "Queue", "Deque",
             "HashMap", "HashSet", "ArrayList", "LinkedList", "LinkedHashMap", "LinkedHashSet", "ConcurrentHashMap");
 
@@ -57,6 +52,11 @@ public final class EqualityComparisons {
                     collection(file, collection, collection.getTypeArguments().get().get(0));
                 }
             }
+            for (ObjectCreationExpr creation : file.nodesOf(ObjectCreationExpr.class)) {
+                if (creation.getArguments().size() == 1 && EqualityElements.hashesElements(creation)) {
+                    elements(file, creation, creation.getArgument(0));
+                }
+            }
             for (MethodCallExpr call : file.nodesOf(MethodCallExpr.class)) {
                 comparison(file, call);
             }
@@ -77,7 +77,7 @@ public final class EqualityComparisons {
             return;
         }
         if (collection.getParentNode().orElse(null) instanceof VariableDeclarator variable
-                && orderedOrIdentity(variable)) {
+                && variable.getInitializer().map(EqualityElements::orderedOrIdentity).orElse(false)) {
             return;
         }
         String action = name.endsWith("Map") || name.equals("Multimap")
@@ -86,7 +86,7 @@ public final class EqualityComparisons {
     }
 
     private void recordType(SourceFile file, Node site, Type element, String action) {
-        if (element instanceof ClassOrInterfaceType named) {
+        if (element instanceof ClassOrInterfaceType named && names.contains(named.getNameAsString())) {
             classes.resolve(named).ifPresent(type -> record(type, file, site, action));
         }
     }
@@ -108,8 +108,22 @@ public final class EqualityComparisons {
         String operation = call.getNameAsString();
         int arity = call.getArguments().size();
         if (operation.equals("distinct") || operation.equals("collect")) {
-            comparedElements(call).ifPresent(element -> recordType(file, call, element,
+            EqualityElements.compared(call).ifPresent(element -> recordType(file, call, element,
                     "Элементы сравниваются при устранении повторов"));
+            return;
+        }
+        if (EqualityOperations.candidate(operation)) {
+            EqualityOperations.inspect(call, value -> operand(file, call, value),
+                    source -> elements(file, call, source));
+        }
+        if (operation.equals("add") || operation.equals("addAll")) {
+            if (arity == 1 && call.getScope().filter(EqualityElements::usesSetEquality).isPresent()) {
+                if (operation.equals("addAll")) {
+                    elements(file, call, call.getArgument(0));
+                } else {
+                    operand(file, call, call.getArgument(0));
+                }
+            }
             return;
         }
         if (operation.equals("equals") || operation.equals("equal")) {
@@ -126,11 +140,11 @@ public final class EqualityComparisons {
             }
             Expression scope = call.getScope().get();
             String type = LocalTypes.typeOf(scope).orElse("");
-            if (!container(scope, type) || orderedOrIdentity(scope)) {
+            if (!container(scope, type) || EqualityElements.orderedOrIdentity(scope)
+                    || EqualityOperations.singletonSelf(scope, call.getArgument(0))) {
                 return;
             }
-            if (MAP_CALLS.contains(operation) && !type.endsWith("Map")
-                    || operation.equals("add") && !type.endsWith("Set")) {
+            if (MAP_CALLS.contains(operation) && !type.endsWith("Map")) {
                 return;
             }
             operand(file, call, call.getArgument(0));
@@ -153,19 +167,6 @@ public final class EqualityComparisons {
         operand(file, call, right);
     }
 
-    private boolean orderedOrIdentity(Expression scope) {
-        if (LocalTypes.findDeclaration(scope).orElse(null) instanceof VariableDeclarator variable) {
-            return orderedOrIdentity(variable);
-        }
-        return false;
-    }
-
-    private boolean orderedOrIdentity(VariableDeclarator variable) {
-        return variable.getInitializer().map(Nodes::unwrap).filter(Expression::isObjectCreationExpr)
-                .map(value -> value.asObjectCreationExpr().getType().getNameAsString())
-                .filter(ORDERED_OR_IDENTITY::contains).isPresent();
-    }
-
     private boolean container(Expression scope, String name) {
         if (!CONTAINERS.contains(name)) {
             return false;
@@ -174,39 +175,25 @@ public final class EqualityComparisons {
         return LibraryTypes.compatible(scope, name, expected);
     }
 
-    private Optional<Type> comparedElements(MethodCallExpr call) {
-        if (call.getNameAsString().equals("collect")) {
-            if (call.getArguments().size() != 1 || !(call.getArgument(0) instanceof MethodCallExpr collector)
-                    || !SET_COLLECTORS.contains(collector.getNameAsString())
-                    || !MethodCalls.isStaticCallOn(collector, "java.util.stream.Collectors")) {
-                return Optional.empty();
-            }
-        } else if (!call.getArguments().isEmpty()) {
-            return Optional.empty();
-        }
-        Expression current = call.getScope().orElse(null);
-        while (current instanceof MethodCallExpr operation && KEEP_TYPE.contains(operation.getNameAsString())) {
-            current = operation.getScope().orElse(null);
-        }
-        if (!(current instanceof MethodCallExpr stream) || !STREAM.contains(stream.getNameAsString())
-                || stream.getScope().isEmpty() || !stream.getArguments().isEmpty()) {
-            return Optional.empty();
-        }
-        Expression source = stream.getScope().get();
-        Optional<Type> element = LibraryTypes.declared(source).flatMap(type -> LibraryTypes.argument(type, 0));
-        if (element.isEmpty() || !(element.get() instanceof ClassOrInterfaceType named)
-                || !names.contains(named.getNameAsString())) {
-            return Optional.empty();
-        }
-        return container(source, LocalTypes.typeOf(source).orElse("")) ? element : Optional.empty();
+    private void elements(SourceFile file, Node site, Expression source) {
+        EqualityElements.element(source).ifPresent(element ->
+                recordType(file, site, element, "Элементы коллекции переданы в множество"));
     }
 
-    private void operand(SourceFile file, MethodCallExpr call, Expression expression) {
+    private void operand(SourceFile file, MethodCallExpr call, Expression input) {
+        String action = "Объект передан в сравнение " + call.getNameAsString() + "()";
+        if (input.isTypeExpr()) {
+            String name = input.asTypeExpr().getType().asString();
+            if (LocalTypes.findDeclaration(input, name).orElse(null) instanceof NodeWithType<?, ?> declaration) {
+                recordType(file, call, declaration.getType(), action);
+            }
+            return;
+        }
+        Expression expression = LocalTypes.aliasReference(input);
         String simple = LocalTypes.typeOf(expression).filter(names::contains).orElse(null);
         if (simple == null) {
             return;
         }
-        String action = "Объект передан в сравнение " + call.getNameAsString() + "()";
         Type written = expression.isObjectCreationExpr() ? expression.asObjectCreationExpr().getType()
                 : LibraryTypes.declared(expression).orElse(null);
         if (written instanceof ClassOrInterfaceType declared) {

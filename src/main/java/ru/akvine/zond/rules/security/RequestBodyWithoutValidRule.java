@@ -2,9 +2,7 @@ package ru.akvine.zond.rules.security;
 
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
-import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.Parameter;
-import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.type.Type;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
@@ -16,13 +14,12 @@ import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.Handlers;
-import ru.akvine.zond.rules.support.Constraints;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.ProjectClasses;
+import ru.akvine.zond.rules.support.ValidationContracts;
+import ru.akvine.zond.rules.support.ValidationGroups;
 
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -39,8 +36,6 @@ public class RequestBodyWithoutValidRule extends AbstractRule implements Project
     private static final Set<String> VALUE_TYPES = Set.of(
             "String", "Long", "Integer", "Short", "Byte", "Double", "Float", "Boolean", "Character", "BigDecimal",
             "BigInteger", "UUID", "LocalDate", "LocalDateTime", "Instant", "OffsetDateTime", "ZonedDateTime");
-    // Свое ограничение проекта: @ValidPhone, @ValidEnum
-    private static final String CUSTOM_CONSTRAINT_PREFIX = "Valid";
 
     @Override
     public String code() {
@@ -55,12 +50,13 @@ public class RequestBodyWithoutValidRule extends AbstractRule implements Project
     @Override
     public List<Violation> checkProject(List<SourceFile> sourceFiles) {
         ProjectClasses classes = ProjectClasses.of(sourceFiles);
+        ValidationContracts contracts = new ValidationContracts(classes);
         List<Violation> violations = new ArrayList<>();
         for (SourceFile sourceFile : sourceFiles) {
             for (Parameter parameter : sourceFile.nodesOf(Parameter.class)) {
                 if (Annotations.has(parameter, REQUEST_BODY) && !isOutgoing(parameter)
                         && !Annotations.hasAny(parameter, VALIDATION_TRIGGERS)
-                        && needsValidation(parameter.getType(), sourceFile.unit(), classes)) {
+                        && needsValidation(parameter.getType(), sourceFile.unit(), classes, contracts)) {
                     violations.add(violation(sourceFile, parameter,
                             "@RequestBody '" + parameter.getNameAsString() + "' без @Valid: аннотации валидации на"
                                     + " полях DTO не сработают, в сервис попадут непроверенные данные;"
@@ -86,18 +82,17 @@ public class RequestBodyWithoutValidRule extends AbstractRule implements Project
      * (Update из клиента Telegram) - нет: ограничений в нем мы не ставили. Класс, которого не видно в проверке
      * и который не импортирован из библиотеки, считаем своим DTO.
      */
-    private boolean needsValidation(Type declared, CompilationUnit unit, ProjectClasses classes) {
+    public boolean needsValidation(Type declared, CompilationUnit unit, ProjectClasses classes,
+                                   ValidationContracts contracts) {
         Type body = elementType(declared);
         String name = LocalTypes.typeName(body);
         if (body.isArrayType() || !body.isClassOrInterfaceType() || NOT_VALIDATED_TYPES.contains(name)
                 || body != declared && VALUE_TYPES.contains(name)) {
             return false;
         }
-        Optional<ClassOrInterfaceDeclaration> dto = classes.resolve(body.asClassOrInterfaceType());
-        if (dto.isPresent()) {
-            return hasConstraints(dto.get(), classes, Collections.newSetFromMap(new IdentityHashMap<>()));
-        }
-        return !isImported(name, unit);
+        return classes.resolveType(body.asClassOrInterfaceType())
+                .map(type -> contracts.constrained(type, ValidationGroups.defaults()))
+                .orElseGet(() -> !isImported(name, unit));
     }
 
     // @FeignClient и @HttpExchange описывают запрос, который приложение само отправляет другому сервису
@@ -116,31 +111,6 @@ public class RequestBodyWithoutValidRule extends AbstractRule implements Project
             }
         }
         return type;
-    }
-
-    private boolean hasConstraints(ClassOrInterfaceDeclaration dto, ProjectClasses classes,
-                                   Set<ClassOrInterfaceDeclaration> visited) {
-        if (!visited.add(dto)) {
-            return false;
-        }
-        for (FieldDeclaration field : dto.getFields()) {
-            if (Constraints.hasAny(field) || field.getAnnotations().stream().anyMatch(this::isCustomConstraint)) {
-                return true;
-            }
-            Type fieldType = elementType(field.getElementType());
-            if (Annotations.has(field, Constraints.VALID) && fieldType.isClassOrInterfaceType()) {
-                Optional<ClassOrInterfaceDeclaration> nested = classes.resolve(fieldType.asClassOrInterfaceType());
-                if (nested.isPresent() && hasConstraints(nested.get(), classes, visited)) {
-                    return true;
-                }
-            }
-        }
-        return classes.parent(dto).filter(parent -> hasConstraints(parent, classes, visited)).isPresent();
-    }
-
-    private boolean isCustomConstraint(AnnotationExpr annotation) {
-        String name = annotation.getName().getIdentifier();
-        return name.startsWith(CUSTOM_CONSTRAINT_PREFIX) && name.length() > CUSTOM_CONSTRAINT_PREFIX.length();
     }
 
     // Класс подключен из библиотеки: import org.telegram.telegrambots.meta.api.objects.Update

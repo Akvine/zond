@@ -6,6 +6,7 @@ import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.*;
 import com.github.javaparser.ast.expr.*;
 import com.github.javaparser.ast.stmt.*;
+import ru.akvine.zond.models.SourceFile;
 import java.util.*;
 
 public final class ConcurrentProtocols {
@@ -21,13 +22,16 @@ public final class ConcurrentProtocols {
 
     public static void inspect(Review scan, Kind kind) {
         if (kind == Kind.SPLIT_CONCURRENT_MAP_ACTION) {
-            scan.calls("get", "containsKey")
-                    .filter(c -> c.getArguments().size() == 1
-                            && c.getScope()
-                                    .filter(CollectionKinds::isConcurrentMap)
-                                    .isPresent()
-                            && assigned(c).isPresent())
-                    .forEach(c -> map(scan, c));
+            for (SourceFile source : scan.context().sources()) {
+                MapWriters writers = new MapWriters(source);
+                for (MethodCallExpr call : source.nodesOf(MethodCallExpr.class)) {
+                    String name = call.getNameAsString();
+                    if ((name.equals("get") || name.equals("containsKey")) && call.getArguments().size() == 1
+                            && GuardedMapAction.concurrentRead(call)) {
+                        map(scan, source, call, writers);
+                    }
+                }
+            }
             return;
         }
         scan.calls(
@@ -135,58 +139,40 @@ public final class ConcurrentProtocols {
         }
     }
 
-    private static void map(Review scan, MethodCallExpr read) {
-        VariableDeclarator saved = assigned(read).orElseThrow();
-        BlockStmt body = read.findAncestor(BlockStmt.class).orElse(null);
-        if (body == null
-                || body.findFirst(
-                                AssignExpr.class,
-                                a -> LocalTypes.findDeclaration(a.getTarget()).orElse(null) == saved)
-                        .isPresent()) {
+    public static void map(Review scan, SourceFile source, MethodCallExpr read, MapWriters writers) {
+        VariableDeclarator saved = read.findAncestor(VariableDeclarator.class).orElse(null);
+        Expression assigned = saved == null ? null : saved.getInitializer().orElse(null);
+        AssignExpr write = read.findAncestor(AssignExpr.class).orElse(null);
+        if (write != null && write.getOperator() == AssignExpr.Operator.ASSIGN
+                && Nodes.unwrap(write.getTarget()).isNameExpr()) {
+            saved = LocalTypes.findDeclaration(write.getTarget())
+                    .filter(VariableDeclarator.class::isInstance).map(VariableDeclarator.class::cast).orElse(null);
+            assigned = write.getValue();
+        }
+        if (saved == null || assigned == null || saved.getParentNode().filter(VariableDeclarationExpr.class::isInstance).isEmpty()) {
+            return;
+        }
+        BlockStmt body = saved.findAncestor(BlockStmt.class).orElse(null);
+        if (body == null || !Nodes.isInside(read, body)) {
+            return;
+        }
+        GuardedMapAction action = new GuardedMapAction(read, writers);
+        Expression value = Nodes.unwrap(assigned);
+        if (value != read && !Guards.implies(value, true, (part, ignored) -> action.checks(part))
+                && !Guards.implies(value, false, (part, ignored) -> action.checks(part))) {
             return;
         }
         for (IfStmt branch : body.findAll(IfStmt.class)) {
-            if (!before(read, branch)) {
+            if (!before(read, branch)
+                    || !action.checks(branch, true) && !action.checks(branch, false)) {
                 continue;
             }
-            Expression condition = Nodes.unwrap(branch.getCondition());
-            if (named(read, "get")) {
-                if (!(condition instanceof BinaryExpr cmp)
-                        || cmp.getOperator() != BinaryExpr.Operator.EQUALS
-                                && cmp.getOperator() != BinaryExpr.Operator.NOT_EQUALS) {
-                    continue;
-                }
-                condition = cmp.getLeft().isNullLiteralExpr()
-                        ? cmp.getRight()
-                        : cmp.getRight().isNullLiteralExpr() ? cmp.getLeft() : null;
-            } else if (condition instanceof UnaryExpr u && u.getOperator() == UnaryExpr.Operator.LOGICAL_COMPLEMENT) {
-                condition = u.getExpression();
-            }
-            if (condition == null || LocalTypes.findDeclaration(condition).orElse(null) != saved) {
-                continue;
-            }
-            for (MethodCallExpr write : inside(branch).toList()) {
-                if (!sameReceiver(read, write)
-                        || !named(write, "put", "remove", "replace")
-                        || write.getArguments().isEmpty()
-                        || named(write, "remove") && write.getArguments().size() != 1
-                        || named(write, "replace") && write.getArguments().size() != 2
-                        || !same(write.getArgument(0), read.getArgument(0))
-                        || SharedState.protectedTogether(read, write)
-                        || read.getScope().filter(SharedState::confined).isPresent()) {
-                    continue;
-                }
-                if (read.findAncestor(LambdaExpr.class).orElse(null)
-                                != write.findAncestor(LambdaExpr.class).orElse(null)
-                        || !MethodIR.of(body).visitsInOrder(read, write)) {
-                    continue;
-                }
-                report(
-                        scan,
-                        read,
-                        write,
-                        "Между чтением " + saved.getNameAsString() + " и вызовом " + write.getNameAsString()
-                                + "() другой поток может изменить значение того же ключа.");
+            MapWriters.Conflict conflict = action.find(branch).orElse(null);
+            if (conflict != null && MethodIR.of(body).visitsInOrder(read, conflict.write())) {
+                String detail = "Между чтением " + saved.getNameAsString()
+                        + " и вызовом " + conflict.write().getNameAsString()
+                        + "() другой поток может изменить значение того же ключа." + conflict.detail();
+                scan.report(conflict.write(), detail, scan.explainPaths() ? conflict.steps(source.path()) : List.of());
                 return;
             }
         }

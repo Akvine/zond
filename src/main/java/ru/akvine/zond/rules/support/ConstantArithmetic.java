@@ -18,14 +18,15 @@ public final class ConstantArithmetic {
         if (value instanceof Float decimal) {
             return decimal.doubleValue();
         }
-        if (value instanceof Integer integer) {
-            return integer.longValue();
+        if (value instanceof Integer || value instanceof Short || value instanceof Byte) {
+            return ((Number) value).longValue();
         }
         return value;
     }
 
     public static boolean numeric(Object value) {
-        return value instanceof Character || value instanceof Integer || value instanceof Long
+        return value instanceof Character || value instanceof Byte || value instanceof Short
+                || value instanceof Integer || value instanceof Long
                 || value instanceof Float || value instanceof Double;
     }
 
@@ -35,8 +36,8 @@ public final class ConstantArithmetic {
         }
         Number number = number(value);
         return switch (target) {
-            case "byte" -> (int) number.byteValue();
-            case "short" -> (int) number.shortValue();
+            case "byte" -> number.byteValue();
+            case "short" -> number.shortValue();
             case "char" -> (char) number.intValue();
             case "int" -> number.intValue();
             case "long" -> number.longValue();
@@ -88,6 +89,9 @@ public final class ConstantArithmetic {
     private static Number number(Object value) {
         if (value instanceof Character character) {
             return (int) character;
+        }
+        if (value instanceof Byte || value instanceof Short) {
+            return ((Number) value).intValue();
         }
         return (Number) value;
     }

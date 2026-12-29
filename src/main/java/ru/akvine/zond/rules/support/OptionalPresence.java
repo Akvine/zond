@@ -77,6 +77,9 @@ public final class OptionalPresence {
             return false;
         }
         if (value instanceof NameExpr) {
+            if (Guards.guardedByBranch(value, (test, truth) -> proves(test, truth, value))) {
+                return true;
+            }
             Set<Node> sites = definitions(value);
             return !sites.isEmpty() && sites.size() <= LIMIT
                     && sites.stream().allMatch(site -> present(source(site), depth + 1));
@@ -85,45 +88,43 @@ public final class OptionalPresence {
             return present(Nodes.unwrap(value.asConditionalExpr().getThenExpr()), depth + 1)
                     && present(Nodes.unwrap(value.asConditionalExpr().getElseExpr()), depth + 1);
         }
-        if (value instanceof MethodCallExpr terminal && terminal.getArguments().isEmpty()
-                && (terminal.getNameAsString().equals("findFirst") || terminal.getNameAsString().equals("findAny"))
-                && terminal.getScope().orElse(null) instanceof MethodCallExpr stream) {
-            return stream.getNameAsString().equals("ofNullable") && stream.getArguments().size() == 1
-                    && LibrarySymbols.qualified(stream, "java.util.stream.Stream")
-                    && notNull(Nodes.unwrap(stream.getArgument(0)));
+        if (value instanceof MethodCallExpr terminal && StreamPresence.proven(terminal)) {
+            return true;
+        }
+        if (value instanceof MethodCallExpr unwrap && unwrap.getNameAsString().equals("orElseThrow")
+                && unwrap.getScope().map(LocalTypes::initialExpression).orElse(null) instanceof MethodCallExpr factory
+                && factory.getNameAsString().equals("of") && factory.getArguments().size() == 1
+                && LibrarySymbols.on(factory, "java.util.Optional")) {
+            return present(Nodes.unwrap(factory.getArgument(0)), depth + 1);
         }
         if (!(value instanceof MethodCallExpr call) || call.getArguments().size() != 1) {
             return false;
         }
         Expression argument = Nodes.unwrap(call.getArgument(0));
         return switch (call.getNameAsString()) {
-            case "of" -> LibrarySymbols.on(call, "java.util.Optional");
-            case "ofNullable" -> LibrarySymbols.on(call, "java.util.Optional") && notNull(argument);
-            case "map", "filter" -> keepsValue(call, argument)
+            case "of" -> LibrarySymbols.on(call, "java.util.Optional")
+                    || LibrarySymbols.on(call, "java.util.OptionalInt")
+                    || LibrarySymbols.on(call, "java.util.OptionalLong")
+                    || LibrarySymbols.on(call, "java.util.OptionalDouble");
+            case "ofNullable" -> LibrarySymbols.on(call, "java.util.Optional")
+                    && (notNull(argument) || OptionalTransform.guarded(argument));
+            case "or" -> call.getScope().filter(receiver -> present(Nodes.unwrap(receiver), depth + 1)).isPresent()
+                    || argument instanceof LambdaExpr fallback && fallback.getParameters().isEmpty()
+                    && present(OptionalTransform.result(fallback), depth + 1);
+            case "map", "filter", "flatMap" -> keepsValue(call, argument)
                     && call.getScope().filter(receiver -> present(Nodes.unwrap(receiver), depth + 1)).isPresent();
             default -> false;
         };
     }
 
-    private static boolean keepsValue(MethodCallExpr call, Expression argument) {
-        boolean mapping = call.getNameAsString().equals("map");
-        if (!(argument instanceof LambdaExpr lambda) || lambda.getParameters().size() != 1) {
-            return mapping && argument instanceof MethodCallExpr identity && identity.getArguments().isEmpty()
-                    && identity.getNameAsString().equals("identity")
-                    && LibrarySymbols.qualified(identity, "java.util.function.Function");
-        }
-        Expression result = lambda.getExpressionBody().map(Nodes::unwrap).orElse(null);
-        if (result == null) {
-            return false;
-        }
-        if (!mapping) {
-            return result.isBooleanLiteralExpr() && result.asBooleanLiteralExpr().getValue();
-        }
-        return notNull(result) || result instanceof NameExpr name
-                && name.getNameAsString().equals(lambda.getParameter(0).getNameAsString());
+    public static boolean keepsValue(MethodCallExpr call, Expression argument) {
+        return call.getNameAsString().equals("map") && argument instanceof MethodCallExpr identity
+                && identity.getArguments().isEmpty() && identity.getNameAsString().equals("identity")
+                && LibrarySymbols.qualified(identity, "java.util.function.Function")
+                || OptionalTransform.preserves(call, argument);
     }
 
-    private static boolean notNull(Expression expression) {
+    public static boolean notNull(Expression expression) {
         return expression.isLiteralExpr() && !expression.isNullLiteralExpr()
                 || expression.isObjectCreationExpr() || expression.isArrayCreationExpr() || expression.isClassExpr()
                 || expression.isThisExpr() || expression instanceof MethodCallExpr call

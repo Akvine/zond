@@ -12,12 +12,10 @@ import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.stmt.BlockStmt;
 import com.github.javaparser.ast.stmt.ExpressionStmt;
-import com.github.javaparser.ast.stmt.ForStmt;
 import com.github.javaparser.ast.stmt.ReturnStmt;
 import com.github.javaparser.ast.stmt.ThrowStmt;
 import ru.akvine.zond.rules.support.CallGraph;
 import ru.akvine.zond.rules.support.CodeContexts;
-import ru.akvine.zond.rules.support.DatabaseIterations;
 import ru.akvine.zond.rules.support.DatabasePartitions;
 import ru.akvine.zond.rules.support.ExecutionSources;
 import ru.akvine.zond.rules.support.IterationBounds;
@@ -37,27 +35,7 @@ public final class NetworkLoopContext {
 
     /** Проверяем именно переданный срез. Соседние запросы в том же цикле могут быть поэлементными. */
     public static boolean batch(MethodCallExpr call) {
-        if (DatabasePartitions.consumesBatch(call)) {
-            return true;
-        }
-        if (!(Loops.enclosingIteration(call).orElse(null) instanceof ForStmt loop)
-                || !DatabaseIterations.partitioned(loop) || CodeContexts.isRepeatedOverData(loop)) {
-            return false;
-        }
-        return call.getArguments().stream().map(Nodes::unwrap).anyMatch(argument -> slice(argument, loop));
-    }
-
-    private static boolean slice(Expression argument, ForStmt loop) {
-        Expression value = argument;
-        if (argument.isNameExpr()) {
-            value = LocalTypes.stableLocal(argument).filter(variable -> Nodes.isInside(variable, loop))
-                    .flatMap(VariableDeclarator::getInitializer).orElse(null);
-        }
-        return value instanceof MethodCallExpr part && part.getNameAsString().equals("subList")
-                && part.getArguments().size() == 2 && loop.getUpdate().stream()
-                .filter(Expression::isAssignExpr).map(Expression::asAssignExpr)
-                .anyMatch(step -> step.getTarget().equals(part.getArgument(0))
-                        && part.getArgument(1).findFirst(Expression.class, step.getValue()::equals).isPresent());
+        return DatabasePartitions.consumesBatch(call);
     }
 
     public static boolean storedTask(MethodCallExpr call, CallGraph graph) {

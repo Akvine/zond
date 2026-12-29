@@ -11,8 +11,9 @@ import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.rules.exceptions.NumericErrorResults.Failure;
+import ru.akvine.zond.rules.exceptions.NumberParsers.Contract;
 import ru.akvine.zond.rules.support.CallGraph;
-import ru.akvine.zond.rules.support.CodeContexts;
+import ru.akvine.zond.rules.support.CallerGuards;
 import ru.akvine.zond.rules.support.ConstantOperations;
 import ru.akvine.zond.rules.support.ConstantValues;
 import ru.akvine.zond.rules.support.Evidence;
@@ -40,19 +41,21 @@ public final class NumericValidationPaths {
     private final CallGraph.Incoming incoming;
     private final NumericReadStability stability;
     private final NumericGuardFlow flow;
+    private final CallerGuards guards;
     private final Map<Node, List<Check>> checks = new IdentityHashMap<>();
 
     public NumericValidationPaths(List<SourceFile> files) {
         this.incoming = CallGraph.unambiguousIncoming(files);
         this.stability = new NumericReadStability(ProjectClasses.of(files));
         this.flow = new NumericGuardFlow(files);
+        this.guards = new CallerGuards(files);
     }
 
     public enum Validation {
         MISSING, POSSIBLE, PROVEN
     }
 
-    public record Check(String parser, List<String> steps, MethodCallExpr site, boolean direct, Failure failure) {
+    public record Check(Contract parser, List<String> steps, MethodCallExpr site, boolean direct, Failure failure) {
     }
 
     public record Origin(Node root, List<String> steps, boolean unchanged) {
@@ -82,10 +85,11 @@ public final class NumericValidationPaths {
     }
 
     public void remember(MethodCallExpr parse, Failure failure) {
-        if (parse.getArguments().size() == 1) {
+        Contract parser = NumberParsers.contract(parse);
+        if (parser != null) {
             Origin origin = source(parse.getArgument(0), EXPRESSION_DEPTH);
             if (origin != null) {
-                remember(new Check(NumberParsers.kind(parse), origin.steps(), parse, true,
+                remember(new Check(parser, origin.steps(), parse, true,
                         origin.unchanged() ? failure : Failure.UNKNOWN),
                         origin, new IdentityHashMap<>(), CALL_DEPTH);
             }
@@ -114,7 +118,8 @@ public final class NumericValidationPaths {
     }
 
     private Failure propagate(Check check, MethodDeclaration method, Origin origin) {
-        if (check.failure() == Failure.UNKNOWN || check.failure() == Failure.NON_EMPTY) {
+        if (check.failure() == Failure.UNKNOWN || check.failure() == Failure.NON_EMPTY
+                || check.failure() == Failure.LOCAL_RETURN) {
             return Failure.UNKNOWN;
         }
         if (!check.direct() && check.failure() == Failure.NON_NULL) {
@@ -125,54 +130,26 @@ public final class NumericValidationPaths {
                 && stability.preserved(origin, check.site(), null) ? check.failure() : Failure.UNKNOWN;
     }
 
-    /** Проверяем все пути через закрытые методы. Внешние вызовы и отложенные вычисления не считаем защищёнными. */
+    public CallerGuards guards() {
+        return guards;
+    }
+
     public boolean handledByCallers(MethodCallExpr parse, Set<String> exceptions) {
-        return handledByCallers(parse, exceptions, new IdentityHashMap<>(), CALL_DEPTH);
-    }
-
-    private boolean handledByCallers(MethodCallExpr site, Set<String> exceptions,
-                                     Map<MethodCallExpr, Boolean> visited, int depth) {
-        if (depth <= 0 || visited.size() >= MAX_SITES || visited.put(site, Boolean.TRUE) != null) {
-            return false;
-        }
-        MethodDeclaration method = site.findAncestor(MethodDeclaration.class).orElse(null);
-        if (method == null || !method.isPrivate() || !flow.callersKnown(method)
-                || CodeContexts.isDeferred(site, method)) {
-            return false;
-        }
-        List<CallGraph.Call> callers = incoming.uniqueCallsTo(method);
-        if (callers.isEmpty() || !allSitesResolved(method, callers)) {
-            return false;
-        }
-        for (CallGraph.Call call : callers) {
-            MethodCallExpr use = call.site();
-            boolean handled = CodeContexts.catchingClause(use, exceptions)
-                    .filter(handler -> !CodeContexts.isDeferred(use, handler.getParentNode().orElse(null))).isPresent();
-            if (!handled && !handledByCallers(use, exceptions, visited, depth - 1)) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private boolean allSitesResolved(MethodDeclaration method, List<CallGraph.Call> callers) {
-        return method.findCompilationUnit().filter(unit -> unit.findFirst(MethodCallExpr.class, call ->
-                call.getNameAsString().equals(method.getNameAsString())
-                        && (method.getParameters().size() == call.getArguments().size()
-                        || method.getParameters().stream().anyMatch(Parameter::isVarArgs))
-                        && callers.stream().noneMatch(edge -> edge.site() == call)).isEmpty()).isPresent();
+        return guards.proven(parse, parse.getArgument(0), exceptions,
+                (site, input) -> NumericText.provenAt(parse, site, input));
     }
 
     public Validation assess(MethodCallExpr parse) {
-        if (checks.isEmpty() || parse.getArguments().size() != 1) {
+        Contract parser = NumberParsers.contract(parse);
+        if (checks.isEmpty() || parser == null) {
             return Validation.MISSING;
         }
         Origin origin = source(parse.getArgument(0), EXPRESSION_DEPTH);
-        return origin == null ? Validation.MISSING : assess(NumberParsers.kind(parse), parse, origin,
+        return origin == null ? Validation.MISSING : assess(parser, parse, origin,
                 new IdentityHashMap<>(), CALL_DEPTH);
     }
 
-    private Validation assess(String parser, MethodCallExpr site, Origin origin,
+    private Validation assess(Contract parser, MethodCallExpr site, Origin origin,
                               Map<MethodCallExpr, Boolean> visited, int depth) {
         if (visited.size() >= MAX_SITES || visited.put(site, Boolean.TRUE) != null) {
             return Validation.MISSING;
@@ -199,7 +176,7 @@ public final class NumericValidationPaths {
         return any ? Validation.POSSIBLE : Validation.MISSING;
     }
 
-    private Validation localCheck(String parser, MethodCallExpr site, Origin origin) {
+    private Validation localCheck(Contract parser, MethodCallExpr site, Origin origin) {
         Validation result = Validation.MISSING;
         for (Check check : checks.getOrDefault(origin.root(), List.of())) {
             if (!check.parser().equals(parser) || !check.steps().equals(origin.steps())
@@ -207,6 +184,7 @@ public final class NumericValidationPaths {
                 continue;
             }
             boolean rejected = check.failure() == Failure.THROWN
+                    || check.direct() && check.failure() == Failure.LOCAL_RETURN
                     || check.failure() == Failure.NON_EMPTY && NumericErrorResults.stopsOnErrors(check.site(), site);
             if (rejected && NumericGuardFlow.precedes(check.site(), site, check.direct())
                     && stability.preserved(origin, check.site(), site)) {

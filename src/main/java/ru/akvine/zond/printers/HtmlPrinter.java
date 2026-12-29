@@ -158,7 +158,7 @@ public class HtmlPrinter implements Printer {
                 .append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
                 .append("<title>Zond: отчет о сканировании</title>\n<style>\n").append(STYLE).append("</style>\n</head>\n")
                 .append("<body>\n<main>\n<h1>Zond: отчет о сканировании</h1>\n")
-                .append("<div class=\"path\">").append(escape(result.root().toAbsolutePath().normalize().toString()))
+                .append("<div class=\"path\">").append(escape(ReportFiles.display(result.root().toAbsolutePath().normalize())))
                 .append("</div>\n");
 
         appendStats(html, result);

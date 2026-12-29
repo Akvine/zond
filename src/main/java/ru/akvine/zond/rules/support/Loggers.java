@@ -4,6 +4,7 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import lombok.experimental.UtilityClass;
+import ru.akvine.zond.loaders.ProjectDeclarations;
 
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -45,11 +46,8 @@ public class Loggers {
 
     public int placeholders(String message) {
         int count = 0;
-        for (int index = message.indexOf("{}"); index >= 0; index = message.indexOf("{}", index + 2)) {
-            if (index == 0 || message.charAt(index - 1) != '\\'
-                    || index > 1 && message.charAt(index - 2) == '\\') {
-                count++;
-            }
+        for (int index = LogBindings.next(message, 0); index >= 0; index = LogBindings.next(message, index + 2)) {
+            count++;
         }
         return count;
     }
@@ -58,8 +56,20 @@ public class Loggers {
         return ENABLED_LEVELS.contains(call.getNameAsString());
     }
 
-    private boolean isLogger(Expression scope) {
+    public boolean isLogger(Expression scope) {
         return Types.matches(scope, LOGGER_TYPES::contains)
-                .orElseGet(() -> LOGGER_NAME.matcher(MethodCalls.receiverName(scope)).matches());
+                .orElseGet(() -> loggerByDeclaration(scope));
+    }
+
+    public boolean loggerByDeclaration(Expression scope) {
+        String type = LocalTypes.findDeclaration(scope).flatMap(LocalTypes::declaredType).orElse("");
+        if (LOGGER_TYPES.contains(type)) {
+            return true;
+        }
+        if (!LOGGER_NAME.matcher(MethodCalls.receiverName(scope)).matches()) {
+            return false;
+        }
+        // У параметра с именем log может быть собственный метод trace, который ничего не выводит.
+        return type.isBlank() || ProjectDeclarations.of(scope).find(type, scope).isEmpty();
     }
 }

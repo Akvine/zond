@@ -150,7 +150,7 @@ class UiPage {
             </div>
             <div class="grid">
             <label class="field">Только эти правила (пусто — все)
-            <input id="onlyRules" type="text" placeholder="jr:510, jr:511"></label>
+            <input id="onlyRules" type="text" placeholder="privacy или jr:510, jr:511"></label>
             <label class="field">Отключить правила
             <input id="disabledRules" type="text" placeholder="jr:40, MagicNumberRule"></label>
             <label class="field">Не проверять пути
@@ -158,7 +158,8 @@ class UiPage {
             </div>
             <div class="actions">
             <button type="button" id="scan" class="primary" disabled>Сканировать</button>
-            <span id="message" class="message"></span>
+            <button type="button" id="privacyPreset" disabled aria-pressed="false">Выбрать поиск чувствительных данных</button>
+            <span id="message" class="message" role="status"></span>
             </div>
             </div>
             <div id="progress" class="panel" hidden>
@@ -271,6 +272,7 @@ class UiPage {
 
             function setBusy(scanning) {
               busy = scanning;
+              byId('privacyPreset').disabled = scanning;
               refreshScanButton();
               byId('scan').textContent = busy ? 'Идёт сканирование' : 'Сканировать';
               byId('progress').hidden = !busy;
@@ -386,6 +388,30 @@ class UiPage {
                   if (requestId === branchRequest) { scopeHint(error.message, true); }
                 }
               }, delay);
+            }
+
+            let previousFilters = null;
+            function applyPrivacyPreset() {
+              const button = byId('privacyPreset');
+              const rules = byId('onlyRules');
+              const level = byId('minLevel');
+              const confidence = byId('minConfidence');
+              const tests = byId('skipTests');
+              if (!previousFilters) {
+                previousFilters = [rules.value, level.value, confidence.value, tests.checked];
+                rules.value = 'privacy';
+                level.value = 'INFO';
+                confidence.value = 'SUSPICION';
+                tests.checked = false;
+                button.textContent = 'Вернуть прежние фильтры';
+                say('Выбраны проверки утечек с учётом тестов и всех уровней уверенности. Исключения сохранены.');
+              } else {
+                [rules.value, level.value, confidence.value, tests.checked] = previousFilters;
+                previousFilters = null;
+                button.textContent = 'Выбрать поиск чувствительных данных';
+                say('Прежние фильтры восстановлены.');
+              }
+              button.setAttribute('aria-pressed', String(previousFilters !== null));
             }
 
             async function loadState() {
@@ -613,6 +639,7 @@ class UiPage {
             byId('path').addEventListener('keydown', event => { if (event.key === 'Enter') { startScan(); } });
             byId('ruleSearch').addEventListener('input', renderRules);
             byId('stop').addEventListener('click', stop);
+            byId('privacyPreset').addEventListener('click', applyPrivacyPreset);
             loadState().then(poll).catch(error => say(error.message, true));
             """;
 

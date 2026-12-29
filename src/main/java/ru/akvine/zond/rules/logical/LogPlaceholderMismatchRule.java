@@ -11,10 +11,11 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.LogBindings;
 import ru.akvine.zond.rules.support.Loggers;
 import ru.akvine.zond.rules.support.Nodes;
-import ru.akvine.zond.rules.support.StringLiterals;
 import ru.akvine.zond.rules.support.Types;
 
 import java.util.ArrayList;
@@ -25,10 +26,6 @@ import java.util.regex.Pattern;
 
 @Component
 public class LogPlaceholderMismatchRule extends AbstractRule {
-    private static final Set<String> PRIMITIVE_ARRAYS = Set.of(
-            "long[]", "int[]", "short[]", "byte[]", "char[]", "boolean[]", "double[]", "float[]");
-    private static final String ARRAY_SUFFIX = "[]";
-
     // Исключение в конце списка аргументов узнаем по типу, а если тип определить не удалось - по имени
     private static final Set<String> THROWABLE = Set.of("Throwable");
 
@@ -55,30 +52,17 @@ public class LogPlaceholderMismatchRule extends AbstractRule {
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
         for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
-            // Первый аргумент должен быть сообщением, целиком известным из кода
-            if (!Loggers.isLogCall(call) || call.getArguments().isEmpty()) {
+            LogBindings log = LogBindings.of(call).orElse(null);
+            if (log == null || log.spreadUnknown() || log.message() == null || differentFormat(call)) {
                 continue;
             }
-            Optional<String> message = StringLiterals.textOf(call.getArgument(0));
+            Optional<String> message = LogBindings.text(log.message());
             if (message.isEmpty()) {
                 continue;
             }
-
             int placeholders = Loggers.placeholders(message.get());
-            int arguments = call.getArguments().size() - 1;
-
-            // Исключение последним аргументом в подстановке не участвует: логгер выводит его стек
-            Expression last = call.getArgument(call.getArguments().size() - 1);
-            if (arguments > 0 && (arguments > placeholders && isException(last, call)
-                    || knownSlf4jThrowable(call, last))) {
-                arguments--;
-            }
-
-            // Единственный аргумент-массив раскрывается в несколько значений: log.info("{} {}", values)
-            boolean isArray = call.getArguments().size() == 2
-                    && LocalTypes.typeOf(call.getArgument(1)).filter(type ->
-                            type.endsWith(ARRAY_SUFFIX) && !PRIMITIVE_ARRAYS.contains(type)).isPresent();
-            if (placeholders != arguments && !isArray) {
+            int arguments = argumentCount(call, log, placeholders);
+            if (placeholders != arguments) {
                 violations.add(violation(sourceFile, call,
                         "В сообщении " + placeholders + " подстановок {}, а аргументов " + arguments + ": "
                                 + (placeholders > arguments
@@ -100,7 +84,28 @@ public class LogPlaceholderMismatchRule extends AbstractRule {
         return ErrorType.LOGICAL;
     }
 
-    private boolean knownSlf4jThrowable(MethodCallExpr call, Expression argument) {
+    public boolean differentFormat(MethodCallExpr call) {
+        return call.getScope().flatMap(LibraryTypes::declared).filter(type ->
+                LibraryTypes.isType(type, "java.util.logging.Logger")
+                        || LibraryTypes.isType(type, "org.apache.commons.logging.Log")).isPresent();
+    }
+
+    public int argumentCount(MethodCallExpr call, LogBindings log, int placeholders) {
+        int count = log.arguments().size();
+        if (log.cause() != null) {
+            // Для неизвестной реализации не предполагаем, что занятый подстановкой Throwable будет вынесен из текста.
+            return !log.slf4j() && placeholders == count + 1 ? count + 1 : count;
+        }
+        if (count > 0) {
+            Expression last = log.arguments().getLast();
+            if (count > placeholders && isException(last, call) || knownSlf4jThrowable(call, last)) {
+                return count - 1;
+            }
+        }
+        return count;
+    }
+
+    public boolean knownSlf4jThrowable(MethodCallExpr call, Expression argument) {
         if (!argument.isNameExpr() || call.getScope().isEmpty()) {
             return false;
         }
@@ -113,7 +118,7 @@ public class LogPlaceholderMismatchRule extends AbstractRule {
     }
 
     // Переменная блока catch, выражение с типом исключения либо имя, похожее на исключение
-    private boolean isException(Expression argument, MethodCallExpr call) {
+    public boolean isException(Expression argument, MethodCallExpr call) {
         Optional<Boolean> byType = Types.isKindOf(argument, THROWABLE);
         if (byType.isPresent()) {
             return byType.get();
@@ -136,6 +141,9 @@ public class LogPlaceholderMismatchRule extends AbstractRule {
                 return true;
             }
             current = current.getParentNode().orElse(null);
+        }
+        if (LocalTypes.typeOf(argument).filter(type -> type.equals("String") || type.equals("CharSequence")).isPresent()) {
+            return false;
         }
         if (EXCEPTION_NAME.matcher(name).matches()) {
             return true;

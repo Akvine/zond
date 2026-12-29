@@ -4,6 +4,7 @@ import com.github.javaparser.ast.DataKey;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.resolution.UnsolvedSymbolException;
+import com.github.javaparser.resolution.types.ResolvedType;
 import com.github.javaparser.symbolsolver.JavaSymbolSolver;
 
 /**
@@ -35,6 +36,29 @@ public final class MethodReceivers {
             return blockedByReceiver(receiver);
         } catch (RuntimeException | StackOverflowError ignored) {
             return false;
+        }
+    }
+
+    /** Проверка типа результата не отменяет отдельное разрешение объявления через call.resolve(). */
+    public static boolean resultUnavailable(MethodCallExpr call) {
+        return call.containsData(SOLVED) ? !call.getData(SOLVED) : unresolved(call);
+    }
+
+    /** Если сначала спросили тип начала цепочки, учитываем его при разрешении следующих звеньев. */
+    public static ResolvedType calculate(MethodCallExpr call) {
+        boolean receiver = call.getParentNode().orElse(null) instanceof MethodCallExpr parent
+                && parent.getScope().orElse(null) == call && !call.containsData(SOLVED) && standardResolver(call);
+        try {
+            ResolvedType type = call.calculateResolvedType();
+            if (receiver) {
+                call.setData(SOLVED, true);
+            }
+            return type;
+        } catch (UnsolvedSymbolException unresolved) {
+            if (receiver) {
+                call.setData(SOLVED, false);
+            }
+            throw unresolved;
         }
     }
 

@@ -29,7 +29,7 @@ public final class NumericPredicates {
     }
 
     public static boolean validated(MethodCallExpr parse) {
-        return parse.getArguments().size() == 1 && Guards.guardedByBranch(parse, (test, truth) ->
+        return NumberParsers.contract(parse) != null && Guards.guardedByBranch(parse, (test, truth) ->
                 truth && test instanceof MethodCallExpr call && predicate(call, parse, call, null, MAX_DELEGATIONS));
     }
 
@@ -73,10 +73,10 @@ public final class NumericPredicates {
                 && result.getExpression().map(Nodes::unwrap).orElse(null) instanceof MethodCallExpr next) {
             return predicate(next, parse, guard, parameter, depth - 1);
         }
-        return parameter != null && parsesOrRejects(body, parameter, NumberParsers.kind(parse));
+        return parameter != null && parsesOrRejects(body, parameter, NumberParsers.contract(parse));
     }
 
-    private static boolean parsesOrRejects(BlockStmt body, Node parameter, String kind) {
+    public static boolean parsesOrRejects(BlockStmt body, Node parameter, NumberParsers.Contract contract) {
         if (body.isEmpty()) {
             return false;
         }
@@ -94,9 +94,9 @@ public final class NumericPredicates {
         }
         Statement first = attempt.getTryBlock().getStatement(0);
         return first.findFirst(MethodCallExpr.class, call -> !Nodes.isInNestedScope(call, first)
-                && !Branches.isConditionalWithin(call, first) && call.getArguments().size() == 1
+                && !Branches.isConditionalWithin(call, first) && NumberParsers.matches(call)
                 && LocalTypes.findDeclaration(call.getArgument(0)).orElse(null) == parameter
-                && NumberParsers.matches(call) && NumberParsers.kind(call).equals(kind)).isPresent();
+                && contract.equals(NumberParsers.contract(call))).isPresent();
     }
 
     private static boolean rejects(Statement statement) {

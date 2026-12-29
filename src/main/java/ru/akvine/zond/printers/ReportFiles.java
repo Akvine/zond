@@ -1,6 +1,7 @@
 package ru.akvine.zond.printers;
 
 import lombok.experimental.UtilityClass;
+import ru.akvine.zond.rules.support.privacy.PrivateText;
 import ru.akvine.zond.models.ScanResult;
 
 import java.io.IOException;
@@ -41,6 +42,10 @@ class ReportFiles {
         Path absoluteFile = file.toAbsolutePath().normalize();
         boolean inside = absoluteFile.startsWith(absoluteRoot) && !absoluteFile.equals(absoluteRoot);
         Path shown = inside ? absoluteRoot.relativize(absoluteFile) : file.getFileName();
-        return shown.toString().replace('\\', '/');
+        return display(shown).replace('\\', '/');
+    }
+
+    public String display(Path path) {
+        return PrivateText.mask(path.toString());
     }
 }

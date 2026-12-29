@@ -1,5 +1,6 @@
 package ru.akvine.zond.ui;
 
+import ru.akvine.zond.config.RuleSelection;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import lombok.RequiredArgsConstructor;
@@ -445,9 +446,7 @@ public class UiServer {
     // Поля формы ложатся на те же настройки сеанса, что меняет консольное меню
     private synchronized void apply(Path target, Map<String, String> form) {
         String onlyRules = form.getOrDefault("onlyRules", "").trim();
-        List<String> unknown = Arrays.stream(onlyRules.split(RULES_SEPARATOR))
-                .filter(rule -> !rule.isBlank() && ruleCatalog.findCode(rule).isEmpty())
-                .toList();
+        List<String> unknown = RuleSelection.unknown(onlyRules, rule -> ruleCatalog.findCode(rule).isPresent());
         if (!unknown.isEmpty()) {
             throw new IllegalArgumentException("В поле «Только эти правила» названы правила, которых нет: "
                     + String.join(", ", unknown));

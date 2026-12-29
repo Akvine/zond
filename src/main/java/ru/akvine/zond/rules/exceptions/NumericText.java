@@ -64,7 +64,8 @@ public final class NumericText {
             if (padded.isPresent()) {
                 return parseConstant(kind, padded.get(), radix.intValue());
             }
-            if (NumericPadding.safe(parse, value, radix)) {
+            if (NumericPadding.safe(parse, value, radix) || NumericFormatting.integralText(value, parse, radix.intValue())
+                    || RadixPattern.safe(parse, argument, radix.intValue())) {
                 return Result.VALID;
             }
         }
@@ -81,9 +82,48 @@ public final class NumericText {
             return Result.VALID;
         }
         if (validated(argument, parse, integral) || group >= 0) {
-            return !integral || lengthChecked(argument, parse) ? Result.VALID : Result.MAY_OVERFLOW;
+            return !integral || lengthChecked(argument, parse, safeDigits(parse)) ? Result.VALID : Result.MAY_OVERFLOW;
         }
         return Result.UNKNOWN;
+    }
+
+    /** Формат задаёт сам парсер, а проверку ищем у фактического аргумента вызывающего метода. */
+    public static boolean provenAt(MethodCallExpr parse, MethodCallExpr site, Expression actual) {
+        NumberParsers.Contract contract = NumberParsers.contract(parse);
+        if (contract == null || contract.begin() >= 0) {
+            return false;
+        }
+        Optional<String> value = literal(actual);
+        if (value.isPresent()) {
+            return parseConstant(contract.kind(), value.get(), contract.radix()) == Result.VALID;
+        }
+        if (contract.kind().startsWith("decode")) {
+            return false;
+        }
+        Expression source = LocalTypes.aliasReference(actual);
+        return guardedArgument(parse, site, actual, contract.radix())
+                || source != actual && guardedArgument(parse, site, source, contract.radix());
+    }
+
+    public static boolean guardedArgument(MethodCallExpr parse, MethodCallExpr site, Expression input, int radix) {
+        boolean integer = safeDigits(parse) != Integer.MAX_VALUE;
+        if (integer && RadixPattern.safeAt(parse, input, radix, site)) {
+            return true;
+        }
+        if (radix != 10) {
+            return false;
+        }
+        if (DecimalSizeChecks.decimalText(input, site, maximum(parse))) {
+            return true;
+        }
+        if (!integer) {
+            Node declared = LocalTypes.findDeclaration(input).orElse(null);
+            if (declared != null && !ConstantValues.isReassigned(declared)
+                    && new FullMatchChecks(NumericText::digitPattern, true).proven(site, declared)) {
+                return true;
+            }
+        }
+        return validated(input, site, integer) && (!integer || lengthChecked(input, site, safeDigits(parse)));
     }
 
     public static long maximum(MethodCallExpr parse) {
@@ -96,12 +136,11 @@ public final class NumericText {
         };
     }
 
-    private static boolean lengthChecked(Expression value, MethodCallExpr parse) {
+    private static boolean lengthChecked(Expression value, MethodCallExpr parse, int width) {
         Node declared = LocalTypes.findDeclaration(value).orElse(null);
         if (declared == null || ConstantValues.isReassigned(declared)) {
             return false;
         }
-        int width = safeDigits(parse);
         return Guards.isProven(parse, (check, truth) -> check instanceof BinaryExpr relation
                 && (lengthLimit(relation.getLeft(), relation.getRight(), relation.getOperator(), truth, declared, width)
                 || lengthLimit(relation.getRight(), relation.getLeft(), ShiftBounds.reverse(relation.getOperator()), truth, declared, width)),

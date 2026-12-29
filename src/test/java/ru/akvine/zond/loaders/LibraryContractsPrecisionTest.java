@@ -96,6 +96,11 @@ public class LibraryContractsPrecisionTest {
                 import org.jspecify.annotations.*;
                 import org.jetbrains.annotations.Contract;
                 public class Api {
+                    @Deprecated public static void choose(String input) {}
+                    public static void choose(int input) {}
+                    public static void choose(Integer input) {}
+                    public static void choose(long input) {}
+                    public static void choose(String left, String right) {}
                     public static String value(String required, @Nullable String optional) { return required; }
                     @NullUnmarked public static String free(String value) { return value; }
                     public static @Nullable String empty() { return null; }
@@ -521,5 +526,75 @@ public class LibraryContractsPrecisionTest {
     @Test
     public void nestedClassUsesBinaryNameForMetadata(@TempDir Path directory) throws IOException {
         assertThat(metadata(directory, "Api.Nested.old()").deprecated()).isTrue();
+    }
+
+    @Test
+    public void repeatedStaticSelectionsPreserveActualTypesAndBytecodeMetadata(@TempDir Path directory)
+            throws IOException {
+        source(directory, "Caller.java", """
+                import static ext.Api.choose;
+                import static ext.Api.generic;
+                class Caller {
+                    public void call(int number, Integer boxed, String label) {
+                        choose("first");
+                        choose("second");
+                        choose(label);
+                        choose(1);
+                        choose(number);
+                        choose(boxed);
+                        choose(1L);
+                        choose("left", "right");
+                        choose("key", "value");
+                        String s = generic("name");
+                        Integer i = generic(boxed);
+                    }
+                }
+                """);
+        SourceFile caller = new FileSystemSourceLoader().load(directory, path -> true, List.of(library))
+                .sources().getFirst();
+        List<MethodCallExpr> calls = caller.nodesOf(MethodCallExpr.class);
+        List<ResolvedMethodDeclaration> selected = calls.stream().map(Types::bytecodeMethod)
+                .map(target -> target.orElseThrow()).toList();
+        assertThat(selected.get(0)).isSameAs(selected.get(1)).isSameAs(selected.get(2));
+        assertThat(selected.get(3)).isSameAs(selected.get(4));
+        assertThat(selected.get(7)).isSameAs(selected.get(8));
+        assertThat(selected.subList(0, 9)).extracting(target -> target.toDescriptor())
+                .containsExactly("(Ljava/lang/String;)V", "(Ljava/lang/String;)V", "(Ljava/lang/String;)V",
+                        "(I)V", "(I)V", "(Ljava/lang/Integer;)V", "(J)V",
+                        "(Ljava/lang/String;Ljava/lang/String;)V", "(Ljava/lang/String;Ljava/lang/String;)V");
+        BytecodeContracts contracts = caller.unit().getData(BytecodeContracts.KEY);
+        assertThat(calls.subList(0, 9)).extracting(site -> contracts.annotations(site).deprecated())
+                .containsExactly(true, true, true, false, false, false, false, false, false);
+        assertThat(Types.resolve(calls.get(9)).map(ResolvedType::describe)).contains("java.lang.String");
+        assertThat(Types.resolve(calls.get(10)).map(ResolvedType::describe)).contains("java.lang.Integer");
+    }
+
+    @Test
+    public void aStaticImportCannotReplaceNestedOrAnonymousMethods(@TempDir Path directory) throws IOException {
+        source(directory, "Scopes.java", """
+                import static ext.Api.choose;
+                class Scopes {
+                    public void run() {
+                        choose("outside");
+                        new Runnable() {
+                            public void choose(String x) {}
+                            public void run() { choose("anonymous"); }
+                        };
+                    }
+                    public class Inner {
+                        public void choose(String x) {}
+                        public void run() { choose("inside"); }
+                    }
+                    public void end() { choose("end"); }
+                }
+                """);
+        SourceFile caller = new FileSystemSourceLoader().load(directory, path -> true, List.of(library))
+                .sources().getFirst();
+        List<MethodCallExpr> calls = caller.nodesOf(MethodCallExpr.class);
+        assertThat(Types.isLibraryCall(calls.get(0))).isTrue();
+        assertThat(Types.declaration(calls.get(1))).isPresent();
+        assertThat(Types.declaration(calls.get(2))).isPresent();
+        assertThat(Types.bytecodeMethod(calls.getLast()).orElseThrow())
+                .isSameAs(Types.bytecodeMethod(calls.getFirst()).orElseThrow());
     }
 }

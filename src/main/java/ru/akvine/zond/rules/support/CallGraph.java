@@ -8,6 +8,7 @@ import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.FieldAccessExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.nodeTypes.NodeWithType;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
@@ -73,6 +74,7 @@ public final class CallGraph {
 
     // Граф нужен нескольким правилам подряд на одном и том же списке файлов - строим его один раз на сканирование
     private static final PerSources<CallGraph> CACHE = new PerSources<>();
+    private static final int MAX_RECEIVER_DEPTH = 10;
     private final OperationIndex operations = new OperationIndex(this);
     private final SpringContexts contexts = new SpringContexts(operations);
     private PendingCalls pending;
@@ -110,6 +112,10 @@ public final class CallGraph {
 
     public List<SourceFile> sources() {
         return sources;
+    }
+
+    public ProjectClasses classes() {
+        return classes;
     }
 
     public OperationIndex operations() {
@@ -326,7 +332,7 @@ public final class CallGraph {
         if (testing && TestDoubles.simulated(site)) {
             return;
         }
-        List<MethodDeclaration> declared = visible(resolve(site, testing), testing);
+        List<MethodDeclaration> declared = visible(resolve(site, testing, 0), testing);
         if (!declared.isEmpty()) {
             linkedSites.add(site);
         }
@@ -385,7 +391,7 @@ public final class CallGraph {
                                 .contains(site.getArguments().size()));
     }
 
-    private List<MethodDeclaration> resolve(MethodCallExpr site, boolean testing) {
+    private List<MethodDeclaration> resolve(MethodCallExpr site, boolean testing, int depth) {
         Optional<MethodDeclaration> declared = Types.declaration(site);
         if (declared.isPresent()) {
             Optional<MethodDeclaration> resolved =
@@ -395,13 +401,92 @@ public final class CallGraph {
             }
             return resolved.stream().toList();
         }
-        return Types.isLibraryCall(site) ? List.of() : resolveByNames(site, testing);
+        return Types.isLibraryCall(site) ? List.of() : resolveByNames(site, testing, depth);
+    }
+
+    /**
+     * Без решателя тип промежуточного результата берём из объявления вызываемого метода.
+     * Импорты результата относятся к файлу фабрики. Состояние частично построенного графа
+     * не используем, чтобы порядок запросов к incoming() не менял выбранную перегрузку.
+     */
+    private Optional<ClassOrInterfaceType> resultType(MethodCallExpr call, boolean testing, int depth) {
+        if (depth >= MAX_RECEIVER_DEPTH) {
+            return Optional.empty();
+        }
+        boolean explicit = mayBeProjectMethod(call);
+        List<MethodDeclaration> candidates = explicit ? visible(resolve(call, testing, depth + 1), testing) : List.of();
+        if (candidates.isEmpty()) {
+            return generatedResult(call, testing, depth, explicit);
+        }
+        if (candidates.size() != 1) {
+            return Optional.empty();
+        }
+        MethodDeclaration method = candidates.getFirst();
+        Optional<ClassOrInterfaceType> result = method.getType().toClassOrInterfaceType();
+        if (result.isEmpty() || result.get().getScope().isPresent()) {
+            return result;
+        }
+        String name = result.get().getNameAsString();
+        if (method.getTypeParameters().stream().anyMatch(type -> type.getNameAsString().equals(name))
+                || method.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration owner
+                && owner.getTypeParameters().stream().anyMatch(type -> type.getNameAsString().equals(name))) {
+            return Optional.empty();
+        }
+        return result;
+    }
+
+    private Optional<ClassOrInterfaceType> intermediateType(Expression value, boolean testing, int depth) {
+        if (depth >= MAX_RECEIVER_DEPTH) {
+            return Optional.empty();
+        }
+        Expression scope = Nodes.unwrap(value);
+        if (scope instanceof MethodCallExpr call) {
+            return resultType(call, testing, depth);
+        }
+        Optional<ClassOrInterfaceType> declared = receiverType(scope);
+        if (declared.isPresent() || !scope.isFieldAccessExpr()) {
+            return declared;
+        }
+        FieldAccessExpr field = scope.asFieldAccessExpr();
+        return intermediateType(field.getScope(), testing, depth + 1)
+                .flatMap(classes::resolveType)
+                .flatMap(owner -> DeclaredMembers.of(owner).field(field.getNameAsString()))
+                .flatMap(variable -> variable.getType().toClassOrInterfaceType());
+    }
+
+    private Optional<ClassOrInterfaceType> generatedResult(MethodCallExpr call, boolean testing, int depth,
+                                                           boolean triedExplicit) {
+        if (call.getScope().isEmpty() || call.getArguments().size() > 1) {
+            return Optional.empty();
+        }
+        Expression scope = Nodes.unwrap(call.getScope().get());
+        // При неудачном разрешении обычной цепочки не запускаем тот же поиск повторно.
+        if (triedExplicit && scope.isMethodCallExpr()) {
+            return Optional.empty();
+        }
+        Optional<ClassOrInterfaceType> type = intermediateType(scope, testing, depth + 1);
+        TypeDeclaration<?> owner = type.flatMap(classes::resolveType).orElse(null);
+        String name = call.getNameAsString();
+        if (owner == null || DeclaredMembers.of(owner).methods(name).stream()
+                .anyMatch(candidate -> ReturnContracts.accepts(candidate, call.getArguments().size()))) {
+            return Optional.empty();
+        }
+        if (call.getArguments().size() == 1) {
+            return LombokAccessors.of(owner).chainedSetter(name) ? type : Optional.empty();
+        }
+        if (owner.isRecordDeclaration()) {
+            return owner.asRecordDeclaration().getParameters().stream()
+                    .filter(parameter -> parameter.getNameAsString().equals(name)).findFirst()
+                    .flatMap(parameter -> parameter.getType().toClassOrInterfaceType());
+        }
+        return LombokAccessors.of(owner).getter(name).flatMap(value -> value.toClassOrInterfaceType());
     }
 
     // Без решателя: load() и this.load() - метод своего класса, service.load() - метод класса, которым объявлен service
-    private List<MethodDeclaration> resolveByNames(MethodCallExpr site, boolean testing) {
+    private List<MethodDeclaration> resolveByNames(MethodCallExpr site, boolean testing, int depth) {
         Optional<Expression> scope = site.getScope().map(Nodes::unwrap);
         Optional<String> typeName;
+        Optional<ClassOrInterfaceType> intermediate = Optional.empty();
         if (scope.isEmpty() || scope.get().isThisExpr()) {
             return resolveLexicalCall(site, testing);
         } else if (scope.get().isObjectCreationExpr()) {
@@ -410,6 +495,9 @@ public final class CallGraph {
         } else if (isTypeReference(scope.get())) {
             // Utils.build(param): статический метод класса проекта
             typeName = Optional.of(scope.get().asNameExpr().getNameAsString());
+        } else if (scope.get().isMethodCallExpr() || scope.get().isFieldAccessExpr()) {
+            intermediate = intermediateType(scope.get(), testing, depth);
+            typeName = intermediate.map(ClassOrInterfaceType::getNameAsString).or(() -> LocalTypes.typeOf(scope.get()));
         } else {
             typeName = LocalTypes.typeOf(scope.get());
         }
@@ -422,7 +510,7 @@ public final class CallGraph {
         if (candidates.isEmpty()) {
             return List.of();
         }
-        Optional<ClassOrInterfaceType> written = scope.flatMap(this::receiverType)
+        Optional<ClassOrInterfaceType> written = intermediate.or(() -> scope.flatMap(this::receiverType))
                 .filter(type -> typeName.filter(type.getNameAsString()::equals).isPresent());
         if (written.isPresent()) {
             // Даже единственный Gateway в проекте может не иметь отношения к импортированному vendor.Gateway.
@@ -521,9 +609,14 @@ public final class CallGraph {
         if (scope.isObjectCreationExpr()) {
             return Optional.of(scope.asObjectCreationExpr().getType());
         }
-        return LocalTypes.findDeclaration(scope)
-                .filter(node -> node instanceof NodeWithType<?, ?>)
-                .flatMap(node -> ((NodeWithType<?, ?>) node).getType().toClassOrInterfaceType());
+        Node declaration = LocalTypes.findDeclaration(scope).orElse(null);
+        if (declaration instanceof Parameter parameter && parameter.getType().isUnknownType()) {
+            return ElementTypes.of(parameter).flatMap(type -> type.toClassOrInterfaceType());
+        }
+        if (declaration instanceof NodeWithType<?, ?> typed) {
+            return typed.getType().toClassOrInterfaceType();
+        }
+        return Optional.empty();
     }
 
     private Optional<String> explicitName(ClassOrInterfaceType type) {

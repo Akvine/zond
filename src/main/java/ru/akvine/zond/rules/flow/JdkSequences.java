@@ -3,7 +3,6 @@ package ru.akvine.zond.rules.flow;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import ru.akvine.zond.rules.support.LibrarySymbols;
-import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
 
 import java.util.ArrayList;
@@ -26,34 +25,99 @@ public final class JdkSequences {
     }
 
     public static Sequence factory(MethodCallExpr call, List<FlowValue> args, FlowState state,
-                                   Function<Expression, Sequence> inputs) {
+                                   ArrayContents arrays, Function<Expression, Sequence> inputs) {
         String method = call.getNameAsString();
         return switch (method) {
             case "singleton", "singletonList", "singletonMap", "nCopies", "emptyList", "emptySet", "emptyMap" ->
                     LibrarySymbols.qualified(call, "java.util.Collections") ? collection(call, method, args) : null;
             case "asList", "stream" -> LibrarySymbols.qualified(call, "java.util.Arrays")
-                    ? array(call, method, args, state) : null;
-            case "empty", "of" -> direct(call, method, args);
+                    ? array(call, method, args, state, arrays) : null;
+            case "empty", "of" -> direct(call, method, args, state, arrays);
             case "unmodifiableList", "unmodifiableSet", "unmodifiableMap" ->
                     args.size() == 1 && LibrarySymbols.qualified(call, "java.util.Collections")
                             ? inputs.apply(call.getArgument(0)) : null;
+            case "copyOf" -> args.size() == 1 ? immutableCopy(call, inputs) : null;
             case "concat" -> concat(call, inputs);
             case "ofNullable" -> nullableStream(call, args);
             default -> null;
         };
     }
 
-    private static Sequence direct(MethodCallExpr call, String method, List<FlowValue> args) {
+    /** Фабрики copyOf создают снимок, а unmodifiableList сохраняет связь с источником. */
+    public static Sequence immutableCopy(MethodCallExpr call, Function<Expression, Sequence> inputs) {
+        Sequence source = inputs.apply(call.getArgument(0));
+        if (source == null || source.values().stream().anyMatch(FlowValue::isNull)) {
+            return null;
+        }
+        if (source.kind() == LIST && LibrarySymbols.on(call, "java.util.List")) {
+            return new Sequence(LIST, source.values());
+        }
+        if (source.kind() == MAP && !source.keys().contains("null") && LibrarySymbols.on(call, "java.util.Map")) {
+            return source;
+        }
+        return LibrarySymbols.on(call, "java.util.Set") ? Containers.asSet(source) : null;
+    }
+
+    public static List<FlowValue> immutableInputs(MethodCallExpr call, List<FlowValue> args, FlowState state,
+                                                  ArrayContents arrays) {
+        String method = call.getNameAsString();
+        if (args.size() != 1 || !(method.equals("of") || method.equals("ofEntries"))) {
+            return args;
+        }
+        long length = args.getFirst().length();
+        if (length == FlowValue.NO_LENGTH || length > HeapState.MAX_PROPERTIES) {
+            return args;
+        }
+        Expression input = call.getArgument(0);
+        if (!ArrayContents.spreads(call, arrays.staticType(input, state))) {
+            return args;
+        }
+        boolean factory = method.equals("ofEntries") ? LibrarySymbols.on(call, "java.util.Map")
+                : LibrarySymbols.on(call, "java.util.List") || LibrarySymbols.on(call, "java.util.Set");
+        if (!factory) {
+            return args;
+        }
+        List<FlowValue> elements = arrays.read(input, state, 0, length);
+        return elements == null ? args : elements;
+    }
+
+    public static Sequence direct(MethodCallExpr call, String method, List<FlowValue> args, FlowState state,
+                                  ArrayContents arrays) {
+        if (method.equals("of") && args.size() == 1 && args.getFirst().length() != FlowValue.NO_LENGTH) {
+            Expression input = call.getArgument(0);
+            String type = arrays.staticType(input, state);
+            Sequence.Kind kind = factoryKind(call);
+            if (!type.isEmpty() && kind != null) {
+                if (!ArrayContents.spreads(call, type)) {
+                    return new Sequence(kind, args);
+                }
+                long length = args.getFirst().length();
+                if (length > Sequence.LIMIT || kind == STREAM && !consumedImmediately(call)) {
+                    return null;
+                }
+                List<FlowValue> values = arrays.read(input, state, 0, length);
+                return values == null ? null : new Sequence(kind, values);
+            }
+        }
         if (call.getScope().isEmpty() && args.size() <= Sequence.LIMIT
                 && LibrarySymbols.qualified(call, "java.util.stream.Stream")) {
-            if (args.size() == 1 && (args.getFirst().length() != FlowValue.NO_LENGTH
-                    || call.getArgument(0).isNullLiteralExpr()
-                    || LocalTypes.typeOf(call.getArgument(0)).orElse("").endsWith("[]"))) {
+            if (args.size() == 1 && (call.getArgument(0).isNullLiteralExpr()
+                    || arrays.staticType(call.getArgument(0), state).endsWith("[]"))) {
                 return null;
             }
             return new Sequence(STREAM, args);
         }
         return primitiveOptional(call, method, args);
+    }
+
+    public static Sequence.Kind factoryKind(MethodCallExpr call) {
+        if (LibrarySymbols.qualified(call, "java.util.stream.Stream")) {
+            return STREAM;
+        }
+        if (LibrarySymbols.qualified(call, "java.util.List")) {
+            return LIST;
+        }
+        return LibrarySymbols.qualified(call, "java.util.Set") ? SET : null;
     }
 
     private static Sequence concat(MethodCallExpr call, Function<Expression, Sequence> inputs) {
@@ -96,7 +160,8 @@ public final class JdkSequences {
         return new Sequence(LIST, Collections.nCopies((int) count, args.getLast()));
     }
 
-    private static Sequence array(MethodCallExpr call, String method, List<FlowValue> args, FlowState state) {
+    public static Sequence array(MethodCallExpr call, String method, List<FlowValue> args, FlowState state,
+                                 ArrayContents arrays) {
         boolean list = method.equals("asList");
         boolean slice = !list && args.size() == 3;
         if (!slice && args.size() != 1) {
@@ -105,20 +170,16 @@ public final class JdkSequences {
         FlowValue value = args.getFirst();
         Expression input = Nodes.unwrap(call.getArgument(0));
         long length = value.length();
-        if (length == FlowValue.NO_LENGTH) {
-            if (!list || input.isNullLiteralExpr() || LocalTypes.typeOf(input).orElse("").endsWith("[]")) {
-                return null;
+        if (list) {
+            String type = arrays.staticType(input, state);
+            if (!ArrayContents.spreads(call, type)) {
+                if (input.isNullLiteralExpr() || type.isEmpty() && length != FlowValue.NO_LENGTH) {
+                    return null;
+                }
+                return value.isNotNull() || input.isCastExpr() ? new Sequence(LIST, args) : null;
             }
-            return value.isNotNull() || input.isCastExpr() ? new Sequence(LIST, args) : null;
         }
-        String name = FlowInterpreter.key(input, state);
-        if (name == null || !list && !consumedImmediately(call)) {
-            return null;
-        }
-        // Arrays.asList(int[]) создаёт список из одного массива.
-        String type = LocalTypes.typeOf(input).orElse("");
-        if (list && (!type.endsWith("[]") || Set.of("byte[]", "short[]", "char[]", "int[]", "long[]",
-                "float[]", "double[]", "boolean[]").contains(type))) {
+        if (length == FlowValue.NO_LENGTH || !list && !consumedImmediately(call)) {
             return null;
         }
         if (slice && (!args.get(1).isConstant() || !args.get(2).isConstant())) {
@@ -129,18 +190,12 @@ public final class JdkSequences {
         if (start < 0 || start > end || end > length || end - start > Sequence.LIMIT) {
             return null;
         }
-        List<FlowValue> elements = new ArrayList<>((int) (end - start));
-        for (long i = start; i < end; i++) {
-            FlowValue element = state.heap.property(name, "[" + i + "]");
-            if (element == null) {
-                return null;
-            }
-            elements.add(element);
-        }
-        return new Sequence(list ? LIST : STREAM, elements);
+        List<FlowValue> elements = arrays.read(input, state, start, end);
+        return elements == null ? null : new Sequence(list ? LIST : STREAM, elements);
     }
 
-    public static boolean bindView(String name, Expression source, Sequence items, FlowState state) {
+    public static boolean bindView(String name, Expression source, Sequence items, FlowState state,
+                                   ArrayContents arrays) {
         if (items == null || !(source instanceof MethodCallExpr call) || call.getArguments().size() != 1) {
             return false;
         }
@@ -148,7 +203,11 @@ public final class JdkSequences {
         if (!method.equals("asList") && !method.startsWith("unmodifiable")) {
             return false;
         }
-        String original = FlowInterpreter.key(Nodes.unwrap(call.getArgument(0)), state);
+        Expression input = call.getArgument(0);
+        if (method.equals("asList") && !ArrayContents.spreads(call, arrays.staticType(input, state))) {
+            return false;
+        }
+        String original = FlowInterpreter.key(ArrayContents.original(input), state);
         if (original == null) {
             return false;
         }

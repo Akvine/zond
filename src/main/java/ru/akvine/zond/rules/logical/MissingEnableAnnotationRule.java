@@ -1,14 +1,14 @@
 package ru.akvine.zond.rules.logical;
 
+import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.AnnotationExpr;
+import com.github.javaparser.ast.nodeTypes.NodeWithAnnotations;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
-import ru.akvine.zond.loaders.ProjectDeclarations;
-import ru.akvine.zond.loaders.TypeImports;
 import ru.akvine.zond.models.ScanContext;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.TextFile;
@@ -21,13 +21,18 @@ import ru.akvine.zond.rules.files.BuildFiles;
 import ru.akvine.zond.rules.files.SpringVersions;
 import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.ExecutionSources;
-import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.SourceMarkers;
+import ru.akvine.zond.rules.support.SpringConditions;
+import ru.akvine.zond.rules.support.SpringConfigurations;
+import ru.akvine.zond.rules.support.SpringFeature;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -36,19 +41,6 @@ import java.util.Set;
  */
 @Component
 public class MissingEnableAnnotationRule extends AbstractRule implements ProjectRule, ContextRule {
-    // Аннотация на методе -> аннотация, без которой Spring ее не замечает
-    private static final Map<String, String> REQUIRED = Map.of(
-            "Async", "EnableAsync",
-            "Scheduled", "EnableScheduling",
-            "Cacheable", "EnableCaching",
-            "CacheEvict", "EnableCaching",
-            "CachePut", "EnableCaching",
-            "Retryable", "EnableRetry");
-
-    private static final Map<String, String> PROCESSORS = Map.of(
-            "org.springframework.scheduling.annotation.AsyncAnnotationBeanPostProcessor", "EnableAsync",
-            "org.springframework.scheduling.annotation.ScheduledAnnotationBeanPostProcessor", "EnableScheduling");
-
     // Аннотации resilience4j замечает аспект, который создает автонастройка стартера
     private static final Set<String> RESILIENCE_ANNOTATIONS = Set.of(
             "RateLimiter", "CircuitBreaker", "Retry", "Bulkhead", "TimeLimiter");
@@ -63,9 +55,6 @@ public class MissingEnableAnnotationRule extends AbstractRule implements Project
             "RateLimiterAspect", "CircuitBreakerAspect", "RetryAspect", "BulkheadAspect", "TimeLimiterAspect",
             "resilience4j.springboot3", "ConfigurationOnMissingBean");
 
-    // Настройка приложения попала в проверку - значит, отсутствие @Enable... не случайность выборки файлов
-    private static final Set<String> CONFIGURATION_ANNOTATIONS = Set.of("SpringBootApplication", "Configuration");
-
     @Override
     public String code() {
         return RuleCodes.MISSING_ENABLE_ANNOTATION_RULE_CODE;
@@ -73,7 +62,7 @@ public class MissingEnableAnnotationRule extends AbstractRule implements Project
 
     @Override
     public String description() {
-        return "Сканирует проект и ищет @Async, @Scheduled, @Cacheable, @Retryable без включающей их @Enable..."
+        return "Сканирует проект и ищет @Async, @Scheduled, @Cacheable, @Retryable, @ConcurrencyLimit без @Enable..."
                 + " и аннотации resilience4j при стартере под другое поколение Spring Boot";
     }
 
@@ -91,56 +80,51 @@ public class MissingEnableAnnotationRule extends AbstractRule implements Project
 
     @Override
     public List<Violation> checkProject(List<SourceFile> sourceFiles) {
-        Set<String> typeAnnotations = new HashSet<>();
-        for (SourceFile sourceFile : sourceFiles) {
-            if (ExecutionSources.test(sourceFile)) {
+        SpringConfigurations configurations = SpringConfigurations.of(sourceFiles);
+        Map<Optional<Path>, SpringFeature.Activation> activations = new HashMap<>();
+        Map<Optional<Path>, Set<String>> reported = new HashMap<>();
+        List<Violation> violations = new ArrayList<>();
+        for (SourceFile source : sourceFiles) {
+            if (ExecutionSources.test(source)) {
                 continue;
             }
-            for (TypeDeclaration<?> type : sourceFile.nodesOf(TypeDeclaration.class)) {
-                if (type.isAnnotationDeclaration() || Annotations.has(type, "TestConfiguration")) {
+            Optional<Path> application = configurations.application(source);
+            SpringFeature.Activation activation = activations.computeIfAbsent(application,
+                    ignored -> SpringFeature.activation(configurations.forSource(source)));
+            if (!activation.hasConfiguration()) {
+                continue;
+            }
+            Set<String> missing = reported.computeIfAbsent(application, ignored -> new HashSet<>());
+            for (TypeDeclaration<?> type : source.nodesOf(TypeDeclaration.class)) {
+                if (!SpringConfigurations.available(type)) {
                     continue;
                 }
-                typeAnnotations.addAll(Annotations.names(type));
+                checkUsage(source, type, "типе", type.getNameAsString(), activation, missing, violations);
                 for (MethodDeclaration method : type.getMethods()) {
-                    if (Annotations.has(method, "Bean")) {
-                        PROCESSORS.forEach((processor, enable) -> {
-                            if (LibraryTypes.isType(method.getType(), processor)) {
-                                typeAnnotations.add(enable);
-                            }
-                        });
-                    }
-                }
-            }
-        }
-
-        List<Violation> violations = new ArrayList<>();
-        if (typeAnnotations.stream().noneMatch(CONFIGURATION_ANNOTATIONS::contains)) {
-            return violations;
-        }
-
-        // Об одной недостающей @Enable... сообщаем один раз, на первом методе
-        Set<String> reported = new HashSet<>();
-        for (SourceFile sourceFile : sourceFiles) {
-            if (ExecutionSources.test(sourceFile)) {
-                continue;
-            }
-            for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
-                for (String name : Annotations.names(method).stream().sorted().toList()) {
-                    String enable = REQUIRED.get(name);
-                    if (enable == null || typeAnnotations.contains(enable) || reported.contains(enable)
-                            || !springAnnotation(method, name)) {
+                    if (method.getAnnotations().isEmpty() || Annotations.has(method, "Bean")
+                            && SpringConditions.forNode(method).match(method) == SpringConditions.Match.NO) {
                         continue;
                     }
-                    reported.add(enable);
-                    violations.add(violation(sourceFile, method,
-                            "Для @" + name + " на методе '" + method.getNameAsString() + "' в исходниках не найдено @"
-                                    + enable + ". Проверьте регистрацию обработчика в конфигурации Spring,"
-                                    + " включая XML и импортированные модули.")
-                            .withConfidence(Confidence.PROBABLE));
+                    checkUsage(source, method, "методе", method.getNameAsString(), activation, missing, violations);
                 }
             }
         }
         return violations;
+    }
+
+    public <T extends Node & NodeWithAnnotations<?>> void checkUsage(
+            SourceFile source, T target, String kind, String targetName, SpringFeature.Activation activation,
+            Set<String> reported, List<Violation> violations) {
+        for (String name : Annotations.names(target).stream().sorted().toList()) {
+            SpringFeature feature = SpringFeature.required(target, name).orElse(null);
+            if (feature == null || activation.enabled().contains(feature) || !reported.add(feature.enable())) {
+                continue;
+            }
+            violations.add(violation(source, target, "Для @" + name + " на " + kind + " '" + targetName
+                    + "' в исходниках не найдено @" + feature.enable()
+                    + ". Проверьте регистрацию обработчика в конфигурации Spring,"
+                    + " включая XML и импортированные модули.").withConfidence(Confidence.PROBABLE));
+        }
     }
 
     @Override
@@ -210,22 +194,7 @@ public class MissingEnableAnnotationRule extends AbstractRule implements Project
                 .withLevel(ErrorLevel.MAJOR).withConfidence(Confidence.PROBABLE));
     }
 
-    private boolean springAnnotation(MethodDeclaration method, String name) {
-        AnnotationExpr annotation = Annotations.find(method, name)
-                .or(() -> Annotations.findCarried(method, Set.of(name))).orElse(null);
-        if (annotation == null || ProjectDeclarations.of(annotation).annotation(annotation).isPresent()) {
-            return false;
-        }
-        String written = annotation.getNameAsString();
-        if (written.contains(".")) {
-            return written.startsWith("org.springframework.");
-        }
-        return annotation.findCompilationUnit().map(TypeImports::of).stream()
-                .flatMap(imports -> imports.explicit().stream())
-                .noneMatch(imported -> imported.endsWith("." + name) && !imported.startsWith("org.springframework."));
-    }
-
-    private String nameOf(AnnotationExpr annotation) {
+    public String nameOf(AnnotationExpr annotation) {
         return annotation.getName().getIdentifier();
     }
 }

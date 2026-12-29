@@ -237,7 +237,7 @@ class QualityMoreRulesTest {
                 """);
 
         assertThat(violations).extracting(Violation::line).containsExactly(4);
-        assertThat(violations.get(0).message()).contains("order-created", "3 раз");
+        assertThat(violations.get(0).message()).contains("3 раз", "4, 5, 6").doesNotContain("order-created");
     }
 
     @Test

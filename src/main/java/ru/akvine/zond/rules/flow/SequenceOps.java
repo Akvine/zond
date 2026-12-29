@@ -68,6 +68,8 @@ final class SequenceOps {
                 case "isBlank" -> bool(s.isBlank());
                 case "trim" -> string(s.trim());
                 case "strip" -> string(s.strip());
+                case "stripLeading" -> string(s.stripLeading());
+                case "stripTrailing" -> string(s.stripTrailing());
                 default -> null;
             };
         }
@@ -99,6 +101,12 @@ final class SequenceOps {
                 if (name.equals("charAt") && i >= 0 && i < s.length()) {
                     return number(s.charAt(i));
                 }
+                if (name.equals("codePointAt") && i >= 0 && i < s.length()) {
+                    return number(s.codePointAt(i));
+                }
+                if (name.equals("codePointBefore") && i > 0 && i <= s.length()) {
+                    return number(s.codePointBefore(i));
+                }
             }
         }
         if (name.equals("replace") && args.size() == 2) {
@@ -107,7 +115,8 @@ final class SequenceOps {
                 return string(s.replace(a, b));
             }
         }
-        if (name.equals("substring") && args.size() <= 2 && args.stream().allMatch(FlowValue::isConstant)) {
+        if ((name.equals("substring") || name.equals("subSequence")) && args.size() <= 2
+                && args.stream().allMatch(FlowValue::isConstant)) {
             long start = args.getFirst().min();
             long end = args.size() == 2 ? args.getLast().min() : s.length();
             if (start >= 0 && end <= s.length() && start <= end) {

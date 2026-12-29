@@ -215,7 +215,7 @@ public final class RegexFacts {
             return content;
         }
         if (take('[')) {
-            return digitRange();
+            return characterClass();
         }
         if (take('\\')) {
             if (cursor >= pattern.length()) {
@@ -237,23 +237,48 @@ public final class RegexFacts {
         };
     }
 
-    private Facts digitRange() {
+    /** Только явные символы и диапазоны ASCII. Пересечения и вложенные классы оставляем неизвестными. */
+    public Facts characterClass() {
+        boolean negate = take('^');
         int start = cursor;
-        int highest = 0;
+        int highest = -1;
+        boolean digits = !negate;
+        boolean separator = !negate;
+        boolean contains = false;
         while (cursor < pattern.length() && !at(']')) {
-            char current = pattern.charAt(cursor++);
-            if (current < '0' || current > '9') {
+            int from = classCharacter();
+            int to = from;
+            if (at('-') && cursor + 1 < pattern.length() && pattern.charAt(cursor + 1) != ']') {
+                cursor++;
+                to = classCharacter();
+            }
+            if (from < 0 || from > to) {
                 return null;
             }
-            if (take('-')) {
-                if (cursor >= pattern.length() || pattern.charAt(cursor) < current || pattern.charAt(cursor) > '9') {
-                    return null;
-                }
-                current = pattern.charAt(cursor++);
+            digits &= from >= '0' && to <= '9';
+            if (from <= '9' && to >= '0') {
+                highest = Math.max(highest, Math.min(to, '9') - '0');
             }
-            highest = Math.max(highest, current - '0');
+            separator &= from == delimiter && to == delimiter;
+            contains |= from <= delimiter && delimiter <= to;
         }
-        return cursor > start && take(']') ? character(false, Character.isDigit(delimiter), true, DigitRuns.digit(highest)) : null;
+        if (cursor == start || !take(']')) {
+            return null;
+        }
+        DigitRuns runs = negate ? DigitRuns.DIGIT : highest >= 0 ? DigitRuns.digit(highest) : DigitRuns.BREAK;
+        return character(separator, negate != contains, digits, runs);
+    }
+
+    public int classCharacter() {
+        if (cursor >= pattern.length()) {
+            return -1;
+        }
+        char value = pattern.charAt(cursor++);
+        if (value == '\\' && cursor < pattern.length()) {
+            char escaped = pattern.charAt(cursor++);
+            return escaped > 127 || Character.isLetterOrDigit(escaped) ? -1 : escaped;
+        }
+        return value > 127 || value == '[' || value == ']' || value == '\\' || value == '&' ? -1 : value;
     }
 
     private Facts literal(char value) {

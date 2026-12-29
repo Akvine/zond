@@ -14,6 +14,7 @@ import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.files.Deployments;
 import ru.akvine.zond.rules.files.TextFiles;
 import ru.akvine.zond.rules.support.Secrets;
+import ru.akvine.zond.rules.support.privacy.CredentialValues;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -64,7 +65,8 @@ public class HelmValuesSecretRule extends AbstractContextRule {
     private void check(TextFile file, String path, YamlNode node, List<Violation> violations) {
         node.entries().forEach((key, value) -> {
             String name = path.isEmpty() ? key : path + SEPARATOR + key;
-            if (value.isScalar() && isPlainSecret(key, value.text())) {
+            String setting = key.equals("value") ? node.get("name").text() : key;
+            if (value.isScalar() && isPlainSecret(setting, value.text())) {
                 Violation violation = violation(file.path(), value.line(),
                         "Секрет '" + name + "' записан в values-файле Helm открытым текстом: файл лежит в хранилище"
                                 + " вместе с чартом, значение увидит каждый, у кого есть доступ к коду, и оно"
@@ -83,7 +85,6 @@ public class HelmValuesSecretRule extends AbstractContextRule {
 
     // Подстановка ({{ .Values.x }}, ${VAR}) - не само значение
     private boolean isPlainSecret(String key, String value) {
-        return Secrets.isSecretName(key) && !value.contains("{{") && !value.contains("${")
-                && Secrets.isSecretValue(value);
+        return CredentialValues.deploymentSetting(key, value);
     }
 }

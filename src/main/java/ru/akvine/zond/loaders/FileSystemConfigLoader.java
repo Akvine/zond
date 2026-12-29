@@ -74,7 +74,48 @@ public class FileSystemConfigLoader implements ConfigLoader {
         List<ConfigProperty> properties = path.getFileName().toString().endsWith(PROPERTIES_EXTENSION)
                 ? parseProperties(lines, profileLines, documentEnds)
                 : parseYaml(lines, profileLines, documentEnds, duplicates);
-        return new ConfigFile(path, properties, Set.copyOf(profileLines), List.copyOf(documentEnds), List.copyOf(duplicates));
+        boolean yaml = !path.getFileName().toString().endsWith(PROPERTIES_EXTENSION);
+        return new ConfigFile(path, properties, Set.copyOf(profileLines), List.copyOf(documentEnds),
+                List.copyOf(duplicates), comments(lines, yaml));
+    }
+
+    public static List<ConfigFile.Comment> comments(List<String> lines, boolean yaml) {
+        List<ConfigFile.Comment> result = new ArrayList<>();
+        for (int i = 0; i < lines.size(); i++) {
+            String text = lines.get(i);
+            int offset = commentOffset(text, yaml);
+            if (offset >= 0 && text.length() - offset >= 5 && text.length() - offset <= 262_144) {
+                result.add(new ConfigFile.Comment(i + 1, text.substring(offset)));
+            }
+        }
+        return List.copyOf(result);
+    }
+
+    public static int commentOffset(String text, boolean yaml) {
+        if (text.indexOf('#') == -1 && (yaml || text.indexOf('!') == -1)) {
+            return -1;
+        }
+        char quote = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char current = text.charAt(i);
+            if (!yaml) {
+                if (!Character.isWhitespace(current)) {
+                    return current == '#' || current == '!' ? i : -1;
+                }
+            } else if (quote == 0) {
+                if (current == '#' && (i == 0 || Character.isWhitespace(text.charAt(i - 1)))) {
+                    return i;
+                }
+                if (current == '"' || current == '\'') {
+                    quote = current;
+                }
+            } else if (quote == '"' && current == '\\') {
+                i++;
+            } else if (current == quote) {
+                quote = 0;
+            }
+        }
+        return -1;
     }
 
     public boolean isConfig(Path path, Predicate<String> custom) {
@@ -206,10 +247,7 @@ public class FileSystemConfigLoader implements ConfigLoader {
 
     // Комментарий в YAML начинается с # в начале строки либо после пробела
     private String stripComment(String line) {
-        if (line.trim().startsWith("#")) {
-            return "";
-        }
-        int comment = line.indexOf(" #");
+        int comment = commentOffset(line, true);
         return comment < 0 ? line : line.substring(0, comment);
     }
 

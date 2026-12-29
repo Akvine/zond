@@ -14,6 +14,7 @@ import java.math.BigInteger;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
+import ru.akvine.zond.rules.support.CounterProgression;
 import ru.akvine.zond.rules.support.Nodes;
 
 /** Индукция по единственному безусловному обновлению счётчика. Границы считаются без переполнения. */
@@ -27,7 +28,7 @@ record LoopInvariant(String counter, long first, long step, IntegralRange head, 
                         : loop.isDoStmt() ? loop.asDoStmt().getCondition() : null;
         if (condition != null) {
             for (Expression n : condition.findAll(Expression.class)) {
-                Long value = literal(n);
+                Long value = CounterProgression.literal(n);
                 if (value == null) {
                     continue;
                 }
@@ -88,7 +89,7 @@ record LoopInvariant(String counter, long first, long step, IntegralRange head, 
                     BigInteger.valueOf(first).add(BigInteger.valueOf(last)).subtract(BigInteger.valueOf(step));
             total = pair.multiply(count).shiftRight(1);
         } else {
-            Long n = literal(term);
+            Long n = CounterProgression.literal(term);
             if (n == null) {
                 return null;
             }
@@ -126,7 +127,7 @@ record LoopInvariant(String counter, long first, long step, IntegralRange head, 
                     && !(updates.get(1) instanceof UnaryExpr u
                             && u.getExpression().isNameExpr()
                             && !u.getExpression().toString().equals(name)
-                            && stride(u, u.getExpression().toString()) != 0)) {
+                            && CounterProgression.stride(u, u.getExpression().toString()) != 0)) {
                 return null;
             }
         } else {
@@ -142,7 +143,7 @@ record LoopInvariant(String counter, long first, long step, IntegralRange head, 
             }
             update = tail.asExpressionStmt().getExpression();
         }
-        long step = stride(update, name);
+        long step = CounterProgression.stride(update, name);
         if (step == 0
                 || step == Long.MIN_VALUE
                 || !"long".equals(type) && Math.abs(step) > Integer.MAX_VALUE
@@ -176,7 +177,7 @@ record LoopInvariant(String counter, long first, long step, IntegralRange head, 
             end = length >= 0 ? FlowValue.number(length, length) : FlowValue.number(0, Integer.MAX_VALUE);
             bound = array + ".length";
         } else {
-            Long literal = literal(limit);
+            Long literal = CounterProgression.literal(limit);
             if (literal == null) {
                 return null;
             }
@@ -199,18 +200,10 @@ record LoopInvariant(String counter, long first, long step, IntegralRange head, 
                     null,
                     bound);
         }
-        BigInteger a = BigInteger.valueOf(start), b = BigInteger.valueOf(end.min());
-        BigInteger distance = up ? b.subtract(a) : a.subtract(b);
-        BigInteger stride = BigInteger.valueOf(Math.abs(step));
-        BigInteger count = distance.add(stride)
-                .subtract(strict ? BigInteger.ONE : BigInteger.ZERO)
-                .max(BigInteger.ZERO)
-                .divide(stride);
-        BigInteger exit = a.add(count.multiply(BigInteger.valueOf(step)));
-        if (exit.bitLength() > (domain.wide() ? 63 : 31)) {
+        Long last = CounterProgression.exit(start, end.min(), step, strict, domain.wide());
+        if (last == null) {
             return null;
         }
-        long last = exit.longValueExact();
         return new LoopInvariant(
                 name,
                 start,
@@ -238,55 +231,6 @@ record LoopInvariant(String counter, long first, long step, IntegralRange head, 
         return false;
     }
 
-    private static Long literal(Expression expression) {
-        if (expression.isIntegerLiteralExpr()) {
-            return expression.asIntegerLiteralExpr().asNumber().longValue();
-        }
-        if (expression.isLongLiteralExpr()) {
-            return expression.asLongLiteralExpr().asNumber().longValue();
-        }
-        return null;
-    }
-
-    private static long stride(Expression update, String name) {
-        if (update instanceof UnaryExpr u && u.getExpression().toString().equals(name)) {
-            return switch (u.getOperator()) {
-                case PREFIX_INCREMENT, POSTFIX_INCREMENT -> 1;
-                case PREFIX_DECREMENT, POSTFIX_DECREMENT -> -1;
-                default -> 0;
-            };
-        }
-        if (update instanceof AssignExpr a && a.getTarget().toString().equals(name)) {
-            if (a.getOperator() == AssignExpr.Operator.ASSIGN
-                    && Nodes.unwrap(a.getValue()) instanceof BinaryExpr b
-                    && (b.getOperator() == PLUS || b.getOperator() == MINUS)) {
-                Expression left = Nodes.unwrap(b.getLeft());
-                Expression right = Nodes.unwrap(b.getRight());
-                Long delta = left.isNameExpr() && left.toString().equals(name)
-                        ? literal(right)
-                        : b.getOperator() == PLUS
-                                        && right.isNameExpr()
-                                        && right.toString().equals(name)
-                                ? literal(left)
-                                : null;
-                if (delta == null || delta <= 0) {
-                    return 0;
-                }
-                return b.getOperator() == PLUS ? delta : -delta;
-            }
-            Long amount = literal(a.getValue());
-            if (amount == null) {
-                return 0;
-            }
-            return switch (a.getOperator()) {
-                case PLUS -> amount;
-                case MINUS -> -amount;
-                default -> 0;
-            };
-        }
-        return 0;
-    }
-
     public void companion(
             FlowState before,
             FlowState headState,
@@ -309,7 +253,7 @@ record LoopInvariant(String counter, long first, long step, IntegralRange head, 
         Kind kind = head.wide() ? Kind.LONG : Kind.INT;
         Term offset = new Operation(new Input(counter, kind), MINUS, new Literal(first, head.wide()));
         Term expected = new Operation(
-                new Literal(initial.min(), head.wide()), stride(update, other) == step ? PLUS : MINUS, offset);
+                new Literal(initial.min(), head.wide()), CounterProgression.stride(update, other) == step ? PLUS : MINUS, offset);
         headState.smt =
                 headState.smt.assume(SymbolicSummary.fact(new Comparison(new Input(other, kind), EQUALS, expected)));
     }

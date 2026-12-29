@@ -106,6 +106,15 @@ public final class ProjectDeclarations {
         return annotationNames.contains(simpleName);
     }
 
+    public boolean declaresIn(CompilationUnit unit, String simpleName) {
+        for (Declaration declaration : byName.getOrDefault(simpleName, List.of())) {
+            if (declaration.unit() == unit) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * @param name  имя, как оно записано в коде: простое, с внешним классом либо полное
      * @param usage место, где оно записано

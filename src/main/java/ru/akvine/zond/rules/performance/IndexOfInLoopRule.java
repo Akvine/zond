@@ -2,7 +2,9 @@ package ru.akvine.zond.rules.performance;
 
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.ast.stmt.ForEachStmt;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
@@ -10,14 +12,14 @@ import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
+import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.support.LinearSources;
+import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.TestClasses;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -26,7 +28,7 @@ import java.util.Set;
  * в {@code Map<элемент, индекс>}, а в цикле индекс берется из нее за O(1).
  */
 @Component
-public class IndexOfInLoopRule extends AbstractRule {
+public class IndexOfInLoopRule extends AbstractRule implements ProjectRule {
     private static final Set<String> INDEX_SEARCH = Set.of("indexOf", "lastIndexOf");
 
     @Override
@@ -40,28 +42,42 @@ public class IndexOfInLoopRule extends AbstractRule {
     }
 
     @Override
-    public List<Violation> check(SourceFile sourceFile) {
-        List<Violation> violations = new ArrayList<>();
-        for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
-            if (!INDEX_SEARCH.contains(call.getNameAsString()) || call.getArguments().size() != 1
-                    || call.getScope().isEmpty() || TestClasses.isInside(call)) {
-                continue;
+    public List<Violation> checkProject(List<SourceFile> sources) {
+        List<Violation> findings = new ArrayList<>();
+        MembershipSources inputs = new MembershipSources(sources);
+        for (SourceFile source : sources) {
+            for (MethodCallExpr call : source.nodesOf(MethodCallExpr.class)) {
+                if (INDEX_SEARCH.contains(call.getNameAsString()) && !TestClasses.isInside(call)) {
+                    add(findings, source, call, inputs.repeated(call), call.getNameAsString());
+                }
             }
-            Expression list = Nodes.unwrap(call.getScope().get());
-            // У строки тоже есть indexOf - нужен именно список
-            Optional<Node> loop = LinearSources.repeatedSource(call, list);
-            if (loop.isEmpty() || !LinearSources.isList(list)) {
-                continue;
+            for (MethodReferenceExpr reference : source.nodesOf(MethodReferenceExpr.class)) {
+                if (INDEX_SEARCH.contains(reference.getIdentifier()) && !TestClasses.isInside(reference)) {
+                    add(findings, source, reference, inputs.repeated(reference), reference.getIdentifier());
+                }
             }
-            violations.add(violation(sourceFile, call.getName(), isCurrentElement(call, list, loop.get())
-                    ? "'" + Nodes.text(call) + "' ищет в списке позицию элемента, который сам же сейчас"
-                    + " перебирается: это перебор с начала на каждый элемент, O(N²), а при одинаковых элементах"
-                    + " еще и неверный индекс; ведите счетчик либо используйте цикл с индексом"
-                    : "'" + Nodes.text(call) + "' в цикле: поиск позиции - это перебор списка с начала, вместе"
-                    + " с циклом выходит O(N×M); один раз пройдите по списку и сложите позиции в Map<элемент,"
-                    + " индекс>, а в цикле берите индекс из нее"));
         }
-        return violations;
+        return findings;
+    }
+
+    public void add(List<Violation> findings, SourceFile source, Node site, MembershipSources.Repeated match, String method) {
+        if (match == null || match.origin().mapValues()) {
+            return;
+        }
+        boolean last = method.equals("lastIndexOf");
+        String position = last ? "последнюю позицию" : "первую позицию";
+        String message;
+        if (isCurrentElement(site, match)) {
+            message = method + "() повторно обходит тот же список для каждого элемента. Это O(N²)."
+                    + " При повторах возможен неверный индекс, поскольку поиск возвращает " + position
+                    + " равного элемента. Если нужна текущая позиция, ведите счетчик при обходе.";
+        } else {
+            message = method + "() может просматривать весь список для каждого из N запросов, O(N×M)."
+                    + " Если список стабилен, подготовьте Map<элемент, индекс> за один проход. Сохраните "
+                    + position + " каждого элемента.";
+        }
+        Node location = site instanceof MethodCallExpr call ? call.getName() : site;
+        findings.add(violation(source, location, message));
     }
 
     @Override
@@ -74,11 +90,25 @@ public class IndexOfInLoopRule extends AbstractRule {
         return ErrorType.PERFORMANCE;
     }
 
-    // for (Item item : items) { int position = items.indexOf(item); }
-    private boolean isCurrentElement(MethodCallExpr call, Expression list, Node loop) {
-        return loop instanceof ForEachStmt each
-                && each.getIterable().toString().equals(list.toString())
-                && each.getVariable().getVariables().stream()
-                .anyMatch(variable -> variable.getNameAsString().equals(call.getArgument(0).toString()));
+    public static boolean isCurrentElement(Node site, MembershipSources.Repeated match) {
+        Node source = match.origin().declaration();
+        Node input = site instanceof MethodCallExpr call ? LocalTypes.aliasRoot(call.getArgument(0)).orElse(null) : null;
+        Node loop = match.loop();
+        if (loop instanceof ForEachStmt each) {
+            return LocalTypes.aliasRoot(each.getIterable()).orElse(null) == source && each.getVariable().getVariable(0) == input;
+        }
+        if (loop instanceof LambdaExpr lambda && lambda.getParameters().size() == 1
+                && lambda.getParameter(0) == input) {
+            loop = lambda.getParentNode().orElse(null);
+        }
+        if (!(loop instanceof MethodCallExpr operation) || operation.getScope().isEmpty()) {
+            return false;
+        }
+        Expression receiver = Nodes.unwrap(operation.getScope().orElseThrow());
+        if (receiver instanceof MethodCallExpr stream && stream.getNameAsString().equals("stream")
+                && stream.getScope().isPresent() && stream.getArguments().isEmpty()) {
+            receiver = Nodes.unwrap(stream.getScope().orElseThrow());
+        }
+        return LocalTypes.aliasRoot(receiver).orElse(null) == source;
     }
 }

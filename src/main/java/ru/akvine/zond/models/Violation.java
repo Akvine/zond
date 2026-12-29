@@ -3,6 +3,7 @@ package ru.akvine.zond.models;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
+import ru.akvine.zond.rules.support.privacy.PrivateText;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -33,7 +34,8 @@ public record Violation(
 
     public record Step(Path file, int line, String action, int task) {
         public String describe() {
-            return (task == 0 ? "" : "Задача " + task + " · ") + file.getFileName() + ":" + line + " — " + action;
+            return (task == 0 ? "" : "Задача " + task + " · ")
+                    + PrivateText.mask(file.getFileName().toString()) + ":" + line + " — " + action;
         }
     }
 

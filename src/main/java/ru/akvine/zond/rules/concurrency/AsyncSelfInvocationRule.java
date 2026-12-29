@@ -6,6 +6,10 @@ import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.rules.AbstractSelfInvocationRule;
 import ru.akvine.zond.rules.RuleCodes;
 
+import ru.akvine.zond.rules.support.ProxyAnnotations.SelfInvocation;
+import ru.akvine.zond.rules.support.SelfTransactions;
+
+import java.util.Optional;
 import java.util.Set;
 
 @Component
@@ -32,12 +36,12 @@ public class AsyncSelfInvocationRule extends AbstractSelfInvocationRule {
     }
 
     @Override
-    protected Set<String> annotations() {
+    public Set<String> annotations() {
         return Set.of("Async");
     }
 
     @Override
-    protected String consequence(String annotation) {
-        return "метод выполнится синхронно, в потоке вызывающего кода";
+    public Optional<String> consequence(SelfInvocation invocation, SelfTransactions transactions) {
+        return Optional.of("метод выполнится синхронно, в потоке вызывающего кода");
     }
 }

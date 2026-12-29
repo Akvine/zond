@@ -53,12 +53,17 @@ public class EntityMapping {
      * @return имя таблицы сущности; пусто, если сущность хранится необычно и сверять ее нельзя
      */
     public Optional<String> tableName(ClassOrInterfaceDeclaration entity, ProjectClasses classes) {
-        if (!Annotations.has(entity, ENTITY) || Annotations.hasAny(entity, UNUSUAL_ENTITY)) {
-            return Optional.empty();
-        }
         // Аннотации стоят на геттерах: колонки задаются там, и поля о них ничего не говорят
         boolean propertyAccess = entity.getMethods().stream().anyMatch(method -> Annotations.hasAny(method, ON_ACCESSOR));
         if (propertyAccess) {
+            return Optional.empty();
+        }
+        return primaryTableName(entity, classes);
+    }
+
+    /** Для определения таблицы UPDATE достаточно имени, даже если доступ к колонкам идёт через геттеры. */
+    public Optional<String> primaryTableName(ClassOrInterfaceDeclaration entity, ProjectClasses classes) {
+        if (!hasSingleTable(entity)) {
             return Optional.empty();
         }
         Optional<String> explicit = Annotations.find(entity, TABLE).flatMap(table -> member(table, NAME));
@@ -123,6 +128,10 @@ public class EntityMapping {
             return declared.flatMap(StringLiterals::textOf).filter(text -> !text.isBlank());
         }
         return Optional.of(snakeCase(field) + (toOne ? ID_SUFFIX : ""));
+    }
+
+    public boolean hasSingleTable(ClassOrInterfaceDeclaration entity) {
+        return Annotations.has(entity, ENTITY) && !Annotations.hasAny(entity, UNUSUAL_ENTITY);
     }
 
     private boolean hasNameExpression(ClassOrInterfaceDeclaration entity) {

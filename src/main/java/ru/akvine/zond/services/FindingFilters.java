@@ -68,10 +68,11 @@ public final class FindingFilters {
         mergeAccesses(visible, RuleCodes.ALWAYS_NULL_DEREFERENCE_RULE_CODE, RuleCodes.NULLABLE_DEREFERENCE_RULE_CODE);
         mergeAccesses(visible, RuleCodes.ALWAYS_NULL_DEREFERENCE_RULE_CODE, RuleCodes.NULL_UNBOXING_RULE_CODE);
         mergeAccesses(visible, RuleCodes.INDEX_OUT_OF_BOUNDS_RULE_CODE, RuleCodes.UNCHECKED_SEARCH_INDEX_RULE_CODE);
+        mergeAccesses(visible, RuleCodes.INDEX_OUT_OF_BOUNDS_RULE_CODE, RuleCodes.INDEX_WITHOUT_LENGTH_CHECK_RULE_CODE);
         preferAtSameSite(visible, RuleCodes.UNCHECKED_SEARCH_INDEX_RULE_CODE, RuleCodes.BINARY_SEARCH_SENTINEL_RULE_CODE, false);
         preferAtSameSite(visible, RuleCodes.INDEX_OUT_OF_BOUNDS_RULE_CODE, RuleCodes.CHARACTER_TABLE_INDEX_RULE_CODE, false);
         visible.sort(BY_LOCATION);
-        return new Result(visible, suppressed, lowConfidence);
+        return new Result(ReportPrivacy.protect(context, visible), suppressed, lowConfidence);
     }
 
     // Сначала применяем настройки и подавления. Если точная диагностика выключена,

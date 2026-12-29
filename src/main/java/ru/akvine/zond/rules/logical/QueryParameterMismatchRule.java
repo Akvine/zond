@@ -15,9 +15,11 @@ import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Queries;
+import ru.akvine.zond.rules.support.QueryMethodArguments;
 import ru.akvine.zond.rules.support.QueryParameters;
 import ru.akvine.zond.rules.support.QueryTexts;
 import ru.akvine.zond.rules.support.RepositoryBindings;
+import ru.akvine.zond.rules.support.RepositoryPagination;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -36,8 +38,6 @@ public class QueryParameterMismatchRule extends AbstractRule {
             Pattern.compile("(?i)\\b(match|merge|create)\\s*\\(|^\\s*(unwind|call)\\b");
     private static final Pattern IN_PREFIX = Pattern.compile("(?i)\\bin\\s*$");
     private static final Pattern EQUALS_PREFIX = Pattern.compile("(?:=|<>|!=)\\s*$");
-    private static final Set<String> SPECIAL_TYPES = Set.of(
-            "Pageable", "Sort", "PageRequest", "Limit", "ScrollPosition", "OffsetScrollPosition", "KeysetScrollPosition");
     private static final Set<String> COLLECTION_TYPES = Set.of(
             "Collection", "List", "Set", "Iterable", "ArrayList", "HashSet", "LinkedList", "SortedSet", "TreeSet");
 
@@ -78,7 +78,7 @@ public class QueryParameterMismatchRule extends AbstractRule {
     }
 
     public record Signature(List<Parameter> bindable, Map<String, Integer> byName, boolean namesKnown,
-                            boolean nativeSql, boolean jpa) {
+                            boolean nativeSql, boolean jpa, QueryMethodArguments arguments) {
     }
 
     public Set<String> findProblems(AnnotationExpr query, MethodDeclaration method) {
@@ -98,12 +98,10 @@ public class QueryParameterMismatchRule extends AbstractRule {
 
         Signature signature = signature(method, bindable, Queries.isNative(query), problems);
         Set<Integer> used = new LinkedHashSet<>();
-        if (value.isPresent()) {
-            checkBindings(value.get(), signature, used, problems);
-        }
+        boolean invalidPosition = value.isPresent() && checkBindings(value.get(), signature, used, problems);
         if (count.isPresent()) {
             Set<String> countProblems = new LinkedHashSet<>();
-            checkBindings(count.get(), signature, used, countProblems);
+            invalidPosition |= checkBindings(count.get(), signature, used, countProblems);
             for (String problem : countProblems) {
                 if (!problems.contains(problem)) {
                     problems.add("countQuery — " + problem);
@@ -111,7 +109,9 @@ public class QueryParameterMismatchRule extends AbstractRule {
             }
         }
         // Запрос подсчёта может не использовать параметры сортировки или проекции основного запроса.
-        if (value.isPresent() && (count.isPresent() || Queries.member(query, "countQuery").isEmpty())) {
+        // Один неверный индекс при единственном оставшемся аргументе уже объясняет отсутствие привязки.
+        boolean explained = invalidPosition && used.size() + 1 == bindable.size();
+        if (!explained && value.isPresent() && (count.isPresent() || Queries.member(query, "countQuery").isEmpty())) {
             signature.byName().forEach((name, index) -> {
                 if (Annotations.has(bindable.get(index), PARAM) && !used.contains(index)) {
                     problems.add("параметр @Param(\"" + name + "\") в запросе не используется — условие по нему"
@@ -133,7 +133,8 @@ public class QueryParameterMismatchRule extends AbstractRule {
                 problems.add("несколько параметров метода связаны с одним именем ':" + name.get() + "'");
             }
         }
-        return new Signature(bindable, byName, namesKnown, nativeSql, nativeSql || RepositoryBindings.isJpa(method));
+        return new Signature(bindable, byName, namesKnown, nativeSql, nativeSql || RepositoryBindings.isJpa(method),
+                QueryMethodArguments.of(method, bindable));
     }
 
     private String missingName(String token, Signature signature, Set<Integer> used) {
@@ -150,7 +151,9 @@ public class QueryParameterMismatchRule extends AbstractRule {
         return "параметра '" + token + "' нет среди параметров метода. Проверьте имя и @Param";
     }
 
-    public void checkBindings(String text, Signature signature, Set<Integer> used, Set<String> problems) {
+    /** Возвращает признак неверного номера, чтобы не дублировать предупреждение о пропущенной привязке. */
+    public boolean checkBindings(String text, Signature signature, Set<Integer> used, Set<String> problems) {
+        boolean invalidPosition = false;
         RepositoryBindings bindings = RepositoryBindings.parse(text);
         if (signature.jpa() && !signature.nativeSql() && bindings.mixesNamedAndPositional()) {
             problems.add("в одном JPQL смешаны именованные и позиционные параметры. Выберите один способ привязки");
@@ -171,6 +174,7 @@ public class QueryParameterMismatchRule extends AbstractRule {
             } else if (!value.equals("?")) {
                 index = RepositoryBindings.index(value, first);
                 if (index < 0 || index >= signature.bindable().size()) {
+                    invalidPosition = true;
                     problems.add(RepositoryBindings.invalidNumber(value, signature.bindable().size()));
                     continue;
                 }
@@ -183,11 +187,8 @@ public class QueryParameterMismatchRule extends AbstractRule {
             describeCollectionMisuse(bindings.masked(), token, signature.bindable().get(index), signature.nativeSql())
                     .ifPresent(problems::add);
         }
-        signature.byName().forEach((name, index) -> {
-            if (bindings.references(name, index)) {
-                used.add(index);
-            }
-        });
+        return signature.arguments().checkBindings(bindings.expressions(), signature.byName(),
+                signature.namesKnown(), used, problems) || invalidPosition;
     }
 
     public Optional<String> describeCollectionMisuse(String query, QueryParameters.Token token,
@@ -210,7 +211,7 @@ public class QueryParameterMismatchRule extends AbstractRule {
 
     public boolean isSpecial(Parameter parameter, MethodDeclaration method) {
         String type = LocalTypes.typeName(parameter.getType());
-        if (SPECIAL_TYPES.contains(type)) {
+        if (!RepositoryPagination.special(parameter.getType()).isEmpty()) {
             return true;
         }
         if (!type.equals("Class") || Annotations.has(parameter, PARAM)) {

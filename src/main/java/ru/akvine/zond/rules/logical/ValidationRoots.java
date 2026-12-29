@@ -1,126 +1,125 @@
 package ru.akvine.zond.rules.logical;
 
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
-import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.TypeDeclaration;
-import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
-import com.github.javaparser.ast.type.Type;
+import ru.akvine.zond.loaders.ProjectDeclarations;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.Constraints;
-import ru.akvine.zond.rules.support.DirectProperties;
+import ru.akvine.zond.rules.support.Handlers;
 import ru.akvine.zond.rules.support.ProjectClasses;
+import ru.akvine.zond.rules.support.ValidationContracts;
+import ru.akvine.zond.rules.support.ValidationGroups;
+import ru.akvine.zond.rules.support.ValidationProperty;
+import ru.akvine.zond.rules.support.ValidationProperty.Target;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Deque;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 public final class ValidationRoots {
+    public record Route(ValidationGroups groups, boolean active) {
+    }
+
+    public record Visit(TypeDeclaration<?> owner, Route route) {
+    }
+
     private static final Set<String> REQUEST = Set.of("RequestBody", "ModelAttribute", "RequestPart", "Payload");
-    private final Map<ClassOrInterfaceDeclaration, List<Parameter>> roots = new IdentityHashMap<>();
-    private final Set<ClassOrInterfaceDeclaration> reachable = Collections.newSetFromMap(new IdentityHashMap<>());
-    private final Set<ClassOrInterfaceDeclaration> active = Collections.newSetFromMap(new IdentityHashMap<>());
-    private final ProjectClasses classes;
+    private final Map<TypeDeclaration<?>, List<Parameter>> roots = new IdentityHashMap<>();
+    private final Map<TypeDeclaration<?>, Set<Route>> reachable = new IdentityHashMap<>();
+    private final ValidationContracts contracts;
     private boolean annotatedInput;
 
     public ValidationRoots(List<SourceFile> files) {
-        classes = ProjectClasses.of(files);
-        Set<ClassOrInterfaceDeclaration> enabled = Collections.newSetFromMap(new IdentityHashMap<>());
+        ProjectClasses classes = ProjectClasses.of(files);
+        contracts = new ValidationContracts(classes);
+        Deque<Visit> work = new ArrayDeque<>();
         for (SourceFile source : files) {
             for (Parameter parameter : source.nodesOf(Parameter.class)) {
-                if (!Constraints.cascaded(parameter) && !Annotations.has(parameter, Constraints.VALIDATED)) {
+                if (!(parameter.getParentNode().orElse(null) instanceof MethodDeclaration method)
+                        || !Constraints.cascaded(parameter) && !Annotations.has(parameter, Constraints.VALIDATED)
+                        || method.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration owner
+                        && Handlers.isClient(owner)) {
                     continue;
                 }
                 annotatedInput = true;
+                Route route = new Route(ValidationGroups.requested(parameter), isActive(parameter));
                 for (ClassOrInterfaceType candidate : parameter.getType().findAll(ClassOrInterfaceType.class)) {
-                    classes.resolve(candidate).ifPresent(type -> {
+                    classes.resolveType(candidate).ifPresent(type -> {
                         roots.computeIfAbsent(type, ignored -> new ArrayList<>()).add(parameter);
-                        if (isActive(parameter)) {
-                            enabled.add(type);
-                        }
+                        work.add(new Visit(type, route));
                     });
                 }
             }
         }
-        collect(roots.keySet(), reachable, false);
-        collect(enabled, active, true);
+        collect(work);
     }
 
-    private boolean isActive(Parameter parameter) {
+    public static boolean isActive(Parameter parameter) {
         return Annotations.hasAny(parameter, REQUEST)
                 || parameter.getParentNode().orElse(null) instanceof MethodDeclaration method
                 && method.getParentNode().orElse(null) instanceof TypeDeclaration<?> type
                 && (Constraints.validated(type) || Annotations.hasAny(type, Set.of("RestController", "Controller")));
     }
 
-    public boolean candidate(ClassOrInterfaceDeclaration type) {
-        return annotatedInput ? reachable.contains(type) : constrained(type);
+    public boolean candidate(TypeDeclaration<?> type) {
+        return annotatedInput ? reachable.containsKey(type) : contracts.direct(type, ValidationGroups.defaults());
     }
 
-    public boolean conditional(ClassOrInterfaceDeclaration type) {
-        return annotatedInput && !active.contains(type);
-    }
-
-    public List<Parameter> entries(ClassOrInterfaceDeclaration type) {
+    public List<Parameter> entries(TypeDeclaration<?> type) {
         return roots.getOrDefault(type, List.of());
     }
 
-    public static boolean constrained(ClassOrInterfaceDeclaration type) {
-        return type.getFields().stream().anyMatch(field -> !field.isStatic() && Constraints.hasAny(field))
-                || type.getMethods().stream().anyMatch(method -> !method.isStatic()
-                && method.getParameters().isEmpty() && Constraints.hasAny(method));
+    public List<ValidationProperty> properties(TypeDeclaration<?> type) {
+        return contracts.properties(type);
     }
 
-    private void collect(Set<ClassOrInterfaceDeclaration> initial, Set<ClassOrInterfaceDeclaration> seen,
-                         boolean cascadeOnly) {
-        Deque<ClassOrInterfaceDeclaration> queue = new ArrayDeque<>(initial);
-        while (!queue.isEmpty()) {
-            ClassOrInterfaceDeclaration type = queue.removeFirst();
-            if (!seen.add(type)) {
+    public List<Target> targets(ValidationProperty property) {
+        return contracts.targets(property);
+    }
+
+    public Route affected(ValidationProperty property, Target target) {
+        if (!annotatedInput) {
+            ValidationGroups defaults = ValidationGroups.defaults();
+            return contracts.constrained(target.declaration(), defaults) ? new Route(defaults, true) : null;
+        }
+        Route affected = null;
+        for (Route route : reachable.getOrDefault(property.owner(), Set.of())) {
+            if (contracts.constrained(target.declaration(), target.groups(route.groups()))) {
+                if (route.active()) {
+                    return route;
+                }
+                affected = route;
+            }
+        }
+        return affected;
+    }
+
+    public void collect(Deque<Visit> work) {
+        while (!work.isEmpty()) {
+            Visit next = work.removeFirst();
+            TypeDeclaration<?> type = next.owner();
+            Route route = next.route();
+            if (!reachable.computeIfAbsent(type, ignored -> new LinkedHashSet<>()).add(route)) {
                 continue;
             }
-            type.getExtendedTypes().forEach(parent -> classes.resolve(parent).ifPresent(queue::add));
-            for (FieldDeclaration field : type.getFields()) {
-                if (field.isStatic()) {
-                    continue;
-                }
-                for (VariableDeclarator variable : field.getVariables()) {
-                    for (ClassOrInterfaceType target : variable.getType().findAll(ClassOrInterfaceType.class)) {
-                        if (!cascadeOnly || cascaded(type, field, variable, target)) {
-                            classes.resolve(target).ifPresent(queue::add);
-                        }
-                    }
+            for (TypeDeclaration<?> parent : ProjectDeclarations.of(type).ancestors(type)) {
+                work.addLast(new Visit(parent, route));
+            }
+            for (ValidationProperty property : properties(type)) {
+                for (Target target : targets(property)) {
+                    ValidationGroups groups = target.groups(route.groups());
+                    work.addLast(new Visit(target.declaration(), new Route(groups, route.active() && target.cascaded())));
                 }
             }
         }
-    }
-
-    public static boolean cascaded(ClassOrInterfaceDeclaration owner, FieldDeclaration field,
-                                    VariableDeclarator member, ClassOrInterfaceType target) {
-        if (Constraints.cascaded(field) || Constraints.cascaded(target)) {
-            return true;
-        }
-        String property = member.getNameAsString();
-        String getter = "get" + Character.toUpperCase(property.charAt(0)) + property.substring(1);
-        for (MethodDeclaration method : owner.getMethodsByName(getter)) {
-            if (method.getParameters().isEmpty() && DirectProperties.directGetter(owner, property, getter)
-                    && (Constraints.cascaded(method) || checkedReturn(method.getType(), target))) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean checkedReturn(Type returnType, ClassOrInterfaceType target) {
-        return returnType.findFirst(ClassOrInterfaceType.class, part ->
-                part.getNameWithScope().equals(target.getNameWithScope()) && Constraints.cascaded(part)).isPresent();
     }
 }

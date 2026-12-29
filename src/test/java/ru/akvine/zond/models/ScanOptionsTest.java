@@ -9,6 +9,17 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class ScanOptionsTest {
 
     @Test
+    public void expandsPrivacyWithoutChangingThresholdsOrReEnablingDisabledRules() {
+        ScanOptions options = ScanOptions.parse("jr:155", "MAJOR").withOnlyRules(" PRIVACY, jr:1; privacy ");
+        assertThat(options.onlyRules()).contains("jr:19", "jr:155", "jr:1280", "jr:1281", "jr:1282",
+                "jr:1283", "jr:1284", "jr:1285", "jr:1").doesNotContain("privacy");
+        assertThat(options.allows("jr:19", "HardcodedCredentialsRule", ErrorLevel.CRITICAL)).isTrue();
+        assertThat(options.allows("jr:155", "SensitiveDataLoggingRule", ErrorLevel.CRITICAL)).isFalse();
+        assertThat(options.allows("jr:1", "TransactionOnPrivateMethodRule", ErrorLevel.INFO)).isFalse();
+        assertThat(options.allows("jr:40", "MagicNumberRule", ErrorLevel.CRITICAL)).isFalse();
+    }
+
+    @Test
     public void defaultsAllowEverything() {
         ScanOptions options = ScanOptions.defaults();
 

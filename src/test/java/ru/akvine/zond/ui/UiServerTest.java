@@ -387,6 +387,17 @@ class UiServerTest {
     }
 
     @Test
+    public void privacySelectionIsAvailableInTheBrowserAndKeepsItsName() throws Exception {
+        assertThat(get("/").body()).contains("id=\"privacyPreset\"", "id=\"onlyRules\"");
+        HttpResponse<String> reply = post("/api/scan", Map.of(
+                "path", dir.toString(), "onlyRules", "privacy", "minLevel", "INFO",
+                "minConfidence", "SUSPICION", "skipTests", "false"));
+        assertThat(reply.statusCode()).isEqualTo(OK);
+        waitForScan();
+        assertThat(get("/api/state").body()).contains("\"onlyRules\":\"privacy\"", "\"skipTests\":false");
+    }
+
+    @Test
     public void formChangesSettingsOfTheSession() throws Exception {
         HttpResponse<String> reply = post("/api/scan", Map.of(
                 "path", dir.toString(),

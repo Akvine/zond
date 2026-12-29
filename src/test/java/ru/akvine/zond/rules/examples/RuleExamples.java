@@ -82,7 +82,11 @@ public final class RuleExamples {
                 SpringEventContracts.cases(),
                 SpringTestContracts.cases(),
                 DistributedStoreContracts.cases(),
-                JdbcMigrationContracts.cases())
+                JdbcMigrationContracts.cases(),
+                PrivacyContracts.cases(),
+                RepositoryContracts.cases(),
+                IdentifierExamples.cases(),
+                ValidationGroupExamples.cases())
                 .flatMap(List::stream)
                 .sorted(Comparator.comparingInt(RuleExample::number))
                 .toList();

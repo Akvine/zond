@@ -21,6 +21,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * Значения, известные уже при чтении кода: литералы, арифметика над ними, константа и локальная переменная с
@@ -58,31 +59,36 @@ public class ConstantValues {
      * условия либо в case, до которого switch по известному значению не дойдет
      */
     public boolean isUnreachable(Node node, Node boundary) {
+        return isUnreachable(node, boundary, ConstantValues::condition);
+    }
+
+    /** Проверяет достижимость при подстановке значений из конкретной точки вызова. */
+    public boolean isUnreachable(Node node, Node boundary, Function<Expression, Optional<Boolean>> condition) {
         Node child = node;
         Node parent = node.getParentNode().orElse(null);
         while (parent != null && child != boundary) {
             if (parent instanceof IfStmt branch && branch.getCondition() != child) {
-                Optional<Boolean> known = condition(branch.getCondition());
+                Optional<Boolean> known = condition.apply(branch.getCondition());
                 if (known.isPresent() && known.get() != (branch.getThenStmt() == child)) {
                     return true;
                 }
             }
             if (parent instanceof ConditionalExpr branch && branch.getCondition() != child) {
-                Optional<Boolean> known = condition(branch.getCondition());
+                Optional<Boolean> known = condition.apply(branch.getCondition());
                 if (known.isPresent() && known.get() != (branch.getThenExpr() == child)) {
                     return true;
                 }
             }
             if (parent instanceof BinaryExpr binary && binary.getRight() == child
-                    && shortCircuited(binary)) {
+                    && shortCircuited(binary, condition)) {
                 return true;
             }
             if (parent instanceof WhileStmt loop && loop.getBody() == child
-                    && condition(loop.getCondition()).filter(Boolean.FALSE::equals).isPresent()) {
+                    && condition.apply(loop.getCondition()).filter(Boolean.FALSE::equals).isPresent()) {
                 return true;
             }
             if (parent instanceof ForStmt loop && (loop.getBody() == child || containsUpdate(loop, child))
-                    && loop.getCompare().flatMap(ConstantValues::condition).filter(Boolean.FALSE::equals).isPresent()) {
+                    && loop.getCompare().flatMap(condition).filter(Boolean.FALSE::equals).isPresent()) {
                 return true;
             }
             if (parent instanceof SwitchEntry entry && entry.getParentNode().orElse(null) instanceof SwitchNode choice
@@ -106,10 +112,10 @@ public class ConstantValues {
         return left.equals(right);
     }
 
-    private boolean shortCircuited(BinaryExpr binary) {
+    public boolean shortCircuited(BinaryExpr binary, Function<Expression, Optional<Boolean>> condition) {
         return switch (binary.getOperator()) {
-            case AND -> condition(binary.getLeft()).filter(Boolean.FALSE::equals).isPresent();
-            case OR -> condition(binary.getLeft()).filter(Boolean.TRUE::equals).isPresent();
+            case AND -> condition.apply(binary.getLeft()).filter(Boolean.FALSE::equals).isPresent();
+            case OR -> condition.apply(binary.getLeft()).filter(Boolean.TRUE::equals).isPresent();
             default -> false;
         };
     }

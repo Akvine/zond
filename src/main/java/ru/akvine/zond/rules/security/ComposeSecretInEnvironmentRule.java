@@ -9,7 +9,7 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractContextRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.files.ComposeFiles;
-import ru.akvine.zond.rules.support.Secrets;
+import ru.akvine.zond.rules.support.privacy.CredentialValues;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -34,7 +34,7 @@ public class ComposeSecretInEnvironmentRule extends AbstractContextRule {
                     ComposeFiles.environment(node).forEach((name, variable) -> {
                         String value = ComposeFiles.valueOf(name, variable);
                         // ${DB_PASSWORD} - значение придет из окружения или файла .env, в репозитории его нет
-                        if (Secrets.isSecretName(name) && !value.contains("$") && Secrets.isSecretValue(value)) {
+                        if (CredentialValues.deploymentSetting(name, value)) {
                             violations.add(violation(file.path(), variable.line(),
                                     "Для параметра '" + name + "' сервиса '" + service + "' явно задано значение."
                                             + " Если это секрет, вынесите его из файла в хранилище секретов."));

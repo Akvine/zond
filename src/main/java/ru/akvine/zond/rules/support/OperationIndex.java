@@ -36,7 +36,7 @@ public final class OperationIndex {
     }
 
     public List<Node> sitesOf(MethodDeclaration method) {
-        return lookup(sites, method, this::collect);
+        return lookup(sites, method, OperationIndex::collect);
     }
 
     public Optional<String> network(Node node) {
@@ -69,7 +69,7 @@ public final class OperationIndex {
         return executesSql(call) || network(call).isPresent() || file(call).isPresent();
     }
 
-    private List<Node> collect(MethodDeclaration method) {
+    public static List<Node> collect(MethodDeclaration method) {
         if (method.getBody().isEmpty()) {
             return List.of();
         }

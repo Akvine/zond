@@ -1,7 +1,6 @@
 package ru.akvine.zond.rules.performance;
 
 import com.github.javaparser.ast.Node;
-import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.UnaryExpr;
@@ -22,8 +21,7 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.CheckThenAdd;
-import ru.akvine.zond.rules.support.CodeContexts;
-import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.TestClasses;
 
@@ -41,8 +39,6 @@ import java.util.Set;
  */
 @Component
 public class ContainsBeforeAddRule extends AbstractRule {
-    private static final Set<String> LIST_TYPES =
-            Set.of("List", "ArrayList", "LinkedList", "CopyOnWriteArrayList", "Vector");
     private static final Set<String> SET_TYPES =
             Set.of("Set", "HashSet", "LinkedHashSet", "TreeSet", "SortedSet", "NavigableSet", "KeySetView");
     private static final String SORT = "sort";
@@ -62,16 +58,17 @@ public class ContainsBeforeAddRule extends AbstractRule {
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
         for (MethodCallExpr contains : sourceFile.nodesOf(MethodCallExpr.class)) {
-            Optional<MethodCallExpr> add = CheckThenAdd.addAfter(contains).filter(found -> !TestClasses.isInside(found));
-            Optional<Node> declaration = add.flatMap(found -> LocalTypes.findDeclaration(contains.getScope().orElseThrow()));
-            Optional<String> type = declaration.flatMap(LocalTypes::declaredType);
-            if (type.filter(SET_TYPES::contains).isPresent()) {
-                add.flatMap(found -> setViolation(sourceFile, contains, found)).ifPresent(violations::add);
-            } else if (type.filter(LIST_TYPES::contains).isPresent()) {
-                boolean field = declaration.flatMap(Node::getParentNode)
-                        .filter(parent -> parent instanceof FieldDeclaration)
-                        .isPresent();
-                add.flatMap(found -> listViolation(sourceFile, contains, found, field)).ifPresent(violations::add);
+            if (!contains.getNameAsString().equals("contains") || contains.getArguments().size() != 1
+                    || contains.getScope().isEmpty()) {
+                continue;
+            }
+            Expression receiver = contains.getScope().orElseThrow();
+            if (LibraryTypes.matches(receiver, SET_TYPES) && !TestClasses.isInside(contains)) {
+                CheckThenAdd.addAfter(contains).flatMap(found -> setViolation(sourceFile, contains, found))
+                        .ifPresent(violations::add);
+            } else {
+                CheckThenAdd.listAddition(contains).ifPresent(pair -> violations.add(
+                        listViolation(sourceFile, contains, pair.add(), pair.repeated())));
             }
         }
         return violations;
@@ -87,33 +84,36 @@ public class ContainsBeforeAddRule extends AbstractRule {
         return ErrorType.PERFORMANCE;
     }
 
-    private Optional<Violation> listViolation(SourceFile sourceFile, MethodCallExpr contains, MethodCallExpr add,
-                                             boolean field) {
-        boolean repeated = CodeContexts.isRepeatedOverData(contains);
-        // Один раз проверить короткий локальный список - не беда; список в поле растет от вызова к вызову
-        if (!repeated && !field) {
-            return Optional.empty();
-        }
+    public Violation listViolation(SourceFile sourceFile, MethodCallExpr contains, MethodCallExpr add,
+                                   boolean repeated) {
         String list = Nodes.text(contains.getScope().orElseThrow());
-        String message = "'" + Nodes.text(contains) + "' ищет повтор перебором списка перед '" + Nodes.text(add)
-                + "': поиск линейный, и с каждым добавленным элементом он дольше - в сумме O(N²); заведите рядом"
-                + " HashSet и проверяйте само добавление: if (!seen.add(x)) - элемент уже был"
+        String message = label(contains) + " ищет повтор перебором списка перед " + label(add) + ". "
+                + "При накоплении N разных элементов потребуется O(N²) сравнений. Если важен порядок поступления, "
+                + "сохраняйте его в списке, а повторы проверяйте через HashSet. Условие if (!seen.add(x)) означает, "
+                + "что элемент уже был."
                 + (isSorted(contains, list)
-                ? "; а раз список потом сортируется, подойдет TreeSet: он и не допускает повторов, и хранит"
-                + " элементы по порядку"
+                ? " Для отсортированного результата подойдёт TreeSet, если сравнение по порядку согласовано с equals."
                 : "");
-        return Optional.of(violation(sourceFile, contains.getName(), message)
-                .withConfidence(repeated ? Confidence.PROBABLE : Confidence.SUSPICION));
+        return violation(sourceFile, contains.getName(), message)
+                .withConfidence(repeated ? Confidence.PROBABLE : Confidence.SUSPICION);
     }
 
-    private Optional<Violation> setViolation(SourceFile sourceFile, MethodCallExpr contains, MethodCallExpr add) {
+    public static String label(MethodCallExpr call) {
+        Expression receiver = call.getScope().orElseThrow();
+        Expression argument = call.getArgument(0);
+        String owner = receiver.isNameExpr() ? receiver.asNameExpr().getNameAsString() + "." : "";
+        String element = argument.isNameExpr() ? argument.asNameExpr().getNameAsString() : "…";
+        return owner + call.getNameAsString() + "(" + element + ")";
+    }
+
+    public Optional<Violation> setViolation(SourceFile sourceFile, MethodCallExpr contains, MethodCallExpr add) {
         if (!isReducible(contains, add)) {
             return Optional.empty();
         }
         return Optional.of(violation(sourceFile, contains.getName(),
-                "'" + Nodes.text(contains) + "' и следом '" + Nodes.text(add) + "' ищут элемент дважды: add сам"
-                        + " возвращает false, если элемент уже есть; замените пару одним вызовом -"
-                        + " if (set.add(x)) { ... } для нового элемента, if (!set.add(x)) { ... } для повтора")
+                label(contains) + " и " + label(add) + " ищут элемент дважды. Метод add возвращает false,"
+                        + " если элемент уже есть. Используйте if (set.add(x)) для нового элемента"
+                        + " или if (!set.add(x)) для повтора.")
                 .withLevel(ErrorLevel.MINOR));
     }
 

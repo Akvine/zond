@@ -56,14 +56,15 @@ public final class LambdaArguments {
         return contract != null && contract.returnsValue();
     }
 
-    private static Contract contract(Type parameter) {
+    public static Contract contract(Type parameter) {
         if (!(parameter instanceof ClassOrInterfaceType type)) {
             return null;
         }
         String name = type.getNameWithScope();
         TypeDeclaration<?> declaration = ProjectDeclarations.of(type).find(name, type).orElse(null);
         if (declaration != null) {
-            return declaredContract(declaration);
+            MethodDeclaration method = abstractMethod(declaration);
+            return method == null ? null : new Contract(method.getParameters().size(), !method.getType().isVoidType());
         }
         if (type.getScope().isEmpty()) {
             name = type.findCompilationUnit().stream().flatMap(unit -> unit.getImports().stream())
@@ -82,25 +83,25 @@ public final class LambdaArguments {
                     new Contract(0, true);
             case "Consumer", "IntConsumer", "LongConsumer", "DoubleConsumer" -> new Contract(1, false);
             case "Function", "Predicate", "UnaryOperator", "IntFunction", "DoubleFunction", "LongFunction",
-                    "ToIntFunction", "ToDoubleFunction", "ToLongFunction" -> new Contract(1, true);
+                    "ToIntFunction", "ToDoubleFunction", "ToLongFunction", "IntPredicate", "LongPredicate", "DoublePredicate",
+                    "IntUnaryOperator", "DoubleUnaryOperator", "LongUnaryOperator", "IntToLongFunction",
+                    "IntToDoubleFunction", "LongToDoubleFunction", "LongToIntFunction", "DoubleToLongFunction",
+                    "DoubleToIntFunction" -> new Contract(1, true);
             case "BiConsumer", "ObjIntConsumer", "ObjLongConsumer", "ObjDoubleConsumer" -> new Contract(2, false);
-            case "BiFunction", "BiPredicate", "BinaryOperator", "Comparator" -> new Contract(2, true);
+            case "BiFunction", "BiPredicate", "BinaryOperator", "Comparator", "IntBinaryOperator", "LongBinaryOperator",
+                    "DoubleBinaryOperator", "ToIntBiFunction", "ToLongBiFunction", "ToDoubleBiFunction" -> new Contract(2, true);
             default -> null;
         };
     }
 
-    private static Contract declaredContract(TypeDeclaration<?> owner) {
+    public static MethodDeclaration abstractMethod(TypeDeclaration<?> owner) {
         if (!(owner instanceof ClassOrInterfaceDeclaration type) || !type.isInterface()
                 || !type.getExtendedTypes().isEmpty()) {
             return null;
         }
         List<MethodDeclaration> methods = type.getMethods().stream()
                 .filter(method -> method.getBody().isEmpty() && !method.isStatic()).toList();
-        if (methods.size() != 1) {
-            return null;
-        }
-        MethodDeclaration method = methods.getFirst();
-        return new Contract(method.getParameters().size(), !method.getType().isVoidType());
+        return methods.size() == 1 ? methods.getFirst() : null;
     }
 
     private static boolean accepts(Contract contract, LambdaExpr lambda) {

@@ -16,6 +16,7 @@ import ru.akvine.zond.models.TextFile;
 public final class LombokEqualitySettings {
     private static final String CONFIG = "lombok.config";
     private static final String CALL_SUPER = "lombok.equalsandhashcode.callsuper";
+    private static final String DIRECT = "lombok.equalsandhashcode.donotusegetters";
     private static final String STOP = "config.stopbubbling";
     private static final int MAX_IMPORTS = 24;
     private static final Settings UNKNOWN = new Settings(Mode.UNKNOWN, null);
@@ -28,7 +29,10 @@ public final class LombokEqualitySettings {
         CALL, SKIP, WARN, UNKNOWN
     }
 
-    public record Settings(Mode mode, Boolean stop) {
+    public record Settings(Mode mode, Boolean stop, Boolean direct) {
+        public Settings(Mode mode, Boolean stop) {
+            this(mode, stop, null);
+        }
     }
 
     public LombokEqualitySettings(ScanContext context) {
@@ -41,27 +45,37 @@ public final class LombokEqualitySettings {
     }
 
     public Mode forSource(Path source) {
+        return resolve(source).mode();
+    }
+
+    /** Каждый ключ наследуется независимо. Локальная настройка callSuper не сбрасывает doNotUseGetters. */
+    public Settings resolve(Path source) {
         if (files.isEmpty()) {
-            return Mode.WARN;
+            return new Settings(Mode.WARN, false, false);
         }
+        Mode mode = null;
+        Boolean direct = null;
         Path directory = root.resolve(source).normalize().getParent();
         while (directory != null && directory.startsWith(root)) {
             Path file = directory.resolve(CONFIG);
             if (files.containsKey(file)) {
                 Settings local = read(file, new HashSet<>());
-                if (local.mode() != null) {
-                    return local.mode();
+                if (mode == null) {
+                    mode = local.mode();
                 }
-                if (Boolean.TRUE.equals(local.stop())) {
+                if (direct == null) {
+                    direct = local.direct();
+                }
+                if (mode != null && direct != null || Boolean.TRUE.equals(local.stop())) {
                     break;
                 }
             }
             directory = directory.getParent();
         }
-        return Mode.WARN;
+        return new Settings(mode == null ? Mode.WARN : mode, false, Boolean.TRUE.equals(direct));
     }
 
-    private Settings read(Path file, Set<Path> visiting) {
+    public Settings read(Path file, Set<Path> visiting) {
         Settings known = parsed.get(file);
         if (known != null) {
             return known;
@@ -72,6 +86,7 @@ public final class LombokEqualitySettings {
         }
         Mode mode = null;
         Boolean stop = null;
+        Boolean direct = null;
         for (String line : lines) {
             String text = line.strip();
             if (text.isEmpty() || text.startsWith("#")) {
@@ -81,6 +96,9 @@ public final class LombokEqualitySettings {
                 Settings other = imported(file, text.substring(7).strip(), visiting);
                 if (other.mode() != null) {
                     mode = other.mode();
+                }
+                if (other.direct() != null) {
+                    direct = other.direct();
                 }
                 if (other.stop() != null) {
                     stop = other.stop();
@@ -96,12 +114,14 @@ public final class LombokEqualitySettings {
             String value = clear ? "" : text.substring(separator + 1).strip();
             if (key.equalsIgnoreCase(CALL_SUPER)) {
                 mode = clear ? Mode.WARN : mode(value);
+            } else if (key.equalsIgnoreCase(DIRECT)) {
+                direct = Boolean.parseBoolean(value);
             } else if (key.equalsIgnoreCase(STOP)) {
                 stop = Boolean.parseBoolean(value);
             }
         }
         visiting.remove(file);
-        Settings result = new Settings(mode, stop);
+        Settings result = new Settings(mode, stop, direct);
         parsed.put(file, result);
         return result;
     }

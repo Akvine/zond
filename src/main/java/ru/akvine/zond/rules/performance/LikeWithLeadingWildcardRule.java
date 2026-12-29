@@ -35,7 +35,7 @@ public class LikeWithLeadingWildcardRule extends AbstractRule {
 
     @Override
     public List<Violation> check(SourceFile sourceFile) {
-        List<Violation> issues = new ArrayList<>(StringLiterals.findComplete(sourceFile.unit()).stream()
+        List<Violation> issues = new ArrayList<>(StringLiterals.findComplete(sourceFile).stream()
                 .filter(literal -> LEADING_WILDCARD.matcher(literal.text()).find())
                 .filter(literal -> !TestClasses.isInside(literal.node()))
                 .map(literal -> violation(sourceFile, literal.node(),

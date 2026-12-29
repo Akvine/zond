@@ -1286,4 +1286,14 @@ public class RuleCodes {
     public static final String ELASTIC_CURSOR_SORT_RULE_CODE = "jr:1277";
     public static final String ELASTIC_SLICE_CONTEXT_RULE_CODE = "jr:1278";
     public static final String DUPLICATE_JDBC_INSERT_KEY_RULE_CODE = "jr:1279";
+    public static final String EMBEDDED_CREDENTIAL_RULE_CODE = "jr:1280";
+    public static final String RESOURCE_CREDENTIAL_RULE_CODE = "jr:1281";
+    public static final String EMBEDDED_EMAIL_RULE_CODE = "jr:1282";
+    public static final String EMBEDDED_PERSONAL_DATA_RULE_CODE = "jr:1283";
+    public static final String PERSONAL_DATA_LOGGING_RULE_CODE = "jr:1284";
+    public static final String SENSITIVE_EXCEPTION_MESSAGE_RULE_CODE = "jr:1285";
+    public static final String REPOSITORY_PAGINATION_RULE_CODE = "jr:1286";
+    public static final String VALIDATION_GROUP_DEFINITION_RULE_CODE = "jr:1287";
+    public static final String DUPLICATE_FACTORY_KEY_RULE_CODE = "jr:1288";
+    public static final String IDENTIFIER_LOOKUP_RULE_CODE = "jr:1289";
 }

@@ -42,16 +42,17 @@ public final class LombokEntityMethods {
         return included;
     }
 
-    public static Set<String> includedFields(ClassOrInterfaceDeclaration entity, String generator) {
+    public static Set<String> directFields(ClassOrInterfaceDeclaration entity, String generator) {
         Set<String> included = new TreeSet<>();
         if (!generated(entity, generator)) {
             return included;
         }
-        Optional<AnnotationExpr> annotation = Annotations.find(entity, generator);
+        Optional<AnnotationExpr> annotation = Annotations.find(entity, generator)
+                .filter(value -> AnnotationOrigin.matches(value, "lombok"));
         Optional<Expression> only = argument(annotation, "of");
         Optional<Expression> exclude = argument(annotation, "exclude");
         boolean explicit = argument(annotation, "onlyExplicitlyIncluded")
-                .filter(Expression::isBooleanLiteralExpr).map(value -> value.asBooleanLiteralExpr().getValue()).orElse(false);
+                .flatMap(ConstantValues::condition).orElse(false);
         for (FieldDeclaration field : entity.getFields()) {
             if (field.isStatic() || marked(field, generator, "Exclude")) {
                 continue;
@@ -66,6 +67,25 @@ public final class LombokEntityMethods {
                     included.add(name);
                 }
             }
+        }
+        if (EQUALITY.equals(generator)) {
+            for (MethodDeclaration method : entity.getMethods()) {
+                if (!method.isStatic() && marked(method, generator, "Include")) {
+                    String target = Annotations.find(method, "Include")
+                            .flatMap(annotationValue -> argument(Optional.of(annotationValue), "replaces"))
+                            .flatMap(FullMatchChecks::string).filter(name -> !name.isEmpty())
+                            .orElse(method.getNameAsString());
+                    included.remove(target);
+                }
+            }
+        }
+        return included;
+    }
+
+    public static Set<String> includedFields(ClassOrInterfaceDeclaration entity, String generator) {
+        Set<String> included = directFields(entity, generator);
+        if (!generated(entity, generator)) {
+            return included;
         }
         for (MethodDeclaration method : entity.getMethods()) {
             if (!method.isStatic() && marked(method, generator, "Include")) {
@@ -103,6 +123,6 @@ public final class LombokEntityMethods {
         if (value.isArrayInitializerExpr()) {
             return value.asArrayInitializerExpr().getValues().stream().anyMatch(element -> lists(element, name));
         }
-        return value.isStringLiteralExpr() && value.asStringLiteralExpr().asString().equals(name);
+        return FullMatchChecks.string(value).filter(name::equals).isPresent();
     }
 }

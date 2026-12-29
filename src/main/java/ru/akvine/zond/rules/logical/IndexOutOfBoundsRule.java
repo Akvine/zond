@@ -18,7 +18,8 @@ public class IndexOutOfBoundsRule extends AbstractFlowRule {
 
     @Override
     public String description() {
-        return "Прослеживает значения по ходу метода и ищет индекс за границами массива и результат indexOf, использованный без проверки на -1";
+        return "Проверяет индексы и диапазоны операций с массивами, строками и списками, "
+                + "включая копирование, заполнение и результат indexOf без проверки на -1";
     }
 
     @Override

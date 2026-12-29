@@ -43,7 +43,7 @@ public class ReportFormatter {
         StringBuilder report = new StringBuilder();
         report.append("Zond: отчет о сканировании").append(newLine);
         report.append("Версия Zond: ").append(ZondVersion.current()).append(newLine);
-        report.append("Путь: ").append(result.root().toAbsolutePath().normalize()).append(newLine);
+        report.append("Путь: ").append(ReportFiles.display(result.root().toAbsolutePath().normalize())).append(newLine);
         report.append(filesLabel(result)).append(": ").append(result.filesCount());
         if (result.testsSkipped()) {
             report.append(" (каталоги test пропущены)");
@@ -80,7 +80,7 @@ public class ReportFormatter {
                         .append("[").append(violation.errorType()).append("] ")
                         .append(showConfidence ? "[" + violation.confidenceOrDefault().getTitle() + "] " : "")
                         .append('[').append(violation.ruleCode()).append("] ")
-                        .append(violation.file()).append(':').append(violation.line())
+                        .append(ReportFiles.display(violation.file())).append(':').append(violation.line())
                         .append(" - ").append(violation.reportMessage())
                         .append(result.insights().extra(violation, showConfidence))
                         .append(" (").append(violation.ruleName()).append(')')
@@ -92,7 +92,7 @@ public class ReportFormatter {
             report.append(newLine).append("Не удалось разобрать файлы: ")
                     .append(result.failedFiles().size()).append(newLine);
             for (Path file : result.failedFiles()) {
-                report.append("  ").append(file).append(newLine);
+                report.append("  ").append(ReportFiles.display(file)).append(newLine);
             }
         }
         return report.toString();

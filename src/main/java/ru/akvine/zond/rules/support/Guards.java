@@ -291,7 +291,7 @@ public class Guards {
                 || call.getArguments().stream().anyMatch(argument -> hasCheck(argument, isCheck)));
     }
 
-    private boolean alwaysExits(Statement statement) {
+    public static boolean alwaysExits(Statement statement) {
         if (statement instanceof BlockStmt block) {
             return !block.getStatements().isEmpty() && alwaysExits(block.getStatements().getLast().get());
         }

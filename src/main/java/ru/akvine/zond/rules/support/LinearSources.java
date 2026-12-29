@@ -7,6 +7,8 @@ import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.stmt.Statement;
+import com.github.javaparser.ast.type.Type;
+
 import java.util.Optional;
 import java.util.Set;
 
@@ -26,6 +28,23 @@ public final class LinearSources {
 
     public static boolean isList(Expression receiver) {
         return LibraryTypes.matches(receiver, LISTS);
+    }
+
+    public static boolean listType(Type type) {
+        return libraryType(type, LISTS);
+    }
+
+    public static boolean mapType(Type type) {
+        return libraryType(type, MAPS);
+    }
+
+    public static boolean libraryType(Type type, Set<String> names) {
+        String name = LocalTypes.typeName(type);
+        String owner = switch (name) {
+            case "CopyOnWriteArrayList", "ConcurrentMap", "ConcurrentHashMap" -> "java.util.concurrent." + name;
+            default -> "java.util." + name;
+        };
+        return names.contains(name) && LibraryTypes.compatible(type, owner);
     }
 
     public static boolean isCollection(Expression source) {
@@ -74,13 +93,21 @@ public final class LinearSources {
             return Optional.empty();
         }
         Optional<Node> iteration = Loops.enclosingIteration(usage);
-        if (iteration.isEmpty() || LazyPipeline.insideDormantCallback(usage)
-                || (!(usage instanceof Statement) && Loops.endsIteration(usage))) {
+        if (iteration.isEmpty()) {
             return Optional.empty();
         }
         Expression base = source instanceof MethodCallExpr call ? Nodes.unwrap(call.getScope().orElseThrow()) : source;
         Node declaration = LocalTypes.findDeclaration(base).orElse(null);
-        if (declaration == null || isSmall(declaration)) {
+        return declaration == null || isSmall(declaration) ? Optional.empty() : repeated(usage, declaration, iteration);
+    }
+
+    public static Optional<Node> repeatedDeclaration(Node usage, Node declaration) {
+        return repeated(usage, declaration, Loops.enclosingIteration(usage));
+    }
+
+    public static Optional<Node> repeated(Node usage, Node declaration, Optional<Node> iteration) {
+        if (iteration.isEmpty() || LazyPipeline.insideDormantCallback(usage)
+                || (!(usage instanceof Statement) && Loops.endsIteration(usage))) {
             return Optional.empty();
         }
         while (iteration.isPresent()) {

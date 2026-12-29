@@ -12,7 +12,7 @@ import ru.akvine.zond.rules.AbstractTaintRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.LogValues;
-import ru.akvine.zond.rules.support.Loggers;
+import ru.akvine.zond.rules.support.LogBindings;
 import ru.akvine.zond.rules.support.Taint;
 import ru.akvine.zond.rules.support.TestClasses;
 import ru.akvine.zond.rules.support.ValidatedLogText;
@@ -21,22 +21,14 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 @Component
 public class LogInjectionRule extends AbstractTaintRule {
     private static final Set<String> LINE_FREE_TYPES = Set.of(
-            "int", "long", "short", "byte", "double", "float", "boolean", "char", "Integer", "Long", "Short", "Byte",
-            "Double", "Float", "Boolean", "Character", "BigDecimal", "BigInteger", "UUID", "LocalDate", "LocalDateTime",
+            "int", "long", "short", "byte", "double", "float", "boolean", "Integer", "Long", "Short", "Byte",
+            "Double", "Float", "Boolean", "BigDecimal", "BigInteger", "UUID", "LocalDate", "LocalDateTime",
             "LocalTime", "Instant", "OffsetDateTime", "ZonedDateTime", "Date", "Duration", "Timestamp");
     private static final Set<String> TEXT_TYPES = Set.of("String", "CharSequence", "StringBuilder", "Object");
-
-    // Значение уже очищено: value.replaceAll("[\r\n]", "_"), sanitize(value), encode(value)
-    private static final Pattern CLEANED = Pattern.compile(".*(replace|strip|sanitize|encode|escape|clean).*");
-    // getQueryString() и getRequestURI() не раскодированы - перевод строки в них бывает только как %0A; сырой CR/LF
-    // в заголовке не пропустит разбор HTTP. getParameter и getPathInfo раскодированы и проверяются
-    private static final Pattern LINE_FREE_REQUEST_PARTS = Pattern.compile(
-            "\\.(getQueryString|getRequestURI|getRequestURL|getHeader|getHeaders)\\(");
 
     @Override
     public String code() {
@@ -49,13 +41,20 @@ public class LogInjectionRule extends AbstractTaintRule {
     }
 
     @Override
-    protected List<Violation> check(SourceFile sourceFile, Taint taint) {
+    public Taint.Sink sink() {
+        return Taint.Sink.LOG;
+    }
+
+    @Override
+    public List<Violation> check(SourceFile sourceFile, Taint taint) {
         List<Violation> violations = new ArrayList<>();
         for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
-            if (!Loggers.isLogCall(call) || TestClasses.isInside(call)) {
+            LogBindings bindings = LogBindings.of(call).orElse(null);
+            if (bindings == null || TestClasses.isInside(call)) {
                 continue;
             }
-            findRawInput(call, taint).ifPresent(input -> {
+            taint.takeConfidence();
+            findRawInput(call, bindings, taint).ifPresent(input -> {
                 Violation violation = violation(taint, sourceFile, call,
                         "Источник '" + input.source() + "' участвует в записи лога. "
                                 + (input.text() ? "Проверьте, исключены ли переводы строк в значении или при выводе."
@@ -80,34 +79,33 @@ public class LogInjectionRule extends AbstractTaintRule {
     /**
      * @param text значение - строка либо его тип неизвестен; false - объект, который в лог попадет через toString()
      */
-    private record Input(String source, boolean text) {
+    public record Input(String source, boolean text) {
     }
 
-    private Optional<Input> findRawInput(MethodCallExpr call, Taint taint) {
-        for (int index = 0; index < call.getArguments().size(); index++) {
-            Expression argument = call.getArgument(index);
-            Optional<String> type = LocalTypes.typeOf(argument);
-            // Число, дата, идентификатор перевод строки содержать не могут
-            if (CLEANED.matcher(argument.toString()).matches() || type.filter(LINE_FREE_TYPES::contains).isPresent()) {
-                continue;
+    public Optional<Input> findRawInput(MethodCallExpr call, LogBindings bindings, Taint taint) {
+        for (LogBindings.Field field : bindings.rendered()) {
+            Optional<Input> input = rawInput(call, field.value(), taint);
+            if (input.isPresent()) {
+                return input;
             }
-            // Подделать строку лога пытается тот, кто шлет данные сам; ответ внешнего сервиса в логе - обычное дело
-            boolean text = type.filter(name -> !TEXT_TYPES.contains(name)).isEmpty();
-            Optional<Input> source = taint.findSource(argument)
-                    .filter(Taint.Source::isDirectInput)
-                    .filter(found -> !LINE_FREE_REQUEST_PARTS.matcher(found.text()).find())
-                    .map(found -> new Input(found.toString(), text));
-            if (source.isEmpty()) {
-                continue;
-            }
-            String name = type.orElse("");
-            if (LogValues.omitted(call, index, name) || !name.isEmpty() && LogValues.plainEnum(argument, name)
-                    || LogValues.brokerQueue(argument)
-                    || text && ValidatedLogText.singleLine(call, argument)) {
-                continue;
-            }
-            return source;
         }
-        return Optional.empty();
+        // Причина печатается отдельно от подстановок, включая текст сообщения исключения.
+        return bindings.cause() == null ? Optional.empty() : rawInput(call, bindings.cause(), taint);
+    }
+
+    public Optional<Input> rawInput(MethodCallExpr call, Expression argument, Taint taint) {
+        String type = LocalTypes.typeOf(argument).orElse("");
+        if (LINE_FREE_TYPES.contains(type)) {
+            return Optional.empty();
+        }
+        Optional<Taint.Source> source = taint.findSource(argument)
+                .filter(Taint.Source::isDirectInput);
+        boolean text = type.isEmpty() || TEXT_TYPES.contains(type);
+        if (source.isEmpty() || !type.isEmpty() && LogValues.plainEnum(argument, type)
+                || LogValues.brokerQueue(argument) || text && ValidatedLogText.singleLine(call, argument)) {
+            taint.takeConfidence();
+            return Optional.empty();
+        }
+        return Optional.of(new Input(source.get().toString(), text));
     }
 }

@@ -30,12 +30,12 @@ public final class ErrorPath {
         return site.findCompilationUnit().map(files::get);
     }
 
-    public static Violation selfInvocation(
-            Violation issue, SourceFile file, MethodCallExpr call, MethodDeclaration target, String annotation) {
-        ErrorPath paths = new ErrorPath(List.of(file));
-        return issue.withSteps(List.of(
-                paths.step(call, "прямой вызов " + target.getNameAsString() + "()", 0),
-                paths.step(target.getName(), "Spring-прокси не применяет @" + annotation, 0)));
+    public Violation selfInvocation(Violation issue, Expression call, MethodDeclaration target, String annotation) {
+        Step from = step(call, "прямой вызов " + target.getNameAsString() + "()", 0);
+        if (file(target).isEmpty()) {
+            return issue.withSteps(List.of(from));
+        }
+        return issue.withSteps(List.of(from, step(target.getName(), "Spring-прокси не применяет @" + annotation, 0)));
     }
 
     public Step step(Node site, String action, int task) {

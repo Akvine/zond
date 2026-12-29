@@ -1,10 +1,11 @@
 package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.Node;
-import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
+import java.util.Map;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -17,12 +18,10 @@ public final class TransactionTemplates {
 
     private static final Set<String> SETTERS = Set.of("setPropagationBehavior", "setPropagationBehaviorName");
     private static final int MAX_NESTING = 12;
-    private static final TransactionTemplates EMPTY = new TransactionTemplates(List.of(), false);
-    private final List<MethodCallExpr> settings;
-    private final boolean callbacks;
+    private static final TransactionTemplates EMPTY = new TransactionTemplates(new IdentityHashMap<>());
+    private final Map<MethodCallExpr, Propagation> callbacks;
 
-    private TransactionTemplates(List<MethodCallExpr> settings, boolean callbacks) {
-        this.settings = settings;
+    private TransactionTemplates(Map<MethodCallExpr, Propagation> callbacks) {
         this.callbacks = callbacks;
     }
 
@@ -32,7 +31,8 @@ public final class TransactionTemplates {
 
     public static TransactionTemplates inspect(Node method, List<Node> sites) {
         Optional<MethodCallExpr> outer = TransactionScopes.enclosingCallback(method);
-        boolean present = outer.isPresent();
+        List<MethodCallExpr> callbacks = new ArrayList<>();
+        outer.ifPresent(callbacks::add);
         List<MethodCallExpr> settings = new ArrayList<>();
         if (outer.isPresent()) {
             Nodes.enclosingCallable(outer.get()).ifPresent(owner ->
@@ -40,21 +40,31 @@ public final class TransactionTemplates {
         }
         for (Node node : sites) {
             if (node instanceof MethodCallExpr call) {
-                present |= TransactionScopes.isCallback(call);
+                if (TransactionScopes.isCallback(call)) {
+                    callbacks.add(call);
+                }
                 if (setter(call)) {
                     settings.add(call);
                 }
             }
         }
-        return present ? new TransactionTemplates(List.copyOf(settings), true) : EMPTY;
+        if (callbacks.isEmpty()) {
+            return EMPTY;
+        }
+        TransactionSettings configuration = new TransactionSettings(settings);
+        Map<MethodCallExpr, Propagation> modes = new IdentityHashMap<>();
+        for (MethodCallExpr callback : callbacks) {
+            modes.put(callback, configuration.at(callback));
+        }
+        return new TransactionTemplates(modes);
     }
 
     public boolean hasCallbacks() {
-        return callbacks;
+        return !callbacks.isEmpty();
     }
 
     public Optional<Propagation> at(Node site, boolean activeOnEntry) {
-        if (!callbacks) {
+        if (!hasCallbacks()) {
             return Optional.empty();
         }
         Node current = site;
@@ -70,7 +80,7 @@ public final class TransactionTemplates {
             if (CodeContexts.isDeferred(current, callback)) {
                 return Optional.of(Propagation.SUSPENDED);
             }
-            Propagation mode = modeOf(callback);
+            Propagation mode = callbacks.getOrDefault(callback, Propagation.ACTIVE);
             if (mode != Propagation.SUPPORTS) {
                 return Optional.of(mode);
             }
@@ -79,49 +89,8 @@ public final class TransactionTemplates {
         return Optional.of(Propagation.UNKNOWN);
     }
 
-    private Propagation modeOf(MethodCallExpr callback) {
-        if (settings.isEmpty() || callback.getScope().isEmpty() || callback.getBegin().isEmpty()) {
-            return Propagation.ACTIVE;
-        }
-        Expression scope = Nodes.unwrap(callback.getScope().orElseThrow());
-        Propagation mode = Propagation.ACTIVE;
-        for (MethodCallExpr setter : settings) {
-            if (setter.getEnd().isEmpty() || !setter.getEnd().get().isBefore(callback.getBegin().get())
-                    || !sameReceiver(scope, setter.getScope().orElseThrow())
-                    || Branches.areExclusive(setter, callback)) {
-                continue;
-            }
-            Propagation value = read(setter.getArgument(0));
-            mode = mode != value && Branches.isConditionalBefore(setter, callback) ? Propagation.UNKNOWN : value;
-        }
-        return mode;
-    }
-
-    private static boolean sameReceiver(Expression first, Expression second) {
-        Node a = LocalTypes.findDeclaration(first).orElse(null);
-        Node b = LocalTypes.findDeclaration(second).orElse(null);
-        if (a != null || b != null) {
-            return a == b;
-        }
-        return first.isNameExpr() && first.equals(second);
-    }
-
-    private static boolean setter(MethodCallExpr call) {
+    public static boolean setter(MethodCallExpr call) {
         return SETTERS.contains(call.getNameAsString()) && call.getScope().isPresent()
                 && call.getArguments().size() == 1 && !CodeContexts.isDeferred(call);
-    }
-
-    private static Propagation read(Expression expression) {
-        Expression value = Nodes.unwrap(expression);
-        String name = value.isStringLiteralExpr() ? value.asStringLiteralExpr().asString()
-                : value.isNameExpr() ? value.asNameExpr().getNameAsString()
-                : value.isFieldAccessExpr() ? value.asFieldAccessExpr().getNameAsString() : "";
-        return switch (name) {
-            case "PROPAGATION_NEVER", "PROPAGATION_NOT_SUPPORTED" -> Propagation.SUSPENDED;
-            case "PROPAGATION_SUPPORTS" -> Propagation.SUPPORTS;
-            case "PROPAGATION_REQUIRED", "PROPAGATION_REQUIRES_NEW", "PROPAGATION_NESTED",
-                    "PROPAGATION_MANDATORY" -> Propagation.ACTIVE;
-            default -> Propagation.UNKNOWN;
-        };
     }
 }

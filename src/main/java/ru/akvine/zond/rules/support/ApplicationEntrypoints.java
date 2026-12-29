@@ -29,7 +29,7 @@ public final class ApplicationEntrypoints {
     private static final PerSources<ApplicationEntrypoints> CACHE = new PerSources<>();
     private static final DataKey<Boolean> REGISTERED = new DataKey<>() {};
     private static final Set<String> CALLBACKS = Set.of(
-            "Scheduled", "Schedules", "Schedule", "Timeout",
+            "Scheduled", "Schedules", "Schedule", "Timeout", "Recover",
             "PostConstruct", "PreDestroy", "Bean", "EventListener", "TransactionalEventListener",
             "KafkaListener", "KafkaListeners", "KafkaHandler", "JmsListener", "JmsListeners",
             "RabbitListener", "RabbitListeners", "RabbitHandler", "SqsListener", "StreamListener",
@@ -58,6 +58,7 @@ public final class ApplicationEntrypoints {
         List<AnnotationDeclaration> annotations = new ArrayList<>();
         for (SourceFile source : sources) {
             this.callbacks.index(source);
+            ReflectiveCalls.of(source).markExternal(source);
             annotations.addAll(source.nodesOf(AnnotationDeclaration.class));
             for (Path dir = source.path().getParent(); dir != null; dir = dir.getParent()) {
                 if (dir.endsWith("src")) {

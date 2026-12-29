@@ -29,7 +29,7 @@ public final class NumericErrorResults {
     private static final Set<String> LISTS = Set.of("ArrayList", "LinkedList");
 
     public enum Failure {
-        UNKNOWN, THROWN, NON_NULL, NON_EMPTY
+        UNKNOWN, THROWN, LOCAL_RETURN, NON_NULL, NON_EMPTY
     }
 
     private NumericErrorResults() {
@@ -38,6 +38,12 @@ public final class NumericErrorResults {
     public static Failure failure(CatchClause handler) {
         if (NumericGuardFlow.rejects(handler)) {
             return Failure.THROWN;
+        }
+        if (handler.getParentNode().orElse(null) instanceof TryStmt local && local.getFinallyBlock().isEmpty()
+                && local.getCatchClauses().size() == 1 && handler.getBody().getStatements().size() == 1
+                && handler.getBody().getStatement(0).isReturnStmt()) {
+            // return завершает только данный метод. Его вызывающая сторона продолжит выполнение.
+            return Failure.LOCAL_RETURN;
         }
         if (!(handler.getParentNode().orElse(null) instanceof TryStmt attempt)
                 || attempt.getFinallyBlock().isPresent() || attempt.getCatchClauses().size() != 1
