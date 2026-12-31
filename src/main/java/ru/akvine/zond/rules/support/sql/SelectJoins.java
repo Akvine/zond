@@ -35,7 +35,13 @@ public final class SelectJoins {
         }
     }
 
-    private void rejectedRows() {
+    public static void inspectFilters(SelectBlock block) {
+        if (block.tables().sources().size() >= 2) {
+            new SelectJoins(block).rejectedRows();
+        }
+    }
+
+    public void rejectedRows() {
         for (int i = 0; i < tables.size(); i++) {
             Source table = tables.get(i);
             if (!block.tables().nullable(table) || table.join() == Join.FULL
@@ -59,7 +65,8 @@ public final class SelectJoins {
 
     private void rejection(Source table, String place) {
         block.report(Kind.OUTER_FILTER, place + " отбрасывает строки без соответствия в «" + table.alias()
-                + "». Если их нужно сохранить, проверьте перенос условия в ON или тип следующего JOIN.");
+                + "». Чтобы сохранить их, проверьте перенос условия в ON или тип следующего JOIN."
+                + " Если нужны только совпадения, проверьте INNER JOIN и сравните планы выполнения.");
     }
 
     private void totals(List<Call> calls) {

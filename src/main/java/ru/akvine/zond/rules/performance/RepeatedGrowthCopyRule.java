@@ -1,12 +1,11 @@
 package ru.akvine.zond.rules.performance;
 
 import com.github.javaparser.ast.expr.AssignExpr;
-import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.Expression;
-import com.github.javaparser.ast.expr.FieldAccessExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
@@ -14,9 +13,8 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Branches;
-import ru.akvine.zond.rules.support.IterationBounds;
-import ru.akvine.zond.rules.support.JavaApiTypes;
 import ru.akvine.zond.rules.support.LibraryTypes;
+import ru.akvine.zond.rules.support.Loops;
 import ru.akvine.zond.rules.support.Nodes;
 
 import java.util.ArrayList;
@@ -60,12 +58,12 @@ public class RepeatedGrowthCopyRule extends AbstractRule {
             }
             Expression value = Nodes.unwrap(assignment.getValue());
             Expression target = assignment.getTarget();
-            if (value instanceof MethodCallExpr call && isArrayCopy(call)
-                    && AccumulatorLoop.find(assignment, target).filter(loop -> growsArray(loop, call)).isPresent()) {
-                violations.add(violation(sourceFile, call.getName(),
-                        "Массив '" + Nodes.text(target) + "' копируется при каждом расширении. При добавлении"
-                                + " равных порций суммарная стоимость достигает O(N²). Выделите итоговый массив"
-                                + " заранее или увеличивайте ёмкость геометрически и учитывайте заполненную длину"));
+            if ((value.isMethodCallExpr() || value.isNameExpr() || value.isArrayCreationExpr())
+                    && Loops.enclosingIteration(assignment).isPresent()) {
+                ArrayExpansion.Step growth = ArrayExpansion.of(assignment);
+                if (growth != ArrayExpansion.Step.NONE) {
+                    violations.add(arrayFinding(sourceFile, assignment, growth));
+                }
             }
             if (value instanceof ObjectCreationExpr copy && isCollectionCopy(copy)
                     && AccumulatorLoop.find(assignment, target).filter(loop -> growsCollection(loop, copy)).isPresent()) {
@@ -78,32 +76,15 @@ public class RepeatedGrowthCopyRule extends AbstractRule {
         return violations;
     }
 
-    private boolean isArrayCopy(MethodCallExpr call) {
-        int arguments = call.getArguments().size();
-        return switch (call.getNameAsString()) {
-            case "copyOf" -> arguments == 2 || arguments == 3;
-            case "copyOfRange" -> (arguments == 3 || arguments == 4)
-                    && IterationBounds.nonNegative(call.getArgument(1)) == 0;
-            default -> false;
-        };
-    }
-
-    private boolean growsArray(AccumulatorLoop loop, MethodCallExpr call) {
-        int sizeIndex = call.getNameAsString().equals("copyOf") ? 1 : 2;
-        if (!loop.refersTo(call.getArgument(0))
-                || !(Nodes.unwrap(call.getArgument(sizeIndex)) instanceof BinaryExpr size)
-                || size.getOperator() != BinaryExpr.Operator.PLUS || !JavaApiTypes.staticOwner(call, "java.util.Arrays")) {
-            return false;
-        }
-        return loop.isArrayLength(size.getLeft()) && isIncrement(loop, size.getRight())
-                || loop.isArrayLength(size.getRight()) && isIncrement(loop, size.getLeft());
-    }
-
-    // Копирование при удвоении длины суммарно линейно. Выделяем только шаг-константу или размер очередного блока.
-    private boolean isIncrement(AccumulatorLoop loop, Expression step) {
-        return IterationBounds.nonNegative(step) > 0
-                || Nodes.unwrap(step) instanceof FieldAccessExpr block && block.getNameAsString().equals("length")
-                && !loop.refersTo(block.getScope()) && !AccumulatorLoop.isKnownEmpty(block.getScope());
+    public Violation arrayFinding(SourceFile source, AssignExpr write, ArrayExpansion.Step growth) {
+        Expression value = Nodes.unwrap(write.getValue());
+        String condition = growth == ArrayExpansion.Step.PARAMETER
+                ? "При положительном постоянном шаге" : "При добавлении равных порций";
+        Violation finding = violation(source, value instanceof MethodCallExpr call ? call.getName() : write,
+                "Массив '" + Nodes.text(write.getTarget()) + "' копируется при каждом расширении. " + condition
+                        + " суммарная стоимость достигает O(N²). Выделите итоговый массив заранее или увеличивайте"
+                        + " ёмкость геометрически и учитывайте заполненную длину");
+        return growth == ArrayExpansion.Step.PARAMETER ? finding.withConfidence(Confidence.SUSPICION) : finding;
     }
 
     private boolean isCollectionCopy(ObjectCreationExpr copy) {

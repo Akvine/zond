@@ -345,6 +345,11 @@ public class Types {
                 .map(node -> (MethodDeclaration) node);
     }
 
+    /** Обычная цель вызова с ограничением стоимости в больших блоках. */
+    public synchronized Optional<ResolvedMethodDeclaration> selectedMethod(MethodCallExpr call) {
+        return target(call).method();
+    }
+
     // У байткода свой кеш точек вызова. Для него сохраняем точное разрешение даже в блоках,
     // где массовый поиск всех типов отключён из-за квадратичной стоимости.
     public synchronized Optional<ResolvedMethodDeclaration> bytecodeMethod(MethodCallExpr call) {
@@ -400,6 +405,13 @@ public class Types {
         if (method.isPresent()) {
             try {
                 Optional<Node> declaration = method.get().toAst();
+                if (declaration.orElse(null) instanceof MethodDeclaration candidate) {
+                    Optional<ResolvedMethodDeclaration> refined = InheritedOverloads.refine(call, candidate);
+                    if (refined.isPresent()) {
+                        method = refined;
+                        declaration = method.get().toAst();
+                    }
+                }
                 // Решатель иногда выбирает Runnable для блока с return value. В таком
                 // случае оставляем выбор перегрузки графу вызовов по видимым кандидатам.
                 if (declaration.orElse(null) instanceof MethodDeclaration selected

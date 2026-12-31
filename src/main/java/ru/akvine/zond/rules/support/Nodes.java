@@ -2,13 +2,16 @@ package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.BodyDeclaration;
+import com.github.javaparser.ast.body.CompactConstructorDeclaration;
 import com.github.javaparser.ast.body.ConstructorDeclaration;
+import com.github.javaparser.ast.body.EnumConstantDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.InitializerDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.ast.stmt.DoStmt;
 import com.github.javaparser.ast.stmt.ForEachStmt;
 import com.github.javaparser.ast.stmt.ForStmt;
@@ -54,31 +57,68 @@ public class Nodes {
         return PLAIN_PRINTER.print(node);
     }
 
+    /** Оставляет имена звеньев цепочки вызовов, но ни SQL, ни URL, ни аргументы в отчет не переносит. */
+    public static String receiverLabel(Expression receiver) {
+        return receiverLabel(receiver, 8);
+    }
+
+    public static String receiverLabel(Expression receiver, int remaining) {
+        if (remaining <= 0) {
+            return "...";
+        }
+        Expression scope = unwrap(receiver);
+        if (scope.isNameExpr() || scope.isThisExpr() || scope.isSuperExpr() || scope.isTypeExpr()) {
+            return text(scope);
+        }
+        if (scope.isFieldAccessExpr()) {
+            return receiverLabel(scope.asFieldAccessExpr().getScope(), remaining - 1) + "."
+                    + scope.asFieldAccessExpr().getNameAsString();
+        }
+        if (scope instanceof MethodCallExpr call) {
+            String prefix = call.getScope().map(inner -> receiverLabel(inner, remaining - 1) + ".").orElse("");
+            return prefix + call.getNameAsString() + (call.getArguments().isEmpty() ? "()" : "(...)");
+        }
+        return "...";
+    }
+
+    public static String referenceLabel(MethodReferenceExpr reference) {
+        return receiverLabel(reference.getScope()) + "::" + reference.getIdentifier();
+    }
+
     /**
      * @return метод, конструктор или блок инициализации, в котором находится узел
      */
     public Optional<Node> enclosingCallable(Node node) {
-        return scope(node, false);
-    }
-
-    /** В инициализаторе поля тоже могут быть лямбды с параметрами и локальными переменными. */
-    public static Optional<Node> localBindingScope(Node node) {
-        return scope(node, true);
-    }
-
-    private static Optional<Node> scope(Node node, boolean includeFields) {
         Node current = node.getParentNode().orElse(null);
         while (current != null) {
             if (current instanceof MethodDeclaration
                     || current instanceof ConstructorDeclaration
                     || current instanceof InitializerDeclaration
-                    || includeFields && current instanceof FieldDeclaration) {
+                    || current instanceof CompactConstructorDeclaration) {
                 return Optional.of(current);
             }
             current = current.getParentNode().orElse(null);
         }
         return Optional.empty();
     }
+
+    /** Ближайшее исполняемое объявление, включая конструктор record и аргументы константы enum. */
+    public static Optional<Node> invocationOwner(Node site) {
+        for (Node node = site.getParentNode().orElse(null); node != null; node = node.getParentNode().orElse(null)) {
+            if (node instanceof MethodDeclaration || node instanceof ConstructorDeclaration
+                    || node instanceof CompactConstructorDeclaration || node instanceof InitializerDeclaration
+                    || node instanceof FieldDeclaration || node instanceof EnumConstantDeclaration) {
+                return Optional.of(node);
+            }
+        }
+        return Optional.empty();
+    }
+
+    /** В инициализаторе поля тоже могут быть лямбды с параметрами и локальными переменными. */
+    public static Optional<Node> localBindingScope(Node node) {
+        return invocationOwner(node);
+    }
+
 
     /**
      * @return true, если узел лежит внутри ancestor. То же, что ancestor.isAncestorOf(node), но поиск идет вверх

@@ -7,10 +7,11 @@ import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration;
 import com.github.javaparser.resolution.types.ResolvedReferenceType;
 import com.github.javaparser.resolution.types.ResolvedType;
+import com.github.javaparser.resolution.types.ResolvedWildcard;
 
 import java.util.List;
 
-/** Сигнатура для выбора перегрузки. При wildcard, переменной типа или неизвестной части даём слово решателю. */
+/** Сигнатура для выбора перегрузки. Неизвестные части и переменные типа не объединяются. */
 public final class CallParameterTypes {
     private static final int MAX_DEPTH = 5;
     private static final int MAX_ARGUMENTS = 3;
@@ -63,7 +64,19 @@ public final class CallParameterTypes {
         return null;
     }
 
+    /** Только у получателя допускаем единственный уровень неограниченного ?. Аргументы остаются конкретными. */
+    public static String receiver(Expression value) {
+        if (value instanceof MethodCallExpr call) {
+            return concrete(StaticOverloads.result(call), 0, true);
+        }
+        return argument(value);
+    }
+
     public static String concrete(ResolvedType value, int depth) {
+        return concrete(value, depth, false);
+    }
+
+    public static String concrete(ResolvedType value, int depth, boolean receiver) {
         if (depth >= MAX_DEPTH) {
             return null;
         }
@@ -97,7 +110,8 @@ public final class CallParameterTypes {
         }
         StringBuilder key = new StringBuilder(name).append('<');
         for (ResolvedType parameter : arguments) {
-            String item = concrete(parameter, depth + 1);
+            String item = receiver && ResolvedWildcard.UNBOUNDED.equals(parameter)
+                    ? "?" : concrete(parameter, depth + 1);
             if (item == null || key.length() + item.length() > MAX_SIGNATURE) {
                 return null;
             }

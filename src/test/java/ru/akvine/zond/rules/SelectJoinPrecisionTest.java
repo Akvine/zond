@@ -211,4 +211,32 @@ public class SelectJoinPrecisionTest {
                 .write(V1, DDL.replace("address text", "address integer")).write(V2, migration);
         assertThat(fixture.lines(new ScalarSelectCardinalityRule())).containsExactly("V2__tables.sql:5");
     }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"lower(r.label)='ready'", "upper(trim(r.label))='NEW'", "length(r.label)>3",
+            "abs(r.total)>1", "r.total+2=10", "not (r.total=100)", "r.total=1 or r.total=2"})
+    public void propagatesMissingRowsThroughStrictExpressionsInSqlAndJpql(String expression) {
+        OuterJoinRejectedRowRule rule = new OuterJoinRejectedRowRule();
+        String on = "select s from Shop s left join s.receipts r";
+        String code = """
+                interface Reports {
+                    @Query("%s where %s") List<Shop> filtered();
+                    @Query("%s on %s") List<Shop> joined();
+                    @Query("from Shop s left join s.receipts r where %s") List<Shop> implicit();
+                    @Query("%s where (%s) or r.id is null") List<Shop> allowed();
+                }
+                """.formatted(on, expression, on, expression, expression, on, expression);
+        assertThat(new ProjectFixture(folder).source("Reports.java", code).lines(rule))
+                .containsExactly("Reports.java:2", "Reports.java:4");
+    }
+
+    @Test
+    public void nullTolerantPredicatesCanKeepRowsWithoutAMatch() {
+        OuterJoinRejectedRowRule rule = new OuterJoinRejectedRowRule();
+        String base = "select s.id" + OUTER + " where ";
+        for (String expression : new String[]{"coalesce(r.total,1)+2=3", "not (r.total=1 and s.id=2)",
+                "s.id in (r.id,1)", "r.total+2=3 or r.id is null", "length(coalesce(r.note,'x'))>0"}) {
+            assertThat(project(base + expression).check(rule)).as(expression).isEmpty();
+        }
+    }
 }

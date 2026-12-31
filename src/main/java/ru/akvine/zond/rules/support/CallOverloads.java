@@ -10,6 +10,7 @@ import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.expr.SimpleName;
 import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration;
+import com.github.javaparser.resolution.types.ResolvedType;
 import com.github.javaparser.symbolsolver.JavaSymbolSolver;
 
 import java.util.HashMap;
@@ -17,8 +18,8 @@ import java.util.Map;
 
 /**
  * Выбор перегрузки для конкретного получателя и типов аргументов в пределах одного класса.
- * Индекс живёт в дереве вызова. Хранит только успешные объявления. Подстановки типов
- * результата выполняются для каждого выражения отдельно. Доступ под блокировкой Types.
+ * Индекс живёт в дереве вызова. Подстановки результата повторно используем только
+ * у статического импорта в позиции получателя. Доступ под блокировкой Types.
  */
 public final class CallOverloads {
     private static final DataKey<CallOverloads> KEY = new DataKey<>() {};
@@ -27,7 +28,11 @@ public final class CallOverloads {
     private final TypeDeclaration<?> owner;
     private final JavaSymbolSolver solver;
     private final Map<String, Map<Signature, ResolvedMethodDeclaration>> methods = new HashMap<>();
+    private Map<ImportedResult, ResolvedType> results;
     private int size;
+
+    public record ImportedResult(String name, String arguments) {
+    }
 
     /** Пустое имя получателя допустимо только для подтверждённого статического импорта. */
     public record Signature(String receiver, String arguments) {
@@ -124,7 +129,7 @@ public final class CallOverloads {
             if (receiver instanceof NameExpr name && LocalTypes.findDeclaration(name).isEmpty()) {
                 return null;
             }
-            String type = receiver == null ? "" : CallParameterTypes.argument(receiver);
+            String type = receiver == null ? "" : CallParameterTypes.receiver(receiver);
             if (type == null) {
                 return null;
             }
@@ -136,15 +141,52 @@ public final class CallOverloads {
     }
 
     public static ResolvedMethodDeclaration imported(MethodCallExpr call) {
+        ImportedMethod resolved = importedMethod(call);
+        return resolved == null ? null : resolved.method();
+    }
+
+    /** Проверяем тот же класс и тот же решатель даже при клонировании узла JavaParser. */
+    public static ImportedMethod importedMethod(MethodCallExpr call) {
+        if (call.getScope().isPresent() || call.getTypeArguments().isPresent()) {
+            return null;
+        }
         CallOverloads index = forOwner(call, false);
         if (index == null) {
             return null;
         }
-        Map<Signature, ResolvedMethodDeclaration> named = index.methods.get(call.getNameAsString());
-        if (named == null) {
+        String name = call.getNameAsString();
+        Map<Signature, ResolvedMethodDeclaration> overloads = index.methods.get(name);
+        if (overloads == null) {
             return null;
         }
         String arguments = CallParameterTypes.of(call);
-        return arguments == null ? null : named.get(new Signature("", arguments));
+        if (arguments == null) {
+            return null;
+        }
+        ResolvedMethodDeclaration method = overloads.get(new Signature("", arguments));
+        return method == null ? null : new ImportedMethod(index, new ImportedResult(name, arguments), method);
+    }
+
+    public record ImportedMethod(CallOverloads index, ImportedResult key, ResolvedMethodDeclaration method) {
+        /** В позиции получателя тип не зависит от контекста присваивания. */
+        public ResolvedType receiverType(MethodCallExpr call) {
+            ResolvedType previous = index.results == null ? null : index.results.get(key);
+            if (previous != null) {
+                return previous;
+            }
+            ResolvedType resolved = call.calculateResolvedType();
+            try {
+                // На каждую из максимум CAPACITY сигнатур приходится не более одного результата.
+                if (CallParameterTypes.concrete(resolved, 0) != null) {
+                    if (index.results == null) {
+                        index.results = new HashMap<>();
+                    }
+                    index.results.put(key, resolved);
+                }
+            } catch (RuntimeException | StackOverflowError unavailable) {
+                // Неполное описание запрещает повторное использование, сам тип уже известен.
+            }
+            return resolved;
+        }
     }
 }

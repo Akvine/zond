@@ -20,6 +20,7 @@ import ru.akvine.zond.rules.support.Nodes;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Function;
 
 /** Необходимые условия чтения. Неизвестная проверка не доказывает несовместимость путей. */
@@ -28,9 +29,17 @@ public record ReadConditions(List<Fact> facts, String guard, boolean possible) {
     public static final ReadConditions NEVER = new ReadConditions(List.of(), "", false);
     private static final int MAX_FACTS = 12;
 
-    public record Fact(String argument, boolean nullTest, boolean expected) {
+    private static final Set<String> INTEGRAL = Set.of("byte", "short", "int", "long", "Byte", "Short", "Integer", "Long");
+
+    public record Fact(String argument, boolean nullTest, boolean expected, ReadInterval interval) {
         public boolean contradicts(Fact other) {
-            return argument.equals(other.argument) && nullTest == other.nullTest && expected != other.expected;
+            if (!argument.equals(other.argument)) {
+                return false;
+            }
+            if (interval != null || other.interval != null) {
+                return interval != null && other.interval != null && interval.disjoint(other.interval);
+            }
+            return nullTest == other.nullTest && expected != other.expected;
         }
     }
 
@@ -42,7 +51,24 @@ public record ReadConditions(List<Fact> facts, String guard, boolean possible) {
         return possible && other.possible && facts.stream().noneMatch(fact -> other.facts.stream().anyMatch(fact::contradicts));
     }
 
+    /** Путь, на котором условная запись не выполняется. При нескольких фактах не придумываем обратный путь. */
+    public ReadConditions withoutWrite() {
+        if (!possible) {
+            return ALWAYS;
+        }
+        if (facts.size() != 1) {
+            return NEVER;
+        }
+        Fact fact = facts.getFirst();
+        ReadInterval inverted = fact.interval() == null ? null : fact.interval().inverse();
+        return new ReadConditions(List.of(new Fact(fact.argument(), fact.nullTest(), !fact.expected(), inverted)),
+                guard, true);
+    }
+
     public ReadConditions and(ReadConditions other) {
+        if (this == ALWAYS || other == ALWAYS) {
+            return this == ALWAYS ? other : this;
+        }
         if (!compatible(other)) {
             return NEVER;
         }
@@ -58,17 +84,26 @@ public record ReadConditions(List<Fact> facts, String guard, boolean possible) {
 
     /** Если у одного запроса несколько путей, необходимы только общие для всех факты. */
     public ReadConditions alternative(ReadConditions other) {
+        if (!possible || !other.possible) {
+            return possible ? this : other;
+        }
         List<Fact> shared = facts.stream().filter(other.facts::contains).toList();
         return new ReadConditions(shared, guard.equals(other.guard) ? guard : "", true);
     }
 
     public ReadConditions bind(MethodCallExpr site, Function<Expression, Optional<String>> naming) {
+        if (facts.isEmpty()) {
+            return this;
+        }
         ReadConditions result = new ReadConditions(List.of(), guard, possible);
         for (Fact fact : facts) {
             if (fact.argument().startsWith("#")) {
                 int index = Integer.parseInt(fact.argument().substring(1));
                 if (index < site.getArguments().size()) {
-                    result = result.and(require(site.getArgument(index), fact.nullTest(), fact.expected(), naming));
+                    Expression argument = Nodes.unwrap(site.getArgument(index));
+                    result = result.and(fact.interval() == null
+                            ? require(argument, fact.nullTest(), fact.expected(), naming)
+                            : numeric(argument, fact.interval(), naming));
                 }
             }
         }
@@ -76,6 +111,10 @@ public record ReadConditions(List<Fact> facts, String guard, boolean possible) {
     }
 
     public static ReadConditions at(MethodCallExpr site, Function<Expression, Optional<String>> naming) {
+        return atNode(site, naming);
+    }
+
+    public static ReadConditions atNode(Node site, Function<Expression, Optional<String>> naming) {
         ReadConditions path = ALWAYS;
         Node child = site;
         Node parent = child.getParentNode().orElse(null);
@@ -142,22 +181,68 @@ public record ReadConditions(List<Fact> facts, String guard, boolean possible) {
                 expected = expected == (comparison.getOperator() == BinaryExpr.Operator.EQUALS);
             }
         }
+        if (!nullTest && value instanceof BinaryExpr binary) {
+            return comparison(binary, expected, naming);
+        }
         if (nullTest && (value.isLiteralExpr() || value.isObjectCreationExpr())) {
             return value.isNullLiteralExpr() == expected ? ALWAYS : NEVER;
         }
         if (!nullTest && value.isBooleanLiteralExpr()) {
             return value.asBooleanLiteralExpr().getValue() == expected ? ALWAYS : NEVER;
         }
+        Optional<String> key = stableKey(value, naming);
+        if (key.isEmpty()) {
+            return ALWAYS;
+        }
+        return new ReadConditions(List.of(new Fact(key.get(), nullTest, expected, null)), "", true);
+    }
+
+    public static ReadConditions comparison(BinaryExpr expression, boolean expected,
+                                             Function<Expression, Optional<String>> naming) {
+        BinaryExpr.Operator operator = expression.getOperator();
+        if (operator == BinaryExpr.Operator.AND || operator == BinaryExpr.Operator.OR) {
+            ReadConditions left = require(expression.getLeft(), false, expected, naming);
+            ReadConditions right = require(expression.getRight(), false, expected, naming);
+            return expected == (operator == BinaryExpr.Operator.AND) ? left.and(right) : left.alternative(right);
+        }
+        Expression variable = Nodes.unwrap(expression.getLeft());
+        Optional<Long> constant = ReadInterval.number(expression.getRight());
+        boolean reverse = constant.isEmpty();
+        if (reverse) {
+            variable = Nodes.unwrap(expression.getRight());
+            constant = ReadInterval.number(expression.getLeft());
+        }
+        if (constant.isEmpty()) {
+            return ALWAYS;
+        }
+        ReadInterval interval = ReadInterval.of(operator, reverse, expected, constant.get());
+        return interval == null ? ALWAYS : numeric(variable, interval, naming);
+    }
+
+    public static ReadConditions numeric(Expression value, ReadInterval interval,
+                                         Function<Expression, Optional<String>> naming) {
+        if (interval.minimum() > interval.maximum()) {
+            return NEVER;
+        }
+        Optional<Long> number = ReadInterval.number(value);
+        if (number.isPresent()) {
+            return interval.contains(number.get()) ? ALWAYS : NEVER;
+        }
+        if (!value.isNameExpr() || LocalTypes.typeOf(value).filter(INTEGRAL::contains).isEmpty()) {
+            return ALWAYS;
+        }
+        return stableKey(value, naming)
+                .map(key -> new ReadConditions(List.of(new Fact(key, false, false, interval)), "", true))
+                .orElse(ALWAYS);
+    }
+
+    public static Optional<String> stableKey(Expression value, Function<Expression, Optional<String>> naming) {
         if (!value.isNameExpr() || LocalTypes.findDeclaration(value)
                 .filter(node -> node instanceof Parameter || node instanceof VariableDeclarator variable
                         && !(variable.getParentNode().orElse(null) instanceof FieldDeclaration))
                 .filter(node -> !ConstantValues.isReassigned(node)).isEmpty()) {
-            return ALWAYS;
+            return Optional.empty();
         }
-        Optional<String> key = naming.apply(value).filter(name -> !name.startsWith("="));
-        if (key.isEmpty()) {
-            return ALWAYS;
-        }
-        return new ReadConditions(List.of(new Fact(key.get(), nullTest, expected)), "", true);
+        return naming.apply(value).filter(name -> !name.startsWith("="));
     }
 }

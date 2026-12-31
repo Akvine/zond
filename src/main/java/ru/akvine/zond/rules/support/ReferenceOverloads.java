@@ -2,7 +2,7 @@ package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
-import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.MethodReferenceExpr;
 
 import java.util.ArrayList;
@@ -14,6 +14,13 @@ public final class ReferenceOverloads {
     }
 
     public static List<MethodDeclaration> select(MethodReferenceExpr reference, List<MethodDeclaration> methods) {
+        TypeDeclaration<?> owner = !methods.isEmpty() && methods.getFirst().getParentNode().orElse(null)
+                instanceof TypeDeclaration<?> type ? type : null;
+        return select(reference, owner, methods);
+    }
+
+    public static List<MethodDeclaration> select(MethodReferenceExpr reference, TypeDeclaration<?> owner,
+                                                 List<MethodDeclaration> methods) {
         if (methods.size() < 2) {
             return methods;
         }
@@ -35,15 +42,15 @@ public final class ReferenceOverloads {
                 continue;
             }
             possible.add(method);
-            if (matches(inputs.types(), offset, method)) {
+            if (matches(inputs.types(), offset, method, owner)) {
                 exact.add(method);
             }
         }
         if (exact.size() == 1) {
             return List.of(exact.getFirst());
         }
-        if (bound && possible.size() > 1 && inputs.types().size() == 1) {
-            MethodDeclaration result = StandardOverloads.select(inputs.types().getFirst(), possible).orElse(null);
+        if (possible.size() > 1 && possible.size() <= 32) {
+            MethodDeclaration result = choose(owner, inputs, possible, bound);
             if (result != null) {
                 return List.of(result);
             }
@@ -51,14 +58,33 @@ public final class ReferenceOverloads {
         return possible.isEmpty() ? methods : List.copyOf(possible);
     }
 
-    public static boolean matches(List<ErasedParameter> types, int offset, MethodDeclaration method) {
+    public static MethodDeclaration choose(TypeDeclaration<?> owner, ReferenceInputs inputs,
+                                           List<MethodDeclaration> possible, boolean bound) {
+        boolean isStatic = possible.getFirst().isStatic();
+        if (possible.stream().anyMatch(method -> method.isStatic() != isStatic)) {
+            return null;
+        }
+        int offset = bound || isStatic ? 0 : 1;
+        List<InvocationType> arguments = new ArrayList<>();
+        for (int i = offset; i < inputs.types().size(); i++) {
+            Class<?> type = StandardOverloads.standard(inputs.types().get(i));
+            if (type == null) {
+                return null;
+            }
+            arguments.add(InvocationType.plain(type));
+        }
+        return InvocationOverloads.select(owner, possible, arguments).orElse(null);
+    }
+
+    public static boolean matches(List<ErasedParameter> types, int offset, MethodDeclaration method,
+                                  TypeDeclaration<?> owner) {
         if (method.getParameters().size() + offset != types.size()) {
             return false;
         }
         for (int i = 0; i < method.getParameters().size(); i++) {
             Parameter parameter = method.getParameter(i);
-            if (ElementTypes.isTypeVariable(parameter.getType().getElementType())
-                    || !types.get(i + offset).compatible(parameter)) {
+            MethodSignatures.ParameterType type = MethodSignatures.parameterType(parameter, owner);
+            if (type.unresolved() || !types.get(i + offset).compatible(type)) {
                 return false;
             }
         }
@@ -66,11 +92,6 @@ public final class ReferenceOverloads {
     }
 
     public static boolean bound(MethodReferenceExpr reference) {
-        Expression scope = Nodes.unwrap(reference.getScope());
-        if (!scope.isTypeExpr() && !scope.isNameExpr()) {
-            return true;
-        }
-        String name = scope.isTypeExpr() ? scope.asTypeExpr().getType().asString() : scope.asNameExpr().getNameAsString();
-        return LocalTypes.findDeclaration(reference, name).isPresent();
+        return ReferenceReceiver.bound(reference);
     }
 }

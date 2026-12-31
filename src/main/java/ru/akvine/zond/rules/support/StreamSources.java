@@ -1,78 +1,98 @@
 package ru.akvine.zond.rules.support;
 
-import com.github.javaparser.ast.body.CallableDeclaration;
-import com.github.javaparser.ast.body.VariableDeclarator;
-import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
-import lombok.experimental.UtilityClass;
+import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.ObjectCreationExpr;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 
-/**
- * Откуда взят поток ввода-вывода: файловый поток без буфера каждое чтение и каждую запись отдает операционной
- * системе отдельным вызовом
- */
-@UtilityClass
-public class StreamSources {
-    private static final Set<String> FILE_STREAMS = Set.of("FileInputStream", "FileOutputStream");
-    private static final Set<String> FILES_FACTORIES = Set.of("newInputStream", "newOutputStream");
-    private static final String FILES = "Files";
+/** Транспорт и место создания потока. Наличие буфера определяем по фактической обёртке, а не по типу ссылки. */
+public final class StreamSources {
+    private static final Set<String> INPUTS = Set.of(
+            "getInputStream", "openStream", "getContent", "getErrorStream", "getObjectContent");
+    private static final Set<String> OUTPUTS = Set.of("getOutputStream", "getObjectOutputStream");
+    private static final Set<String> MEMORY = Set.of(
+            "ByteArrayResource", "ByteArrayDataSource", "MockMultipartFile", "MockHttpServletResponse");
 
-    /**
-     * @return все, что кладут в локальную переменную в ее методе: инициализатор и присваивания, кроме null.
-     * Для выражения, которое само не переменная, - оно же. Для параметра и поля список пуст: что в них лежит,
-     * по одному методу не видно
-     */
-    public List<Expression> valuesOf(Expression expression) {
-        Expression value = Nodes.unwrap(expression);
-        if (!value.isNameExpr()) {
-            return List.of(value);
+    public enum Kind {
+        INPUT, OUTPUT, CHANNEL, RANDOM, READER, WRITER, REMOTE_INPUT, REMOTE_OUTPUT;
+
+        public boolean rawFileStream() {
+            return this == INPUT || this == OUTPUT;
         }
-        String name = value.asNameExpr().getNameAsString();
-        Optional<CallableDeclaration> callable = value.findAncestor(CallableDeclaration.class);
-        if (callable.isEmpty()) {
-            return List.of();
+
+        public boolean text() {
+            return this == READER || this == WRITER;
         }
-        List<Expression> values = new ArrayList<>();
-        for (VariableDeclarator variable : callable.get().findAll(VariableDeclarator.class)) {
-            if (variable.getNameAsString().equals(name)) {
-                variable.getInitializer().ifPresent(values::add);
-            }
+
+        public boolean remote() {
+            return this == REMOTE_INPUT || this == REMOTE_OUTPUT;
         }
-        for (AssignExpr assignment : callable.get().findAll(AssignExpr.class)) {
-            if (assignment.getTarget().isNameExpr()
-                    && assignment.getTarget().asNameExpr().getNameAsString().equals(name)) {
-                values.add(assignment.getValue());
-            }
+
+        public boolean accepts(boolean write) {
+            return switch (this) {
+                case CHANNEL, RANDOM -> true;
+                case OUTPUT, WRITER, REMOTE_OUTPUT -> write;
+                default -> !write;
+            };
         }
-        return values.stream().map(Nodes::unwrap).filter(assigned -> !assigned.isNullLiteralExpr()).toList();
     }
 
-    /**
-     * @return true для new FileInputStream(file), new FileOutputStream(file), Files.newInputStream(path)
-     * и Files.newOutputStream(path)
-     */
-    public boolean isRawFileStream(Expression expression) {
-        Expression value = Nodes.unwrap(expression);
-        if (value.isObjectCreationExpr()) {
-            return FILE_STREAMS.contains(value.asObjectCreationExpr().getType().getNameAsString());
+    /** В отчёт не переносятся путь к файлу, адрес источника и аргументы конструктора. */
+    public record Origin(Expression creation, Kind kind) {
+        public String label() {
+            if (creation instanceof ObjectCreationExpr object) {
+                return object.getType().getNameAsString();
+            }
+            return creation.asMethodCallExpr().getNameAsString() + "(…)";
         }
-        return value.isMethodCallExpr()
-                && FILES_FACTORIES.contains(value.asMethodCallExpr().getNameAsString())
-                && MethodCalls.isCallOn(value.asMethodCallExpr(), FILES, value.asMethodCallExpr().getNameAsString());
     }
 
-    /**
-     * @return создание файлового потока без буфера, если выражение - оно само либо переменная, в которую
-     * ничего другого не кладут
-     */
-    public Optional<Expression> rawFileStream(Expression expression) {
-        List<Expression> values = valuesOf(expression);
-        return !values.isEmpty() && values.stream().allMatch(StreamSources::isRawFileStream)
-                ? Optional.of(values.get(0))
-                : Optional.empty();
+    private StreamSources() {
+    }
+
+    public static Kind created(ObjectCreationExpr creation) {
+        String name = creation.getType().getNameAsString();
+        Kind kind = switch (name) {
+            case "FileInputStream" -> Kind.INPUT;
+            case "FileOutputStream" -> Kind.OUTPUT;
+            case "FileReader", "InputStreamReader" -> Kind.READER;
+            case "FileWriter", "OutputStreamWriter" -> Kind.WRITER;
+            case "RandomAccessFile" -> Kind.RANDOM;
+            default -> null;
+        };
+        return kind != null && creation.getAnonymousClassBody().isEmpty()
+                && LibraryTypes.compatible(creation.getType(), "java.io." + name) ? kind : null;
+    }
+
+    public static Kind factory(MethodCallExpr call) {
+        return switch (call.getNameAsString()) {
+            case "newInputStream" -> files(call) ? Kind.INPUT : null;
+            case "newOutputStream" -> files(call) ? Kind.OUTPUT : null;
+            case "newByteChannel" -> files(call) ? Kind.CHANNEL : null;
+            case "open" -> JavaApiTypes.staticOwner(call, "java.nio.channels.FileChannel") ? Kind.CHANNEL : null;
+            default -> null;
+        };
+    }
+
+    public static boolean files(MethodCallExpr call) {
+        return JavaApiTypes.staticOwner(call, "java.nio.file.Files");
+    }
+
+    public static Kind remote(MethodCallExpr call) {
+        String name = call.getNameAsString();
+        if (!INPUTS.contains(name) && !OUTPUTS.contains(name)) {
+            return null;
+        }
+        if (call.getScope().flatMap(LocalTypes::typeOf).filter(MEMORY::contains).isPresent()
+                || Types.isDeclaredInProject(call)) {
+            return null;
+        }
+        return INPUTS.contains(name) ? Kind.REMOTE_INPUT : Kind.REMOTE_OUTPUT;
+    }
+
+    public static boolean channelAdapter(MethodCallExpr call) {
+        return (call.getNameAsString().equals("newInputStream") || call.getNameAsString().equals("newOutputStream"))
+                && call.getArguments().size() == 1 && JavaApiTypes.staticOwner(call, "java.nio.channels.Channels");
     }
 }

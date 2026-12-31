@@ -69,6 +69,15 @@ public final class StaticMemberImports {
         return explicit.containsKey(name) || !wildcards.isEmpty();
     }
 
+    /** Явный импорт имеет приоритет. Конфликт владельцев не разрешаем по порядку строк в файле. */
+    public Set<String> owners(String name) {
+        String selected = explicit.get(name);
+        if (selected == null) {
+            return wildcards;
+        }
+        return selected.isEmpty() ? Set.of() : Set.of(selected);
+    }
+
     public boolean contains(String owner, String name) {
         String selected = explicit.get(name);
         return selected == null ? wildcards.contains(owner) : selected.equals(owner);

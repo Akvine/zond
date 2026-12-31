@@ -12,6 +12,7 @@ import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.FindingEvidence;
+import ru.akvine.zond.models.IncompleteMethod;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
@@ -38,7 +39,9 @@ public class UnusedLocalVariableRule extends AbstractRule {
     @Override
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
-        for (LocalValueUsage.Finding finding : LocalValueUsage.analyze(sourceFile, this::candidate)) {
+        IncompleteMethod fragment = IncompleteMethod.of(sourceFile.unit());
+        for (LocalValueUsage.Finding finding : LocalValueUsage.analyze(sourceFile,
+                variable -> !fragment.contains(variable) && candidate(variable))) {
             SimpleName identifier = finding.identifier();
             String name = identifier.getIdentifier();
             String message = finding.unusedVariable()

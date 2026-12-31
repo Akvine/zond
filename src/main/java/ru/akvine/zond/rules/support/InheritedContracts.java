@@ -3,18 +3,10 @@ package ru.akvine.zond.rules.support;
 import com.github.javaparser.ast.AccessSpecifier;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
-import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
-import com.github.javaparser.ast.type.Type;
 import com.github.javaparser.resolution.MethodUsage;
-import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration;
-import com.github.javaparser.resolution.model.SymbolReference;
-import com.github.javaparser.resolution.model.typesystem.ReferenceTypeImpl;
 import com.github.javaparser.resolution.types.ResolvedReferenceType;
-import com.github.javaparser.resolution.types.ResolvedType;
-import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver;
-import ru.akvine.zond.loaders.TypeImports;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -28,7 +20,7 @@ import java.util.function.Predicate;
 public final class InheritedContracts {
     private final ProjectClasses classes;
     private final Set<MethodDeclaration> implementations = Collections.newSetFromMap(new IdentityHashMap<>());
-    private final ReflectionTypeSolver platform = new ReflectionTypeSolver();
+    private final LibrarySignatures signatures = new LibrarySignatures();
 
     private InheritedContracts(ProjectClasses classes) {
         this.classes = classes;
@@ -98,9 +90,7 @@ public final class InheritedContracts {
 
     private void collectLibraryContract(ClassOrInterfaceType reference, List<ClassOrInterfaceDeclaration> hierarchy) {
         try {
-            Optional<ResolvedReferenceType> resolved = Types.resolve(reference)
-                    .filter(ResolvedType::isReferenceType).map(ResolvedType::asReferenceType)
-                    .or(() -> platformType(reference));
+            Optional<ResolvedReferenceType> resolved = signatures.resolve(reference);
             if (resolved.isEmpty()) {
                 return;
             }
@@ -118,64 +108,8 @@ public final class InheritedContracts {
             if (!signature.getDeclaration().isStatic()
                     && signature.getDeclaration().accessSpecifier() == AccessSpecifier.PUBLIC) {
                 select(hierarchy, signature.getName(),
-                        candidate -> compatible(candidate, signature, contract, hierarchy.getFirst()));
+                        candidate -> LibrarySignatures.compatible(candidate, signature, contract, hierarchy.getFirst()));
             }
         }
-    }
-
-    private boolean compatible(MethodDeclaration candidate, MethodUsage signature, ResolvedReferenceType contract,
-                               ClassOrInterfaceDeclaration child) {
-        if (candidate.getParameters().size() != signature.getNoParams()) {
-            return false;
-        }
-        for (int i = 0; i < signature.getNoParams(); i++) {
-            Parameter parameter = candidate.getParameter(i);
-            Type element = MethodSignatures.parameterElement(parameter, child);
-            int dimensions = parameter.getType().getArrayLevel() + element.getArrayLevel()
-                    + (parameter.isVarArgs() ? 1 : 0);
-            ResolvedType target = contract.typeParametersMap().replaceAll(signature.getParamType(i));
-            while (target.isArray()) {
-                target = target.asArrayType().getComponentType();
-                dimensions--;
-            }
-            if (dimensions != 0) {
-                return false;
-            }
-            if (!target.isTypeVariable()) {
-                String name = target.isReferenceType() ? target.asReferenceType().getQualifiedName() : target.describe();
-                String actual = LocalTypes.typeName(element.getElementType());
-                if (!name.equals(actual) && !name.endsWith("." + actual)) {
-                    return false;
-                }
-            }
-        }
-        return true;
-    }
-
-    // Одиночные файлы и проекты без classpath всё равно могут явно импортировать интерфейсы JDK.
-    private Optional<ResolvedReferenceType> platformType(ClassOrInterfaceType reference) {
-        TypeImports imports = reference.findCompilationUnit().map(TypeImports::of).orElseThrow();
-        String name = reference.getNameWithScope();
-        String suffix = "." + name;
-        Optional<String> explicit = imports.explicit().stream().filter(entry -> entry.endsWith(suffix)).findFirst();
-        if (explicit.isPresent() || reference.getScope().isPresent()) {
-            return platformType(explicit.orElse(name));
-        }
-        for (String prefix : imports.wildcards()) {
-            Optional<ResolvedReferenceType> type = platformType(prefix + suffix);
-            if (type.isPresent()) {
-                return type;
-            }
-        }
-        return platformType("java.lang" + suffix);
-    }
-
-    private Optional<ResolvedReferenceType> platformType(String name) {
-        if (!name.startsWith("java.") && !name.startsWith("javax.")) {
-            return Optional.empty();
-        }
-        SymbolReference<ResolvedReferenceTypeDeclaration> result = platform.tryToSolveType(name);
-        return result.isSolved() && result.getCorrespondingDeclaration().isInterface()
-                ? Optional.of(new ReferenceTypeImpl(result.getCorrespondingDeclaration())) : Optional.empty();
     }
 }

@@ -1,70 +1,104 @@
 package ru.akvine.zond.rules.support;
 
+import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
-import lombok.experimental.UtilityClass;
+import com.github.javaparser.ast.expr.MethodReferenceExpr;
 
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 
-/**
- * Методы String, которые при каждом вызове компилируют регулярное выражение из своего аргумента
- */
-@UtilityClass
-public class RegexCalls {
-    private static final Set<String> REPLACING = Set.of("replaceAll", "replaceFirst");
-    private static final String MATCHES = "matches";
-    private static final String SPLIT = "split";
-    private static final String MATCHER = "matcher";
-    // У Pattern.split(text) и Splitter.split(text) в аргументе не шаблон, а разбираемый текст
-    private static final Set<String> COMPILED_TYPES = Set.of("Matcher", "Pattern", "Splitter");
-    // Символы, которые в шаблоне что-то значат
+/** Точки компиляции шаблона в стандартной библиотеке. Аргумент Pattern.split уже является входным текстом. */
+public final class RegexCalls {
+    private static final String PATTERN = "java.util.regex.Pattern";
+    private static final Set<String> STRING_METHODS = Set.of("matches", "replaceAll", "replaceFirst", "split", "splitWithDelimiters");
     private static final Pattern REGEX_SYNTAX = Pattern.compile("[\\\\\\[\\](){}.*+?^$|]");
     private static final String SPLIT_SPECIAL = ".$|()[{^?*+\\";
-    private static final char ESCAPE = '\\';
+    private static final Set<String> COMPILED = Set.of("matcher", "compile", "createMatcher", "onPattern", "on");
 
-    /**
-     * @return true для value.replaceAll("\\s+", " "), code.matches("[A-Z]{3}") и row.split("\\s*;\\s*"):
-     * шаблон задан строкой в коде, и String компилирует его заново при каждом вызове
-     */
-    public boolean compilesConstantRegex(MethodCallExpr call) {
-        if (call.getArguments().isEmpty() || !call.getArgument(0).isStringLiteralExpr()
-                || call.getScope().isEmpty() || isOnCompiled(call)) {
+    private RegexCalls() {
+    }
+
+    public static boolean candidate(MethodCallExpr call) {
+        int arity = call.getArguments().size();
+        if (arity == 0 || arity > 2) {
             return false;
         }
         String method = call.getNameAsString();
-        if (SPLIT.equals(method)) {
-            return !splitsWithoutRegex(call.getArgument(0).asStringLiteralExpr().asString());
+        if (method.equals("compile") || method.equals("matches") && arity == 2) {
+            return LibrarySymbols.on(call, PATTERN);
         }
-        return REPLACING.contains(method) || MATCHES.equals(method) && call.getArguments().size() == 1;
+        if (!STRING_METHODS.contains(method) || call.getScope().isEmpty()
+                || arity == 1 && !method.equals("matches") && !method.equals("split")) {
+            return false;
+        }
+        return stringReceiver(call);
     }
 
-    /**
-     * @return true, если в шаблоне замены нет ни одного специального символа: replaceAll(" ", "") ищет обычный
-     * текст, и ему хватит replace(...)
-     */
-    public boolean replacesPlainText(MethodCallExpr call) {
-        return REPLACING.contains(call.getNameAsString())
-                && !REGEX_SYNTAX.matcher(call.getArgument(0).asStringLiteralExpr().asString()).find();
+    /** Неполные фрагменты допускают неявный параметр лямбды. Известный тип другой библиотеки имеет приоритет. */
+    public static boolean stringReceiver(MethodCallExpr call) {
+        Expression receiver = Nodes.unwrap(call.getScope().orElseThrow());
+        if (receiver.isThisExpr() || receiver.isSuperExpr() || Types.isDeclaredInProject(call)) {
+            return false;
+        }
+        Optional<String> type = LocalTypes.typeOf(receiver);
+        if (type.isPresent() && !type.get().isBlank()) {
+            return type.get().equals("String") && LibraryTypes.compatible(receiver, "String", "java.lang.String");
+        }
+        if (receiver instanceof MethodCallExpr source) {
+            if (COMPILED.contains(source.getNameAsString())) {
+                return false;
+            }
+            if ((source.getScope().isEmpty() || source.getScope().get().isThisExpr())
+                    && Nodes.enclosingCallable(source).flatMap(Node::getParentNode).orElse(null) instanceof TypeDeclaration<?> owner) {
+                MethodDeclaration method = MethodCalls.findCallee(source, owner).orElse(null);
+                if (method != null) {
+                    return LibraryTypes.compatible(method.getType(), "java.lang.String");
+                }
+            }
+        }
+        return !receiver.isNameExpr() || LocalTypes.findDeclaration(receiver).isPresent()
+                || !Character.isUpperCase(receiver.asNameExpr().getNameAsString().charAt(0));
     }
 
-    // split(",") и split("\\|"): разделитель из одного обычного символа или экранированного знака String
-    // ищет сам, без шаблона
-    private boolean splitsWithoutRegex(String regex) {
+    public static boolean compileReference(MethodReferenceExpr reference) {
+        if (!reference.getIdentifier().equals("compile") || !MethodReferences.receiverName(reference).isEmpty()) {
+            return false;
+        }
+        String receiver = reference.getScope().toString();
+        return receiver.equals(PATTERN) || receiver.equals("Pattern") && LibraryTypes.imported(reference, PATTERN, "Pattern");
+    }
+
+    public static boolean splitting(MethodCallExpr call) {
+        return Evidence.named(call, "split", "splitWithDelimiters");
+    }
+
+    public static Optional<String> text(Expression expression) {
+        return ConstantValues.evaluate(expression).filter(String.class::isInstance).map(String.class::cast);
+    }
+
+    public static boolean replacesPlainText(MethodCallExpr call) {
+        if (!call.getNameAsString().equals("replaceAll") || call.getArguments().size() != 2) {
+            return false;
+        }
+        return text(call.getArgument(0)).filter(value -> !REGEX_SYNTAX.matcher(value).find()).isPresent()
+                && text(call.getArgument(1)).filter(value -> !value.contains("$") && !value.contains("\\")).isPresent();
+    }
+
+    /** Одиночный разделитель и экранированный знак, кроме суррогатных пар, String разбирает самостоятельно. */
+    public static boolean splitsWithoutRegex(String regex) {
         if (regex.length() == 1) {
-            return SPLIT_SPECIAL.indexOf(regex.charAt(0)) < 0;
+            return !Character.isSurrogate(regex.charAt(0)) && SPLIT_SPECIAL.indexOf(regex.charAt(0)) < 0;
         }
-        return regex.length() == 2 && regex.charAt(0) == ESCAPE && !isAsciiLetterOrDigit(regex.charAt(1));
-    }
-
-    private boolean isAsciiLetterOrDigit(char symbol) {
-        return symbol >= '0' && symbol <= '9' || symbol >= 'a' && symbol <= 'z' || symbol >= 'A' && symbol <= 'Z';
-    }
-
-    // SPACES.matcher(text).replaceAll(" "): шаблон уже скомпилирован, а строка в аргументе - замена
-    private boolean isOnCompiled(MethodCallExpr call) {
-        Expression scope = Nodes.unwrap(call.getScope().orElseThrow());
-        return scope.isMethodCallExpr() && MATCHER.equals(scope.asMethodCallExpr().getNameAsString())
-                || LocalTypes.typeOf(scope).filter(COMPILED_TYPES::contains).isPresent();
+        if (regex.length() != 2 || regex.charAt(0) != '\\') {
+            return false;
+        }
+        char symbol = regex.charAt(1);
+        boolean asciiAlphanumeric = symbol >= '0' && symbol <= '9' || symbol >= 'a' && symbol <= 'z'
+                || symbol >= 'A' && symbol <= 'Z';
+        return !asciiAlphanumeric && !Character.isSurrogate(symbol);
     }
 }

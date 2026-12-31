@@ -5,8 +5,6 @@ import static ru.akvine.zond.rules.flow.Sequence.Kind.*;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.StringLiteralExpr;
-import ru.akvine.zond.rules.support.LibrarySymbols;
-import ru.akvine.zond.rules.support.Nodes;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -154,8 +152,18 @@ final class SequenceOps {
         return number(b ? 1 : 0);
     }
 
+    public static boolean rejectsNull(String scope) {
+        return switch (scope) {
+            case "List", "java.util.List", "Set", "java.util.Set", "Optional", "java.util.Optional" -> true;
+            default -> false;
+        };
+    }
+
     public static Result factory(String scope, String method, List<FlowValue> args) {
         if (args.size() > Sequence.LIMIT) {
+            return null;
+        }
+        if (method.equals("of") && rejectsNull(scope) && args.stream().anyMatch(FlowValue::isNull)) {
             return null;
         }
         if (method.equals("of") || method.equals("just") || method.equals("empty")) {
@@ -163,7 +171,6 @@ final class SequenceOps {
                 case "List", "java.util.List" -> method.equals("of") ? Result.items(LIST, args) : null;
                 case "Set", "java.util.Set" -> method.equals("of") ? Result.items(SET, args) : null;
                 case "Optional", "java.util.Optional" -> Result.items(OPTIONAL, args);
-                case "Stream", "java.util.stream.Stream" -> Result.items(STREAM, args);
                 case "Mono", "reactor.core.publisher.Mono" -> Result.items(MONO, args);
                 case "Flux", "reactor.core.publisher.Flux" -> Result.items(FLUX, args);
                 default -> null;
@@ -188,37 +195,6 @@ final class SequenceOps {
             return null;
         }
         return Result.items(optional ? OPTIONAL : MONO, value.isNull() ? List.of() : args);
-    }
-
-    private static Result nullOrdering(List<FlowValue> items, Expression comparator) {
-        if (!(Nodes.unwrap(comparator) instanceof MethodCallExpr factory)
-                || !Set.of("nullsFirst", "nullsLast").contains(factory.getNameAsString())
-                || !LibrarySymbols.qualified(factory, "java.util.Comparator")) {
-            return null;
-        }
-        List<FlowValue> empty = new ArrayList<>();
-        FlowValue joined = null;
-        for (FlowValue item : items) {
-            if (item.isNull()) {
-                empty.add(item);
-            } else if (item.isNotNull()) {
-                joined = joined == null ? item : joined.join(item);
-            } else {
-                return null;
-            }
-        }
-        // Порядок остальных элементов определяет переданный компаратор.
-        List<FlowValue> sorted = new ArrayList<>();
-        if (factory.getNameAsString().equals("nullsFirst")) {
-            sorted.addAll(empty);
-        }
-        for (int position = empty.size(); position < items.size(); position++) {
-            sorted.add(joined);
-        }
-        if (factory.getNameAsString().equals("nullsLast")) {
-            sorted.addAll(empty);
-        }
-        return Result.items(STREAM, sorted);
     }
 
     public static Result call(Sequence source, MethodCallExpr call, List<FlowValue> args, Mapper mapper) {
@@ -255,6 +231,7 @@ final class SequenceOps {
                                 ? Result.scalar(FlowValue.nullValue("пустая последовательность", call))
                                 : null;
                 case "stream", "parallelStream" -> Result.items(source.unordered() ? UNORDERED_STREAM : STREAM, values);
+                case "distinct" -> source.stream() ? StreamFunctions.distinct(source) : null;
                 case "unordered" -> source.stream() ? Result.items(UNORDERED_STREAM, values) : null;
                 case "sequential", "parallel" -> source.stream() ? Result.items(source.kind(), values) : null;
                 case "reversed" -> source.kind() == LIST && call.getParentNode().orElse(null) instanceof MethodCallExpr
@@ -307,8 +284,18 @@ final class SequenceOps {
             int k = (int) Math.min(n, arg.min());
             return Result.items(source.kind(), method.equals("skip") ? values.subList(k, n) : values.subList(0, k));
         }
-        if (source.stream() && method.equals("sorted")) {
-            return nullOrdering(values, call.getArgument(0));
+        if (source.stream()) {
+            Expression function = call.getArgument(0);
+            if (method.equals("sorted")) {
+                return StreamNullOrder.of(function).sorted(values);
+            }
+            if (method.equals("takeWhile") || method.equals("dropWhile")) {
+                return StreamFunctions.prefix(source, call, mapper);
+            }
+            if (method.equals("map") && StreamFunctions.identity(function)
+                    || method.equals("peek") && StreamFunctions.emptyConsumer(function)) {
+                return Result.items(source.kind(), values);
+            }
         }
         if (source.stream() && Set.of("allMatch", "anyMatch", "noneMatch").contains(method)
                 && call.getArgument(0).isMethodReferenceExpr()) {

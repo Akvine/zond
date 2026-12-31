@@ -113,8 +113,8 @@ class UnusedDeclarationRulesTest {
                 "Jobs.neverCalled",
                 // Через интерфейс вызывают только area(); реализация perimeter() нужна, пока метод есть в интерфейсе
                 "Shape.perimeter",
-                // cancel() может переопределять метод предка не из проекта, а непубличный extra() - не может
-                "Task.extra");
+                // У Runnable есть только run(). Ни cancel(), ни extra() в его контракт не входят.
+                "Task.cancel", "Task.extra");
     }
 
     @Test
@@ -215,9 +215,14 @@ class UnusedDeclarationRulesTest {
         assertThat(names(checkResolved(new UnusedMethodRule(), files)))
                 .containsExactlyInAnyOrder("Basket.add", "Basket.clear");
 
-        // Без него вызов засчитывается всем методам с таким именем
+        // Явный импорт java.util.List позволяет сделать тот же вывод без решателя.
         Map<String, String> unresolved = new HashMap<>();
         files.forEach((name, code) -> unresolved.put(name + ".java", code));
+        assertThat(names(RuleTests.checkProject(new UnusedMethodRule(), unresolved)))
+                .containsExactlyInAnyOrder("Basket.add", "Basket.clear");
+
+        // Для неизвестной библиотеки не переносим свойства одноимённого интерфейса JDK.
+        unresolved.computeIfPresent("Shop.java", (name, code) -> code.replace("java.util.List", "vendor.List"));
         assertThat(RuleTests.checkProject(new UnusedMethodRule(), unresolved)).isEmpty();
     }
 

@@ -28,6 +28,15 @@ public record ErasedParameter(String name, String qualified, int dimensions) {
 
     public boolean compatible(Parameter parameter) {
         ErasedParameter candidate = of(parameter.getType(), parameter.isVarArgs());
+        return compatible(candidate);
+    }
+
+    public boolean compatible(MethodSignatures.ParameterType parameter) {
+        ErasedParameter element = of(parameter.element(), false);
+        return compatible(new ErasedParameter(element.name(), element.qualified(), parameter.dimensions()));
+    }
+
+    public boolean compatible(ErasedParameter candidate) {
         return dimensions == candidate.dimensions() && name.equals(candidate.name())
                 && (qualified.isEmpty() || candidate.qualified().isEmpty() || qualified.equals(candidate.qualified()));
     }

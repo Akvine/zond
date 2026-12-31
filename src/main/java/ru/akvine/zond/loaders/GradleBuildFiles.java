@@ -18,7 +18,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Stream;
 
 import static ru.akvine.zond.parsers.GradleScript.substitute;
 
@@ -35,11 +34,8 @@ final class GradleBuildFiles {
     private static final Pattern LINE_COMMENT = Pattern.compile("#.*");
     private static final Pattern OUTER_QUOTES = Pattern.compile("^\"|\"$");
     private static final Pattern ALIAS_SEPARATOR = Pattern.compile("[-_]");
-    private static final Set<String> BUILD_FILES = Set.of("build.gradle", "build.gradle.kts");
     private static final String PROPERTIES_FILE = "gradle.properties";
     private static final Path CATALOG = Path.of("gradle", "libs.versions.toml");
-    private static final Set<String> SKIPPED_DIRECTORIES =
-            Set.of("build", "target", "out", "node_modules", ".git", ".gradle", ".idea", "buildSrc");
 
     // Конфигурации, которые попадают в код приложения
     private static final String CONFIGURATIONS =
@@ -95,13 +91,12 @@ final class GradleBuildFiles {
 
     /** Свойства и каталог корня доступны дочерним проектам. Одноимённые свойства соседей не смешиваются. */
     public static Map<Path, Module> modules(Path root) {
-        Path directory = Files.isDirectory(root) ? root : root.toAbsolutePath().getParent();
-        if (directory == null) {
-            return Map.of();
-        }
-        directory = directory.toAbsolutePath().normalize();
+        return modules(BuildDescriptors.find(root));
+    }
+
+    public static Map<Path, Module> modules(BuildDescriptors descriptors) {
         Map<Path, Module> modules = new LinkedHashMap<>();
-        GradleLayout layout = new GradleLayout(directory, find(directory));
+        GradleLayout layout = new GradleLayout(descriptors.directory(), descriptors.gradle());
         for (Map.Entry<Path, String> script : layout.scripts().entrySet()) {
             Path module = script.getKey();
             String text = GradleScript.declarations(script.getValue());
@@ -343,25 +338,6 @@ final class GradleBuildFiles {
             return Files.isRegularFile(file) ? Optional.of(Files.readString(file, StandardCharsets.UTF_8)) : Optional.empty();
         } catch (IOException | RuntimeException exception) {
             return Optional.empty();
-        }
-    }
-
-    private static List<Path> find(Path directory) {
-        try (Stream<Path> paths = Files.walk(directory)) {
-            return paths.filter(path -> path.getFileName() != null && (BUILD_FILES.contains(path.getFileName().toString())
-                            || GradleLayout.SETTINGS.contains(path.getFileName().toString())))
-                    .filter(path -> {
-                        for (Path part : directory.relativize(path)) {
-                            if (SKIPPED_DIRECTORIES.contains(part.toString())) {
-                                return false;
-                            }
-                        }
-                        return true;
-                    })
-                    .sorted()
-                    .toList();
-        } catch (IOException | RuntimeException exception) {
-            return List.of();
         }
     }
 }

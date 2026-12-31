@@ -1,57 +1,28 @@
 package ru.akvine.zond.rules.streams;
 
-import com.github.javaparser.ast.Node;
-import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
+import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.support.MethodCalls;
-import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.performance.DataSteps;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
-import java.util.Optional;
-import java.util.Set;
-import java.util.stream.Collectors;
 
-/**
- * Несколько итогов по одной коллекции, каждый - своим проходом: минимум и максимум, количество и сумма.
- * {@code Collectors.teeing} собирает два итога за один проход, а у числовых стримов {@code summaryStatistics()}
- * дает сразу минимум, максимум, количество, сумму и среднее.
- */
 @Component
-public class AggregatesInSeparatePassesRule extends AbstractRule {
-    private static final String STREAM = "stream";
-    private static final String COLLECT = "collect";
-    // Операции, которые меняют сам набор элементов: итоги по разным наборам одним проходом так просто не собрать
-    private static final Set<String> SHAPING = Set.of(
-            "filter", "distinct", "limit", "skip", "flatMap", "takeWhile", "dropWhile", "mapMulti");
-    private static final String COLLECTIONS = "Collections";
-    // Итоги, которые стрим считает сам
-    private static final Set<String> TERMINALS = Set.of("min", "max", "count", "sum", "average");
-    // Те же итоги коллектором: collect(Collectors.counting())
-    private static final Map<String, String> COLLECTORS = Map.ofEntries(
-            Map.entry("counting", "count"), Map.entry("minBy", "min"), Map.entry("maxBy", "max"),
-            Map.entry("summingInt", "sum"), Map.entry("summingLong", "sum"), Map.entry("summingDouble", "sum"),
-            Map.entry("averagingInt", "average"), Map.entry("averagingLong", "average"),
-            Map.entry("averagingDouble", "average"));
+public class AggregatesInSeparatePassesRule extends AbstractRule implements ProjectRule {
+    private int targetJava;
 
-    /**
-     * Итог по коллекции
-     *
-     * @param kind    что считают: min, max, count, sum, average
-     * @param source  по чему: orders
-     * @param filters отбор перед подсчетом: filter, distinct, limit и подобные вместе с их аргументами
-     */
-    private record Aggregate(MethodCallExpr call, String kind, String source, String filters) {
+    @Value("${zond.scan.target-java:0}")
+    public void setTargetJava(int targetJava) {
+        this.targetJava = targetJava;
     }
 
     @Override
@@ -61,42 +32,88 @@ public class AggregatesInSeparatePassesRule extends AbstractRule {
 
     @Override
     public String description() {
-        return "Сканирует код и ищет несколько итогов по одной коллекции отдельными проходами (min и max,"
-                + " count и sum) вместо Collectors.teeing или summaryStatistics()";
+        return "Выявляет вычисление итогов отдельными проходами по одной версии коллекции или массива";
     }
 
     @Override
-    public List<Violation> check(SourceFile sourceFile) {
-        // Итоги одного метода по одной коллекции с одним и тем же отбором
-        Map<String, List<Aggregate>> groups = new LinkedHashMap<>();
-        for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
-            Optional<Node> callable = Nodes.enclosingCallable(call);
-            if (callable.isEmpty()) {
-                continue;
+    public List<Violation> checkProject(List<SourceFile> sources) {
+        AggregatePasses passes = null;
+        for (SourceFile source : sources) {
+            for (MethodCallExpr call : source.nodesOf(MethodCallExpr.class)) {
+                AggregateOperation aggregate = AggregateOperation.find(call, sources, targetJava);
+                if (aggregate != null) {
+                    if (passes == null) {
+                        passes = new AggregatePasses(sources, targetJava);
+                    }
+                    passes.add(aggregate);
+                }
             }
-            aggregate(call).ifPresent(found -> groups
-                    .computeIfAbsent(System.identityHashCode(callable.get()) + ":" + found.source() + ":" + found.filters(),
-                            key -> new ArrayList<>())
-                    .add(found));
         }
+        if (passes == null) {
+            return List.of();
+        }
+        DataSteps steps = explainPaths() ? new DataSteps(sources) : null;
+        List<Violation> findings = new ArrayList<>();
+        passes.forEach(group -> findings.add(report(group, steps)));
+        return findings;
+    }
 
-        List<Violation> violations = new ArrayList<>();
-        for (List<Aggregate> group : groups.values()) {
-            Set<String> kinds = group.stream().map(Aggregate::kind).collect(Collectors.toCollection(LinkedHashSet::new));
-            String firstKind = group.stream().map(Aggregate::kind).findFirst().orElse("");
-            String list = String.join(", ", kinds);
-            // Находка одна на коллекцию - на втором проходе: первый сам по себе в порядке
-            group.stream()
-                    .filter(found -> !found.kind().equals(firstKind))
-                    .findFirst()
-                    .ifPresent(second -> violations.add(violation(sourceFile, second.call(),
-                            "По '" + second.source() + "' считают " + list + " отдельными проходами: коллекцию"
-                                    + " обходят столько раз, сколько итогов; соберите их за один проход -"
-                                    + " collect(Collectors.teeing(..., ..., (first, second) -> ...)), а у числовых"
-                                    + " стримов (mapToInt, mapToLong, mapToDouble) - summaryStatistics(): в нем сразу"
-                                    + " min, max, count, sum и average")));
+    public Violation report(AggregatePasses.Group group, DataSteps steps) {
+        AggregatePasses.Use first = group.passes().getFirst();
+        AggregatePasses.Use second = group.passes().get(1);
+        MethodCallExpr site = group.size() == null ? second.site() : first.site();
+        Violation finding = violation(group.file(), site.getName(), message(group));
+        if (steps != null) {
+            int number = 0;
+            for (AggregatePasses.Use pass : group.passes()) {
+                if (pass.indirect()) {
+                    steps.add(pass.site(), "Передача данных для " + pass.kind());
+                }
+                steps.add(pass.operation().site(), "Проход №" + ++number + " для " + pass.kind());
+            }
+            finding = steps.finish(finding);
         }
-        return violations;
+        return group.conditional() ? finding.withConfidence(Confidence.SUSPICION) : finding;
+    }
+
+    public String message(AggregatePasses.Group group) {
+        List<String> kinds = group.passes().stream().map(AggregatePasses.Use::kind).distinct().toList();
+        String source = group.passes().getFirst().input().label();
+        int count = group.passes().size();
+        String work = (group.bounded() ? "не менее " : "") + count + " " + passes(count);
+        String action = group.conditional() ? "на одном из путей возможны " : "обнаружены ";
+        AggregatePasses.Use first = group.passes().getFirst();
+        boolean opposite = group.passes().stream().anyMatch(pass -> !pass.input().key().equals(first.input().key()));
+        boolean different = group.passes().stream().anyMatch(pass ->
+                !pass.operation().selection().equals(first.operation().selection()));
+        if (opposite || different) {
+            String order = opposite ? " Порядок обхода различается. Проверьте влияние на округление и выбор при равенстве." : "";
+            return "Для '" + source + "' " + action + work + " по одним данным."
+                    + " Рассмотрите общий цикл с отдельными условиями и накопителями для каждого итога." + order;
+        }
+        if (kinds.size() == 1) {
+            String purpose = kinds.getFirst().equals("sum") ? "подсчёта сумм" : "вычисления " + kinds.getFirst();
+            return "Для " + purpose + " по '" + source + "' " + action + work
+                    + ". Рассмотрите один цикл с отдельными накопителями. Сохраните условия каждого вычисления.";
+        }
+        String label = (group.size() == null ? "" : "count, ") + String.join(", ", kinds);
+        String size = group.size() == null ? "" : " count() может вернуть размер без обхода.";
+        String collector = targetJava > 0 && targetJava < 12 || count > 2 ? "Используйте один цикл"
+                : "Объедините вычисления через Collectors.teeing";
+        return "По '" + source + "' считают " + label + ". Для этих итогов " + action + work + "." + size
+                + " " + collector + " или summaryStatistics() для одной числовой проекции. "
+                + "Сохраните поведение на пустом входе.";
+    }
+
+    public static String passes(int count) {
+        if (count % 100 >= 11 && count % 100 <= 14) {
+            return "проходов";
+        }
+        return switch (count % 10) {
+            case 1 -> "проход";
+            case 2, 3, 4 -> "прохода";
+            default -> "проходов";
+        };
     }
 
     @Override
@@ -107,46 +124,5 @@ public class AggregatesInSeparatePassesRule extends AbstractRule {
     @Override
     public ErrorType errorType() {
         return ErrorType.STREAM;
-    }
-
-    private Optional<Aggregate> aggregate(MethodCallExpr call) {
-        String name = call.getNameAsString();
-        // Collections.min(orders), Collections.max(orders, comparator)
-        if (MethodCalls.isCallOn(call, COLLECTIONS, name) && TERMINALS.contains(name) && !call.getArguments().isEmpty()) {
-            return Optional.of(new Aggregate(call, name, Nodes.unwrap(call.getArgument(0)).toString(), ""));
-        }
-        Optional<String> kind = TERMINALS.contains(name) ? Optional.of(name) : collectorKind(call);
-        if (kind.isEmpty() || call.getScope().isEmpty()) {
-            return Optional.empty();
-        }
-        // orders.stream().filter(...).mapToInt(...).max(): идем по цепочке назад до stream()
-        StringBuilder filters = new StringBuilder();
-        Expression current = Nodes.unwrap(call.getScope().get());
-        while (current.isMethodCallExpr()) {
-            MethodCallExpr link = current.asMethodCallExpr();
-            if (STREAM.equals(link.getNameAsString()) && link.getArguments().isEmpty() && link.getScope().isPresent()) {
-                return Optional.of(new Aggregate(call, kind.get(), Nodes.unwrap(link.getScope().get()).toString(),
-                        filters.toString()));
-            }
-            if (SHAPING.contains(link.getNameAsString())) {
-                filters.append(link.getNameAsString()).append(link.getArguments());
-            }
-            if (link.getScope().isEmpty()) {
-                return Optional.empty();
-            }
-            current = Nodes.unwrap(link.getScope().get());
-        }
-        return Optional.empty();
-    }
-
-    // collect(Collectors.counting()) -> count
-    private Optional<String> collectorKind(MethodCallExpr call) {
-        if (!COLLECT.equals(call.getNameAsString()) || call.getArguments().size() != 1) {
-            return Optional.empty();
-        }
-        Expression collector = Nodes.unwrap(call.getArgument(0));
-        return collector.isMethodCallExpr()
-                ? Optional.ofNullable(COLLECTORS.get(collector.asMethodCallExpr().getNameAsString()))
-                : Optional.empty();
     }
 }

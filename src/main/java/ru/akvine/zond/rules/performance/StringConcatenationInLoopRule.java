@@ -2,8 +2,8 @@ package ru.akvine.zond.rules.performance;
 
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.expr.AssignExpr;
-import com.github.javaparser.ast.expr.BinaryExpr;
-import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.stmt.BlockStmt;
+import com.github.javaparser.ast.stmt.ExpressionStmt;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
@@ -11,17 +11,19 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.ConstantValues;
+import ru.akvine.zond.rules.support.Evidence;
+import ru.akvine.zond.rules.support.IterationBounds;
+import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.Loops;
 import ru.akvine.zond.rules.support.Nodes;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 
 @Component
 public class StringConcatenationInLoopRule extends AbstractRule {
-    private static final String STRING = "String";
-
     @Override
     public String code() {
         return RuleCodes.STRING_CONCATENATION_IN_LOOP_RULE_CODE;
@@ -36,24 +38,21 @@ public class StringConcatenationInLoopRule extends AbstractRule {
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
         for (AssignExpr assign : sourceFile.nodesOf(AssignExpr.class)) {
-            Optional<Node> loop = Nodes.enclosingLoop(assign);
-            if (loop.isEmpty() || !assign.getTarget().isNameExpr() || !isAccumulation(assign)) {
+            if (!assign.getTarget().isNameExpr() || Nodes.enclosingLoop(assign).isEmpty()) {
                 continue;
             }
-
-            // Строка должна быть объявлена до цикла: объявленная внутри живет одну итерацию и не растет
             String name = assign.getTarget().asNameExpr().getNameAsString();
-            Optional<Node> declaration = LocalTypes.findDeclaration(assign, name);
-            boolean accumulatesString = declaration
-                    .filter(node -> !Nodes.isInside(node, loop.get()))
-                    .flatMap(LocalTypes::declaredType)
-                    .filter(STRING::equals)
-                    .isPresent();
-
-            if (accumulatesString) {
+            Node declaration = LocalTypes.findDeclaration(assign, name).orElse(null);
+            if (declaration == null || LibraryTypes.declarationType(declaration)
+                    .filter(type -> LibraryTypes.compatible(type, "java.lang.String")).isEmpty()
+                    || !isAccumulation(assign, declaration) || ConstantValues.isUnreachable(assign, null)
+                    || Loops.endsIteration(assign)) {
+                continue;
+            }
+            if (growsAcrossIterations(assign, declaration)) {
                 violations.add(violation(sourceFile, assign,
-                        "Строка '" + name + "' накапливается конкатенацией в цикле: на каждой итерации создается"
-                                + " новая строка и копируется все накопленное; используйте StringBuilder"));
+                        "Строка '" + name + "' накапливается в цикле. Копирование предыдущего результата на каждом"
+                                + " шаге может стоить O(N²). Используйте один StringBuilder на весь обход."));
             }
         }
         return violations;
@@ -69,21 +68,34 @@ public class StringConcatenationInLoopRule extends AbstractRule {
         return ErrorType.PERFORMANCE;
     }
 
-    // s += x либо s = s + x
-    private boolean isAccumulation(AssignExpr assign) {
+    public static boolean isAccumulation(AssignExpr assign, Node declaration) {
         if (assign.getOperator() == AssignExpr.Operator.PLUS) {
-            return true;
+            return !StringGrowth.empty(assign.getValue());
         }
         return assign.getOperator() == AssignExpr.Operator.ASSIGN
-                && containsOperand(assign.getValue(), assign.getTarget().toString());
+                && StringGrowth.copies(assign.getValue(), declaration, true);
     }
 
-    private boolean containsOperand(Expression expression, String name) {
-        Expression value = Nodes.unwrap(expression);
-        if (value.isBinaryExpr() && value.asBinaryExpr().getOperator() == BinaryExpr.Operator.PLUS) {
-            return containsOperand(value.asBinaryExpr().getLeft(), name)
-                    || containsOperand(value.asBinaryExpr().getRight(), name);
+    public static boolean growsAcrossIterations(AssignExpr assign, Node declaration) {
+        Node loop = Nodes.enclosingLoop(assign).orElse(null);
+        while (loop != null && Loops.isDeclaredOutside(loop, declaration)) {
+            if (resetBefore(assign, declaration, loop)) {
+                return false;
+            }
+            if (!IterationBounds.isSmallIteration(loop)) {
+                return true;
+            }
+            loop = Nodes.enclosingLoop(loop).orElse(null);
         }
-        return value.isNameExpr() && value.asNameExpr().getNameAsString().equals(name);
+        return false;
+    }
+
+    public static boolean resetBefore(AssignExpr usage, Node declaration, Node loop) {
+        return loop.findFirst(AssignExpr.class, write -> write.getOperator() == AssignExpr.Operator.ASSIGN
+                && write.getParentNode().orElse(null) instanceof ExpressionStmt statement
+                && statement.getParentNode().orElse(null) instanceof BlockStmt block
+                && Nodes.isInside(usage, block) && Evidence.before(write, usage)
+                && LocalTypes.findDeclaration(write.getTarget()).orElse(null) == declaration
+                && (StringGrowth.empty(write.getValue()) || write.getValue().isStringLiteralExpr())).isPresent();
     }
 }

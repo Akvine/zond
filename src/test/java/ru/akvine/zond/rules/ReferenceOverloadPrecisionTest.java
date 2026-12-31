@@ -80,7 +80,9 @@ public class ReferenceOverloadPrecisionTest {
     public void keepsAmbiguousConversionsAndUnknownFunctionalTypes() {
         String code = APP.formatted("", "public static", "public static",
                 "Consumer<Integer> job = Dispatch::submit; job.accept(1);").replace("String input", "Number input");
-        assertThat(dead(code)).isEmpty();
+        // Integer подходит обоим, но Number специфичнее Object. У неизвестного типа выбор не доказан.
+        assertThat(dead(code)).containsExactly(6);
+        assertThat(dead(code.replace("Consumer<Integer>", "Consumer<Unknown>"))).isEmpty();
         assertThat(dead(APP.formatted("", "public static", "public static", "External.task(Dispatch::submit);")))
                 .isEmpty();
     }

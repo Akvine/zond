@@ -1,6 +1,6 @@
 package ru.akvine.zond.rules.support;
 
-import com.github.javaparser.ast.ImportDeclaration;
+import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
@@ -10,6 +10,7 @@ import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.FieldAccessExpr;
 import com.github.javaparser.ast.expr.NameExpr;
 import ru.akvine.zond.loaders.ProjectDeclarations;
+import ru.akvine.zond.loaders.StaticMemberImports;
 
 import java.util.Optional;
 
@@ -32,26 +33,64 @@ public final class ConstantDeclarations {
         if (local.isPresent()) {
             return local.filter(VariableDeclarator.class::isInstance).map(VariableDeclarator.class::cast);
         }
-        if (value instanceof FieldAccessExpr field && field.getScope() instanceof NameExpr type
-                && LocalTypes.findDeclaration(type).isEmpty()) {
-            return constantField(value, type.getNameAsString(), field.getNameAsString());
-        }
-        if (value instanceof NameExpr name && value.findCompilationUnit().isPresent()) {
-            String suffix = "." + name.getNameAsString();
-            for (ImportDeclaration item : value.findCompilationUnit().get().getImports()) {
-                String imported = item.getNameAsString();
-                if (item.isStatic() && !item.isAsterisk() && imported.endsWith(suffix)) {
-                    String owner = imported.substring(0, imported.length() - suffix.length());
-                    return constantField(value, owner, name.getNameAsString());
+        return externalField(value);
+    }
+
+    /** Вызывается после поиска в лексической области, включая локальные имена, затеняющие импорт. */
+    public static Optional<VariableDeclarator> externalField(Expression value) {
+        if (value instanceof FieldAccessExpr field) {
+            String owner = qualifier(field.getScope());
+            if (!owner.isEmpty()) {
+                return constantField(value, owner, field.getNameAsString());
+            }
+        } else if (value instanceof NameExpr name) {
+            CompilationUnit unit = value.findCompilationUnit().orElse(null);
+            if (unit == null) {
+                return Optional.empty();
+            }
+            String member = name.getNameAsString();
+            VariableDeclarator selected = null;
+            for (String owner : StaticMemberImports.of(unit).owners(member)) {
+                VariableDeclarator candidate = constantField(value, owner, member).orElse(null);
+                if (candidate != null) {
+                    if (selected != null && selected != candidate) {
+                        return Optional.empty();
+                    }
+                    selected = candidate;
                 }
             }
+            return Optional.ofNullable(selected);
         }
         return Optional.empty();
     }
 
+    public static String qualifier(Expression scope) {
+        Expression root = scope;
+        int depth = 0;
+        while (root instanceof FieldAccessExpr field && depth++ < 32) {
+            root = field.getScope();
+        }
+        if (!(root instanceof NameExpr name) || LocalTypes.findDeclaration(name).isPresent()) {
+            return "";
+        }
+        if (root == scope) {
+            return name.getNameAsString();
+        }
+        String[] parts = new String[depth + 1];
+        parts[0] = name.getNameAsString();
+        Expression part = scope;
+        for (int position = depth; position > 0; position--) {
+            FieldAccessExpr field = part.asFieldAccessExpr();
+            parts[position] = field.getNameAsString();
+            part = field.getScope();
+        }
+        return String.join(".", parts);
+    }
+
     public static Optional<VariableDeclarator> constantField(Expression use, String owner, String name) {
         Optional<TypeDeclaration<?>> type = ProjectDeclarations.of(use).find(owner, use);
-        return type.flatMap(declaration -> DeclaredMembers.of(declaration).field(name))
+        return type.flatMap(declaration -> DeclaredMembers.of(declaration).field(name)
+                        .or(() -> LocalTypes.inheritedField(declaration, name)))
                 .filter(variable -> variable.getParentNode().orElse(null) instanceof FieldDeclaration field
                         && (field.isStatic() || field.getParentNode().orElse(null)
                         instanceof ClassOrInterfaceDeclaration ownerType && ownerType.isInterface()));

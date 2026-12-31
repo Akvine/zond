@@ -68,6 +68,7 @@ public abstract class AbstractFlowRule extends AbstractRule implements ProjectRu
             FlowAnalysis.Kind.CONSTANT_CONDITION,
             FlowAnalysis.Kind.UNREACHABLE_CODE,
             FlowAnalysis.Kind.DIVISION_BY_ZERO,
+            FlowAnalysis.Kind.INVALID_RANDOM_RANGE,
             FlowAnalysis.Kind.NON_FINITE_ARITHMETIC,
             FlowAnalysis.Kind.EMPTY_OPTIONAL,
             FlowAnalysis.Kind.NULL_STREAM_ELEMENT);

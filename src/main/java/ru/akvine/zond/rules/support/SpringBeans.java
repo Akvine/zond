@@ -158,6 +158,10 @@ public class SpringBeans {
             }
         }
 
+        public boolean declares(String type) {
+            return byType.containsKey(type);
+        }
+
         private Optional<ClassOrInterfaceDeclaration> product(MethodDeclaration factory, ProjectClasses classes) {
             List<ReturnStmt> returns = factory.findAll(
                     ReturnStmt.class, r -> Nodes.enclosingCallable(r).orElse(null) == factory);
@@ -183,8 +187,11 @@ public class SpringBeans {
         return select(receiver, targets, classes, new Factories(classes));
     }
 
-    public Optional<MethodDeclaration> select(
-            Expression receiver, List<MethodDeclaration> targets, ProjectClasses classes, Factories factories) {
+    public record InjectionPoint(VariableDeclarator variable, FieldDeclaration field, NodeWithAnnotations<?> annotations) {
+    }
+
+    /** Находит фактическую точку внедрения. Аннотация параметра конструктора важнее имени поля. */
+    public Optional<InjectionPoint> injectionPoint(Expression receiver) {
         if (!(LocalTypes.findDeclaration(receiver).orElse(null) instanceof VariableDeclarator v)
                 || !(v.getParentNode().orElse(null) instanceof FieldDeclaration field)
                 || !(field.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration owner)
@@ -235,6 +242,18 @@ public class SpringBeans {
                 return Optional.empty();
             }
         }
+        return Optional.of(new InjectionPoint(v, field, injection));
+    }
+
+    public Optional<MethodDeclaration> select(
+            Expression receiver, List<MethodDeclaration> targets, ProjectClasses classes, Factories factories) {
+        InjectionPoint point = injectionPoint(receiver).orElse(null);
+        if (point == null) {
+            return Optional.empty();
+        }
+        VariableDeclarator v = point.variable();
+        FieldDeclaration field = point.field();
+        NodeWithAnnotations<?> injection = point.annotations();
         SpringConditions conditions = SpringConditions.forNode(receiver);
         List<Candidate> candidates = new ArrayList<>();
         Set<String> types = new HashSet<>();

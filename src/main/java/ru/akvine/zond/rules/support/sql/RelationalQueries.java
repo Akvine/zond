@@ -65,10 +65,15 @@ public final class RelationalQueries {
             schema.replayChanges(this::migration);
         }
         for (SqlSources.Query query : queries) {
-            if (INTERESTING.matcher(query.text()).find()) {
+            if (INTERESTING.matcher(query.text()).find() || !query.nativeSql()
+                    && query.text().stripLeading().regionMatches(true, 0, "from", 0, 4)) {
                 DbSchema visible = query.node().map(schema::visibleFrom).orElse(schema);
                 boolean pg = SqlDialects.of(query.file()).map(SqlDialects.POSTGRES::equals).orElse(postgres);
-                check(query.file(), query.line(), query.text(), visible, query.nativeSql(), pg);
+                String text = query.text().stripLeading();
+                if (!query.nativeSql() && text.regionMatches(true, 0, "from", 0, 4)) {
+                    text = "select 1 " + text;
+                }
+                check(query.file(), query.line(), text, visible, query.nativeSql(), pg);
             }
         }
         return new Index(List.copyOf(problems));

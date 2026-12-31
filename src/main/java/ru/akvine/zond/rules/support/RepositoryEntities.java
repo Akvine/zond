@@ -29,7 +29,7 @@ public final class RepositoryEntities {
 
     public static Optional<ClassOrInterfaceDeclaration> entityOf(Expression scope, ProjectClasses classes) {
         Optional<ClassOrInterfaceType> usage = LibraryTypes.declared(scope).flatMap(Type::toClassOrInterfaceType);
-        if (usage.isPresent() && SpringDataTypes.contract(usage.get())) {
+        if (usage.isPresent() && entityContract(usage.get())) {
             return argument(usage.get(), 0, Map.of()).flatMap(classes::resolve).filter(type -> !type.isInterface());
         }
         return repositoryOf(scope, classes).flatMap(repository ->
@@ -39,6 +39,11 @@ public final class RepositoryEntities {
     public static Optional<ClassOrInterfaceDeclaration> entityOf(
             ClassOrInterfaceDeclaration repository, ProjectClasses classes) {
         return resolve(repository, Map.of(), classes);
+    }
+
+    public static boolean entityContract(ClassOrInterfaceType usage) {
+        return SpringDataTypes.contract(usage)
+                || LibraryTypes.compatible(usage, "org.springframework.data.jpa.repository.JpaSpecificationExecutor");
     }
 
     private static Optional<ClassOrInterfaceDeclaration> resolve(ClassOrInterfaceDeclaration repository,
@@ -53,7 +58,7 @@ public final class RepositoryEntities {
                 continue;
             }
             for (ClassOrInterfaceType parent : level.declaration().getExtendedTypes()) {
-                if (SpringDataTypes.contract(parent)) {
+                if (entityContract(parent)) {
                     return argument(parent, 0, level.bindings()).flatMap(classes::resolve)
                             .filter(type -> !type.isInterface());
                 }

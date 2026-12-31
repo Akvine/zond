@@ -100,9 +100,11 @@ public class IterationBoundsTest {
                             Arrays.stream(ids).limit(1).map(repository::findById).sum();
                             Arrays.stream(ids).limit(1).map(x -> repository.findById(x)).sum();
                         }
+                        Arrays.stream(ids).map(repository::findById).filter(x -> x > 0).limit(1).sum();
+                        Arrays.stream(ids).parallel().map(repository::findById).limit(1).sum();
                     }
                 }
-                """)).containsExactlyInAnyOrder(5, 6, 7, 10, 12, 13);
+                """)).containsExactlyInAnyOrder(6, 7, 10, 12, 13, 15, 16);
     }
 
     @Test

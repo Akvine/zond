@@ -50,6 +50,7 @@ public final class QueryVariants {
     private final QueryConditions conditions = new QueryConditions(arguments, strings);
     private final QueryArguments parameters = new QueryArguments(this, strings);
     private final Function<Expression, QueryFragments> unresolved;
+    private final QueryNumbers numbers;
     private int steps;
     private int depth;
 
@@ -59,7 +60,16 @@ public final class QueryVariants {
 
     /** Подстановки действуют только в данном обходе и не попадают в кэш статических запросов. */
     public QueryVariants(Function<Expression, QueryFragments> unresolved) {
+        this(unresolved, null);
+    }
+
+    public QueryVariants(Function<Expression, QueryFragments> unresolved, QueryNumbers numbers) {
         this.unresolved = unresolved;
+        this.numbers = numbers;
+    }
+
+    public boolean decimal(String text) {
+        return numbers != null && numbers.expression(text) != null || text.matches("-?[0-9]+");
     }
 
     public static List<String> resolve(Expression use) {
@@ -166,6 +176,13 @@ public final class QueryVariants {
         depth++;
         try {
             Expression unwrapped = Nodes.unwrap(expression);
+            if (numbers != null && (bindings.isEmpty()
+                    || LocalTypes.findDeclaration(unwrapped).filter(bindings::containsKey).isEmpty())) {
+                QueryFragments number = numbers.substitute(unwrapped);
+                if (number != null) {
+                    return number;
+                }
+            }
             QueryFragments result = value(unwrapped);
             return result.complete() ? result : unresolved.apply(unwrapped);
         } finally {

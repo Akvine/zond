@@ -97,9 +97,14 @@ public final class RandomSampleLoop {
         return false;
     }
 
-    private static boolean generator(Expression value) {
-        if (value instanceof MethodCallExpr current && "current".equals(current.getNameAsString())) {
-            return MethodCalls.isStaticCallOn(current, "java.util.concurrent.ThreadLocalRandom");
+    public static boolean generator(Expression value) {
+        if (value instanceof MethodCallExpr current && current.getArguments().isEmpty()) {
+            if (current.getNameAsString().equals("current")) {
+                return LibrarySymbols.on(current, "java.util.concurrent.ThreadLocalRandom");
+            }
+            if (current.getNameAsString().equals("getDefault")) {
+                return LibrarySymbols.on(current, "java.util.random.RandomGenerator");
+            }
         }
         String name = LocalTypes.typeOf(value).orElse("");
         if (!GENERATORS.contains(name)) {

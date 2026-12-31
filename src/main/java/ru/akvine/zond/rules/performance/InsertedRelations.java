@@ -54,7 +54,8 @@ public final class InsertedRelations {
         }
         Expression source = LocalTypes.stableLocal(value).flatMap(VariableDeclarator::getInitializer).orElse(value);
         if (!(source instanceof MethodCallExpr save) || save.getArguments().size() != 1
-                || !save.getNameAsString().equals(many ? "saveAll" : "save")) {
+                || !(many ? Set.of("saveAll", "saveAllAndFlush") : Set.of("save", "saveAndFlush"))
+                .contains(save.getNameAsString())) {
             return false;
         }
         ClassOrInterfaceDeclaration repository = save.getScope().flatMap(LocalTypes::typeOf)
@@ -74,7 +75,7 @@ public final class InsertedRelations {
             if (Annotations.has(field, "Id") && Annotations.has(field, "GeneratedValue")
                     && field.getVariables().size() == 1 && field.getVariable(0).getInitializer().isEmpty()
                     && !field.getVariable(0).getType().isPrimitiveType()) {
-                NewEntity model = new NewEntity(entity, field.getVariable(0).getNameAsString(), relation.field());
+                NewEntity model = new NewEntity(entity, field.getVariable(0).getNameAsString(), relation.field(), project.graph());
                 return many ? model.collection(save.getArgument(0), project.graph(), true)
                         : model.fresh(save.getArgument(0));
             }
@@ -82,7 +83,7 @@ public final class InsertedRelations {
         return false;
     }
 
-    public record NewEntity(ClassOrInterfaceDeclaration type, String key, String field) {
+    public record NewEntity(ClassOrInterfaceDeclaration type, String key, String field, CallGraph graph) {
         public boolean collection(Expression value, CallGraph graph, boolean followCaller) {
             Node binding = LocalTypes.findDeclaration(value).orElse(null);
             if (followCaller && binding instanceof Parameter parameter
@@ -149,7 +150,7 @@ public final class InsertedRelations {
                     && creation.getArguments().isEmpty() && creation.getType().getNameAsString().equals(type.getNameAsString());
         }
 
-        private boolean setter(MethodCallExpr call) {
+        public boolean setter(MethodCallExpr call) {
             String name = call.getNameAsString();
             if (!name.startsWith("set") || call.getArguments().size() != 1 || name.equals("set" + StringUtils.capitalize(key))
                     || !type.getMethodsByName(name).isEmpty()) {
@@ -159,7 +160,8 @@ public final class InsertedRelations {
                 return true;
             }
             Expression linked = call.getArgument(0);
-            if (linked.isNullLiteralExpr() || linked.isObjectCreationExpr()) {
+            if (linked.isNullLiteralExpr() || linked.isObjectCreationExpr()
+                    || LoadedEntitySelection.loaded(linked, call, graph)) {
                 return true;
             }
             VariableDeclarator local = LocalTypes.stableLocal(linked).orElse(null);
@@ -176,7 +178,7 @@ public final class InsertedRelations {
                     .filter(load -> Nodes.enclosingLoop(call).filter(loop -> Nodes.isInside(load, loop)).isEmpty()).isPresent();
         }
 
-        private List<NameExpr> references(Node scope, Node declaration, String name) {
+        public List<NameExpr> references(Node scope, Node declaration, String name) {
             return scope.findAll(NameExpr.class, use -> name.equals(use.getNameAsString())
                     && LocalTypes.findDeclaration(use).orElse(null) == declaration);
         }

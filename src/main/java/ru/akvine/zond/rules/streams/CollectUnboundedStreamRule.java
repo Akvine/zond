@@ -12,6 +12,7 @@ import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.QueryAnalysis;
 import ru.akvine.zond.rules.support.StreamChains;
 
 import java.util.ArrayList;
@@ -60,14 +61,25 @@ public class CollectUnboundedStreamRule extends AbstractRule {
                 continue;
             }
 
+            QueryAnalysis.Selection query = QueryAnalysis.of(sourceFile).collectedBy(terminal);
+            if (query != null) {
+                Violation risk = violation(sourceFile, terminal.getName(), "Результат findAll без ограничения размера"
+                        + " повторно собирается в памяти через " + terminal.getNameAsString()
+                        + ". Ограничьте исходную выборку или обрабатывайте записи порциями.");
+                violations.add(query.describe(risk, terminal.getName(), explainPaths()));
+                continue;
+            }
+            if (chain.stream().anyMatch(link -> FIND_ALL.equals(link.getNameAsString()))) {
+                continue;
+            }
             chain.stream()
                     .map(this::describeSource)
                     .flatMap(Optional::stream)
                     .findFirst()
                     .ifPresent(source -> violations.add(violation(sourceFile, terminal,
                             "Весь стрим из " + source + " собирается в память через " + terminal.getNameAsString()
-                                    + "(...): на большом объеме будет OutOfMemoryError; ограничьте стрим"
-                                    + " через limit() либо обрабатывайте элементы по одному")));
+                                    + "(...). На большом объёме может не хватить памяти."
+                                    + " Ограничьте размер или обрабатывайте элементы по одному.")));
         }
         return violations;
     }
@@ -125,10 +137,6 @@ public class CollectUnboundedStreamRule extends AbstractRule {
         // reader.lines(); text.lines() у строки не считается - она уже целиком в памяти
         if (LINES.equals(name) && call.getArguments().isEmpty() && call.getScope().filter(this::isReader).isPresent()) {
             return Optional.of(call.getScope().get() + ".lines()");
-        }
-        // repository.findAll().stream(): вся таблица целиком
-        if (FIND_ALL.equals(name) && call.getArguments().isEmpty() && call.getScope().isPresent()) {
-            return Optional.of(call.getScope().get() + ".findAll()");
         }
         if (PARALLEL_METHODS.contains(name) && call.getArguments().isEmpty()) {
             return Optional.of("параллельного стрима " + name + "()");

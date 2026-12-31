@@ -12,28 +12,21 @@ import ru.akvine.zond.rules.support.ConstantValues;
 import ru.akvine.zond.rules.support.Evidence;
 import ru.akvine.zond.rules.support.Guards;
 import ru.akvine.zond.rules.support.LocalTypes;
-import ru.akvine.zond.rules.support.MapAccess;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.SharedState;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
 
 /** Повторное обращение должно зависеть от проверки и читать ту же запись, пока она ещё актуальна. */
 public final class MapLookups {
-    private static final Set<String> WRITES = Set.of("put", "putAll", "replace", "replaceAll", "clear", "remove",
-            "putIfAbsent", "merge", "compute", "computeIfPresent", "computeIfAbsent", "removeIf", "retainAll", "removeAll");
-    private static final Set<String> VIEWS = Set.of("keySet", "entrySet", "values", "iterator");
-
     private final MethodCallExpr check;
-    private final MapAccess map;
+    private final MapProbe map;
     private final Node boundary;
-    private final List<MethodCallExpr> writes = new ArrayList<>();
 
     public MapLookups(MethodCallExpr check) {
         this.check = check;
-        this.map = new MapAccess(check);
+        this.map = new MapProbe(check);
         this.boundary = SharedState.execution(check);
     }
 
@@ -53,8 +46,9 @@ public final class MapLookups {
         }
         if (origin.getParentNode().orElse(null) instanceof BlockStmt block) {
             for (NameExpr use : block.findAll(NameExpr.class)) {
-                if (!use.getNameAsString().equals(flag.getNameAsString()) || SharedState.execution(use) != boundary
-                        || LocalTypes.findDeclaration(use).orElse(null) != flag) {
+                if (SharedState.execution(use) != boundary
+                        || LocalTypes.findDeclaration(use).orElse(null) != flag
+                        && LocalTypes.initialExpression(use) != check) {
                     continue;
                 }
                 Statement guard = use.findAncestor(Statement.class).orElse(null);
@@ -86,14 +80,10 @@ public final class MapLookups {
         Node scope = guard.getParentNode().orElse(null) instanceof BlockStmt block && (early || !Nodes.isInside(check, guard))
                 ? block : guard;
         List<MethodCallExpr> later = new ArrayList<>();
-        writes.clear();
         for (MethodCallExpr call : scope.findAll(MethodCallExpr.class)) {
             if (call == check || call.getScope().isEmpty() || SharedState.execution(call) != boundary
                     || !Evidence.before(check, call) || ConstantValues.isUnreachable(call, boundary)) {
                 continue;
-            }
-            if (WRITES.contains(call.getNameAsString())) {
-                writes.add(call);
             }
             if (!lookup(call) || !map.sameEntry(call)) {
                 continue;
@@ -102,7 +92,7 @@ public final class MapLookups {
                     || rejectsExisting && call.getNameAsString().equals("put"))) {
                 continue;
             }
-            if (!changedBefore(call) && !new NullableMapEntries(check, call).distinguishes(guard)) {
+            if (!map.changedBefore(call) && !new NullableMapEntries(check, call).distinguishes(guard)) {
                 later.add(call);
             }
         }
@@ -119,26 +109,6 @@ public final class MapLookups {
             if (node instanceof IfStmt branch && !Nodes.isInside(action, branch.getCondition())
                     && implies(branch, Nodes.isInside(action, branch.getThenStmt()), false)) {
                 return true;
-            }
-        }
-        return false;
-    }
-
-    public boolean changedBefore(MethodCallExpr use) {
-        for (MethodCallExpr write : writes) {
-            if (write == use || !Evidence.before(write, use)) {
-                continue;
-            }
-            Expression scope = Nodes.unwrap(write.getScope().orElseThrow());
-            for (int step = 0; step < 4; step++) {
-                if (map.same(check.getScope().orElseThrow(), scope)) {
-                    return true;
-                }
-                if (!(LocalTypes.initialExpression(scope) instanceof MethodCallExpr view)
-                        || !VIEWS.contains(view.getNameAsString()) || view.getScope().isEmpty()) {
-                    break;
-                }
-                scope = Nodes.unwrap(view.getScope().orElseThrow());
             }
         }
         return false;

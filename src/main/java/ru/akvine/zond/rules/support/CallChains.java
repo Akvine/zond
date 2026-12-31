@@ -85,7 +85,7 @@ public class CallChains {
             Function<Node, Optional<String>> operation,
             Predicate<Node> outside) {
         return skip.test(method) ? Optional.empty()
-                : search(graph, method, depth, call -> skip.test(call.target()), operation, outside, false);
+                : search(graph, method, depth, call -> skip.test(call.target()), operation, outside, false, null);
     }
 
     /** Решение о переходе зависит от места вызова: например, this.save() обходит прокси. */
@@ -97,7 +97,7 @@ public class CallChains {
             Function<Node, Optional<String>> operation,
             Predicate<Node> outside) {
         return depth <= 0 || outside.test(first.site()) || skip.test(first) ? Optional.empty()
-                : search(graph, first.target(), depth, skip, operation, outside, false);
+                : search(graph, first.target(), depth, skip, operation, outside, false, null);
     }
 
     /** Для правил, у которых операция всегда является вызовом метода или конструктора. */
@@ -108,7 +108,18 @@ public class CallChains {
             Predicate<CallGraph.Call> skip,
             Function<Node, Optional<String>> operation,
             Predicate<Node> outside) {
-        return search(graph, method, depth, skip, operation, outside, true);
+        return search(graph, method, depth, skip, operation, outside, true, null);
+    }
+
+    public Optional<Found> operationFrom(
+            CallGraph graph,
+            OperationReachability paths,
+            MethodDeclaration method,
+            int depth,
+            Predicate<CallGraph.Call> skip,
+            Function<Node, Optional<String>> operation,
+            Predicate<Node> outside) {
+        return search(graph, method, depth, skip, operation, outside, true, paths);
     }
 
     public Optional<Found> callbackOperation(CallGraph graph, MethodCallExpr call, int depth,
@@ -156,14 +167,15 @@ public class CallChains {
         }
     }
 
-    private Optional<Found> search(
+    public Optional<Found> search(
             CallGraph graph,
             MethodDeclaration method,
             int depth,
             Predicate<CallGraph.Call> skip,
             Function<Node, Optional<String>> operation,
             Predicate<Node> outside,
-            boolean indexed) {
+            boolean indexed,
+            OperationReachability paths) {
         if (depth <= 0 || method.getBody().isEmpty()) {
             return Optional.empty();
         }
@@ -173,14 +185,15 @@ public class CallChains {
         ArrayDeque<Step> queue = new ArrayDeque<>();
         visited.add(method);
         queue.add(new Step(method, null, 1, true, null));
-        while (!queue.isEmpty()) {
-            Step step = queue.removeFirst();
+        while (!queue.isEmpty() || paths != null && paths.retry()) {
+            Step step = queue.isEmpty() ? paths.next() : queue.removeFirst();
             List<Node> sites = indexed ? graph.operations().sitesOf(step.method())
                     : step.method().getBody().orElseThrow().findAll(Node.class);
             for (Node node : sites) {
                 Optional<String> found = operation.apply(node);
                 if (found.isPresent() && !outside.test(node)
-                        && Nodes.enclosingCallable(node).orElse(null) == step.method()) {
+                        && Nodes.enclosingCallable(node).orElse(null) == step.method()
+                        && (paths == null || paths.accepts(step, node))) {
                     return Optional.of(new Found(found.get(), step.path(), step.exact(), step.origins(node),
                             step.conditional(node)));
                 }
@@ -189,11 +202,19 @@ public class CallChains {
                 continue;
             }
             for (CallGraph.Call call : graph.callsFrom(step.method())) {
-                if (!visited.contains(call.target()) && call.target().getBody().isPresent()
-                        && !outside.test(call.site()) && !skip.test(call)) {
+                boolean alternative = visited.contains(call.target());
+                if (alternative && (paths == null || !paths.acceptsAlternative(step, call))
+                        || call.target().getBody().isEmpty()
+                        || outside.test(call.site()) || skip.test(call)) {
+                    continue;
+                }
+                Step next = new Step(call.target(), step, step.depth() + 1,
+                        step.exact() && graph.isExact(call.site()), call.site());
+                if (alternative) {
+                    paths.add(next);
+                } else {
                     visited.add(call.target());
-                    queue.addLast(new Step(call.target(), step, step.depth() + 1,
-                            step.exact() && graph.isExact(call.site()), call.site()));
+                    queue.addLast(next);
                 }
             }
         }

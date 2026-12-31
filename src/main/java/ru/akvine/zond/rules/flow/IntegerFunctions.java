@@ -21,6 +21,10 @@ public final class IntegerFunctions {
 
     public static IntegralRange result(MethodCallExpr call, List<FlowValue> args) {
         String method = call.getNameAsString();
+        if (method.equals("nextInt") || method.equals("nextLong") || method.equals("getAsInt")
+                || method.equals("getAsLong") || method.equals("orElseThrow")) {
+            return RandomRanges.result(call, args);
+        }
         if (method.equals("floorMod") && call.getArguments().size() == 2
                 && (LibrarySymbols.qualified(call, "java.lang.Math")
                 || LibrarySymbols.qualified(call, "java.lang.StrictMath"))) {

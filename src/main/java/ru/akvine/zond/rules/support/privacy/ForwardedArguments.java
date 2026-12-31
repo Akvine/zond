@@ -58,7 +58,7 @@ public final class ForwardedArguments {
     private final Map<MethodDeclaration, List<MethodCallExpr>> calls = new IdentityHashMap<>();
     private final List<SourceFile> sources;
     private final ConstructorInputs constructors;
-    private CallGraph.Incoming incoming;
+    private CallGraph.Invocations incoming;
 
     public ForwardedArguments(List<SourceFile> sources, ConstructorInputs constructors) {
         this.sources = sources;
@@ -77,9 +77,9 @@ public final class ForwardedArguments {
             return List.of();
         }
         if (incoming == null) {
-            incoming = CallGraph.incoming(sources);
+            incoming = CallGraph.invocations(sources);
         }
-        return calls.computeIfAbsent(method, key -> incoming.uniqueCallsTo(key).stream().map(CallGraph.Call::site).toList());
+        return calls.computeIfAbsent(method, key -> incoming.uniqueCallsTo(key).stream().map(CallGraph.Invocation::site).toList());
     }
 
     public void trace(Expression input, Consumer consumer) {

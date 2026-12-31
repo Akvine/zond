@@ -6,6 +6,7 @@ import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
+import ru.akvine.zond.models.IncompleteMethod;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractUnusedDeclarationRule;
@@ -37,7 +38,11 @@ public class UnusedMethodRule extends AbstractUnusedDeclarationRule {
         if (usages.isTypeDead(type) || isInsideDead(type, usages)) {
             return;
         }
+        IncompleteMethod fragment = IncompleteMethod.of(sourceFile.unit());
         for (MethodDeclaration method : type.getMethods()) {
+            if (fragment.contains(method) || fragment.mentions(method.getNameAsString())) {
+                continue;
+            }
             Set<String> tests = usages.testCallersOf(method);
             if (!tests.isEmpty()) {
                 String users = String.join(", ", tests.stream().limit(3).toList());

@@ -1,6 +1,5 @@
 package ru.akvine.zond.rules.performance;
 
-import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import org.springframework.stereotype.Component;
@@ -8,37 +7,14 @@ import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
-import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.support.CodeContexts;
-import ru.akvine.zond.rules.support.LocalTypes;
-import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
-import ru.akvine.zond.rules.support.TestClasses;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
-import java.util.Set;
 
-/**
- * Сортировка в цикле. Два случая:
- * <ul>
- *     <li>список сортируют заново после каждой вставки - N сортировок вместо одной. Если порядок нужен
- *     только в конце, сортируют один раз после цикла; если на каждом шаге - элементы держат в дереве
- *     (TreeSet, TreeMap, PriorityQueue): вставка в него стоит O(log N), а порядок поддерживается сам;</li>
- *     <li>одну и ту же коллекцию, которая в цикле не меняется, сортируют на каждой итерации.</li>
- * </ul>
- * Разовая сортировка находкой не является: Collections.sort на готовом списке быстрее сборки дерева.
- */
 @Component
-public class SortInLoopRule extends AbstractRule {
-    private static final String SORT = "sort";
-    private static final Set<String> SORT_UTILITIES = Set.of("Collections", "Arrays");
-    private static final Set<String> LIST_TYPES =
-            Set.of("List", "ArrayList", "LinkedList", "CopyOnWriteArrayList", "Vector");
-    private static final Set<String> ADDERS = Set.of("add", "addAll", "addFirst", "addLast", "offer", "push");
-
+public class SortInLoopRule extends RepeatedSearchRule {
     @Override
     public String code() {
         return RuleCodes.SORT_IN_LOOP_RULE_CODE;
@@ -46,35 +22,51 @@ public class SortInLoopRule extends AbstractRule {
 
     @Override
     public String description() {
-        return "Сканирует код и ищет сортировку в цикле: список, который сортируют заново после каждой вставки,"
-                + " и повторную сортировку коллекции, которая в цикле не меняется";
+        return "Выявляет повторную сортировку одних данных в цикле и при добавлении элементов по одному";
     }
 
     @Override
-    public List<Violation> check(SourceFile sourceFile) {
-        List<Violation> violations = new ArrayList<>();
-        for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
-            Optional<Expression> sorted = sortedCollection(call);
-            if (sorted.isEmpty() || TestClasses.isInside(call)) {
-                continue;
+    public List<Violation> checkProject(List<SourceFile> sources) {
+        SortRepetition repetitions = new SortRepetition(sources, targetJava(), inputs(sources));
+        DataSteps steps = explainPaths() ? new DataSteps(sources) : null;
+        List<Violation> findings = new ArrayList<>();
+        for (SourceFile source : sources) {
+            for (MethodCallExpr call : source.nodesOf(MethodCallExpr.class)) {
+                InPlaceSort sort = InPlaceSort.find(call);
+                if (sort == null) {
+                    continue;
+                }
+                SortRepetition.Match match = repetitions.find(sort);
+                if (match != null) {
+                    findings.add(report(source, sort, match, steps));
+                }
             }
-            // Коллекция объявлена до цикла: на каждой итерации сортируется она же, а не новая
-            Optional<Node> loop = LocalTypes.findDeclaration(sorted.get())
-                    .flatMap(declaration -> CodeContexts.loopOverOuter(call, declaration));
-            if (loop.isEmpty()) {
-                continue;
-            }
-            String name = sorted.get().toString();
-            violations.add(violation(sourceFile, call.getName(), isFilledIn(loop.get(), name)
-                    ? "'" + Nodes.text(call) + "' сортирует '" + name + "' заново после каждой вставки: N вставок -"
-                    + " N сортировок, в сумме O(N² log N); если порядок нужен только в конце, сортируйте один раз"
-                    + " после цикла, а если на каждом шаге - держите элементы в TreeSet или TreeMap"
-                    + " (PriorityQueue, когда нужен только наименьший): вставка стоит O(log N), порядок"
-                    + " поддерживается сам"
-                    : "'" + Nodes.text(call) + "' сортирует '" + name + "' на каждой итерации, хотя в цикле"
-                    + " коллекция не меняется: вынесите сортировку перед циклом"));
         }
-        return violations;
+        return findings;
+    }
+
+    public Violation report(SourceFile file, InPlaceSort sort, SortRepetition.Match match, DataSteps steps) {
+        String name = Nodes.receiverLabel(sort.input());
+        String action = match.insertion() != null
+                ? "Список '" + name + "' сортируют заново после каждой вставки. Если порядок нужен только в конце,"
+                + " отсортируйте один раз после цикла. Для текущего минимума подходит PriorityQueue,"
+                + " для уникальных элементов без повторов — TreeSet. Сохраните значимые дубликаты."
+                : "Сортировка '" + name + "' повторяется. Если порядок сравнения не меняется,"
+                + " выполните сортировку один раз перед циклом или при первом обращении,"
+                + " чтобы сохранить поведение при пустом входе.";
+        Violation finding = violation(file, sort.site().getName(), action);
+        if (steps == null) {
+            return finding;
+        }
+        steps.add(match.execution().loop(), "Обход с повторным использованием одних данных");
+        for (Expression hop : match.execution().path()) {
+            steps.add(hop, "Вызов обработчика");
+        }
+        if (match.insertion() != null) {
+            steps.add(match.insertion(), "Добавление в тот же список");
+        }
+        steps.add(sort.site(), "Повторная сортировка");
+        return steps.finish(finding);
     }
 
     @Override
@@ -85,24 +77,5 @@ public class SortInLoopRule extends AbstractRule {
     @Override
     public ErrorType errorType() {
         return ErrorType.PERFORMANCE;
-    }
-
-    // Collections.sort(list), Arrays.sort(array), list.sort(comparator)
-    private Optional<Expression> sortedCollection(MethodCallExpr call) {
-        if (!SORT.equals(call.getNameAsString()) || call.getScope().isEmpty() || call.getArguments().isEmpty()) {
-            return Optional.empty();
-        }
-        Expression scope = Nodes.unwrap(call.getScope().get());
-        if (SORT_UTILITIES.contains(MethodCalls.receiverName(scope)) && scope.isNameExpr()) {
-            return Optional.of(Nodes.unwrap(call.getArgument(0)));
-        }
-        boolean list = LocalTypes.typeOf(scope).filter(LIST_TYPES::contains).isPresent();
-        return list && call.getArguments().size() == 1 ? Optional.of(scope) : Optional.empty();
-    }
-
-    private boolean isFilledIn(Node loop, String collection) {
-        return loop.findAll(MethodCallExpr.class).stream()
-                .filter(call -> ADDERS.contains(call.getNameAsString()))
-                .anyMatch(call -> call.getScope().map(Expression::toString).filter(collection::equals).isPresent());
     }
 }

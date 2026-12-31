@@ -2,6 +2,8 @@ package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.DataKey;
 import com.github.javaparser.ast.body.BodyDeclaration;
+import com.github.javaparser.ast.body.EnumConstantDeclaration;
+import com.github.javaparser.ast.body.EnumDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
@@ -25,10 +27,19 @@ public final class DeclaredMembers {
 
     private final TypeDeclaration<?> owner;
     private final Map<String, VariableDeclarator> fields;
+    private final Map<String, EnumConstantDeclaration> constants;
     private final Map<String, List<MethodDeclaration>> methods;
 
     private DeclaredMembers(TypeDeclaration<?> owner) {
         this.owner = owner;
+        if (owner instanceof EnumDeclaration enumeration) {
+            constants = new HashMap<>();
+            for (EnumConstantDeclaration entry : enumeration.getEntries()) {
+                constants.putIfAbsent(entry.getNameAsString(), entry);
+            }
+        } else {
+            constants = Map.of();
+        }
         Map<String, VariableDeclarator> variables = new HashMap<>();
         Map<String, List<MethodDeclaration>> overloads = new HashMap<>();
         for (BodyDeclaration<?> member : owner.getMembers()) {
@@ -59,6 +70,10 @@ public final class DeclaredMembers {
             }
             return index;
         }
+    }
+
+    public Optional<EnumConstantDeclaration> constant(String name) {
+        return name == null ? Optional.empty() : Optional.ofNullable(constants.get(name));
     }
 
     public Optional<VariableDeclarator> field(String name) {

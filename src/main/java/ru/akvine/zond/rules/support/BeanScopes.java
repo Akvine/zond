@@ -46,6 +46,13 @@ public class BeanScopes {
                 .isPresent();
     }
 
+    public boolean isPrototype(NodeWithAnnotations<?> declaration) {
+        return Annotations.find(declaration, SCOPE)
+                .map(BeanScopes::scopeName)
+                .filter(name -> name.equals("prototype") || name.equals("scope_prototype"))
+                .isPresent();
+    }
+
     // "prototype" -> prototype, ConfigurableBeanFactory.SCOPE_PROTOTYPE -> scope_prototype; @Scope без значения -
     // singleton
     private String scopeName(AnnotationExpr scope) {

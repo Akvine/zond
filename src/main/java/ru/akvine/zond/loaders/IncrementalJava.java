@@ -83,7 +83,8 @@ public final class IncrementalJava {
         boolean unchanged = entry != null && Arrays.equals(entry.content(), content);
         CompilationUnit clean = unchanged ? entry.syntax().get() : null;
         if (clean == null) {
-            ParseResult<CompilationUnit> parsed = parser.parse(new ByteArrayInputStream(content), StandardCharsets.UTF_8);
+            ParseResult<CompilationUnit> parsed = UnnamedBindings.accept(
+                    parser.parse(new ByteArrayInputStream(content), StandardCharsets.UTF_8));
             if (!parsed.isSuccessful()) {
                 return parsed;
             }
@@ -113,7 +114,7 @@ public final class IncrementalJava {
             }
         } catch (RuntimeException | StackOverflowError failedCopy) {
             // Оптимизация не должна скрывать файл, который разбирается обычным путём.
-            return parser.parse(path);
+            return UnnamedBindings.accept(parser.parse(path));
         }
         unit.setStorage(path, StandardCharsets.UTF_8);
         unit.setData(RESULTS, entry.results());

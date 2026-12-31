@@ -3,11 +3,9 @@ package ru.akvine.zond.rules.concurrency;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
-import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.NameExpr;
-import com.github.javaparser.ast.expr.StringLiteralExpr;
 import com.github.javaparser.ast.stmt.CatchClause;
 import com.github.javaparser.ast.stmt.IfStmt;
 import org.springframework.stereotype.Component;
@@ -25,6 +23,7 @@ import ru.akvine.zond.rules.support.DerivedQueries;
 import ru.akvine.zond.rules.support.EntityMapping;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.NewObjects;
+import ru.akvine.zond.rules.support.JpaUniqueConstraints;
 import ru.akvine.zond.rules.support.Queries;
 import ru.akvine.zond.rules.support.Repositories;
 import ru.akvine.zond.rules.support.RepositoryEntities;
@@ -32,7 +31,6 @@ import ru.akvine.zond.rules.support.TransactionalAnnotations;
 
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -48,8 +46,6 @@ public class CheckThenInsertWithoutUniqueRule extends AbstractContextRule {
     private static final Set<String> SAVE_METHODS = Set.of("save", "saveAndFlush", "saveAll", "saveAllAndFlush");
     private static final Set<String> PRESENCE_CHECKS = Set.of("isPresent", "isEmpty", "ifPresent", "ifPresentOrElse");
     private static final Set<String> KEY_ANNOTATIONS = Set.of("Id", "EmbeddedId", "NaturalId");
-    private static final String TABLE = "Table";
-    private static final String UNIQUE_CONSTRAINT = "UniqueConstraint";
     private static final String UNIQUE = "unique";
     private static final String TRUE = "true";
     private static final String SERIALIZABLE = "SERIALIZABLE";
@@ -155,7 +151,7 @@ public class CheckThenInsertWithoutUniqueRule extends AbstractContextRule {
             }
             columns.add(field.get().column());
         }
-        if (isUniqueByTableAnnotation(entity, columns)) {
+        if (JpaUniqueConstraints.covers(entity, columns)) {
             return Optional.empty();
         }
 
@@ -190,26 +186,6 @@ public class CheckThenInsertWithoutUniqueRule extends AbstractContextRule {
                 .flatMap(mapping -> Queries.member(mapping, UNIQUE))
                 .filter(value -> TRUE.equals(value.toString()))
                 .isPresent();
-    }
-
-    // @Table(uniqueConstraints = @UniqueConstraint(columnNames = {"email", "tenant_id"}))
-    private boolean isUniqueByTableAnnotation(ClassOrInterfaceDeclaration entity, List<String> columns) {
-        Set<String> wanted = new LinkedHashSet<>();
-        columns.forEach(column -> wanted.add(loose(column)));
-        Optional<AnnotationExpr> table = Annotations.find(entity, TABLE);
-        if (table.isEmpty()) {
-            return false;
-        }
-        return table.get().findAll(AnnotationExpr.class).stream()
-                .filter(annotation -> UNIQUE_CONSTRAINT.equals(annotation.getName().getIdentifier()))
-                .map(annotation -> annotation.findAll(StringLiteralExpr.class).stream()
-                        .map(literal -> loose(literal.getValue()))
-                        .toList())
-                .anyMatch(key -> !key.isEmpty() && wanted.containsAll(key));
-    }
-
-    private String loose(String name) {
-        return DbSchema.name(name).replace("_", "");
     }
 
     // existsBy... и countBy... - сами по себе проверка; findBy... считается проверкой, когда смотрят,

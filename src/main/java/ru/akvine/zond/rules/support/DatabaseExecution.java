@@ -24,10 +24,6 @@ public final class DatabaseExecution {
     private static final Set<String> JPA_FACTORY = Set.of("createQuery", "createNativeQuery", "createSelectionQuery",
             "createMutationQuery", "createNamedQuery", "createNativeMutationQuery", "createSQLQuery",
             "createStoredProcedureQuery", "createNamedStoredProcedureQuery");
-    private static final Set<String> JDBC_CLIENT_OPTIONS = Set.of(
-            "param", "params", "paramSource", "withKeyColumns", "withGeneratedKeys");
-    private static final Set<String> JDBC_CLIENT_TERMINALS = Set.of(
-            "single", "optional", "list", "stream", "rowSet", "listOfRows", "singleRow", "singleColumn", "singleValue");
     private static final int MAX_CHAIN = 20;
 
     private DatabaseExecution() {
@@ -39,12 +35,13 @@ public final class DatabaseExecution {
             return false;
         }
         Expression scope = Nodes.unwrap(call.getScope().orElseThrow());
-        if (scope instanceof MethodCallExpr chain && terminal(chain, method)) {
+        if (scope instanceof MethodCallExpr chain && terminal(chain, method) || JdbcClientCall.of(call) != null) {
             return true;
         }
         String type = LocalTypes.typeOf(scope).orElse("");
         if (TEMPLATE.contains(type)) {
-            return DaoApi.templateMethod(method) || method.equals("execute") || method.equals("batchUpdate");
+            return (DaoApi.templateMethod(method) || method.equals("execute") || method.equals("batchUpdate"))
+                    && JdbcBatches.hasSpringContract(scope);
         }
         if (STATEMENTS.contains(type)) {
             return EXECUTE.contains(method);
@@ -67,7 +64,7 @@ public final class DatabaseExecution {
     private static boolean candidate(String method) {
         return DaoApi.templateMethod(method) || DaoApi.jpaExecution(method) || method.equals("batchUpdate")
                 || EXECUTE.contains(method) || ENTITY.contains(method) || HIBERNATE.contains(method)
-                || MYBATIS.contains(method) || JDBC_CLIENT_TERMINALS.contains(method);
+                || MYBATIS.contains(method) || JdbcClientCall.result(method);
     }
 
     private static boolean terminal(MethodCallExpr chain, String method) {
@@ -75,10 +72,7 @@ public final class DatabaseExecution {
                 || "prepareCall".equals(chain.getNameAsString()) || "createStatement".equals(chain.getNameAsString()))) {
             return receiverIs(chain, "Connection");
         }
-        if ((DaoApi.jpaExecution(method) || method.equals("execute")) && jpaQuery(chain, method)) {
-            return true;
-        }
-        return (method.equals("update") || JDBC_CLIENT_TERMINALS.contains(method)) && jdbcClient(chain, method);
+        return (DaoApi.jpaExecution(method) || method.equals("execute")) && jpaQuery(chain, method);
     }
 
     private static boolean jpaQuery(MethodCallExpr chain, String terminal) {
@@ -97,26 +91,6 @@ public final class DatabaseExecution {
                 return LocalTypes.typeOf(current).filter(JPA_QUERY::contains)
                         .filter(type -> !terminal.equals("execute") || type.equals("StoredProcedureQuery")).isPresent();
             }
-        }
-        return false;
-    }
-
-    private static boolean jdbcClient(MethodCallExpr chain, String terminal) {
-        Expression current = chain;
-        if (!terminal.equals("update")) {
-            if (!chain.getNameAsString().equals("query")) {
-                return false;
-            }
-            current = chain.getScope().map(Nodes::unwrap).orElse(null);
-        }
-        for (int i = 0; i < MAX_CHAIN && current instanceof MethodCallExpr step; i++) {
-            if (step.getNameAsString().equals("sql")) {
-                return receiverIs(step, "JdbcClient");
-            }
-            if (!JDBC_CLIENT_OPTIONS.contains(step.getNameAsString())) {
-                return false;
-            }
-            current = step.getScope().map(Nodes::unwrap).orElse(null);
         }
         return false;
     }

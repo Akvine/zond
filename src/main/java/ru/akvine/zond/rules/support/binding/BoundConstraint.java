@@ -120,7 +120,7 @@ public final class BoundConstraint {
         }).orElse(false);
     }
 
-    private static Optional<BigDecimal> limit(AnnotationExpr annotation, String name) {
+    public static Optional<BigDecimal> limit(AnnotationExpr annotation, String name) {
         for (Expression argument : AnnotationValues.expressions(annotation, Set.of(name))) {
             Object value = ConstantValues.evaluate(argument).orElse(null);
             if (value instanceof Number || value instanceof String) {

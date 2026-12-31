@@ -10,19 +10,26 @@ import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.stmt.BlockStmt;
 import com.github.javaparser.ast.stmt.Statement;
 import ru.akvine.zond.rules.support.BatchArgument;
+import ru.akvine.zond.rules.support.BatchStreams;
 import ru.akvine.zond.rules.support.CallGraph;
 import ru.akvine.zond.rules.support.ConstantValues;
 import ru.akvine.zond.rules.support.DaoApi;
 import ru.akvine.zond.rules.support.DatabaseExecution;
 import ru.akvine.zond.rules.support.DatabaseIterations;
 import ru.akvine.zond.rules.support.DatabasePartitions;
+import ru.akvine.zond.rules.support.JdbcBatches;
+import ru.akvine.zond.rules.support.JdbcBindings;
+import ru.akvine.zond.rules.support.JdbcClientCall;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.QueryTexts;
 import ru.akvine.zond.rules.support.SqlTokens;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
 
@@ -37,7 +44,8 @@ public final class BatchQueries {
 
     public static boolean covers(MethodCallExpr terminal, CallGraph graph) {
         String method = terminal.getNameAsString();
-        if (terminal.getScope().isEmpty() || !DaoApi.jpaExecution(method) && !BUILDERS.contains(method)) {
+        if (terminal.getScope().isEmpty() || !DaoApi.jpaExecution(method) && !BUILDERS.contains(method)
+                && !JdbcClientCall.result(method) && !DaoApi.templateMethod(method)) {
             return false;
         }
         Predicate<Expression> source = DatabasePartitions.sourceOf(terminal);
@@ -50,6 +58,15 @@ public final class BatchQueries {
         }
         if (!DatabaseExecution.executes(terminal)) {
             return false;
+        }
+        JdbcClientCall client = JdbcClientCall.of(terminal);
+        if (client != null && client.sql() != null) {
+            JdbcBindings values = JdbcBindings.at(client, terminal);
+            return values != null && jdbc(client.sql().getArgument(0), values.named(), source);
+        }
+        if (DaoApi.templateMethod(method) && terminal.getArguments().size() >= 2 && JdbcBatches.isNamedTemplate(scope)) {
+            Map<String, Expression> named = new HashMap<>();
+            return JdbcBindings.read(named, terminal.getArgument(1)) && jdbc(terminal.getArgument(0), named, source);
         }
         List<MethodCallExpr> bindings = new ArrayList<>();
         if (scope instanceof NameExpr name) {
@@ -113,10 +130,24 @@ public final class BatchQueries {
                 return false;
             }
             String parameter = key instanceof String ? ":" + key : "?" + key;
-            if (seen.add(parameter) && BatchArgument.matches(binding.getArgument(1), source)) {
+            if (seen.add(parameter) && BatchArgument.matches(binding.getArgument(1), source, BatchStreams::materialization)) {
                 batches.add(parameter);
             }
         }
+        return inClause(sql, batches);
+    }
+
+    public static boolean jdbc(Expression statement, Map<String, Expression> named, Predicate<Expression> source) {
+        Set<String> batches = new HashSet<>();
+        for (Map.Entry<String, Expression> entry : named.entrySet()) {
+            if (BatchArgument.matches(entry.getValue(), source, BatchStreams::materialization)) {
+                batches.add(":" + entry.getKey());
+            }
+        }
+        return !batches.isEmpty() && QueryTexts.constant(statement).filter(sql -> inClause(sql, batches)).isPresent();
+    }
+
+    public static boolean inClause(String sql, Set<String> batches) {
         if (batches.isEmpty()) {
             return false;
         }

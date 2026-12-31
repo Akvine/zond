@@ -22,8 +22,11 @@ import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.loaders.ProjectDeclarations;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
-import ru.akvine.zond.rules.AbstractRule;
+import ru.akvine.zond.rules.AbstractFlowRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.flow.FlowAnalysis;
+import ru.akvine.zond.rules.flow.VarargsFactory;
+import ru.akvine.zond.rules.support.CodeContexts;
 import ru.akvine.zond.rules.support.ConstantValues;
 import ru.akvine.zond.rules.support.Guards;
 import ru.akvine.zond.rules.support.LocalTypes;
@@ -34,15 +37,31 @@ import ru.akvine.zond.rules.support.Types;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 @Component
-public class NullVarargsArrayRule extends AbstractRule {
+public class NullVarargsArrayRule extends AbstractFlowRule {
     @Override
-    public List<Violation> check(SourceFile sourceFile) {
+    public Set<FlowAnalysis.Kind> kinds() {
+        return Set.of(FlowAnalysis.Kind.NULL_VARARGS_ARRAY);
+    }
+
+    @Override
+    public List<Violation> checkProject(List<SourceFile> sourceFiles, Set<FlowAnalysis.Kind> requested) {
+        List<Violation> violations = new ArrayList<>();
+        for (SourceFile source : sourceFiles) {
+            violations.addAll(projectCalls(source));
+        }
+        violations.addAll(super.checkProject(sourceFiles, requested));
+        return violations;
+    }
+
+    public List<Violation> projectCalls(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
         for (NullLiteralExpr literal : sourceFile.nodesOf(NullLiteralExpr.class)) {
             Node target = outer(literal).getParentNode().orElse(null);
-            if (lastArgument(target, literal) && requiresArray(target, true)) {
+            if (lastArgument(target, literal) && requiresArray(target, true)
+                    && !CodeContexts.handlesRuntimeFailure(target, "NullPointerException")) {
                 violations.add(violation(sourceFile, literal, "Литерал null передаётся как весь массив varargs."
                         + " Обращение к массиву может вызвать NullPointerException. Передайте пустой массив"
                         + " или явно укажите тип элемента, если нужен один элемент null"));
@@ -67,9 +86,9 @@ public class NullVarargsArrayRule extends AbstractRule {
 
     public boolean requiresArray(Node target, boolean followDelegate) {
         if (target instanceof MethodCallExpr call) {
-            if (call.getArguments().size() == 1 && call.getNameAsString().equals("asList")
-                    && MethodCalls.isStaticCallOn(call, "java.util.Arrays")) {
-                return true;
+            if (VarargsFactory.of(call) != VarargsFactory.NONE) {
+                // Прямые вызовы JDK проверяет потоковый анализ с учётом статического типа массива.
+                return !followDelegate;
             }
             return method(call).filter(declaration -> readsArray(declaration, call.getArguments().size(), followDelegate))
                     .isPresent();

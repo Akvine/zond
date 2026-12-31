@@ -57,6 +57,10 @@ public final class JpqlPaths {
                 first.orElse(null) == type ? first : Optional.empty());
     }
 
+    public Optional<ClassOrInterfaceDeclaration> entity(String name) {
+        return entities.getOrDefault(name, Optional.empty());
+    }
+
     public Set<String> missing(String query, Optional<MethodDeclaration> repositoryMethod) {
         String text = SqlLexer.mask(query);
         if (text.indexOf('#') >= 0 || text.contains("${")) {
@@ -98,7 +102,7 @@ public final class JpqlPaths {
                         JpaProperties.typeOf(type, Arrays.asList(PATH.split(target.substring(dot + 1))), classes));
             }
         }
-        return entities.getOrDefault(target, Optional.empty());
+        return entity(target);
     }
 
     public static final class Scope {

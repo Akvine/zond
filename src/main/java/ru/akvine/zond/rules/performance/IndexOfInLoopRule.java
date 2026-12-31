@@ -11,8 +11,6 @@ import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
-import ru.akvine.zond.rules.AbstractRule;
-import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
@@ -28,7 +26,7 @@ import java.util.Set;
  * в {@code Map<элемент, индекс>}, а в цикле индекс берется из нее за O(1).
  */
 @Component
-public class IndexOfInLoopRule extends AbstractRule implements ProjectRule {
+public class IndexOfInLoopRule extends RepeatedSearchRule {
     private static final Set<String> INDEX_SEARCH = Set.of("indexOf", "lastIndexOf");
 
     @Override
@@ -44,23 +42,25 @@ public class IndexOfInLoopRule extends AbstractRule implements ProjectRule {
     @Override
     public List<Violation> checkProject(List<SourceFile> sources) {
         List<Violation> findings = new ArrayList<>();
-        MembershipSources inputs = new MembershipSources(sources);
+        MembershipSources inputs = inputs(sources);
         for (SourceFile source : sources) {
             for (MethodCallExpr call : source.nodesOf(MethodCallExpr.class)) {
                 if (INDEX_SEARCH.contains(call.getNameAsString()) && !TestClasses.isInside(call)) {
-                    add(findings, source, call, inputs.repeated(call), call.getNameAsString());
+                    add(findings, source, call, inputs, call.getNameAsString());
                 }
             }
             for (MethodReferenceExpr reference : source.nodesOf(MethodReferenceExpr.class)) {
                 if (INDEX_SEARCH.contains(reference.getIdentifier()) && !TestClasses.isInside(reference)) {
-                    add(findings, source, reference, inputs.repeated(reference), reference.getIdentifier());
+                    add(findings, source, reference, inputs, reference.getIdentifier());
                 }
             }
         }
         return findings;
     }
 
-    public void add(List<Violation> findings, SourceFile source, Node site, MembershipSources.Repeated match, String method) {
+    public void add(List<Violation> findings, SourceFile source, Node site, MembershipSources inputs, String method) {
+        MembershipSources.Repeated match = site instanceof MethodCallExpr call
+                ? inputs.repeated(call) : inputs.repeated((MethodReferenceExpr) site);
         if (match == null || match.origin().mapValues()) {
             return;
         }
@@ -77,7 +77,7 @@ public class IndexOfInLoopRule extends AbstractRule implements ProjectRule {
                     + position + " каждого элемента.";
         }
         Node location = site instanceof MethodCallExpr call ? call.getName() : site;
-        findings.add(violation(source, location, message));
+        findings.add(MembershipTrace.explain(violation(source, location, message), inputs, match, explainPaths()));
     }
 
     @Override

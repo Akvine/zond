@@ -253,10 +253,12 @@ class LockAndSchemaRulesTest {
                 .source("ClientRepository.java", CLIENT_REPOSITORY)
                 .write("db/migration/V1__init.sql", CLIENTS_TABLE);
 
-        // email и (last_name, first_name) под индексом; логический флаг, поиск по части строки, без учета
-        // регистра, по ключу, запрос из @Query, условия через Or и вложенное свойство правило не оценивает
+        // Поиск по телефону требует проверки и для JPQL, и для ветви OR с другим индексированным полем.
+        // Для подстроки и поиска без учёта регистра действуют отдельные правила.
         List<Violation> violations = project.check(rule);
-        assertThat(violations).extracting(Violation::line).containsExactly(3, 5, 7, 8, 15, 17);
+        assertThat(violations).extracting(Violation::line).containsExactly(3, 5, 7, 8, 12, 14, 15, 17);
+        assertThat(violations.get(4).message()).contains("clients.phone");
+        assertThat(violations.get(5).message()).contains("OR", "phone");
         assertThat(violations.get(0).message()).contains("findByPhone").contains("'phone'").contains("'clients'");
         assertThat(rule.confidence()).isEqualTo(Confidence.SUSPICION);
 

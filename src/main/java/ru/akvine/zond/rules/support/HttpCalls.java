@@ -83,7 +83,7 @@ public class HttpCalls {
                 && HTTP_METHODS.contains(reference.getIdentifier());
         boolean declarative = MethodReferences.ownerOf(reference, classes)
                 .filter(owner -> HttpEndpoints.matches(reference, owner)).isPresent();
-        return known || declarative ? Optional.of(Nodes.text(reference)) : Optional.empty();
+        return known || declarative ? Optional.of(Nodes.referenceLabel(reference)) : Optional.empty();
     }
 
     private Optional<String> describe(Node node, boolean guessByClientName) {

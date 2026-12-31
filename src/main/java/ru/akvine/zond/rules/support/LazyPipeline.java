@@ -18,6 +18,8 @@ public final class LazyPipeline {
             "flatMapToLong", "flatMapToDouble", "filter", "peek", "limit", "skip", "sorted", "boxed",
             "distinct", "sequential", "parallel", "unordered", "onClose", "takeWhile", "dropWhile",
             "asLongStream", "asDoubleStream", "mapMulti", "mapMultiToInt", "mapMultiToLong", "mapMultiToDouble");
+    private static final Set<String> OPTIONAL_CALLBACKS = Set.of("orElseGet", "orElseThrow", "or", "ifPresent",
+            "map", "filter", "flatMap");
     private static final Set<String> REACTIVE = Set.of("Flux", "Mono");
     private static final Set<String> REACTIVE_STAGES = Set.of(
             "map", "flatMap", "filter", "concatMap", "doOnNext", "doOnSuccess", "doOnError", "take",
@@ -45,7 +47,12 @@ public final class LazyPipeline {
         if (receiver == null || name.equals("onClose")) {
             return false;
         }
-        if (receiver instanceof MethodCallExpr factory && optionalSkipsCallback(factory, name)) {
+        if (name.equals("generate") && TraversalSource.origin(operation) != null) {
+            return unconsumed(operation, true, MAX_LINKS);
+        }
+        if (OPTIONAL_CALLBACKS.contains(name)
+                && LocalTypes.initialExpression(receiver) instanceof MethodCallExpr factory
+                && optionalSkipsCallback(factory, name)) {
             return true;
         }
         if (!STAGES.contains(name) && !REACTIVE_STAGES.contains(name)) {
@@ -63,14 +70,14 @@ public final class LazyPipeline {
         if (!(method.equals("of") || method.equals("ofNullable") || method.equals("empty"))) {
             return false;
         }
-        String type = factory.getScope().map(Object::toString).orElse("");
-        if (!type.equals("Optional") && !type.equals("java.util.Optional")) {
+        if (!LibrarySymbols.on(factory, "java.util.Optional")) {
             return false;
         }
         boolean empty = method.equals("empty") || method.equals("ofNullable") && factory.getArguments().size() == 1
                 && factory.getArgument(0).isNullLiteralExpr();
         return switch (operation) {
-            case "orElseGet", "orElseThrow", "or" -> method.equals("of");
+            case "orElseGet", "orElseThrow", "or" -> method.equals("of") || method.equals("ofNullable")
+                    && factory.getArguments().size() == 1 && IterationUse.nonNull(factory.getArgument(0));
             case "map", "filter", "flatMap", "ifPresent" -> empty;
             default -> false;
         };

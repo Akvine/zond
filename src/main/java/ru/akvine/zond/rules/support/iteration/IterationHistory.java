@@ -5,6 +5,7 @@ import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import ru.akvine.zond.rules.support.Branches;
+import ru.akvine.zond.rules.support.LocalDefinitions;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.iteration.IteratorChecks.Kind;
@@ -21,9 +22,8 @@ import java.util.Set;
 
 /** Упорядочивает только обращения к итераторам и изменения их источников в одном методе. */
 public final class IterationHistory {
-    private static final Set<String> STRUCTURAL = Set.of("add", "addAll", "addFirst", "addLast", "remove",
-            "removeFirst", "removeLast", "removeAll", "removeIf", "retainAll", "clear", "push", "pop", "poll",
-            "pollFirst", "pollLast", "offer", "offerFirst", "offerLast");
+    private final ListEffects effects;
+    private final Set<Node> indirectSizeChanges = Collections.newSetFromMap(new IdentityHashMap<>());
     private static final int MAX_HISTORY = 64;
     private final Map<Node, Deque<MethodCallExpr>> actions = new IdentityHashMap<>();
     private final Map<IterationOrigin, Deque<MethodCallExpr>> writes = new HashMap<>();
@@ -31,12 +31,37 @@ public final class IterationHistory {
     private final Map<MethodCallExpr, Node> writers = new IdentityHashMap<>();
     private final Set<Node> truncated = Collections.newSetFromMap(new IdentityHashMap<>());
 
-    public static boolean writes(MethodCallExpr call) {
-        return STRUCTURAL.contains(call.getNameAsString());
+    public IterationHistory(ListEffects effects) {
+        this.effects = effects;
     }
 
-    public void recordWrite(MethodCallExpr call, Expression collection) {
-        record(writes, incomplete, IterationView.of(collection).origin(), call);
+    public static boolean writes(MethodCallExpr call) {
+        return ListMutation.structural(call);
+    }
+
+    public void recordWrite(MethodCallExpr call) {
+        for (ListMutation change : effects.changes(call)) {
+            if (!ListMutation.iteratorChange(change.operation())) {
+                continue;
+            }
+            if (change.changesSize() && change.operation() != call) {
+                indirectSizeChanges.add(call);
+            }
+            Expression storage = ListStorage.iterationSource(change.receiver());
+            record(writes, incomplete, IterationView.of(storage).origin(), call);
+        }
+    }
+
+    /** Проверка hasNext относится к окну. Версия итератора относится ко всему исходному списку. */
+    public static IterationOrigin origin(IterationCursor cursor) {
+        if (cursor.creation() != null && cursor.creation().getScope().isPresent() && !cursor.enumeration()) {
+            Expression receiver = cursor.creation().getScope().get();
+            Expression backing = ListStorage.iterationSource(receiver);
+            if (backing != receiver) {
+                return IterationView.of(backing).origin();
+            }
+        }
+        return cursor.view().origin();
     }
 
     private <K> void record(Map<K, Deque<MethodCallExpr>> index, Set<K> dropped, K key, MethodCallExpr call) {
@@ -59,7 +84,7 @@ public final class IterationHistory {
                 && (use.getNameAsString().equals("remove") || use.getNameAsString().equals("add"))) {
             // Изменение через итератор обновляет его собственное состояние, но инвалидирует соседние позиции.
             writers.put(use, cursor.key());
-            record(writes, incomplete, cursor.view().origin(), use);
+            record(writes, incomplete, origin(cursor), use);
         }
         return result;
     }
@@ -81,7 +106,25 @@ public final class IterationHistory {
         boolean invalidated = changed != null && !cursor.view().concurrent()
                 && IterationGuards.earlier(cursor.creation(), changed)
                 && !Branches.guardedBeforeOnNormalPath(changed, use);
+        if (invalidated && use.getNameAsString().equals("next") && emptiedSlice(cursor, changed)) {
+            return IterationGuards.available(cursor, use, changed, changed, false) ? null : Kind.NEXT;
+        }
         return state.problem(use, changed, invalidated);
+    }
+
+    /** Итератор AbstractList.SubList проверяет остаток окна до обращения к итератору исходного списка. */
+    public boolean emptiedSlice(IterationCursor cursor, MethodCallExpr write) {
+        if (!write.getNameAsString().equals("clear") || write.getScope().isEmpty()
+                || cursor.creation() == null || cursor.creation().getScope().isEmpty()) {
+            return false;
+        }
+        LocalDefinitions local = effects.definitions(Nodes.invocationOwner(write).orElse(write));
+        ListStorage input = ListStorage.of(cursor.creation().getScope().get(), local);
+        if (input.slice() == null || input.layout() != ListStorage.Layout.LINKED
+                && input.layout() != ListStorage.Layout.VECTOR) {
+            return false;
+        }
+        return input.slice() == ListStorage.of(write.getScope().get(), local).slice();
     }
 
     private static boolean repeated(IterationCursor cursor, MethodCallExpr use) {
@@ -93,14 +136,15 @@ public final class IterationHistory {
         if (cursor.view() == null) {
             return null;
         }
-        Deque<MethodCallExpr> history = writes.get(cursor.view().origin());
+        Deque<MethodCallExpr> history = writes.get(origin(cursor));
         if (history == null) {
             return null;
         }
         Iterator<MethodCallExpr> previous = history.descendingIterator();
         while (previous.hasNext()) {
             MethodCallExpr write = previous.next();
-            if (writers.get(write) != cursor.key() && sameExecution(write, use) && !Branches.areExclusive(write, use)) {
+            if (writers.get(write) != cursor.key() && sameExecution(write, use) && !Branches.areExclusive(write, use)
+                    && cursor.view().origin().unchanged(cursor.creation(), write)) {
                 return write;
             }
         }
@@ -118,7 +162,8 @@ public final class IterationHistory {
             return size;
         }
         for (MethodCallExpr change : changes) {
-            if (!IterationGuards.earlier(change, cursor.creation()) || !sameExecution(change, use)
+            if (!writes(change) && !indirectSizeChanges.contains(change)
+                    || !IterationGuards.earlier(change, cursor.creation()) || !sameExecution(change, use)
                     || Branches.areExclusive(change, use)) {
                 continue;
             }

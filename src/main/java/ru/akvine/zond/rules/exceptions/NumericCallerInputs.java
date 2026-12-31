@@ -71,7 +71,7 @@ public final class NumericCallerInputs {
         boolean closed = method != null && method.isPrivate() && !method.getParameters().isEmpty()
                 && !Nodes.isInNestedScope(site, method);
         int index = closed ? CallerGuards.parameterIndex(method, input) : -1;
-        List<CallGraph.Call> entries = closed ? guards.callsTo(method) : List.of();
+        List<CallGraph.Invocation> entries = closed ? guards.callsTo(method) : List.of();
         if (entries.isEmpty()) {
             return next == null ? NumericAlternatives.at(parse) : NumericAlternatives.at(parse, input, next::reaches);
         }
@@ -80,7 +80,7 @@ public final class NumericCallerInputs {
         }
         remaining -= entries.size();
         NumericAlternatives result = new NumericAlternatives(null, null, false, false);
-        for (CallGraph.Call edge : entries) {
+        for (CallGraph.Invocation edge : entries) {
             MethodCallExpr call = edge.site();
             if (index >= call.getArguments().size()) {
                 result = result.merge(NumericAlternatives.UNKNOWN);

@@ -12,6 +12,7 @@ import com.github.javaparser.ast.expr.VariableDeclarationExpr;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Function;
 
 /** Вычисляет выражения в Java-типах. Значение параметра действует только в рамках одного вызова. */
 public final class ConstantEvaluator {
@@ -19,10 +20,21 @@ public final class ConstantEvaluator {
     private static final ConstantEvaluator UNBOUND = new ConstantEvaluator(null, null);
     private final Parameter parameter;
     private final Object argument;
+    private final Function<Expression, Optional<Object>> context;
 
     private ConstantEvaluator(Parameter parameter, Object argument) {
+        this(parameter, argument, null);
+    }
+
+    private ConstantEvaluator(Parameter parameter, Object argument, Function<Expression, Optional<Object>> context) {
+        this.context = context;
         this.parameter = parameter;
         this.argument = argument;
+    }
+
+    /** Подстановка по месту вызова. Типы литералов, сужения и переполнение остаются общими для всех правил. */
+    public static ConstantEvaluator contextual(Function<Expression, Optional<Object>> context) {
+        return new ConstantEvaluator(null, null, context);
     }
 
     public static ConstantEvaluator unbound() {
@@ -89,6 +101,13 @@ public final class ConstantEvaluator {
         }
         if (value.isTextBlockLiteralExpr()) {
             return Optional.of(value.asTextBlockLiteralExpr().asString());
+        }
+        if (context != null && (value.isNameExpr() || value.isMethodCallExpr()
+                || value.isUnaryExpr() || value.isAssignExpr())) {
+            Optional<Object> resolved = context.apply(value);
+            if (resolved.isPresent()) {
+                return resolved;
+            }
         }
         if (value.isUnaryExpr()) {
             return unary(value.asUnaryExpr(), depth);

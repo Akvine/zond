@@ -5,7 +5,7 @@ import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.rules.support.CallGraph;
-import ru.akvine.zond.rules.support.CallGraph.Call;
+import ru.akvine.zond.rules.support.CallGraph.Invocation;
 import ru.akvine.zond.rules.support.ExecutionSources;
 import ru.akvine.zond.rules.support.LogBindings.Field;
 import ru.akvine.zond.rules.support.Nodes;
@@ -23,10 +23,10 @@ public final class DiagnosticCallers {
     private static final int MAX_CALLS = 72;
     private static final int MAX_DEPTH = 4;
     private final Map<CompilationUnit, SourceFile> files = new IdentityHashMap<>();
-    private final Map<MethodDeclaration, List<Call>> sites = new IdentityHashMap<>();
+    private final Map<MethodDeclaration, List<Invocation>> sites = new IdentityHashMap<>();
     private final Map<Node, Map<Sink, PrivateValue>> reported = new IdentityHashMap<>();
     private final List<SourceFile> sources;
-    private CallGraph.Incoming incoming;
+    private CallGraph.Invocations incoming;
 
     public DiagnosticCallers(List<SourceFile> sources) {
         this.sources = sources;
@@ -35,9 +35,9 @@ public final class DiagnosticCallers {
         }
     }
 
-    public List<Call> calls(MethodDeclaration target) {
+    public List<Invocation> calls(MethodDeclaration target) {
         if (incoming == null) {
-            incoming = CallGraph.incoming(sources);
+            incoming = CallGraph.invocations(sources);
         }
         return sites.computeIfAbsent(target, incoming::uniqueCallsTo);
     }
@@ -57,7 +57,7 @@ public final class DiagnosticCallers {
         private final List<Field> fields;
         private final DiagnosticFlow flow;
         private final List<Finding> result;
-        private final List<Call> chain = new ArrayList<>();
+        private final List<Invocation> chain = new ArrayList<>();
         private int remaining = MAX_CALLS;
 
         public Search(Node sink, Sink kind, List<Field> fields, DiagnosticFlow flow, List<Finding> result) {
@@ -74,7 +74,7 @@ public final class DiagnosticCallers {
                     || kind == Sink.EXCEPTION && known.disclosed()) {
                 return;
             }
-            for (Call call : calls(target)) {
+            for (Invocation call : calls(target)) {
                 if (--remaining < 0) {
                     break;
                 }
@@ -97,8 +97,8 @@ public final class DiagnosticCallers {
                         DiagnosticIndex.add(result, source, call.site(), kind, fresh);
                     }
                 }
-                if (replay.dependsOnArguments()) {
-                    visit(call.caller(), known.or(additional));
+                if (replay.dependsOnArguments() && call.caller() instanceof MethodDeclaration caller) {
+                    visit(caller, known.or(additional));
                 }
                 chain.removeLast();
             }

@@ -23,6 +23,8 @@ public final class JavaApiTypes {
     private static final Set<String> COLLECTIONS = Set.of(
             "Collection", "List", "Set", "Map", "Queue", "Deque", "ArrayList", "LinkedList", "HashSet",
             "HashMap", "LinkedHashSet", "LinkedHashMap", "TreeMap", "TreeSet", "ArrayDeque", "ConcurrentHashMap");
+    private static final Set<String> TEXT_CONVERSIONS = Set.of("Integer", "Long", "Byte", "Short", "Character",
+            "Double", "Float", "Boolean");
     private static final Set<String> CHAR_SEQUENCES = Set.of("String", "StringBuilder", "StringBuffer", "CharSequence");
     private static final Set<String> STREAMS = Set.of("Stream", "IntStream", "LongStream", "DoubleStream");
 
@@ -45,6 +47,15 @@ public final class JavaApiTypes {
                 default -> Optional.empty();
             };
         }
+        if (textConversion(call, name, arity)) {
+            return Optional.of("String");
+        }
+        if (arity == 1 && name.equals("charAt")) {
+            return receiver(call, CHAR_SEQUENCES, "char");
+        }
+        if (arity == 1 && (name.equals("codePointAt") || name.equals("codePointBefore"))) {
+            return receiver(call, Set.of("String", "StringBuilder", "StringBuffer"), "int");
+        }
         if (name.equals("nextToken") && arity == 1 && isString(call.getArgument(0))) {
             return tokenizerResult(call, "String");
         }
@@ -62,6 +73,26 @@ public final class JavaApiTypes {
                     .map(type -> MATH_BINARY.contains(name) ? "double" : type);
         }
         return Optional.empty();
+    }
+
+    public static boolean textConversion(MethodCallExpr call, String name, int arity) {
+        if (name.equals("valueOf") || name.equals("copyValueOf")) {
+            return (arity == 1 || arity == 3) && staticOwner(call, "java.lang.String");
+        }
+        if (arity != 1 && arity != 2) {
+            return false;
+        }
+        return switch (name) {
+            case "toString" -> staticOwner(call, "java.util.Objects")
+                    || arity == 1 && TEXT_CONVERSIONS.stream().anyMatch(type -> staticOwner(call, "java.lang." + type))
+                    || arity == 2 && (staticOwner(call, "java.lang.Integer") || staticOwner(call, "java.lang.Long"));
+            case "toUnsignedString" -> staticOwner(call, "java.lang.Integer") || staticOwner(call, "java.lang.Long");
+            case "toHexString" -> arity == 1 && (staticOwner(call, "java.lang.Integer") || staticOwner(call, "java.lang.Long")
+                    || staticOwner(call, "java.lang.Float") || staticOwner(call, "java.lang.Double"));
+            case "toBinaryString", "toOctalString" -> arity == 1
+                    && (staticOwner(call, "java.lang.Integer") || staticOwner(call, "java.lang.Long"));
+            default -> false;
+        };
     }
 
     public static Optional<String> receiver(MethodCallExpr call, Set<String> owners, String result) {

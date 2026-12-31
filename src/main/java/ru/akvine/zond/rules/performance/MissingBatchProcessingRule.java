@@ -1,7 +1,12 @@
 package ru.akvine.zond.rules.performance;
 
+import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.MethodReferenceExpr;
+import com.github.javaparser.ast.stmt.CatchClause;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
@@ -9,33 +14,31 @@ import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
+import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.support.DatabaseExecution;
+import ru.akvine.zond.rules.performance.WriteCommands.Kind;
+import ru.akvine.zond.rules.support.CallGraph;
+import ru.akvine.zond.rules.support.CallbackLoops;
+import ru.akvine.zond.rules.support.DatabaseIterations;
 import ru.akvine.zond.rules.support.DatabasePartitions;
-import ru.akvine.zond.rules.support.JdbcBatches;
-import ru.akvine.zond.rules.support.JdbcReceivers;
-import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Loops;
-import ru.akvine.zond.rules.support.MethodCalls;
-import ru.akvine.zond.rules.support.Repositories;
-import ru.akvine.zond.rules.support.Types;
+import ru.akvine.zond.rules.support.Nodes;
 
+import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
-import java.util.Set;
-import java.util.regex.Pattern;
 
 @Component
-public class MissingBatchProcessingRule extends AbstractRule {
-    private static final String UPDATE = "update";
-    private static final String EXECUTE_UPDATE = "executeUpdate";
+public class MissingBatchProcessingRule extends AbstractRule implements ProjectRule {
+    private final int targetJava;
 
-    private static final Set<String> QUERY_TYPES = Set.of("Query", "TypedQuery", "MutationQuery", "NativeQuery");
-    private static final Set<String> ENTITY_MANAGER_TYPES = Set.of("EntityManager", "Session");
+    public MissingBatchProcessingRule() {
+        this(0);
+    }
 
-    private static final Pattern ENTITY_MANAGER =
-            Pattern.compile("^(em|session)$|.*entitymanager.*", Pattern.CASE_INSENSITIVE);
-    private static final Set<String> ENTITY_MANAGER_WRITES = Set.of("persist", "merge");
+    @Autowired
+    public MissingBatchProcessingRule(@Value("${zond.scan.target-java:0}") int targetJava) {
+        this.targetJava = targetJava;
+    }
 
     @Override
     public String code() {
@@ -44,31 +47,97 @@ public class MissingBatchProcessingRule extends AbstractRule {
 
     @Override
     public String description() {
-        return "Сканирует код и ищет запись в БД по одному элементу в цикле через JdbcTemplate, Statement"
-                + " и EntityManager";
+        return "Ищет поштучную запись через JDBC, JdbcClient, JdbcTemplate, Hibernate и JPA, в том числе пакет размером в одну строку";
     }
 
     @Override
-    public List<Violation> check(SourceFile sourceFile) {
-        // Вызовы репозиториев в цикле ловит отдельное правило
-        return sourceFile.nodesOf(MethodCallExpr.class).stream()
-                .filter(Loops::isRepeated)
-                .flatMap(call -> findAdvice(call)
-                        .filter(advice -> !DatabasePartitions.bindsChunk(call))
-                        .map(advice -> report(sourceFile, call, advice))
-                        .stream())
-                .toList();
+    public List<Violation> checkProject(List<SourceFile> sources) {
+        CallGraph graph = CallGraph.of(sources);
+        RepeatedExecutions repeated = new RepeatedExecutions(graph, targetJava, DatabaseIterations::overData);
+        WriteCommands commands = new WriteCommands(graph);
+        CallbackLoops callbacks = new CallbackLoops(targetJava);
+        DataSteps steps = new DataSteps(sources);
+        List<Violation> results = new ArrayList<>();
+        for (SourceFile file : sources) {
+            for (MethodCallExpr call : file.nodesOf(MethodCallExpr.class)) {
+                if (!WriteCommands.candidate(call) || !RepeatedExecutions.active(call)) {
+                    continue;
+                }
+                if (call.getNameAsString().equals("batchUpdate") && WriteBatches.explicitOne(call)) {
+                    results.add(report(file, call, Kind.UNIT_SIZE, null, steps));
+                    continue;
+                }
+                Kind kind = commands.command(call);
+                if (kind == null || DatabasePartitions.bindsChunk(call) || DatabasePartitions.consumesBatch(call)) {
+                    continue;
+                }
+                if (kind == Kind.FORWARDED) {
+                    commands.forwarded(call, repeated).ifPresent(origin ->
+                            results.add(report(file, call, kind, origin, steps)));
+                    continue;
+                }
+                MethodCallExpr callback = kind == Kind.STATEMENT ? WriteCommands.enclosingJdbc(call.getScope().orElseThrow()) : null;
+                MethodCallExpr site = callback == null ? call : callback;
+                boolean direct = repeated.repeated(site);
+                RepeatedExecutions.Origin origin = direct ? null : repeated.throughCaller(site).orElse(null);
+                if (origin != null || direct) {
+                    results.add(report(file, call, kind, origin, steps));
+                }
+            }
+            for (MethodReferenceExpr reference : file.nodesOf(MethodReferenceExpr.class)) {
+                if (!WriteReferences.candidate(reference) || !RepeatedExecutions.active(reference)
+                        || DatabasePartitions.consumesBatch(reference)) {
+                    continue;
+                }
+                MethodCallExpr operation = callbacks.operation(reference).orElse(null);
+                if (operation != null && callbacks.mayRepeat(reference)) {
+                    Kind kind = WriteReferences.command(reference, operation);
+                    if (kind != null) {
+                        results.add(report(file, reference, kind, null, steps));
+                    }
+                }
+            }
+        }
+        return results;
     }
 
-    private Violation report(SourceFile file, MethodCallExpr call, String advice) {
-        String expression = "'" + call.getScope().orElseThrow() + "." + call.getNameAsString() + "(...)' в цикле. ";
-        if (DatabaseExecution.managedChange(call) || ENTITY_MANAGER_WRITES.contains(call.getNameAsString())) {
-            return violation(file, call, expression + "Изменения могут быть отложены до flush или объединены."
-                    + " Проверьте фактический размер пакета и необходимость вызова для уже управляемых объектов.")
-                    .withConfidence(Confidence.SUSPICION);
+    public Violation report(SourceFile file, Expression call, Kind kind, RepeatedExecutions.Origin origin, DataSteps steps) {
+        String name = call instanceof MethodReferenceExpr ref ? ref.getIdentifier() : call.asMethodCallExpr().getNameAsString();
+        String operation = call instanceof MethodReferenceExpr reference ? "'" + Nodes.referenceLabel(reference) + "'"
+                : "'" + Nodes.receiverLabel(call.asMethodCallExpr().getScope().orElseThrow()) + "." + name + "(...)'";
+        String where = origin == null ? " при обходе данных" : " при обходе данных в '" + origin.place() + "'";
+        String detail = switch (kind) {
+            case BATCH -> " В пакете по одной строке. Накапливайте несколько строк перед отправкой и обработайте остаток.";
+            case MANAGED -> " Изменения могут быть отложены до flush или объединены."
+                    + " Проверьте фактический размер пакета и необходимость вызова для уже управляемых объектов.";
+            case STATEMENT, FORWARDED -> " Возможна отдельная команда SQL для каждого элемента."
+                    + " Проверьте, можно ли собрать строки через addBatch() и отправить их одним executeBatch().";
+            case QUERY -> " Запрос на изменение выполняется отдельно для каждого элемента."
+                    + " Проверьте возможность общего запроса с учётом каскадов и состояния контекста.";
+            case TEMPLATE -> " Возможна отдельная команда SQL для каждого элемента."
+                    + " Для пакетной записи рассмотрите JdbcTemplate.batchUpdate(...).";
+            case UNIT_SIZE -> " Размер пакета равен единице. Увеличьте его, если драйвер поддерживает пакетную запись.";
+        };
+        boolean recovery = (origin == null ? call : origin.site()).findAncestor(CatchClause.class).isPresent();
+        if (recovery) {
+            detail = " Запись выполняется при обработке ошибки. Проверьте стоимость при массовых сбоях."
+                    + " Учитывайте, что для отдельных задач может требоваться независимая фиксация результата.";
         }
-        return violation(file, call, expression + "Возможна отдельная команда SQL для каждого элемента. "
-                + "Для пакетной записи " + advice);
+        Violation finding = violation(file, DataSteps.location(call), operation + where + "." + detail);
+        if (recovery || kind == Kind.MANAGED || origin != null && !origin.exact()) {
+            finding = finding.withConfidence(Confidence.SUSPICION);
+        }
+        if (!explainPaths()) {
+            return finding;
+        }
+        if (kind != Kind.UNIT_SIZE) {
+            Node start = origin == null ? Loops.enclosingIteration(call).orElse(call) : origin.site();
+            if (start != call) {
+                steps.add(start, "Повторение при обработке данных");
+            }
+        }
+        steps.add(call, "Вызов " + name + "(...)");
+        return steps.finish(finding);
     }
 
     @Override
@@ -79,55 +148,5 @@ public class MissingBatchProcessingRule extends AbstractRule {
     @Override
     public ErrorType errorType() {
         return ErrorType.PERFORMANCE;
-    }
-
-    /**
-     * @return как сделать то же пакетно, если вызов - поэлементная запись в БД
-     */
-    private Optional<String> findAdvice(MethodCallExpr call) {
-        if (call.getScope().isEmpty()) {
-            return Optional.empty();
-        }
-
-        Expression scope = call.getScope().get();
-        String receiver = MethodCalls.receiverName(scope);
-        String method = call.getNameAsString();
-        if (UPDATE.equals(method) && JdbcBatches.isJdbcTemplate(scope)) {
-            return Optional.of("используйте batchUpdate(...)");
-        }
-        if (EXECUTE_UPDATE.equals(method) && isUpdateStatement(scope, receiver)) {
-            return Optional.of("используйте addBatch() и executeBatch()");
-        }
-        if (ENTITY_MANAGER_WRITES.contains(method) && isManager(scope, receiver)) {
-            return Optional.of("включите hibernate.jdbc.batch_size и делайте flush() / clear() пачками");
-        }
-        return Optional.empty();
-    }
-
-    private boolean isUpdateStatement(Expression scope, String receiver) {
-        String type = LocalTypes.typeOf(scope).orElse("");
-        if (QUERY_TYPES.contains(type)) {
-            return persistenceContract(scope, type) || JdbcReceivers.contract(scope, type, "org.hibernate.query." + type);
-        }
-        if (JdbcReceivers.statement(scope)) {
-            return true;
-        }
-        return Types.isKindOf(scope, QUERY_TYPES).orElseGet(() -> type.isEmpty() && !Repositories.isRepository(receiver));
-    }
-
-    private boolean isManager(Expression scope, String receiver) {
-        String type = LocalTypes.typeOf(scope).orElse("");
-        if (type.equals("EntityManager")) {
-            return persistenceContract(scope, type);
-        }
-        if (type.equals("Session")) {
-            return JdbcReceivers.contract(scope, type, "org.hibernate.Session");
-        }
-        return LocalTypes.isAnyOf(scope, ENTITY_MANAGER_TYPES, () -> ENTITY_MANAGER.matcher(receiver).matches());
-    }
-
-    private boolean persistenceContract(Expression scope, String type) {
-        return JdbcReceivers.contract(scope, type, "jakarta.persistence." + type)
-                || JdbcReceivers.contract(scope, type, "javax.persistence." + type);
     }
 }

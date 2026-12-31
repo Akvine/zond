@@ -6,6 +6,7 @@ import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.stmt.ForEachStmt;
 import com.github.javaparser.ast.stmt.ForStmt;
+import com.github.javaparser.ast.stmt.WhileStmt;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
@@ -14,16 +15,17 @@ import ru.akvine.zond.models.FindingEvidence;
 import ru.akvine.zond.models.RuleParameter;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
-import ru.akvine.zond.rules.AbstractRule;
-import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.CallGraph;
 import ru.akvine.zond.rules.support.KeyLookups;
 import ru.akvine.zond.rules.support.LookupCallers;
+import ru.akvine.zond.rules.support.LookupRepeat;
+import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.RecursiveLookup;
 import ru.akvine.zond.rules.support.TestClasses;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
@@ -31,10 +33,11 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Stream;
 
 @Component
-public class LinearSearchInsteadOfMapRule extends AbstractRule implements ProjectRule {
+public class LinearSearchInsteadOfMapRule extends RepeatedSearchRule {
     private static final RuleParameter MAX_CALL_DEPTH = new RuleParameter(
             "max-call-depth", 3, "Сколько вызовов от цикла до поиска учитывать. 0 отключает переходы между методами");
     private static final String EXISTING_MAP =
@@ -43,8 +46,15 @@ public class LinearSearchInsteadOfMapRule extends AbstractRule implements Projec
     public record IndexKey(String source, List<String> properties) {
         public static IndexKey of(String source, KeyLookups.Lookup lookup) {
             // Локальные имена в разных filter (row.id и item.id) не меняют нужный индекс.
-            return new IndexKey(source, lookup.properties().stream()
-                    .map(property -> property.substring(property.indexOf('.') + 1)).toList());
+            List<String> properties = lookup.properties();
+            List<String> selectors = new ArrayList<>();
+            for (int i = 0; i < properties.size(); i++) {
+                String property = properties.get(i);
+                KeyLookups.KeyMatch match = lookup.matches().get(i);
+                String path = match.whole() ? "" : property.substring(property.indexOf('.') + 1);
+                selectors.add(match.equality() + "/" + path);
+            }
+            return new IndexKey(source, List.copyOf(selectors));
         }
     }
 
@@ -60,16 +70,26 @@ public class LinearSearchInsteadOfMapRule extends AbstractRule implements Projec
 
     @Override
     public String description() {
-        return "Ищет повторный перебор по ключу в циклах, стримах и вызываемых методах, где помог бы индекс Map";
+        return "Ищет линейный поиск по ключу, когда можно использовать существующую Map или один раз построить индекс";
     }
 
     @Override
     public List<Violation> checkProject(List<SourceFile> sourceFiles) {
         List<Violation> violations = new ArrayList<>();
         List<LookupCallers.Summary> summaries = new ArrayList<>();
+        Set<Node> mapSearches = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (MapIterationScan.Visit visit : MapIterationScan.analyze(sourceFiles, targetJava())) {
+            if (visit.search() == null) {
+                continue;
+            }
+            mapSearches.add(visit.search().place());
+            if (!visit.readsValue() && !TestClasses.isInside(visit.site())) {
+                violations.add(violation(visit.source(), visit.site(), visit.search().advice()));
+            }
+        }
         for (SourceFile source : sourceFiles) {
-            lookups(source).forEach(lookup -> {
-                if (KeyLookups.isRepeated(lookup)) {
+            lookups(source).filter(lookup -> !mapSearches.contains(lookup.place())).forEach(lookup -> {
+                if (KeyLookups.isRepeated(lookup, targetJava())) {
                     violations.add(violation(source, lookup.place(),
                             "Поиск в " + where(lookup) + " повторяется в цикле. " + advice(lookup, true)));
                     return;
@@ -94,12 +114,13 @@ public class LinearSearchInsteadOfMapRule extends AbstractRule implements Projec
     }
 
     private Stream<KeyLookups.Lookup> lookups(SourceFile source) {
-        return Stream.of(source.nodesOf(MethodCallExpr.class).stream().map(KeyLookups::ofStream),
+        return Stream.of(source.nodesOf(MethodCallExpr.class).stream().map(KeyLookups::ofOperation),
+                        source.nodesOf(WhileStmt.class).stream().map(KeyLookups::ofLoop),
                         source.nodesOf(ForEachStmt.class).stream().map(KeyLookups::ofLoop),
                         source.nodesOf(ForStmt.class).stream().map(KeyLookups::ofLoop))
                 .flatMap(stream -> stream)
                 .flatMap(Optional::stream)
-                .filter(lookup -> !TestClasses.isInside(lookup.place()));
+                .filter(lookup -> LookupRepeat.active(lookup.place()));
     }
 
     private void checkCallers(List<SourceFile> sources, List<LookupCallers.Summary> summaries, List<Violation> violations) {
@@ -107,10 +128,10 @@ public class LinearSearchInsteadOfMapRule extends AbstractRule implements Projec
         Map<CompilationUnit, SourceFile> files = new IdentityHashMap<>();
         sources.forEach(file -> files.put(file.unit(), file));
         Map<MethodCallExpr, Map<IndexKey, Integer>> reported = new IdentityHashMap<>();
-        Optional<CallGraph.Incoming> graph = depth > 0 ? Optional.of(CallGraph.incoming(sources)) : Optional.empty();
+        Optional<CallGraph.Invocations> graph = depth > 0 ? Optional.of(CallGraph.invocations(sources)) : Optional.empty();
         for (LookupCallers.Summary summary : summaries) {
             KeyLookups.Lookup lookup = summary.lookup();
-            List<LookupCallers.Repetition> calls = graph.map(index -> LookupCallers.find(index, summary, depth))
+            List<LookupCallers.Repetition> calls = graph.map(index -> LookupCallers.find(index, summary, depth, targetJava()))
                     .orElseGet(List::of);
             for (LookupCallers.Repetition call : calls) {
                 MethodCallExpr site = call.site();
@@ -155,16 +176,28 @@ public class LinearSearchInsteadOfMapRule extends AbstractRule implements Projec
     }
 
     private String where(KeyLookups.Lookup lookup) {
-        return "'" + lookup.collection() + "' по '" + String.join(", ", lookup.properties()) + "'";
+        return "'" + Nodes.receiverLabel(lookup.collection()) + "' по '" + String.join(", ", lookup.properties()) + "'";
     }
 
     private String advice(KeyLookups.Lookup lookup, boolean direct) {
         String cost = "В худшем случае выполняется O(N×M) сравнений. ";
+        if (lookup.uses(KeyLookups.Equality.IGNORE_CASE)) {
+            return cost + "Для строк подойдёт TreeMap с String.CASE_INSENSITIVE_ORDER."
+                    + " Сохраните остальные ограничения, порядок и все совпадения.";
+        }
+        if (lookup.uses(KeyLookups.Equality.ORDER)) {
+            return cost + "Подготовьте TreeMap с тем же порядком сравнения. Равенство по compareTo может"
+                    + " отличаться от equals. Сохраните дубликаты и проверьте оставшиеся условия.";
+        }
         if (searchesMapKey(lookup)) {
             return cost + EXISTING_MAP;
         }
+        if (lookup.whole()) {
+            return cost + "Если важен только факт совпадения по equals, подготовьте Set перед циклом."
+                    + " Для получения самих элементов сохраните в Map все совпадения в исходном порядке.";
+        }
         String key = lookup.matches().size() > 1 ? " по составному ключу"
-                : direct ? " и используйте get(" + lookup.matches().getFirst().key() + ")" : " по этому ключу";
+                : direct ? " и используйте get(" + Nodes.receiverLabel(lookup.matches().getFirst().key()) + ")" : " по этому ключу";
         return cost + "Для неизменных данных соберите перед циклом Map" + key
                 + ". Сохраните способ сравнения ключей и порядок совпадений. Для нескольких значений подойдёт groupingBy";
     }

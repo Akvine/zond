@@ -1,6 +1,8 @@
 package ru.akvine.zond.rules.support.algorithms;
 
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.BinaryExpr;
@@ -19,6 +21,7 @@ import ru.akvine.zond.rules.support.Loops;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.ReachingDefinitions;
 
+import java.util.List;
 import java.util.Set;
 
 /** LinkedList идёт до позиции от ближайшего края. Стоимость зависит от расстояния до него. */
@@ -47,7 +50,50 @@ public final class LinkedPositions {
                 && !IterationBounds.isSmallBound(distance(position, scope, true, 0));
     }
 
-    private static boolean indexed(MethodCallExpr access) {
+    /** Проверяем индекс на каждой границе вызова. get(rows, rows.size() - 1) остаётся дешёвым. */
+    public static boolean far(Expression index, Expression list, List<Expression> path) {
+        return far(index, list, path, true);
+    }
+
+    public static boolean farFromTail(Expression index, Expression list, List<Expression> path) {
+        return far(index, list, path, false);
+    }
+
+    public static boolean far(Expression index, Expression list, List<Expression> path, boolean checkStart) {
+        Expression position = index;
+        Expression receiver = list;
+        for (int step = path.size(); step >= 0; step--) {
+            if (checkStart && IterationBounds.isSmallBound(distance(position, receiver, false, 0))
+                    || IterationBounds.isSmallBound(distance(position, receiver, true, 0))) {
+                return false;
+            }
+            if (step == 0 || !(path.get(step - 1) instanceof MethodCallExpr call)) {
+                break;
+            }
+            Expression actual = argument(position, call);
+            if (actual == position) {
+                break;
+            }
+            position = actual;
+            receiver = argument(receiver, call);
+        }
+        return true;
+    }
+
+    public static Expression argument(Expression value, MethodCallExpr call) {
+        if (LocalTypes.aliasRoot(value).orElse(null) instanceof Parameter parameter
+                && parameter.getParentNode().orElse(null) instanceof MethodDeclaration method
+                && method.getNameAsString().equals(call.getNameAsString()) && !parameter.isVarArgs()
+                && !ConstantValues.isReassigned(parameter)) {
+            int index = method.getParameters().indexOf(parameter);
+            if (index >= 0 && index < call.getArguments().size()) {
+                return call.getArgument(index);
+            }
+        }
+        return value;
+    }
+
+    public static boolean indexed(MethodCallExpr access) {
         int arguments = access.getArguments().size();
         return switch (access.getNameAsString()) {
             case "get", "listIterator" -> arguments == 1;

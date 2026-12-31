@@ -7,7 +7,7 @@ import com.github.javaparser.resolution.types.ResolvedType;
 import com.github.javaparser.symbolsolver.javassistmodel.JavassistMethodDeclaration;
 import ru.akvine.zond.loaders.StaticMemberImports;
 
-/** Конкретный результат статического импорта из JAR, не зависящий от места вызова. */
+/** Вывод типа статического импорта после точного выбора перегрузки из JAR. */
 public final class StaticOverloads {
     private StaticOverloads() {
     }
@@ -17,38 +17,57 @@ public final class StaticOverloads {
                 && StaticMemberImports.matches(call, target.declaringType().getQualifiedName());
     }
 
-    public static boolean literalCall(MethodCallExpr call) {
+    public static ResolvedType result(MethodCallExpr call) {
+        CallOverloads.ImportedMethod selected = select(call);
+        if (selected == null) {
+            return call.calculateResolvedType();
+        }
+        try {
+            if (selected.method().getTypeParameters().isEmpty()) {
+                ResolvedType type = selected.method().getReturnType();
+                if (type.isPrimitive() || type.isReferenceType()) {
+                    return type;
+                }
+            }
+        } catch (RuntimeException | StackOverflowError unavailable) {
+            // Частичная сигнатура не исключает вывода по выражению.
+        }
+        if (call.getParentNode().orElse(null) instanceof MethodCallExpr use && use.getScope().orElse(null) == call) {
+            return selected.receiverType(call);
+        }
+        return call.calculateResolvedType();
+    }
+
+    public static CallOverloads.ImportedMethod select(MethodCallExpr call) {
+        if (!eligible(call)) {
+            return null;
+        }
+        try {
+            ResolvedMethodDeclaration target = Types.selectedMethod(call).orElse(null);
+            if (target instanceof JavassistMethodDeclaration && target.isStatic()) {
+                CallOverloads.ImportedMethod selected = CallOverloads.importedMethod(call);
+                if (selected != null && selected.method() == target) {
+                    return selected;
+                }
+            }
+        } catch (RuntimeException | StackOverflowError unavailable) {
+            // Разрешение частичного classpath продолжится через стандартный путь JavaParser.
+        }
+        return null;
+    }
+
+    public static boolean eligible(MethodCallExpr call) {
         if (call.getScope().isPresent() || call.getTypeArguments().isPresent() || call.getArguments().size() > 2) {
             return false;
         }
         for (Expression argument : call.getArguments()) {
-            if (!argument.isLiteralExpr() || argument.isNullLiteralExpr() || argument.isDoubleLiteralExpr()) {
+            if (!(argument.isNameExpr() || argument.isFieldAccessExpr() || argument.isArrayAccessExpr()
+                    || argument.isMethodCallExpr() || argument.isLiteralExpr() && !argument.isNullLiteralExpr())) {
                 return false;
             }
         }
-        return true;
-    }
-
-    // В аргументах только литералы. Не запрашиваем тип составного выражения в ходе его же разрешения.
-    public static ResolvedType result(MethodCallExpr call) {
-        if (literalCall(call)) {
-            try {
-                ResolvedMethodDeclaration method = CallOverloads.imported(call);
-                if (method == null && call.findCompilationUnit().map(StaticMemberImports::of)
-                        .filter(imports -> imports.mayProvide(call.getNameAsString())).isPresent()) {
-                    Types.bytecodeMethod(call);
-                    method = CallOverloads.imported(call);
-                }
-                if (method != null && method.getTypeParameters().isEmpty()) {
-                    ResolvedType type = method.getReturnType();
-                    if (type.isPrimitive() || type.isReferenceType() && type.asReferenceType().typeParametersValues().isEmpty()) {
-                        return type;
-                    }
-                }
-            } catch (RuntimeException | StackOverflowError unavailable) {
-                // Частичная сигнатура не исключает разрешения по самому выражению.
-            }
-        }
-        return call.calculateResolvedType();
+        return MethodReceivers.standardResolver(call)
+                && call.findCompilationUnit().map(StaticMemberImports::of)
+                .filter(imports -> imports.mayProvide(call.getNameAsString())).isPresent();
     }
 }

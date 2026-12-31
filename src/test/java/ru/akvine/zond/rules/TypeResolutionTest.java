@@ -13,6 +13,7 @@ import ru.akvine.zond.rules.logical.IgnoredResultRule;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Loggers;
 import ru.akvine.zond.rules.support.MethodCalls;
+import ru.akvine.zond.rules.support.MethodReceivers;
 import ru.akvine.zond.rules.support.Repositories;
 import ru.akvine.zond.rules.support.Types;
 
@@ -483,5 +484,86 @@ class TypeResolutionTest {
                 .findFirst()
                 .orElseThrow(() -> new AssertionError("В коде нет use(" + text + ")"));
         return LocalTypes.typeOf(argument);
+    }
+
+    @Test
+    public void onlyGeneratedMethodsBypassTheSourceLookup() throws IOException {
+        List<SourceFile> sources = load(Map.of("Sample", """
+                package demo;
+                @Data @Accessors(chain = true)
+                class Model {
+                    public String name;
+                    public boolean enabled;
+                }
+                class Sample {
+                    public Model field;
+                    public void check(Model input) {
+                        use(input.getName());
+                        use(input.isEnabled());
+                        use(new Model().getName());
+                        use(input.setName("a"));
+                        use(this.field.getName());
+                        use(input.getClass());
+                        use(input.setName("a", "b"));
+                        use(input.getMissing());
+                    }
+                }
+                """));
+
+        for (String text : List.of("input.getName()", "input.isEnabled()", "new Model().getName()",
+                "input.setName(\"a\")", "this.field.getName()")) {
+            MethodCallExpr site = call(sources, text);
+            assertThat(MethodReceivers.generatedAccessor(site)).as(text).isTrue();
+            assertThat(Types.declaration(site)).as(text).isEmpty();
+            assertThat(Types.resolve(site)).as(text).isPresent();
+        }
+        assertThat(typeOfArgument(sources, "input.setName(\"a\")")).contains("Model");
+        assertThat(typeOfArgument(sources, "this.field.getName()")).contains("String");
+        assertThat(typeOfArgument(sources, "input.isEnabled()")).contains("boolean");
+        for (String text : List.of("input.getClass()", "input.setName(\"a\", \"b\")", "input.getMissing()")) {
+            assertThat(MethodReceivers.generatedAccessor(call(sources, text))).as(text).isFalse();
+        }
+    }
+
+    @Test
+    public void handwrittenInheritedAndAnonymousImplementationsKeepTheirOwnReturnType() throws IOException {
+        List<SourceFile> sources = load(Map.of("Sample", """
+                package demo;
+                @Data class Custom {
+                    public String key;
+                    public Integer getKey() { return 1; }
+                    public Integer setKey(String s) { return s.length(); }
+                }
+                class Parent {
+                    public Long getKey() { return 1L; }
+                }
+                @Data class Inherited extends Parent { public String key; }
+                interface Key {
+                    public default Long getKey() { return 2L; }
+                }
+                @Data class Implemented implements Key { public String key; }
+                @Data class Named { public String key; }
+                class Sample {
+                    public void check(Custom direct, Inherited inherited, Implemented implemented) {
+                        use(direct.getKey());
+                        use(direct.setKey("p"));
+                        use(inherited.getKey());
+                        use(implemented.getKey());
+                        use(new Named() { public Integer getKey() { return 3; } }.getKey());
+                    }
+                }
+                """));
+
+        for (String text : List.of("direct.getKey()", "direct.setKey(\"p\")",
+                "inherited.getKey()", "implemented.getKey()")) {
+            MethodCallExpr site = call(sources, text);
+            assertThat(MethodReceivers.generatedAccessor(site)).as(text).isFalse();
+            assertThat(Types.declaration(site)).as(text).isPresent();
+            assertThat(typeOfArgument(sources, text)).as(text).contains(text.startsWith("direct") ? "Integer" : "Long");
+        }
+        MethodCallExpr anonymous = sources.stream().flatMap(source -> source.nodesOf(MethodCallExpr.class).stream())
+                .filter(site -> site.getScope().filter(Expression::isObjectCreationExpr).isPresent())
+                .findFirst().orElseThrow();
+        assertThat(MethodReceivers.generatedAccessor(anonymous)).isFalse();
     }
 }

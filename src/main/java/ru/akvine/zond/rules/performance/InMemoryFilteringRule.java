@@ -1,28 +1,19 @@
 package ru.akvine.zond.rules.performance;
 
-import com.github.javaparser.ast.expr.MethodCallExpr;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
-import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.support.Repositories;
-import ru.akvine.zond.rules.support.TestClasses;
+import ru.akvine.zond.rules.support.QueryAnalysis.Selection;
+import ru.akvine.zond.rules.support.QueryUse;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
-import java.util.Set;
 
 @Component
-public class InMemoryFilteringRule extends AbstractRule {
-    private static final String FIND_ALL = "findAll";
-    private static final String STREAM = "stream";
-    private static final Set<String> COUNTING_METHODS = Set.of("size", "isEmpty");
-    private static final Set<String> SELECTING_OPERATIONS = Set.of("filter", "anyMatch", "noneMatch", "allMatch", "count");
-
+public class InMemoryFilteringRule extends SelectionRule {
     @Override
     public String code() {
         return RuleCodes.IN_MEMORY_FILTERING_RULE_CODE;
@@ -30,22 +21,26 @@ public class InMemoryFilteringRule extends AbstractRule {
 
     @Override
     public String description() {
-        return "Сканирует код и ищет отбор и подсчет в памяти после findAll() вместо запроса к БД";
+        return "Ищет отбор записей в памяти после неограниченной загрузки из репозитория";
     }
 
     @Override
-    public List<Violation> check(SourceFile sourceFile) {
-        List<Violation> violations = new ArrayList<>();
-        for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
-            if (!FIND_ALL.equals(call.getNameAsString()) || !call.getArguments().isEmpty()
-                    || !Repositories.isRepositoryCall(call) || TestClasses.isInside(call)) {
+    public List<Violation> inspect(SourceFile source, List<Selection> selections) {
+        List<Violation> findings = new ArrayList<>();
+        for (Selection selection : selections) {
+            QueryUse use = selection.use();
+            if (use.kind() != QueryUse.Kind.FILTER && !(selection.all() && use.scalar())) {
                 continue;
             }
-            describeMisuse(call).ifPresent(advice -> violations.add(violation(sourceFile, call,
-                    "'" + call + "' загружает всю таблицу, а нужное выбирается уже в памяти: с ростом данных"
-                            + " это станет самым медленным местом; " + advice)));
+            String advice = use.scalar() ? "Для подсчёта или проверки наличия используйте count или existsBy."
+                    : "Если условие выражается в запросе, перенесите отбор в хранилище."
+                    + " Проверьте эквивалентность сравнений, включая null и регистр строк.";
+            String message = "Метод " + selection.call().getNameAsString() + " загружает " + selection.rows()
+                    + " до " + use.site().getNameAsString() + " в памяти. " + advice;
+            Violation risk = violation(source, selection.call().getName(), message);
+            findings.add(selection.describe(risk, selection.call().getName(), explainPaths()));
         }
-        return violations;
+        return findings;
     }
 
     @Override
@@ -56,28 +51,5 @@ public class InMemoryFilteringRule extends AbstractRule {
     @Override
     public ErrorType errorType() {
         return ErrorType.PERFORMANCE;
-    }
-
-    private Optional<String> describeMisuse(MethodCallExpr findAll) {
-        Optional<MethodCallExpr> next = nextCall(findAll);
-        if (next.isEmpty()) {
-            return Optional.empty();
-        }
-        if (COUNTING_METHODS.contains(next.get().getNameAsString())) {
-            return Optional.of("используйте count() или existsBy...()");
-        }
-        // findAll().stream().filter(...)
-        boolean selects = STREAM.equals(next.get().getNameAsString())
-                && nextCall(next.get()).filter(operation -> SELECTING_OPERATIONS.contains(operation.getNameAsString()))
-                .isPresent();
-        return selects ? Optional.of("перенесите условие в запрос: findBy...(), @Query") : Optional.empty();
-    }
-
-    // Вызов, для которого этот - получатель: a.b().c() -> для b() это c()
-    private Optional<MethodCallExpr> nextCall(MethodCallExpr call) {
-        return call.getParentNode()
-                .filter(parent -> parent instanceof MethodCallExpr)
-                .map(parent -> (MethodCallExpr) parent)
-                .filter(parent -> parent.getScope().filter(scope -> scope == call).isPresent());
     }
 }

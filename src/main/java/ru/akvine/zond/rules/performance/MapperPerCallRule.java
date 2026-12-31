@@ -1,12 +1,15 @@
 package ru.akvine.zond.rules.performance;
 
 import com.github.javaparser.ast.Node;
-import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
-import com.github.javaparser.ast.body.MethodDeclaration;
-import com.github.javaparser.ast.expr.LambdaExpr;
+import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
+import com.github.javaparser.ast.stmt.ExpressionStmt;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
+import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
@@ -14,30 +17,24 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.support.Annotations;
-import ru.akvine.zond.rules.support.CallGraph;
-import ru.akvine.zond.rules.support.LocalTypes;
-import ru.akvine.zond.rules.support.Nodes;
-import ru.akvine.zond.rules.support.SpringBeans;
-import ru.akvine.zond.rules.support.TestClasses;
+import ru.akvine.zond.rules.support.Loops;
+import ru.akvine.zond.rules.support.MapperFactories;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
 
 @Component
 public class MapperPerCallRule extends AbstractRule implements ProjectRule {
-    // Yaml из SnakeYAML сюда не входит: он не потокобезопасен, и общий экземпляр в поле бина - уже ошибка
-    private static final Set<String> HEAVY_TYPES = Set.of("ObjectMapper", "JsonMapper", "XmlMapper", "Gson");
-    // Повторная инициализация контекста привязки и XML-фабрик может быть дорогой.
-    private static final Set<String> JAXB_CONTEXT = Set.of("JAXBContext");
-    private static final Set<String> XML_FACTORIES = Set.of(
-            "DocumentBuilderFactory", "TransformerFactory", "XPathFactory", "SAXParserFactory", "XMLInputFactory",
-            "XMLOutputFactory", "SchemaFactory");
-    private static final Set<String> FACTORY_METHODS = Set.of("newInstance", "newFactory", "newDefaultInstance", "newDefaultFactory");
-    private static final String BEAN = "Bean";
-    private static final Set<String> SCOPED = Set.of("Scope", "RequestScope", "SessionScope");
-    private static final Set<String> INITIALIZERS = Set.of("PostConstruct", "PreDestroy");
+    private final int targetJava;
+
+    public MapperPerCallRule() {
+        this(0);
+    }
+
+    @Autowired
+    public MapperPerCallRule(@Value("${zond.scan.target-java:0}") int targetJava) {
+        this.targetJava = targetJava;
+    }
 
     @Override
     public String code() {
@@ -46,44 +43,80 @@ public class MapperPerCallRule extends AbstractRule implements ProjectRule {
 
     @Override
     public String description() {
-        return "Сканирует код и ищет ObjectMapper, Gson, JAXBContext, фабрики XML и подобные объекты, которые"
-                + " создаются при каждом вызове метода";
+        return "Ищет повторное создание JSON-мапперов, контекстов JAXB и XML-фабрик при обработке данных";
     }
 
     @Override
     public List<Violation> checkProject(List<SourceFile> files) {
-        List<Violation> all = new ArrayList<>();
+        List<Violation> findings = new ArrayList<>();
+        MapperLifetime lifetime = new MapperLifetime(files, targetJava);
+        DataSteps steps = new DataSteps(files);
         for (SourceFile source : files) {
-            all.addAll(check(source, files));
+            for (ObjectCreationExpr site : source.nodesOf(ObjectCreationExpr.class)) {
+                check(source, site, lifetime, steps, findings);
+            }
+            for (MethodCallExpr site : source.nodesOf(MethodCallExpr.class)) {
+                check(source, site, lifetime, steps, findings);
+            }
+            for (MethodReferenceExpr site : source.nodesOf(MethodReferenceExpr.class)) {
+                check(source, site, lifetime, steps, findings);
+            }
         }
-        return all;
+        return findings;
     }
 
-    private List<Violation> check(SourceFile sourceFile, List<SourceFile> files) {
-        List<Violation> violations = new ArrayList<>(sourceFile.nodesOf(ObjectCreationExpr.class).stream()
-                .filter(creation -> HEAVY_TYPES.contains(creation.getType().getNameAsString()))
-                .filter(creation -> repeated(creation, files) && !TestClasses.isInside(creation))
-                .map(creation -> violation(sourceFile, creation, "Метод повторно создаёт '" + creation
-                        + "'. При частых вызовах и одинаковых настройках используйте заранее настроенный экземпляр."
-                        + " Не меняйте общие настройки во время работы."))
-                .toList());
-        for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
-            if (!FACTORY_METHODS.contains(call.getNameAsString()) || call.getScope().isEmpty()
-                    || !repeated(call, files) || TestClasses.isInside(call)) {
-                continue;
-            }
-            String owner = call.getScope().get().toString();
-            if (JAXB_CONTEXT.contains(owner)) {
-                violations.add(violation(sourceFile, call, "Вызов '" + call
-                        + "' заново создаёт контекст JAXB. При частых вызовах переиспользуйте контекст для того же"
-                        + " набора классов и загрузчика. Создавайте Marshaller и Unmarshaller отдельно для каждой операции."));
-            } else if (XML_FACTORIES.contains(owner)) {
-                violations.add(violation(sourceFile, call, "Метод заново создаёт '" + call
-                        + "'. Если это заметно при профилировании, сократите повторную инициализацию."
-                        + " Сохраните параметры обработки XML и изолируйте непотокобезопасные объекты."));
-            }
+    public void check(SourceFile source, Expression site, MapperLifetime lifetime, DataSteps steps, List<Violation> findings) {
+        String type = MapperFactories.created(site);
+        if (type == null) {
+            return;
         }
-        return violations;
+        MapperLifetime.Use use = lifetime.usage(site);
+        if (use == null) {
+            return;
+        }
+        String place = switch (use.frequency()) {
+            case ELEMENT -> "При обходе данных повторно создаётся ";
+            case SCOPED -> "При создании каждого экземпляра бина заново инициализируется ";
+            case TASK -> "При запуске задачи заново инициализируется ";
+            case METHOD -> "При каждом выполнении этого участка метода создаётся ";
+        };
+        Node location = DataSteps.location(site);
+        boolean unused = type.equals("Gson") && site instanceof MethodCallExpr call
+                && call.getNameAsString().equals("create") && site.getParentNode().orElse(null) instanceof ExpressionStmt;
+        String advice = unused ? "Результат create() отбрасывается. Если проверка настроек здесь не требуется,"
+                + " уберите завершающий create(), сохранив вызовы настройки GsonBuilder." : advice(type);
+        Violation finding = violation(source, location, place + type + ". " + advice);
+        if (!use.exact() || type.equals("JAXBContext") && site instanceof MethodCallExpr call
+                && call.getArguments().stream().anyMatch(arg -> !arg.isClassExpr() && !arg.isStringLiteralExpr())) {
+            finding = finding.withConfidence(Confidence.SUSPICION);
+        }
+        if (explainPaths()) {
+            Node origin = use.origin();
+            if (origin == site) {
+                origin = Loops.enclosingIteration(site).orElse(site);
+            }
+            if (origin != site) {
+                steps.add(origin, place + type);
+            }
+            steps.add(location, "Создание " + type);
+            finding = steps.finish(finding);
+        }
+        findings.add(finding);
+    }
+
+    public static String advice(String type) {
+        // Yaml из SnakeYAML сюда не входит. Один общий экземпляр у нескольких потоков небезопасен.
+        return switch (type) {
+            case "Gson" -> "При одинаковых настройках используйте заранее настроенный экземпляр."
+                    + " Убедитесь, что адаптеры потокобезопасны и не хранят состояние конкретного запроса.";
+            case "ObjectMapper", "JsonMapper", "XmlMapper" ->
+                    "При одинаковых настройках используйте заранее настроенный экземпляр."
+                            + " Не меняйте общие настройки во время работы.";
+            case "JAXBContext" -> "Для одного набора классов и загрузчика можно переиспользовать контекст JAXB."
+                    + " Ограничьте размер и время жизни кеша. Создавайте Marshaller и Unmarshaller отдельно для каждой операции.";
+            default -> "Проверьте стоимость инициализации при профилировании. Сохраните параметры обработки XML"
+                    + " и изолируйте непотокобезопасные объекты.";
+        };
     }
 
     @Override
@@ -94,29 +127,5 @@ public class MapperPerCallRule extends AbstractRule implements ProjectRule {
     @Override
     public ErrorType errorType() {
         return ErrorType.PERFORMANCE;
-    }
-
-    private boolean repeated(Node creation, List<SourceFile> files) {
-        if (!(Nodes.enclosingCallable(creation).orElse(null) instanceof MethodDeclaration method)
-                || !(method.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration owner)) {
-            return false;
-        }
-        if (Nodes.enclosingLoop(creation).isPresent()
-                || creation.findAncestor(LambdaExpr.class).filter(lambda -> Nodes.isInside(lambda, method)).isPresent()) {
-            return true;
-        }
-        if (Annotations.has(method, BEAN) && !Annotations.hasAny(method, SCOPED)) {
-            return false;
-        }
-        if (SpringBeans.isBean(owner) && Annotations.hasAny(method, INITIALIZERS) && !Annotations.hasAny(owner, SCOPED)
-                && CallGraph.incoming(files).uniqueCallsTo(method).isEmpty()) {
-            return false;
-        }
-        if (method.isStatic()) {
-            String result = LocalTypes.typeName(method.getType());
-            return !method.getParameters().isEmpty() && !HEAVY_TYPES.contains(result)
-                    && !JAXB_CONTEXT.contains(result) && !XML_FACTORIES.contains(result);
-        }
-        return true;
     }
 }

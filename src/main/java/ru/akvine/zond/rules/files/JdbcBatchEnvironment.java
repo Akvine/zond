@@ -63,6 +63,18 @@ public final class JdbcBatchEnvironment {
         return configured.isEmpty() ? applicable(drivers, source) : configured;
     }
 
+    /** При несовпадении явных версий не переносим семантику нового RowMapperResultSetExtractor на старый. */
+    public boolean zeroLimitsRows(Path source) {
+        Set<SpringVersions.Version> versions = applicable(jdbc, source);
+        if (!versions.isEmpty()) {
+            return versions.stream().allMatch(version -> version.major() >= 7);
+        }
+        Set<SpringVersions.Version> parents = boot.stream()
+                .filter(declaration -> !modules.areSeparate(declaration.file().path(), source))
+                .map(SpringVersions.Declared::version).collect(Collectors.toSet());
+        return !parents.isEmpty() && parents.stream().allMatch(version -> version.major() >= 4);
+    }
+
     public Metadata metadata(Path source) {
         Set<SpringVersions.Version> versions = applicable(jdbc, source);
         boolean explicit = !versions.isEmpty();

@@ -13,7 +13,7 @@ import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.ProjectClasses;
 import ru.akvine.zond.rules.support.Queries;
 import ru.akvine.zond.rules.support.Repositories;
-import ru.akvine.zond.rules.support.SqlLexer;
+import ru.akvine.zond.rules.support.SqlParameterBinding;
 import ru.akvine.zond.rules.support.Types;
 
 import java.util.ArrayList;
@@ -21,12 +21,9 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /** Выбор перегрузки и привязка IN к параметрам запроса по позиции или имени. */
 public final class RepositoryCallContracts {
-    private static final Pattern IN = Pattern.compile("(?i)\\bin\\s*\\(?\\s*(?::([\\p{L}_$][\\p{L}\\p{N}_$]*)|\\?(\\d+))");
     private static final Set<String> COLLECTIONS = Set.of("List", "Set", "Collection", "Iterable", "ArrayList", "HashSet");
     private final ProjectClasses classes;
 
@@ -60,7 +57,7 @@ public final class RepositoryCallContracts {
         if (query.isPresent()) {
             return Queries.text(query.get()).map(sql -> boundArguments(call, method, sql)).orElse(List.of());
         }
-        if (!derived) {
+        if (!derived || method.getBody().isPresent()) {
             return List.of();
         }
         List<Expression> result = new ArrayList<>();
@@ -75,9 +72,8 @@ public final class RepositoryCallContracts {
 
     private List<Expression> boundArguments(MethodCallExpr call, MethodDeclaration method, String query) {
         Set<String> keys = new HashSet<>();
-        Matcher matcher = IN.matcher(SqlLexer.mask(query));
-        while (matcher.find()) {
-            keys.add(matcher.group(1) != null ? matcher.group(1) : matcher.group(2));
+        for (SqlParameterBinding binding : InListBindings.parameters(query)) {
+            keys.add(binding.key().isEmpty() ? Integer.toString(binding.index() + 1) : binding.key());
         }
         if (keys.isEmpty()) {
             return List.of();

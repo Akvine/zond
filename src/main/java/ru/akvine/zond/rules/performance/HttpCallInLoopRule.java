@@ -18,14 +18,15 @@ import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.CallChains;
 import ru.akvine.zond.rules.support.CallGraph;
+import ru.akvine.zond.rules.support.CallbackLoops;
 import ru.akvine.zond.rules.support.CodeContexts;
 import ru.akvine.zond.rules.support.HttpCalls;
 import ru.akvine.zond.rules.support.Lifecycle;
 import ru.akvine.zond.rules.support.Loops;
+import ru.akvine.zond.rules.support.OperationReachability;
 import ru.akvine.zond.rules.support.MethodReferences;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.ProjectClasses;
-import ru.akvine.zond.rules.support.StreamDemand;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -78,6 +79,7 @@ public class HttpCallInLoopRule extends AbstractRule implements ProjectRule {
     public List<Violation> checkProject(List<SourceFile> sourceFiles) {
         CallGraph graph = CallGraph.of(sourceFiles);
         Lifecycle lifecycle = Lifecycle.of(sourceFiles);
+        CallbackLoops callbacks = new CallbackLoops(targetJava);
         ProjectClasses classes = ProjectClasses.of(sourceFiles);
         List<Violation> violations = new ArrayList<>();
         for (SourceFile sourceFile : sourceFiles) {
@@ -85,34 +87,35 @@ public class HttpCallInLoopRule extends AbstractRule implements ProjectRule {
             Set<Node> requests = Collections.newSetFromMap(new IdentityHashMap<>());
             // ids.stream().map(priceClient::fetch): вызова в коде нет, но запрос уходит на каждый элемент
             for (MethodReferenceExpr reference : sourceFile.nodesOf(MethodReferenceExpr.class)) {
-                Optional<MethodCallExpr> operation = MethodReferences.perElementOperation(reference);
+                Optional<MethodCallExpr> operation = callbacks.operation(reference);
                 if (operation.isEmpty() || CodeContexts.isInCatch(reference) || isConfigurationCode(operation.get())) {
                     continue;
                 }
                 describe(reference, graph, classes)
-                        .filter(problem -> StreamDemand.mayRepeat(reference, targetJava))
+                        .filter(problem -> callbacks.mayRepeat(reference))
                         .filter(problem -> !lifecycle.isAtStartupOrShutdown(reference))
                         .filter(problem -> requests.add(Nodes.outerCall(reference)))
-                        .ifPresent(problem -> violations.add(violation(sourceFile, reference, advice(null, problem))
+                        .ifPresent(problem -> violations.add(violation(sourceFile, reference, problem.text() + callbacks.advice(reference, advice()))
                                 .withEvidence(problem.evidence(reference))
-                                .withConfidence(problem.confidence())));
+                                .withConfidence(callbacks.confidence(reference, problem.confidence()))));
             }
             for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
                 // Цикл повторных попыток повторяет один запрос, catch выполняется только при сбое, а вызов,
                 // после которого цикл кончается, уходит один раз
-                if (!CodeContexts.isRepeatedOverData(call) || CodeContexts.isInCatch(call) || Loops.endsIteration(call)
+                if (!callbacks.overData(call, CodeContexts::isRepeatedOverData) || CodeContexts.isInCatch(call)
+                        || Loops.endsIteration(call)
                         || isConfigurationCode(call)) {
                     continue;
                 }
                 describe(call, graph, classes)
-                        .filter(problem -> StreamDemand.mayRepeat(call, targetJava))
+                        .filter(problem -> callbacks.mayRepeat(call))
                         .filter(problem -> !NetworkLoopContext.storedTask(call, graph))
                         .filter(problem -> !NetworkLoopContext.simulated(call, problem, graph))
                         .filter(problem -> !lifecycle.isAtStartupOrShutdown(call))
                         .filter(problem -> requests.add(Nodes.outerCall(call)))
-                        .ifPresent(problem -> violations.add(violation(sourceFile, call, advice(call, problem))
+                        .ifPresent(problem -> violations.add(violation(sourceFile, call, advice(call, problem, callbacks))
                                 .withEvidence(problem.evidence(call))
-                                .withConfidence(problem.confidence())));
+                                .withConfidence(callbacks.confidence(call, problem.confidence()))));
             }
         }
         return violations;
@@ -134,7 +137,7 @@ public class HttpCallInLoopRule extends AbstractRule implements ProjectRule {
      */
     private static final Pattern URL_OPENING = Pattern.compile("\\.open(Stream|Connection)$");
 
-    private static String advice(MethodCallExpr call, LoopOperation problem) {
+    public static String advice(MethodCallExpr call, LoopOperation problem, CallbackLoops callbacks) {
         if (problem.confidence() == Confidence.SUSPICION) {
             return problem.text() + ". За запрос передаётся целая группа записей."
                     + " Проверьте, как растёт число групп и сколько записей обычно приходится на один ключ.";
@@ -143,7 +146,7 @@ public class HttpCallInLoopRule extends AbstractRule implements ProjectRule {
             return problem.text() + ". Вызов находится в задаче, переданной исполнителю."
                     + " Проверьте лимиты параллелизма, длину очереди и ограничения внешнего сервиса.";
         }
-        return problem.text() + advice();
+        return problem.text() + callbacks.advice(call, advice());
     }
 
     private static String advice() {
@@ -170,7 +173,7 @@ public class HttpCallInLoopRule extends AbstractRule implements ProjectRule {
 
     public Optional<LoopOperation> describe(MethodReferenceExpr reference, CallGraph graph, ProjectClasses classes) {
         String operation = reference.getParentNode().filter(MethodCallExpr.class::isInstance)
-                .map(MethodCallExpr.class::cast).map(MethodCallExpr::getNameAsString).orElse("");
+                .map(MethodCallExpr.class::cast).map(MethodCallExpr::getNameAsString).orElse("обработки данных");
         Optional<String> direct = HttpCalls.describeReference(reference, classes);
         if (direct.isPresent()) {
             return direct(reference, graph, "Сетевой вызов по ссылке '" + direct.get()
@@ -181,7 +184,7 @@ public class HttpCallInLoopRule extends AbstractRule implements ProjectRule {
             return Optional.empty();
         }
         return delegated(reference, graph, targets, classes,
-                "Ссылка на метод '" + Nodes.text(reference) + "' в операции " + operation + "(...)");
+                "Ссылка на метод '" + Nodes.referenceLabel(reference) + "' в операции " + operation + "(...)");
     }
 
     public static Optional<LoopOperation> direct(Node site, CallGraph graph, String text, Confidence confidence) {
@@ -201,7 +204,8 @@ public class HttpCallInLoopRule extends AbstractRule implements ProjectRule {
             Predicate<Node> outside = site instanceof MethodCallExpr call && classes != null
                     ? FreshArgumentGuards.excluded(call, target, classes) : node -> false;
             Set<Node> groups = Collections.newSetFromMap(new IdentityHashMap<>());
-            Optional<CallChains.Found> individual = CallChains.operation(graph, target, depth, edge -> false,
+            Optional<CallChains.Found> individual = CallChains.operationFrom(graph,
+                        new OperationReachability(site), target, depth, edge -> false,
                     node -> describeBlocking(node, graph, site)
                             .filter(operation -> !(site instanceof MethodCallExpr call)
                                     || !NetworkLoopContext.mockedTransport(call, target, node))
@@ -221,7 +225,8 @@ public class HttpCallInLoopRule extends AbstractRule implements ProjectRule {
             }
             // Не даём целой группе скрыть соседний запрос к единственной записи в другом обработчике.
             if (grouped == null && !groups.isEmpty()) {
-                grouped = CallChains.operation(graph, target, depth, edge -> false,
+                grouped = CallChains.operationFrom(graph,
+                        new OperationReachability(site), target, depth, edge -> false,
                                 node -> groups.contains(node) ? describeBlocking(node, graph, site) : Optional.empty(), outside)
                         .map(path -> describePath(text, path, Confidence.SUSPICION)).orElse(null);
             }

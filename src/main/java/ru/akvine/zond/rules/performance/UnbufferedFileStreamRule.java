@@ -8,9 +8,9 @@ import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
+import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.support.Nodes;
-import ru.akvine.zond.rules.support.StreamSources;
+import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.TestClasses;
 
 import java.util.ArrayList;
@@ -23,7 +23,7 @@ import java.util.regex.Pattern;
  * системе отдельным вызовом. Между ними нужен BufferedInputStream / BufferedOutputStream.
  */
 @Component
-public class UnbufferedFileStreamRule extends AbstractRule {
+public class UnbufferedFileStreamRule extends AbstractRule implements ProjectRule {
     // Обертки, которые обращаются к нижнему потоку мелкими порциями: по полю, по байту или блоками по 512 байт
     private static final Pattern SMALL_PORTIONS = Pattern.compile(
             "(Object|Data)(Input|Output)Stream|PrintStream"
@@ -44,21 +44,51 @@ public class UnbufferedFileStreamRule extends AbstractRule {
     }
 
     @Override
-    public List<Violation> check(SourceFile sourceFile) {
+    public List<Violation> checkProject(List<SourceFile> sources) {
         List<Violation> violations = new ArrayList<>();
-        for (ObjectCreationExpr wrapper : sourceFile.nodesOf(ObjectCreationExpr.class)) {
-            String type = wrapper.getType().getNameAsString();
-            if (!SMALL_PORTIONS.matcher(type).matches() || wrapper.getArguments().isEmpty()
-                    || hasOwnBufferSize(wrapper) || TestClasses.isInside(wrapper)) {
-                continue;
+        IoExecutions executions = null;
+        DataSteps steps = explainPaths() ? new DataSteps(sources) : null;
+        for (SourceFile file : sources) {
+            for (ObjectCreationExpr wrapper : file.nodesOf(ObjectCreationExpr.class)) {
+                String type = wrapper.getType().getNameAsString();
+                if (!SMALL_PORTIONS.matcher(type).matches() || wrapper.getArguments().isEmpty()
+                        || hasOwnBufferSize(wrapper) || !standard(wrapper, type) || !RepeatedExecutions.active(wrapper)
+                        || TestClasses.isFixture(file, wrapper)) {
+                    continue;
+                }
+                if (executions == null) {
+                    executions = new IoExecutions(sources, 0);
+                }
+                IoExecutions.Proof proof = executions.wrapper(wrapper.getArgument(0));
+                if (proof == null || !proof.origin().kind().rawFileStream()
+                        || !proof.origin().kind().accepts(!type.contains(INPUT))) {
+                    continue;
+                }
+                Violation finding = violation(file, wrapper, "'" + type + "' обращается к файловому потоку '"
+                        + proof.origin().label() + "' напрямую. При небольших блоках проверьте выигрыш от буферизации через "
+                        + (type.contains(INPUT) ? "BufferedInputStream" : "BufferedOutputStream") + ".");
+                if (steps != null) {
+                    proof.describe(steps, wrapper, true);
+                    finding = steps.finish(finding);
+                }
+                violations.add(finding);
             }
-            StreamSources.rawFileStream(wrapper.getArgument(0)).ifPresent(file -> violations.add(violation(
-                    sourceFile, wrapper,
-                    "'" + type + "' обращается к файловому потоку '" + Nodes.text(file) + "' напрямую."
-                            + " При небольших блоках проверьте выигрыш от дополнительной буферизации через "
-                            + (type.contains(INPUT) ? "BufferedInputStream" : "BufferedOutputStream"))));
         }
         return violations;
+    }
+
+    public static boolean standard(ObjectCreationExpr wrapper, String type) {
+        String namespace;
+        if (type.startsWith("Object") || type.startsWith("Data") || type.equals("PrintStream")) {
+            namespace = "java.io.";
+        } else if (type.startsWith("Jar")) {
+            namespace = "java.util.jar.";
+        } else if (type.startsWith("GzipCompressor")) {
+            namespace = "org.apache.commons.compress.compressors.gzip.";
+        } else {
+            namespace = "java.util.zip.";
+        }
+        return wrapper.getAnonymousClassBody().isEmpty() && LibraryTypes.compatible(wrapper.getType(), namespace + type);
     }
 
     @Override
@@ -71,7 +101,7 @@ public class UnbufferedFileStreamRule extends AbstractRule {
         return ErrorType.PERFORMANCE;
     }
 
-    private boolean hasOwnBufferSize(ObjectCreationExpr wrapper) {
+    public boolean hasOwnBufferSize(ObjectCreationExpr wrapper) {
         if (wrapper.getArguments().size() < 2 || !SIZED.matcher(wrapper.getType().getNameAsString()).find()) {
             return false;
         }

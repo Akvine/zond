@@ -8,21 +8,25 @@ import com.github.javaparser.ast.expr.*;
 import java.util.*;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.rules.support.CallGraph;
+import ru.akvine.zond.rules.support.RandomDraw;
 
 /** Корни анализа по выбранным правилам. Сводки зависимостей вычисляются при первом обращении. */
 record FlowDemand(Set<FlowAnalysis.Kind> kinds) {
     static final FlowDemand ALL = new FlowDemand(Set.of());
     private static final Set<FlowAnalysis.Kind> SUPPORTED = Set.of(
             DIVISION_BY_ZERO,
+            INVALID_RANDOM_RANGE,
             INDEX_OUT_OF_BOUNDS,
             USE_AFTER_CLOSE,
             EMPTY_OPTIONAL,
             NULL_STREAM_ELEMENT,
+            PARALLEL_NULL_SELECTION,
             QUEUE_NULL,
             QUEUE_EMPTY,
             STACK_EMPTY,
             QUEUE_CAPACITY,
             NULL_OPTIONAL_INPUT,
+            NULL_VARARGS_ARRAY,
             NULL_IMMUTABLE_INPUT,
             NULL_COLLECTOR_INPUT,
             NULL_ARGUMENT,
@@ -58,6 +62,11 @@ record FlowDemand(Set<FlowAnalysis.Kind> kinds) {
     }
 
     private boolean relevant(MethodDeclaration method) {
+        if (kinds.contains(INVALID_RANDOM_RANGE)
+                && method.findFirst(MethodCallExpr.class, call -> RandomDraw.generatorMethod(call.getNameAsString()))
+                        .isPresent()) {
+            return true;
+        }
         if (kinds.contains(USE_AFTER_CLOSE)
                 && (method.findFirst(MethodCallExpr.class, call -> ResourceFlow.checksStatus(call)
                                 || call.getNameAsString().equals("close")
@@ -80,6 +89,10 @@ record FlowDemand(Set<FlowAnalysis.Kind> kinds) {
         if ((kinds.contains(QUEUE_EMPTY) || kinds.contains(STACK_EMPTY))
                 && method.findFirst(MethodCallExpr.class, call -> QueueOperations.requiresElement(call.getNameAsString())
                         && call.getArguments().isEmpty()).isPresent()) {
+            return true;
+        }
+        if (kinds.contains(NULL_VARARGS_ARRAY) && method.findFirst(MethodCallExpr.class,
+                call -> VarargsFactory.of(call) != VarargsFactory.NONE).isPresent()) {
             return true;
         }
         if ((kinds.contains(NULL_ARGUMENT) || kinds.contains(NULL_OPTIONAL_INPUT)
@@ -123,9 +136,8 @@ record FlowDemand(Set<FlowAnalysis.Kind> kinds) {
                                         && (call.getNameAsString().equals("get")
                                         || StringIndexBounds.OPERATIONS.contains(call.getNameAsString())
                                         || ArrayRanges.candidate(call))
-                                || kinds.contains(NULL_STREAM_ELEMENT)
-                                        && (call.getNameAsString().equals("findFirst")
-                                        || call.getNameAsString().equals("findAny"))
+                                || (kinds.contains(NULL_STREAM_ELEMENT) || kinds.contains(PARALLEL_NULL_SELECTION))
+                                        && StreamReductions.terminal(call)
                                 || kinds.contains(EMPTY_OPTIONAL)
                                         && FlowInterpreter.OPTIONAL_ACCESS.contains(call.getNameAsString()))
                 .isPresent();

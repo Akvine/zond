@@ -67,14 +67,14 @@ public final class OptionalReadProof {
             if (guards == null) {
                 guards = new CallerGuards(List.of(file));
             }
-            List<CallGraph.Call> callers = guards.callsTo(target);
+            List<CallGraph.Invocation> callers = guards.callsTo(target);
             if (callers.isEmpty() || callers.size() > remaining) {
                 return Proof.UNKNOWN;
             }
             remaining -= callers.size();
             boolean deferred = Nodes.isInNestedScope(usage, target) || next != null && next.deferred();
             List<FindingEvidence.Origin> failures = new ArrayList<>();
-            for (CallGraph.Call incoming : callers) {
+            for (CallGraph.Invocation incoming : callers) {
                 MethodCallExpr call = incoming.site();
                 Edge edge = new Edge(call, target, next, deferred);
                 OptionalResults.State state = stateAt(edge);

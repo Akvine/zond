@@ -2,6 +2,7 @@ package ru.akvine.zond.rules.performance;
 
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.expr.ConditionalExpr;
+import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.stmt.ForStmt;
 import com.github.javaparser.ast.stmt.Statement;
@@ -10,7 +11,6 @@ import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
-import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.Repositories;
@@ -30,7 +30,7 @@ import java.util.regex.Pattern;
  * к репозиторию - второй запрос к базе.
  */
 @Component
-public class RepeatedComputationRule extends AbstractRule {
+public class RepeatedComputationRule extends RepeatedSearchRule {
     // Каждый вызов строит новую строку или массив
     private static final Set<String> TEXT_METHODS = Set.of(
             "toLowerCase", "toUpperCase", "trim", "strip", "split", "replaceAll", "replaceFirst", "replace",
@@ -56,12 +56,22 @@ public class RepeatedComputationRule extends AbstractRule {
     }
 
     @Override
-    public List<Violation> check(SourceFile sourceFile) {
+    public List<Violation> checkProject(List<SourceFile> sources) {
+        List<Violation> result = new ArrayList<>();
+        TextTransforms transforms = TextTransforms.of(sources, targetJava());
+        for (SourceFile source : sources) {
+            result.addAll(check(source, transforms.analysis(source).covered()));
+        }
+        return result;
+    }
+
+    public List<Violation> check(SourceFile sourceFile, Set<Node> invariant) {
         // Типы и аннотации репозитория разрешаем только у совпавших вызовов.
         Map<Node, List<MethodCallExpr>> expressions = new IdentityHashMap<>();
         for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
             String name = call.getNameAsString();
-            if (call.getScope().isEmpty() || !TEXT_METHODS.contains(name) && !FILE_METHODS.contains(name)
+            if (call.getScope().isEmpty() || invariant.contains(call)
+                    || !TEXT_METHODS.contains(name) && !FILE_METHODS.contains(name)
                     && !REPOSITORY_READ.matcher(name).matches()) {
                 continue;
             }
@@ -85,6 +95,9 @@ public class RepeatedComputationRule extends AbstractRule {
         Node part = call;
         while (part.getParentNode().isPresent()) {
             Node parent = part.getParentNode().get();
+            if (parent instanceof LambdaExpr) {
+                return parent;
+            }
             if (parent instanceof Statement) {
                 return parent instanceof ForStmt ? part : parent;
             }

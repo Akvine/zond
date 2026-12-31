@@ -7,6 +7,7 @@ import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.MethodReferenceExpr;
+import ru.akvine.zond.models.IncompleteMethod;
 import ru.akvine.zond.models.SourceFile;
 
 import java.util.Collections;
@@ -24,12 +25,12 @@ import java.util.function.BiPredicate;
 public final class CallerGuards {
     public static final int MAX_DEPTH = 6;
     public static final int MAX_SITES = 128;
-    private final CallGraph.Incoming incoming;
-    private final Map<MethodDeclaration, List<CallGraph.Call>> callers = new IdentityHashMap<>();
+    private final CallGraph.Invocations incoming;
+    private final Map<MethodDeclaration, List<CallGraph.Invocation>> callers = new IdentityHashMap<>();
     private final Map<CompilationUnit, SourceFile> units = new IdentityHashMap<>();
 
     public CallerGuards(List<SourceFile> files) {
-        incoming = CallGraph.unambiguousIncoming(files);
+        incoming = CallGraph.unambiguousInvocations(files);
         for (SourceFile file : files) {
             units.put(file.unit(), file);
         }
@@ -62,13 +63,13 @@ public final class CallerGuards {
             if (method == null || !method.isPrivate() || Nodes.isInNestedScope(site, method)) {
                 return false;
             }
-            List<CallGraph.Call> entries = callsTo(method);
+            List<CallGraph.Invocation> entries = callsTo(method);
             if (entries.isEmpty() || entries.size() > remaining) {
                 return false;
             }
             remaining -= entries.size();
             int index = parameterIndex(method, input);
-            for (CallGraph.Call edge : entries) {
+            for (CallGraph.Invocation edge : entries) {
                 MethodCallExpr call = edge.site();
                 if (caught(call, failures)) {
                     continue;
@@ -101,11 +102,11 @@ public final class CallerGuards {
         return method.getParameters().indexOf(parameter);
     }
 
-    public List<CallGraph.Call> callsTo(MethodDeclaration method) {
+    public List<CallGraph.Invocation> callsTo(MethodDeclaration method) {
         return callers.computeIfAbsent(method, this::knownCalls);
     }
 
-    public List<CallGraph.Call> knownCalls(MethodDeclaration method) {
+    public List<CallGraph.Invocation> knownCalls(MethodDeclaration method) {
         if (!method.isPrivate() || method.isAnnotationPresent("Override") || method.isAnnotationPresent("Async")
                 || CodeContexts.isCalledByFramework(method) || ReflectiveCalls.external(method)) {
             return List.of();
@@ -115,17 +116,21 @@ public final class CallerGuards {
             return List.of();
         }
         String name = method.getNameAsString();
+        IncompleteMethod fragment = IncompleteMethod.of(source.unit());
+        if (fragment.contains(method) || fragment.mentions(name)) {
+            return List.of();
+        }
         for (MethodReferenceExpr reference : source.nodesOf(MethodReferenceExpr.class)) {
             if (reference.getIdentifier().equals(name)) {
                 return List.of();
             }
         }
-        List<CallGraph.Call> entries = incoming.uniqueCallsTo(method);
+        List<CallGraph.Invocation> entries = incoming.uniqueCallsTo(method);
         if (entries.isEmpty() || entries.size() > MAX_SITES) {
             return List.of();
         }
         Set<MethodCallExpr> resolved = Collections.newSetFromMap(new IdentityHashMap<>());
-        for (CallGraph.Call entry : entries) {
+        for (CallGraph.Invocation entry : entries) {
             resolved.add(entry.site());
         }
         int count = method.getParameters().size();

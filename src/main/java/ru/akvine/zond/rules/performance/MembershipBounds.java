@@ -1,14 +1,18 @@
 package ru.akvine.zond.rules.performance;
 
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.expr.VariableDeclarationExpr;
+import com.github.javaparser.ast.stmt.BlockStmt;
+import com.github.javaparser.ast.stmt.ExpressionStmt;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.rules.support.CallGraph;
 import ru.akvine.zond.rules.support.Evidence;
@@ -72,9 +76,39 @@ public final class MembershipBounds {
         return true;
     }
 
+    /** Единственное присваивание до входа в обход должно безусловно выполняться в том же блоке. */
+    public boolean shortAssignment(Node anchor, MethodCallExpr call) {
+        if (!(anchor instanceof VariableDeclarator variable)
+                || !(variable.getParentNode().orElse(null) instanceof FieldDeclaration field) || field.isFinal()) {
+            return false;
+        }
+        Node scope = Nodes.invocationOwner(call).orElse(null);
+        if (scope == null || scope.findCompilationUnit().orElse(null) != variable.findCompilationUnit().orElse(null)) {
+            return false;
+        }
+        AssignExpr write = null;
+        for (AssignExpr assignment : scope.findAll(AssignExpr.class)) {
+            if (LocalTypes.findDeclaration(assignment.getTarget()).orElse(null) != variable) {
+                continue;
+            }
+            if (write != null || assignment.getOperator() != AssignExpr.Operator.ASSIGN) {
+                return false;
+            }
+            write = assignment;
+        }
+        return write != null && write.getParentNode().orElse(null) instanceof ExpressionStmt statement
+                && statement.getParentNode().orElse(null) instanceof BlockStmt block
+                && Nodes.isInside(call, block) && Evidence.before(statement, call)
+                && IterationBounds.isSmallSource(write.getValue());
+    }
+
     public boolean initiallySmall(Expression input) {
         if (input instanceof MethodCallExpr call && MembershipSources.arrayView(call)) {
-            return smallArray(call.getArgument(0));
+            Expression value = call.getArgument(0);
+            if (LocalTypes.aliasRoot(value).orElse(null) instanceof Parameter parameter && parameter.isVarArgs()) {
+                return !largeArgument(parameter);
+            }
+            return IterationBounds.isSmallSource(call) || smallArray(value);
         }
         return IterationBounds.isSmallSource(input);
     }

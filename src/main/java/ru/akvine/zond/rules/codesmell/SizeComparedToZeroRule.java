@@ -9,8 +9,9 @@ import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
-import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.performance.QueueSizes;
+import ru.akvine.zond.rules.performance.RepeatedSearchRule;
 import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.LinearSources;
 import ru.akvine.zond.rules.support.ShiftBounds;
@@ -22,7 +23,7 @@ import java.util.Optional;
 import java.util.Set;
 
 @Component
-public class SizeComparedToZeroRule extends AbstractRule {
+public class SizeComparedToZeroRule extends RepeatedSearchRule {
     private static final String SIZE = "size";
     private static final String LENGTH = "length";
     private static final Set<String> CONTAINERS = Set.of("Collection", "Map");
@@ -41,10 +42,16 @@ public class SizeComparedToZeroRule extends AbstractRule {
     }
 
     @Override
-    public List<Violation> check(SourceFile sourceFile) {
+    public List<Violation> checkProject(List<SourceFile> sources) {
+        QueueSizes sizes = new QueueSizes(sources, targetJava());
+        return sources.stream().flatMap(source -> checkComparisons(source, sizes).stream()).toList();
+    }
+
+    public List<Violation> checkComparisons(SourceFile sourceFile, QueueSizes sizes) {
         return sourceFile.nodesOf(BinaryExpr.class).stream()
                 .filter(comparison -> !isInsideIsEmpty(comparison))
                 .flatMap(comparison -> findEmptinessCheck(comparison)
+                        .filter(ignored -> !costReported(comparison, sizes))
                         .map(replacement -> violation(sourceFile, comparison,
                                 "'" + Nodes.text(comparison) + "' проверяет пустоту. Выразите условие через "
                                         + replacement + ". Для некоторых коллекций это позволяет избежать подсчёта элементов."))
@@ -60,6 +67,17 @@ public class SizeComparedToZeroRule extends AbstractRule {
     @Override
     public ErrorType errorType() {
         return ErrorType.CODE_SMELL;
+    }
+
+    /** Для подтверждённого повторного обхода та же рекомендация есть в jr:1300. */
+    public static boolean costReported(BinaryExpr comparison, QueueSizes sizes) {
+        if (!sizes.present()) {
+            return false;
+        }
+        if (Nodes.unwrap(comparison.getLeft()) instanceof MethodCallExpr call) {
+            return sizes.repeated(call) != null;
+        }
+        return Nodes.unwrap(comparison.getRight()) instanceof MethodCallExpr call && sizes.repeated(call) != null;
     }
 
     private Optional<String> findEmptinessCheck(BinaryExpr comparison) {

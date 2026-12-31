@@ -251,7 +251,7 @@ public final class QueryStringCalls {
                 }
                 QueryFragments value = values.get(index);
                 if (matcher.group(2).equals("d") && (value.symbolic()
-                        || value.texts().stream().anyMatch(text -> !text.matches("-?[0-9]+")))) {
+                        || value.texts().stream().anyMatch(text -> !engine.decimal(text)))) {
                     return UNKNOWN;
                 }
                 result = result.append(value);

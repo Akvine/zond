@@ -3,7 +3,9 @@ package ru.akvine.zond.rules.support;
 import com.github.javaparser.ast.DataKey;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.BodyDeclaration;
+import com.github.javaparser.ast.body.CompactConstructorDeclaration;
 import com.github.javaparser.ast.body.ConstructorDeclaration;
+import com.github.javaparser.ast.body.EnumConstantDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.InitializerDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
@@ -20,8 +22,12 @@ import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.expr.TypePatternExpr;
 import com.github.javaparser.ast.expr.UnaryExpr;
 import com.github.javaparser.ast.expr.VariableDeclarationExpr;
+import com.github.javaparser.ast.nodeTypes.NodeWithExtends;
+import com.github.javaparser.ast.nodeTypes.NodeWithImplements;
 import com.github.javaparser.ast.stmt.ExpressionStmt;
+import com.github.javaparser.ast.stmt.ForEachStmt;
 import com.github.javaparser.ast.stmt.ReturnStmt;
+import com.github.javaparser.ast.stmt.TryStmt;
 import com.github.javaparser.ast.stmt.Statement;
 import com.github.javaparser.ast.type.Type;
 import lombok.experimental.UtilityClass;
@@ -146,7 +152,7 @@ public class LocalTypes {
             return Optional.of(typeName(value.asCastExpr().getType()));
         }
         if (value.isNameExpr()) {
-            return findDeclaration(value, value.asNameExpr().getNameAsString()).flatMap(LocalTypes::declaredType);
+            return lookup(value, value.asNameExpr().getNameAsString(), true, true).flatMap(LocalTypes::declaredType);
         }
         if (value.isFieldAccessExpr() && value.asFieldAccessExpr().getScope().isThisExpr()) {
             return findDeclaration(value).flatMap(LocalTypes::declaredType);
@@ -174,7 +180,7 @@ public class LocalTypes {
                 continue;
             }
             boolean visible = candidate instanceof TypePatternExpr pattern
-                    ? PatternScopes.visible(pattern, usage) : Nodes.isInside(usage, scope);
+                    ? PatternScopes.visible(pattern, usage) : visibleIn(scope, usage);
             if (visible && (nearestScope == null || depth(scope) > depth(nearestScope))) {
                 nearest = candidate;
                 nearestScope = scope;
@@ -212,6 +218,17 @@ public class LocalTypes {
         }
     }
 
+    public boolean visibleIn(Node scope, Node usage) {
+        if (scope instanceof ForEachStmt loop) {
+            return Nodes.isInside(usage, loop.getBody());
+        }
+        if (scope instanceof TryStmt guarded) {
+            return Nodes.isInside(usage, guarded.getTryBlock())
+                    || guarded.getResources().stream().anyMatch(resource -> Nodes.isInside(usage, resource));
+        }
+        return Nodes.isInside(usage, scope);
+    }
+
     // Параметр виден в своем методе или лямбде, локальная переменная - в блоке, цикле или try, где объявлена
     private Optional<Node> scopeOf(Node declaration) {
         if (declaration instanceof Parameter || declaration instanceof TypePatternExpr) {
@@ -235,6 +252,7 @@ public class LocalTypes {
      */
     public boolean isLocal(Node usage, String name) {
         return findDeclaration(usage, name)
+                .filter(declaration -> !(declaration instanceof EnumConstantDeclaration))
                 .filter(declaration -> declaration.getParentNode()
                         .filter(owner -> owner instanceof FieldDeclaration || owner instanceof RecordDeclaration).isEmpty())
                 .isPresent();
@@ -274,6 +292,11 @@ public class LocalTypes {
     // Внутренний метод может захватывать параметры фабрики. Сначала проверяем его
     // собственные имена, потом поля внутреннего класса, затем внешние области.
     private Optional<Node> lookup(Node from, String name, boolean includeLocals) {
+        return lookup(from, name, includeLocals, false);
+    }
+
+    /** Подсказка для неполного кода может помочь найти тип, но не должна становиться источником значения. */
+    public Optional<Node> lookup(Node from, String name, boolean includeLocals, boolean typeHint) {
         String qualifier = null;
         List<Node> fallback = List.of();
         if (from instanceof FieldAccessExpr access && access.getScope().isThisExpr()) {
@@ -283,14 +306,15 @@ public class LocalTypes {
         for (Node owner = from.getParentNode().orElse(null); owner != null;
                 child = owner, owner = owner.getParentNode().orElse(null)) {
             if (includeLocals && (owner instanceof MethodDeclaration || owner instanceof ConstructorDeclaration
-                    || owner instanceof InitializerDeclaration || owner instanceof FieldDeclaration)) {
+                    || owner instanceof InitializerDeclaration || owner instanceof FieldDeclaration
+                    || owner instanceof CompactConstructorDeclaration || owner instanceof EnumConstantDeclaration)) {
                 List<Node> candidates = declarationsOf(owner).get(name);
                 if (candidates != null) {
                     Optional<Node> local = nearest(from, candidates);
                     if (local.isPresent()) {
                         return local;
                     }
-                    if (fallback.isEmpty() && !(owner instanceof FieldDeclaration)) {
+                    if (typeHint && fallback.isEmpty() && !(owner instanceof FieldDeclaration)) {
                         fallback = candidates;
                     }
                 }
@@ -305,9 +329,15 @@ public class LocalTypes {
                         }
                     }
                 }
-                Optional<VariableDeclarator> field = DeclaredMembers.of(type).field(name);
-                if (field.isEmpty() && type.isClassOrInterfaceDeclaration()
-                        && !type.asClassOrInterfaceDeclaration().getExtendedTypes().isEmpty()) {
+                DeclaredMembers members = DeclaredMembers.of(type);
+                if (type.isEnumDeclaration()) {
+                    EnumConstantDeclaration constant = members.constant(name).orElse(null);
+                    if (constant != null) {
+                        return Optional.of(constant);
+                    }
+                }
+                Optional<VariableDeclarator> field = members.field(name);
+                if (field.isEmpty()) {
                     field = inheritedField(type, name);
                 }
                 if (field.isPresent() || qualifier != null) {
@@ -325,6 +355,12 @@ public class LocalTypes {
         // Для неполных фрагментов сохраняем подсказку о типе только при отсутствии
         // видимого объявления. Чужой параметр из соседнего callback сюда не попадёт.
         if (!fallback.isEmpty() && fallback.stream().noneMatch(TypePatternExpr.class::isInstance)) {
+            if (from instanceof NameExpr reference) {
+                Optional<VariableDeclarator> imported = ConstantDeclarations.externalField(reference);
+                if (imported.isPresent()) {
+                    return imported.map(variable -> variable);
+                }
+            }
             Set<Optional<String>> types = fallback.stream().map(LocalTypes::declaredType).collect(Collectors.toSet());
             if (types.size() == 1) {
                 return Optional.of(fallback.getFirst());
@@ -333,20 +369,34 @@ public class LocalTypes {
         return Optional.empty();
     }
 
-    private Optional<VariableDeclarator> inheritedField(TypeDeclaration<?> owner, String name) {
-        for (TypeDeclaration<?> parent : ProjectDeclarations.of(owner).ancestors(owner)) {
-            Optional<VariableDeclarator> candidate = DeclaredMembers.of(parent).field(name);
-            if (candidate.isPresent() && candidate.get().getParentNode().orElse(null) instanceof FieldDeclaration field) {
-                if (field.isPrivate()) {
-                    return Optional.empty();
-                }
-                if (field.isPublic() || field.isProtected() || samePackage(owner, parent)) {
-                    return candidate;
+    /** Два разных унаследованных поля одного имени могут сделать обращение неоднозначным. */
+    public Optional<VariableDeclarator> inheritedField(TypeDeclaration<?> owner, String name) {
+        if (!(owner instanceof NodeWithExtends<?> base && !base.getExtendedTypes().isEmpty())
+                && !(owner instanceof NodeWithImplements<?> contracts && !contracts.getImplementedTypes().isEmpty())) {
+            return Optional.empty();
+        }
+        ProjectDeclarations project = ProjectDeclarations.of(owner);
+        TypeDeclaration<?> selected = null;
+        VariableDeclarator match = null;
+        for (TypeDeclaration<?> parent : project.ancestors(owner)) {
+            VariableDeclarator candidate = DeclaredMembers.of(parent).field(name).orElse(null);
+            if (candidate == null || !(candidate.getParentNode().orElse(null) instanceof FieldDeclaration field)) {
+                continue;
+            }
+            if (selected != null) {
+                if (project.ancestors(selected).stream().anyMatch(ancestor -> ancestor == parent)) {
+                    continue;
                 }
                 return Optional.empty();
             }
+            boolean contract = parent.isClassOrInterfaceDeclaration() && parent.asClassOrInterfaceDeclaration().isInterface();
+            if (field.isPrivate() || !(contract || field.isPublic() || field.isProtected() || samePackage(owner, parent))) {
+                return Optional.empty();
+            }
+            selected = parent;
+            match = candidate;
         }
-        return Optional.empty();
+        return Optional.ofNullable(match);
     }
 
     private boolean samePackage(Node left, Node right) {
@@ -442,6 +492,10 @@ public class LocalTypes {
     }
 
     public Optional<String> declaredType(Node declaration) {
+        if (declaration instanceof EnumConstantDeclaration entry
+                && entry.getParentNode().orElse(null) instanceof TypeDeclaration<?> type) {
+            return Optional.of(type.getNameAsString());
+        }
         if (declaration instanceof TypePatternExpr pattern) {
             return Optional.of(typeName(pattern.getType()));
         }

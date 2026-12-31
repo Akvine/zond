@@ -58,7 +58,8 @@ public final class SkippedStreamWriteRule extends AbstractRule implements Projec
                     continue;
                 }
                 StreamDemand demand = StreamDemand.at(call, targetJava);
-                if (!demand.skipped() || ConstantValues.isUnreachable(call, null)) {
+                if (!demand.skipped() || demand.reason() == StreamDemand.Reason.EMPTY_INPUT
+                        || ConstantValues.isUnreachable(call, null)) {
                     continue;
                 }
                 Node write = new PeekEffects(sources).first(call.getArgument(0));

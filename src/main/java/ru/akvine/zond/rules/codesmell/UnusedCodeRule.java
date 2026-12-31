@@ -11,6 +11,7 @@ import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
+import ru.akvine.zond.models.IncompleteMethod;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
@@ -51,8 +52,12 @@ public class UnusedCodeRule extends AbstractRule {
         List<Violation> violations = new ArrayList<>();
 
         PrivateMemberUses uses = new PrivateMemberUses(sourceFile);
+        IncompleteMethod fragment = IncompleteMethod.of(sourceFile.unit());
 
         for (ImportDeclaration item : ImportUses.unused(sourceFile)) {
+            if (fragment.present() && (item.isAsterisk() || fragment.mentions(item.getName().getIdentifier()))) {
+                continue;
+            }
             violations.add(violation(sourceFile, item, "Неиспользуемый импорт '" + item.getNameAsString() + "'"));
         }
 
@@ -63,7 +68,7 @@ public class UnusedCodeRule extends AbstractRule {
             }
             for (VariableDeclarator variable : field.getVariables()) {
                 String name = variable.getNameAsString();
-                if (SERIAL_VERSION_UID.equals(name) || uses.used(variable)) {
+                if (SERIAL_VERSION_UID.equals(name) || uses.used(variable) || fragment.mentions(name)) {
                     continue;
                 }
                 if (!uses.written(variable)) {
@@ -78,11 +83,11 @@ public class UnusedCodeRule extends AbstractRule {
         }
 
         for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
-            if (!PrivateMemberUses.candidate(method)) {
+            if (!PrivateMemberUses.candidate(method) || fragment.contains(method)) {
                 continue;
             }
 
-            if (uses.uncalled(method)) {
+            if (uses.uncalled(method) && !fragment.mentions(method.getNameAsString())) {
                 violations.add(violation(sourceFile, method,
                         "Неиспользуемый приватный метод '" + method.getNameAsString() + "'"));
                 continue;

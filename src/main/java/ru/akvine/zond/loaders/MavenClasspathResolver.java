@@ -45,10 +45,6 @@ public class MavenClasspathResolver {
     private static final Path GRADLE_FILES = Path.of("caches", "modules-2", "files-2.1");
     private static final Pattern COORDINATE = Pattern.compile("[\\w.+-]+");
 
-    // Каталоги сборки и служебные: там лежат копии pom.xml либо чужие проекты
-    private static final Set<String> SKIPPED_DIRECTORIES =
-            Set.of("build", "target", "out", "node_modules", ".git", ".gradle", ".idea");
-
     private static final String POM_TYPE = "pom";
     private static final String JAR_TYPE = "jar";
 
@@ -166,16 +162,15 @@ public class MavenClasspathResolver {
         try {
             Map<Path, Model> projects = new LinkedHashMap<>();
             Map<Path, GradleBuildFiles.Locks> locks = new HashMap<>();
-            for (Path file : findPoms(root)) {
-                projectPoms.add(file.toAbsolutePath().normalize());
-            }
+            BuildDescriptors descriptors = BuildDescriptors.find(root);
+            projectPoms.addAll(descriptors.poms());
             if (!projectPoms.isEmpty()) {
                 reactor = new MavenReactor(projectPoms, MavenCiVersions.read(root));
             }
             for (Path pom : projectPoms) {
                 model(pom, 0).ifPresent(value -> projects.put(pom.toAbsolutePath().normalize().getParent(), value));
             }
-            GradleBuildFiles.modules(root).forEach((module, gradle) -> {
+            GradleBuildFiles.modules(descriptors).forEach((module, gradle) -> {
                 if (!projects.containsKey(module)) {
                     projects.put(module, gradleModel(module, gradle));
                     locks.put(module, gradle.locks());
@@ -490,28 +485,6 @@ public class MavenClasspathResolver {
         }
         return reactor.find(file, coordinates).or(() ->
                 artifactFile(coordinates.group(), coordinates.artifact(), coordinates.version(), POM_TYPE));
-    }
-
-    private List<Path> findPoms(Path root) {
-        Path directory = Files.isDirectory(root) ? root : root.toAbsolutePath().getParent();
-        if (directory == null || !Files.isDirectory(directory)) {
-            return List.of();
-        }
-        try (Stream<Path> paths = Files.walk(directory)) {
-            return paths.filter(path -> path.getFileName() != null && POM_FILE.equals(path.getFileName().toString()))
-                    .filter(path -> {
-                        for (Path part : directory.relativize(path)) {
-                            if (SKIPPED_DIRECTORIES.contains(part.toString())) {
-                                return false;
-                            }
-                        }
-                        return true;
-                    })
-                    .sorted()
-                    .toList();
-        } catch (IOException | RuntimeException exception) {
-            return List.of();
-        }
     }
 
     // ~/.gradle/caches/modules-2/files-2.1 либо тот же каталог внутри GRADLE_USER_HOME

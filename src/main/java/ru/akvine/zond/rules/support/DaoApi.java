@@ -71,6 +71,9 @@ public enum DaoApi {
             }
             return statement ? Optional.of(PREPARED) : Optional.empty();
         }
+        if (scope instanceof MethodCallExpr unwrap && hibernateSession(unwrap)) {
+            return Optional.of(JPA);
+        }
         if (!JPA_FACTORIES.contains(type)) {
             return Optional.empty();
         }
@@ -79,5 +82,17 @@ public enum DaoApi {
                 || JdbcReceivers.contract(scope, type, "javax.persistence.EntityManager")
                 : JdbcReceivers.contract(scope, type, "org.hibernate." + type);
         return contract ? Optional.of(JPA) : Optional.empty();
+    }
+
+    public static boolean hibernateSession(MethodCallExpr unwrap) {
+        if (!unwrap.getNameAsString().equals("unwrap") || unwrap.getArguments().size() != 1
+                || !unwrap.getArgument(0).isClassExpr() || unwrap.getScope().isEmpty()) {
+            return false;
+        }
+        Expression source = unwrap.getScope().get();
+        return LibraryTypes.compatible(unwrap.getArgument(0).asClassExpr().getType(), "org.hibernate.Session")
+                && LocalTypes.typeOf(source).filter("EntityManager"::equals).isPresent()
+                && (JdbcReceivers.contract(source, "EntityManager", "jakarta.persistence.EntityManager")
+                || JdbcReceivers.contract(source, "EntityManager", "javax.persistence.EntityManager"));
     }
 }

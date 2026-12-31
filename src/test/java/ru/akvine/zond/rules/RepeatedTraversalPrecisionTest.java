@@ -350,4 +350,60 @@ public class RepeatedTraversalPrecisionTest {
         assertThat(RuleTests.lines(new ListContainsInLoopRule(), code)).containsExactly(7, 8);
         assertThat(RuleTests.lines(new IndexOfInLoopRule(), code)).containsExactly(9);
     }
+
+    @Test
+    public void exitOnNonNullElementNeedsProofForAllWritesAndAliases() {
+        String code = """
+                import java.util.*;
+                class Invoice {
+                    public int count(List<String> source, int n) {
+                        List<String> keys = new ArrayList<>();
+                        for (int i=0; i<n; i++) {
+                            keys.add(new String("item"));
+                        }
+                        %s
+                        int result=0;
+                        for (String key : keys) {
+                            result+=Collections.frequency(source,key);
+                            if (key!=null) {
+                                break;
+                            }
+                        }
+                        return result;
+                    }
+                    public void mutate(List<String> target) { target.add(null); }
+                }
+                """;
+        FrequencyInLoopRule frequency = new FrequencyInLoopRule();
+        for (String guard : java.util.List.of("key!=null", "null!=key", "Objects.nonNull(key)")) {
+            assertThat(RuleTests.lines(frequency, code.formatted("keys.size();").replace("key!=null", guard))).isEmpty();
+        }
+        for (String change : java.util.List.of("keys.add(null);", "keys.addAll(source);", "keys.set(0,null);",
+                "mutate(keys);", "List<String> alias=keys; alias.add(null);", "keys.replaceAll(k->null);")) {
+            assertThat(RuleTests.lines(frequency, code.formatted(change))).as(change).hasSize(1);
+        }
+        assertThat(RuleTests.lines(frequency, code.formatted("").replace("key!=null", "key==null"))).hasSize(1);
+        assertThat(RuleTests.lines(frequency, code.formatted("").replace("if (key", "key=null; if (key"))).hasSize(1);
+    }
+
+    @Test
+    public void recordAccessorsPreserveSizeButNotAfterFiltering() {
+        String code = """
+                import java.util.List;
+                record Batch(List<String> rows) {}
+                class Join {
+                    public long cost(Batch batch, List<String> keys) {
+                        long total=0;
+                        for (String key : keys) {
+                            total+=batch.rows().stream().filter(key::equals)%s.count();
+                        }
+                        return total;
+                    }
+                }
+                """;
+        StreamInLoopRule stream = new StreamInLoopRule();
+        assertThat(RuleTests.check(stream, code.formatted(".limit(0)"))).isEmpty();
+        assertThat(RuleTests.check(stream, code.formatted(""))).hasSize(1);
+        assertThat(RuleTests.check(stream, code.formatted("").replace(".filter(key::equals)", ""))).isEmpty();
+    }
 }

@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.function.Predicate;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -75,7 +76,8 @@ public enum TextFileType {
     private static final String WORKFLOWS_DIRECTORY = "workflows";
 
     private static final String LIQUIBASE_XML_ROOT = "<databaseChangeLog";
-    private static final Pattern MYBATIS_MAPPER_ROOT = Pattern.compile(".*<mapper\\s+namespace\\s*=.*");
+    private static final Pattern MYBATIS_MAPPER_ROOT = Pattern.compile("<mapper(?:\\s|$)");
+    private static final Pattern MYBATIS_NAMESPACE = Pattern.compile("\\bnamespace\\s*(?:=|$)");
     private static final Pattern LIQUIBASE_YAML_ROOT = Pattern.compile("^databaseChangeLog\\s*:.*");
     private static final Pattern KUBERNETES_API_VERSION = Pattern.compile("^apiVersion\\s*:.*");
     private static final Pattern KUBERNETES_KIND = Pattern.compile("^kind\\s*:.*");
@@ -216,9 +218,28 @@ public enum TextFileType {
         if (lines.stream().anyMatch(line -> line.contains("jmix.io/schema/ui/window"))) {
             return Optional.of(JMIX_SCREEN);
         }
-        return lines.stream().anyMatch(line -> MYBATIS_MAPPER_ROOT.matcher(line).matches())
-                ? Optional.of(MYBATIS_MAPPER)
-                : Optional.empty();
+        boolean mapper = false;
+        for (String line : lines) {
+            if (!mapper && !line.contains("<mapper")) {
+                continue;
+            }
+            if (!mapper) {
+                Matcher start = MYBATIS_MAPPER_ROOT.matcher(line);
+                if (!start.find()) {
+                    continue;
+                }
+                line = line.substring(start.end());
+                mapper = true;
+            }
+            int end = line.indexOf('>');
+            if (MYBATIS_NAMESPACE.matcher(end < 0 ? line : line.substring(0, end)).find()) {
+                return Optional.of(MYBATIS_MAPPER);
+            }
+            if (end >= 0) {
+                mapper = false;
+            }
+        }
+        return Optional.empty();
     }
 
     private static Optional<TextFileType> ofYaml(Path path, String name, List<String> lines) {

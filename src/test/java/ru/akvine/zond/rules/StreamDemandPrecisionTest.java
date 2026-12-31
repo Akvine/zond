@@ -67,6 +67,8 @@ public class StreamDemandPrecisionTest {
                 cases.add(statement.replace("SOURCE", source));
             }
         }
+        cases.add("Arrays.stream(ids).map(ACTION).limit(1).sum();");
+        cases.add("Arrays.stream(ids).map(ACTION).filter(v -> v == 5).limit(1).sum();");
         cases.add("IntStream start = Arrays.stream(ids); IntStream part = start.map(ACTION); part.count();");
         cases.add("IntStream part = Arrays.stream(ids).map(ACTION); IntStream alias = part; alias.toArray();");
         cases.add("IntStream part = Arrays.stream(ids).map(ACTION); IntStream alias = part; alias.findFirst();");
@@ -151,5 +153,17 @@ public class StreamDemandPrecisionTest {
         rule.setSettings(new RuleSettings(new MockEnvironment().withProperty("zond.report.explain-paths", "true")));
         assertThat(RuleTests.check(rule, source)).singleElement()
                 .satisfies(hit -> assertThat(hit.steps()).extracting(Violation.Step::line).containsExactly(8, 4, 8));
+    }
+
+    @Test
+    public void emptyInputDoesNotImplySkippedWriteByTerminal() {
+        for (String operation : List.of("items.forEach(gateway::save);", "items.stream().map(gateway::save).toList();",
+                "items.stream().map(gateway::save).count();")) {
+            String code = program("Masked", true, "if(items.isEmpty()){" + operation + "}");
+            assertThat(RuleTests.check(new SkippedStreamWriteRule(), code)).as(operation).isEmpty();
+            assertThat(RuleTests.check(new RepositoryCallInLoopRule(), code)).as(operation).isEmpty();
+        }
+        String count = program("Concrete", true, "if(items.size()==1){items.stream().map(gateway::save).count();}");
+        assertThat(RuleTests.check(new SkippedStreamWriteRule(), count)).hasSize(1);
     }
 }

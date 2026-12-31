@@ -1297,4 +1297,27 @@ public class RuleCodes {
     public static final String DUPLICATE_FACTORY_KEY_RULE_CODE = "jr:1288";
     public static final String IDENTIFIER_LOOKUP_RULE_CODE = "jr:1289";
     public static final String SKIPPED_STREAM_WRITE_RULE_CODE = "jr:1290";
+    public static final String JAVA_ASSIGNMENT_RULE_CODE = "jr:1291";
+    public static final String JDK_INVOCATION_RULE_CODE = "jr:1292";
+    public static final String JDK_RELEASE_RULE_CODE = "jr:1293";
+    public static final String STRING_REDUCTION_RULE_CODE = "jr:1294";
+    public static final String TOP_K_SORT_RULE_CODE = "jr:1295";
+    public static final String EXPENSIVE_SORT_KEY_RULE_CODE = "jr:1296";
+    public static final String MISMATCHED_SELECTION_RULE_CODE = "jr:1297";
+    public static final String EAGER_MAP_FALLBACK_RULE_CODE = "jr:1298";
+    public static final String GROUPED_FOR_COUNT_RULE_CODE = "jr:1299";
+    public static final String QUEUE_SIZE_IN_LOOP_RULE_CODE = "jr:1300";
+    public static final String ACCESS_ORDER_ITERATION_RULE_CODE = "jr:1301";
+    public static final String INVARIANT_TRANSFORM_RULE_CODE = "jr:1302";
+    public static final String EAGER_NULL_FALLBACK_RULE_CODE = "jr:1303";
+    public static final String INVALID_RANDOM_RANGE_RULE_CODE = "jr:1304";
+    public static final String IN_MEMORY_AGGREGATE_RULE_CODE = "jr:1305";
+    public static final String UNBOUNDED_DAO_RESULT_RULE_CODE = "jr:1306";
+    public static final String REPEATED_MAP_READ_RULE_CODE = "jr:1307";
+    public static final String GROWING_SNAPSHOT_RULE_CODE = "jr:1308";
+    public static final String SHRINKING_COPY_RULE_CODE = "jr:1309";
+    public static final String PAGE_ARGUMENT_ORDER_RULE_CODE = "jr:1310";
+    public static final String INVALID_PAGE_REQUEST_RULE_CODE = "jr:1311";
+    public static final String PARALLEL_NULL_SELECTION_RULE_CODE = "jr:1312";
+    public static final String FETCH_WITHOUT_OWNER_RULE_CODE = "jr:1313";
 }

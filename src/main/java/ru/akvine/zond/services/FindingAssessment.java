@@ -56,6 +56,9 @@ public final class FindingAssessment {
     }
 
     public Violation weigh(Violation issue) {
+        if (coverage.incompleteBody(issue.file(), issue.line())) {
+            return limited(issue, "В этом методе пропущена инструкция с синтаксической ошибкой.");
+        }
         if (coverage.missingInputs() && ABSENCE_RULES.contains(issue.ruleCode())) {
             return limited(issue, "Поиск использований ограничен доступным кодом и зависимостями.");
         }

@@ -9,14 +9,11 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.support.CollectionKinds;
-import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.TestClasses;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
 
 /**
  * {@code map.containsKey(key)} и следом {@code map.get(key)} или {@code map.put(key, ...)} с тем же ключом.
@@ -31,11 +28,6 @@ public class MapDoubleLookupRule extends AbstractRule {
     private static final String CONTAINS_KEY = "containsKey";
     private static final String GET = "get";
     private static final String PUT = "put";
-    private static final String THIS_PREFIX = "this.";
-    private static final Set<String> MAP_TYPES = Set.of(
-            "Map", "HashMap", "LinkedHashMap", "TreeMap", "SortedMap", "NavigableMap", "EnumMap", "IdentityHashMap",
-            "WeakHashMap", "Hashtable");
-
     @Override
     public String code() {
         return RuleCodes.MAP_DOUBLE_LOOKUP_RULE_CODE;
@@ -50,8 +42,9 @@ public class MapDoubleLookupRule extends AbstractRule {
     public List<Violation> check(SourceFile sourceFile) {
         List<Violation> violations = new ArrayList<>();
         for (MethodCallExpr check : sourceFile.nodesOf(MethodCallExpr.class)) {
-            if (!CONTAINS_KEY.equals(check.getNameAsString()) || check.getArguments().size() != 1
-                    || check.getScope().isEmpty() || TestClasses.isInside(check) || !isPlainMap(check.getScope().get())) {
+            if (!CONTAINS_KEY.equals(check.getNameAsString()) && !check.getNameAsString().equals("contains")
+                    || check.getArguments().size() != 1
+                    || check.getScope().isEmpty() || TestClasses.isInside(check) || !MapProbe.plainMap(MapProbe.receiver(check))) {
                 continue;
             }
             MapLookups lookups = new MapLookups(check);
@@ -73,16 +66,10 @@ public class MapDoubleLookupRule extends AbstractRule {
         return ErrorType.PERFORMANCE;
     }
 
-    public boolean isPlainMap(Expression map) {
-        Expression origin = LocalTypes.aliasReference(map);
-        return LocalTypes.findDeclaration(origin).flatMap(LocalTypes::declaredType).filter(MAP_TYPES::contains).isPresent()
-                && !CollectionKinds.isConcurrentMap(origin);
-    }
-
     public String message(MethodCallExpr check, List<MethodCallExpr> repeats, MapLookups lookups) {
         List<MethodCallExpr> puts = repeats.stream().filter(call -> PUT.equals(call.getNameAsString())).toList();
         String repeat = shown(repeats.getFirst());
-        String start = "'" + Nodes.text(check) + "' и следом '" + repeat + "' ищут ключ в карте дважды: ";
+        String start = "'" + shown(check) + "' и следом '" + repeat + "' ищут ключ в карте дважды: ";
         // map.put(key, map.get(key) + 1): новое значение считается из старого
         boolean accumulates = puts.stream()
                 .anyMatch(put -> repeats.stream().anyMatch(read -> read.getNameAsString().equals(GET)
@@ -108,14 +95,11 @@ public class MapDoubleLookupRule extends AbstractRule {
     }
 
     public String shown(MethodCallExpr call) {
-        return PUT.equals(call.getNameAsString())
-                ? receiver(call) + "." + PUT + "(" + call.getArgument(0) + ", ...)"
-                : Nodes.text(call);
-    }
-
-    // values и this.values - одна и та же карта
-    public String receiver(MethodCallExpr call) {
-        String scope = call.getScope().map(Expression::toString).orElse("");
-        return scope.startsWith(THIS_PREFIX) ? scope.substring(THIS_PREFIX.length()) : scope;
+        Expression receiver = MapProbe.receiver(call);
+        String scope = receiver != null && receiver.isNameExpr() ? receiver.asNameExpr().getNameAsString() : "map";
+        Expression argument = Nodes.unwrap(call.getArgument(0));
+        String key = argument.isNameExpr() ? argument.asNameExpr().getNameAsString() : "key";
+        String name = call.getNameAsString().equals("contains") ? "keySet().contains" : call.getNameAsString();
+        return scope + "." + name + "(" + key + (call.getArguments().size() == 1 ? ")" : ", ...)");
     }
 }

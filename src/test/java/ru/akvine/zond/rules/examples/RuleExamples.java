@@ -86,6 +86,10 @@ public final class RuleExamples {
                 PrivacyContracts.cases(),
                 RepositoryContracts.cases(),
                 IdentifierExamples.cases(),
+                JavaApiExamples.cases(),
+                StreamSelectionExamples.cases(),
+                PagingExamples.cases(),
+                TimeCostExamples.cases(),
                 ValidationGroupExamples.cases())
                 .flatMap(List::stream)
                 .sorted(Comparator.comparingInt(RuleExample::number))

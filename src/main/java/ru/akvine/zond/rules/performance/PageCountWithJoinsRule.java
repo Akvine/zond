@@ -1,57 +1,40 @@
 package ru.akvine.zond.rules.performance;
 
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
-import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.AnnotationExpr;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
+import ru.akvine.zond.models.ScanContext;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
+import ru.akvine.zond.rules.ContextRule;
 import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.support.Annotations;
-import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.files.HibernateJoins;
+import ru.akvine.zond.rules.support.JpqlJoins;
 import ru.akvine.zond.rules.support.ProjectClasses;
 import ru.akvine.zond.rules.support.Queries;
+import ru.akvine.zond.rules.support.QueryTexts;
+import ru.akvine.zond.rules.support.TestClasses;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
-/**
- * {@code @Query("select o from Order o left join fetch o.client where o.status = :status")} с типом Page и без
- * countQuery: запрос для подсчета строк Spring Data выводит из основного и оставляет в нем те же соединения.
- * LEFT JOIN к одной записи на число строк не влияет - подсчет делает лишнюю работу на каждой странице.
- */
+/** Для Page проверяем именно запрос подсчёта и зависимости его фильтра, а не только основную выборку. */
 @Component
-public class PageCountWithJoinsRule extends AbstractRule implements ProjectRule {
-    private static final String PAGE = "Page";
-    private static final String COUNT_QUERY = "countQuery";
-    // from Order o, from Order as o
-    private static final Pattern ROOT = Pattern.compile(
-            "\\bfrom\\s+(\\w+)\\s+(?:as\\s+)?(\\w+)", Pattern.CASE_INSENSITIVE);
-    // left join o.client c, left outer join fetch o.client
-    private static final Pattern LEFT_JOIN = Pattern.compile(
-            "\\bleft\\s+(?:outer\\s+)?join\\s+(?:fetch\\s+)?(\\w+)\\.(\\w+)"
-                    + "(?:\\s+(?:as\\s+)?(?!(?:on|where|left|right|inner|join|order|group|having)\\b)(\\w+))?",
-            Pattern.CASE_INSENSITIVE);
-    // С distinct, group by и union число строк от соединений зависит
-    private static final Pattern RESHAPING = Pattern.compile(
-            "\\b(distinct|group\\s+by|union)\\b", Pattern.CASE_INSENSITIVE);
-    private static final Pattern WHERE = Pattern.compile("\\bwhere\\b", Pattern.CASE_INSENSITIVE);
-    private static final Pattern ORDER_BY = Pattern.compile("\\border\\s+by\\b", Pattern.CASE_INSENSITIVE);
-    private static final Set<String> REFERENCE_RELATIONS = Set.of("ManyToOne", "OneToOne");
-    private static final Set<String> COLLECTION_RELATIONS = Set.of("OneToMany", "ManyToMany", "ElementCollection");
-
-    // Связь к одной записи, к нескольким либо сущность в проекте не нашлась
-    private enum Kind { REFERENCE, COLLECTION, UNKNOWN }
+public class PageCountWithJoinsRule extends AbstractRule implements ProjectRule, ContextRule {
+    public record Candidates(Set<String> names, boolean uncertain) {
+    }
 
     @Override
     public String code() {
@@ -60,22 +43,134 @@ public class PageCountWithJoinsRule extends AbstractRule implements ProjectRule 
 
     @Override
     public String description() {
-        return "Сканирует репозитории и ищет JPQL-запросы с типом Page без countQuery, в которых подсчет строк"
-                + " унаследует LEFT JOIN, не влияющий на их число";
+        return "Выявляет лишние LEFT JOIN в явном или автоматически построенном подсчёте строк для Page";
     }
 
     @Override
-    public List<Violation> checkProject(List<SourceFile> sourceFiles) {
-        ProjectClasses classes = ProjectClasses.of(sourceFiles);
+    public List<Violation> check(SourceFile source) {
+        return checkProject(List.of(source));
+    }
+
+    @Override
+    public List<Violation> checkProject(List<SourceFile> sources) {
+        return checkContext(new ScanContext(Path.of("."), sources, List.of(), List.of()));
+    }
+
+    @Override
+    public List<Violation> checkContext(ScanContext context) {
+        List<SourceFile> sources = context.sources();
+        JpaAssociations associations = new JpaAssociations(ProjectClasses.of(sources));
+        PagedQueryUses uses = new PagedQueryUses(sources);
         List<Violation> violations = new ArrayList<>();
-        for (SourceFile sourceFile : sourceFiles) {
-            for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {
-                if (PAGE.equals(LocalTypes.typeName(method.getType()))) {
-                    check(sourceFile, method, classes, violations);
+        HibernateJoins environment = null;
+        DataSteps steps = explainPaths() ? new DataSteps(sources) : null;
+        for (SourceFile source : sources) {
+            for (MethodDeclaration method : source.nodesOf(MethodDeclaration.class)) {
+                if (method.getAnnotations().isEmpty() || !PageQuery.returnsPage(method) || TestClasses.isInside(method)) {
+                    continue;
+                }
+                AnnotationExpr query = Queries.find(method).orElse(null);
+                if (query == null || Queries.isNative(query)) {
+                    continue;
+                }
+                if (environment == null) {
+                    environment = HibernateJoins.of(context);
+                }
+                Violation finding = inspect(source, method, query, associations, uses, environment, steps);
+                if (finding != null) {
+                    violations.add(finding);
                 }
             }
         }
         return violations;
+    }
+
+    public Violation inspect(SourceFile source, MethodDeclaration method, AnnotationExpr query,
+                             JpaAssociations associations, PagedQueryUses uses, HibernateJoins environment,
+                             DataSteps steps) {
+        Optional<String> count = Queries.member(query, "countQuery").flatMap(QueryTexts::constant);
+        if (count.isEmpty() && Queries.member(query, "countQuery").isPresent()) {
+            return null;
+        }
+        Optional<String> explicit = count.filter(value -> !value.isBlank());
+        if (explicit.isEmpty() && (Queries.member(query, "countName").isPresent()
+                || Queries.member(query, "countProjection").isPresent())) {
+            return null;
+        }
+        String text = explicit.or(() -> Queries.text(query)).orElse("");
+        if (text.indexOf('#') >= 0) {
+            text = associations.names().expandExpressions(text, Optional.of(method));
+        }
+        JpqlJoins plan = JpqlJoins.parse(text);
+        if (plan == null || plan.joins().isEmpty() || plan.grouped()
+                || explicit.isPresent() && !plan.sql().is(plan.select() + 1, "count")) {
+            return null;
+        }
+        if (explicit.isEmpty() && plan.joins().stream().anyMatch(JpqlJoins.Join::fetch)
+                && environment.retainsFetch(source.path())) {
+            return null;
+        }
+        HibernateJoins.Version version = environment.version(source.path());
+        ClassOrInterfaceDeclaration repository = method.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration owner
+                ? owner : null;
+        Candidates candidates = unused(plan, explicit.isPresent(), repository, associations, version);
+        if (candidates.names().isEmpty()) {
+            return null;
+        }
+        PagedQueryUses.Usage usage = uses.inspect(method);
+        if (!usage.paged()) {
+            return null;
+        }
+        String action = explicit.isPresent() ? "Проверьте возможность убрать соединение из countQuery."
+                : "Проверьте SQL и при необходимости задайте отдельный countQuery без этого соединения.";
+        boolean uncertainProvider = version == HibernateJoins.Version.UNKNOWN && plan.joins().stream()
+                .anyMatch(join -> !join.predicate() && candidates.names().contains("'" + join.path() + "'"));
+        if (uncertainProvider) {
+            action += " Версия ORM не определена. Hibernate 6 может исключить соединение к одной записи сам.";
+        }
+        Violation finding = violation(source, method, "При подсчёте строк для Page в методе '"
+                + method.getNameAsString() + "' может выполняться лишний LEFT JOIN по "
+                + String.join(", ", candidates.names()) + ". " + action);
+        if (steps != null && usage.call() != null) {
+            steps.add(usage.call(), "Запрос страницы с общим количеством строк");
+            steps.add(method, "Соединение в подсчёте строк");
+            finding = steps.finish(finding);
+        }
+        return candidates.uncertain() || uncertainProvider && usage.call() != null
+                ? finding.withConfidence(Confidence.SUSPICION) : finding;
+    }
+
+    public static Candidates unused(JpqlJoins plan, boolean explicit, ClassOrInterfaceDeclaration repository,
+                                    JpaAssociations associations, HibernateJoins.Version version) {
+        ClassOrInterfaceDeclaration root = associations.entity(plan.entity(), repository);
+        Set<String> candidates = new LinkedHashSet<>();
+        boolean uncertain = false;
+        boolean distinct = plan.distinctRoot(explicit);
+        if (!distinct && plan.sql().find(plan.select(), 0, "distinct") >= 0) {
+            return new Candidates(Set.of(), false);
+        }
+        Map<String, ClassOrInterfaceDeclaration> owners = new HashMap<>();
+        owners.put(plan.root(), root);
+        for (JpqlJoins.Join join : plan.joins()) {
+            ClassOrInterfaceDeclaration owner = owners.get(join.owner());
+            if (!join.alias().isEmpty()) {
+                owners.put(join.alias(), associations.target(owner, join.attribute()));
+            }
+            if (!join.left() || !owners.containsKey(join.owner()) || join.attribute().contains(".")
+                    || plan.needed(join, explicit)) {
+                continue;
+            }
+            JpaAssociations.Kind kind = associations.kind(owner, join.attribute());
+            if (kind == JpaAssociations.Kind.OTHER || kind == JpaAssociations.Kind.COLLECTION && !distinct) {
+                continue;
+            }
+            if (version == HibernateJoins.Version.SIX && kind == JpaAssociations.Kind.REFERENCE && !join.predicate()) {
+                continue;
+            }
+            uncertain |= kind == JpaAssociations.Kind.UNKNOWN;
+            candidates.add("'" + join.path() + "'");
+        }
+        return new Candidates(candidates, uncertain);
     }
 
     @Override
@@ -88,97 +183,8 @@ public class PageCountWithJoinsRule extends AbstractRule implements ProjectRule 
         return ErrorType.PERFORMANCE;
     }
 
-    // Часть баз сама убирает из плана LEFT JOIN по уникальному ключу, если его колонки не нужны
     @Override
     public Confidence confidence() {
         return Confidence.PROBABLE;
-    }
-
-    private void check(SourceFile sourceFile, MethodDeclaration method, ProjectClasses classes,
-                       List<Violation> violations) {
-        Optional<AnnotationExpr> query = Queries.find(method)
-                .filter(found -> !Queries.isNative(found) && Queries.member(found, COUNT_QUERY).isEmpty());
-        Optional<String> text = query.flatMap(Queries::text);
-        if (text.isEmpty() || RESHAPING.matcher(text.get()).find()) {
-            return;
-        }
-        List<String> joins = new ArrayList<>();
-        boolean resolved = collectIdleJoins(text.get(), classes, joins);
-        if (joins.isEmpty()) {
-            return;
-        }
-        Violation violation = violation(sourceFile, method,
-                "Запрос метода '" + method.getNameAsString() + "' возвращает Page без countQuery: строки для"
-                        + " каждой страницы Spring Data посчитает тем же запросом вместе с LEFT JOIN по "
-                        + String.join(", ", joins) + ", а на число строк это соединение не влияет; задайте"
-                        + " countQuery без него");
-        violations.add(resolved ? violation : violation.withConfidence(Confidence.SUSPICION));
-    }
-
-    /**
-     * Собирает соединения, без которых подсчет дал бы то же число.
-     *
-     * @return true, если про каждое из них по сущности видно, что это связь к одной записи
-     */
-    private boolean collectIdleJoins(String text, ProjectClasses classes, List<String> joins) {
-        Matcher root = ROOT.matcher(text);
-        if (!root.find()) {
-            return false;
-        }
-        String condition = condition(text);
-        boolean resolved = true;
-        Matcher join = LEFT_JOIN.matcher(text);
-        while (join.find()) {
-            String alias = join.group(3);
-            // left join o.client c where c.name = :name - от соединения зависит, какие строки останутся
-            if (alias != null && Pattern.compile("\\b" + Pattern.quote(alias) + "\\b").matcher(condition).find()) {
-                continue;
-            }
-            Kind kind = join.group(1).equals(root.group(2))
-                    ? kind(root.group(1), join.group(2), classes)
-                    : Kind.UNKNOWN;
-            // Соединение с коллекцией размножает строки: без него подсчет дал бы другое число
-            if (kind == Kind.COLLECTION) {
-                continue;
-            }
-            resolved &= kind == Kind.REFERENCE;
-            joins.add("'" + join.group(1) + "." + join.group(2) + "'");
-        }
-        return resolved;
-    }
-
-    // Все, что между where и order by: условия, от которых зависит число строк
-    private String condition(String text) {
-        Matcher where = WHERE.matcher(text);
-        if (!where.find()) {
-            return "";
-        }
-        Matcher order = ORDER_BY.matcher(text);
-        return order.find(where.end()) ? text.substring(where.end(), order.start()) : text.substring(where.end());
-    }
-
-    private Kind kind(String entity, String field, ProjectClasses classes) {
-        Optional<FieldDeclaration> relation = classes.find(entity)
-                .flatMap(type -> findField(type, field, classes));
-        if (relation.filter(found -> Annotations.hasAny(found, REFERENCE_RELATIONS)).isPresent()) {
-            return Kind.REFERENCE;
-        }
-        return relation.filter(found -> Annotations.hasAny(found, COLLECTION_RELATIONS)).isPresent()
-                ? Kind.COLLECTION
-                : Kind.UNKNOWN;
-    }
-
-    // Поле сущности или ее предка
-    private Optional<FieldDeclaration> findField(ClassOrInterfaceDeclaration type, String field,
-                                                 ProjectClasses classes) {
-        Optional<ClassOrInterfaceDeclaration> current = Optional.of(type);
-        while (current.isPresent()) {
-            Optional<FieldDeclaration> found = current.get().getFieldByName(field);
-            if (found.isPresent()) {
-                return found;
-            }
-            current = classes.parent(current.get());
-        }
-        return Optional.empty();
     }
 }

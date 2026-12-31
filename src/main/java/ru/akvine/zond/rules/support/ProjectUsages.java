@@ -17,9 +17,6 @@ import com.github.javaparser.ast.expr.StringLiteralExpr;
 import com.github.javaparser.ast.expr.TextBlockLiteralExpr;
 import com.github.javaparser.ast.expr.ThisExpr;
 import com.github.javaparser.ast.nodeTypes.NodeWithAnnotations;
-import com.github.javaparser.ast.nodeTypes.NodeWithExtends;
-import com.github.javaparser.ast.nodeTypes.NodeWithImplements;
-import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import ru.akvine.zond.loaders.ProjectDeclarations;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.TestPaths;
@@ -104,21 +101,15 @@ public final class ProjectUsages {
             "CacheEvict", "CachePut", "Async", "Retryable", "Timed", "PreAuthorize", "PostAuthorize",
             "Secured");
 
-    // getName(), setName(...), isActive(): их вызывают по имени свойства Jackson, JPA, шаблоны и Spring
-    private static final Pattern ACCESSOR = Pattern.compile("^(get|set|is)[A-Z].*");
-
     // Обработчик события JavaFX: onAction="#settingsClicked" в разметке FXML вызывает его по имени
     private static final String JAVAFX_PACKAGE = "javafx.";
     private static final Pattern UI_EVENT = Pattern.compile(".*Event$");
 
-    // Методы, которые вызывает сама JVM или стандартная библиотека
-    private static final Set<String> STANDARD_METHODS = Set.of(
-            "equals", "hashCode", "toString", "compareTo", "clone", "finalize", "close",
-            "readObject", "writeObject", "readResolve", "writeReplace", "valueOf", "values");
-
     // Только подтверждённые или возможные ссылки на объявленные в проекте типы.
     private final Map<TypeDeclaration<?>, List<Node>> references = new IdentityHashMap<>();
     private final ProjectClasses classes;
+    private final LibrarySignatures librarySignatures = new LibrarySignatures();
+    private final Set<MethodDeclaration> overrides;
     private final UsageReferences resolver;
     private final Map<String, List<TypeDeclaration<?>>> typesByName = new HashMap<>();
     private final Map<String, List<MethodDeclaration>> methodsByName = new HashMap<>();
@@ -234,6 +225,7 @@ public final class ProjectUsages {
                         && !call.getArgument(0).isClassExpr() && !call.getArgument(0).isStringLiteralExpr()
                         && !isInTests(call));
         markLiveTypes();
+        overrides = OverrideContracts.find(classes, liveTypes);
         markLiveMethods(graph);
         if (!testUnits.isEmpty()) {
             detectTestOnlyMethods(graph);
@@ -476,10 +468,15 @@ public final class ProjectUsages {
 
     private void collectCalls(Node node, CallGraph graph) {
         if (node instanceof MethodReferenceExpr reference) {
-            ClassOrInterfaceDeclaration receiver = MethodReferences.ownerOf(reference, classes).orElse(null);
+            if (!methodsByName.containsKey(reference.getIdentifier())) {
+                return;
+            }
+            TypeDeclaration<?> receiver = ReferenceReceiver.owner(reference, classes).orElse(null);
             List<MethodDeclaration> declarations = receiver == null ? List.of() : MethodReferences.declarations(reference, receiver);
             if (declarations.isEmpty()) {
-                callsAt(node).possibleNames().add(reference.getIdentifier());
+                if (receiver != null || !ReferenceReceiver.jdk(reference)) {
+                    callsAt(node).possibleNames().add(reference.getIdentifier());
+                }
             } else {
                 link(reference, declarations);
                 for (MethodDeclaration declared : declarations) {
@@ -520,14 +517,12 @@ public final class ProjectUsages {
             if (declaration.isEmpty()) {
                 callsAt(call).calledNames().add(name);
             }
-        } else if (!Types.isLibraryCall(call)) {
-            // Вызов из конструктора или инициализатора либо неразрешенный: мог попасть в любой метод с таким именем.
+        } else if (!Types.isLibraryCall(call) && !librarySignatures.platformReceiver(call, classes)) {
+            // Остался неразрешённый вызов. Сохраняем подходящие по числу аргументов методы проекта.
             // Вызов метода JDK или библиотеки к методам проекта отношения не имеет
             int arguments = call.getArguments().size();
             List<MethodDeclaration> compatible = methodsByName.getOrDefault(name, List.of()).stream()
-                    .filter(target -> target.getParameters().size() == arguments
-                            || target.getParameters().getLast().filter(parameter -> parameter.isVarArgs()
-                            && arguments >= target.getParameters().size() - 1).isPresent())
+                    .filter(target -> MethodSignatures.acceptsArity(target, arguments))
                     .toList();
             if (!compatible.isEmpty()) {
                 link(call, compatible);
@@ -790,8 +785,7 @@ public final class ProjectUsages {
                 || isInTests(method)
                 || isFrameworkEntry(method) && !MethodAdvice.onlyAdvice(method)
                 || isMain(method)
-                || ACCESSOR.matcher(name).matches()
-                || STANDARD_METHODS.contains(name)
+                || ImplicitMethods.used(method, owner)
                 || isFxmlHandler(method)
                 || isStaplerWebMethod(method)
                 || words.contains(name, productionOnly)
@@ -799,7 +793,7 @@ public final class ProjectUsages {
                         && method.isPublic() && method.getParameters().isEmpty() && !method.getType().isVoidType()
                 || (library || javaModules.exported(owner))
                         && (method.isPublic() || method.isProtected()) && isPublicApi(owner)
-                || mayOverride(method, owner, new HashSet<>());
+                || overrides.contains(method);
     }
 
     // settingsClicked(ActionEvent event) в контроллере JavaFX: разметку FXML проверка не читает, а по коду такой
@@ -1015,48 +1009,9 @@ public final class ProjectUsages {
     }
 
     private Optional<MethodDeclaration> enclosingMethod(Node node) {
-        return Nodes.enclosingCallable(node)
-                .filter(callable -> callable instanceof MethodDeclaration)
+        return Nodes.invocationOwner(node)
+                .filter(MethodDeclaration.class::isInstance)
                 .map(callable -> (MethodDeclaration) callable);
-    }
-
-    // Метод переопределяет метод предка либо может его переопределять: у класса есть предок не из проекта,
-    // и какие у того методы - неизвестно
-    private boolean mayOverride(MethodDeclaration method, TypeDeclaration<?> owner, Set<String> visited) {
-        if (!visited.add(owner.getNameAsString())) {
-            return false;
-        }
-        for (ClassOrInterfaceType parent : declaredParents(owner)) {
-            List<TypeDeclaration<?>> declarations = typesByName.getOrDefault(parent.getNameAsString(), List.of());
-            // Предок не из проекта: что в нем объявлено, неизвестно. Переопределить его метод может
-            // только public- или protected-метод
-            if (declarations.isEmpty()) {
-                if (method.isPublic() || method.isProtected()) {
-                    return true;
-                }
-                continue;
-            }
-            for (TypeDeclaration<?> declaration : declarations) {
-                boolean declaredInParent = declaration.getMethods().stream()
-                        .anyMatch(candidate -> candidate.getNameAsString().equals(method.getNameAsString())
-                                && candidate.getParameters().size() == method.getParameters().size());
-                if (declaredInParent || mayOverride(method, declaration, visited)) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    private List<ClassOrInterfaceType> declaredParents(TypeDeclaration<?> type) {
-        List<ClassOrInterfaceType> parents = new ArrayList<>();
-        if (type instanceof NodeWithExtends<?> withExtends) {
-            parents.addAll(withExtends.getExtendedTypes());
-        }
-        if (type instanceof NodeWithImplements<?> withImplements) {
-            parents.addAll(withImplements.getImplementedTypes());
-        }
-        return parents;
     }
 
     private static <T> Set<T> identitySet() {

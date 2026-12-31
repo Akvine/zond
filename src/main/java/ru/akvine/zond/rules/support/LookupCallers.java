@@ -62,10 +62,25 @@ public final class LookupCallers {
             return List.copyOf(calls);
         }
 
+        /** Разные вызовы одной обёртки могут включать и отключать проход по данным. */
+        public boolean reaches(MethodCallExpr site, Node lookup) {
+            ArgumentFacts facts = new ArgumentFacts();
+            MethodCallExpr invocation = site;
+            for (Step step = this; step != null; step = step.next()) {
+                facts = facts.invoke(invocation, step.method());
+                Node nextSite = step.call() == null ? lookup : step.call();
+                if (!facts.reachable(nextSite, step.method())) {
+                    return false;
+                }
+                invocation = step.call();
+            }
+            return true;
+        }
+
         /** Вызов service.handle(rows, id) может сканировать rows или поле service.registry.items. */
         public String sourceName(Optional<Expression> argument, Summary summary) {
             List<String> parts = new ArrayList<>();
-            argument.map(Nodes::text).ifPresent(parts::add);
+            argument.map(Nodes::receiverLabel).ifPresent(parts::add);
             for (Step step = this; step.next() != null; step = step.next()) {
                 if (step.inputs().usesField()) {
                     Step target = step.next();
@@ -79,7 +94,7 @@ public final class LookupCallers {
         }
 
         private static String fieldName(Expression expression) {
-            String name = Nodes.text(expression);
+            String name = Nodes.receiverLabel(expression);
             return name.startsWith("this.") ? name.substring("this.".length()) : name;
         }
     }
@@ -90,7 +105,8 @@ public final class LookupCallers {
             return Optional.empty();
         }
         // Возвращённый Stream ещё не начал обход. Для него нужен анализ потребителя.
-        if (lookup.place() instanceof MethodCallExpr call && !lookup.findsOne()
+        if (lookup.place() instanceof MethodCallExpr call && call.getNameAsString().equals("filter")
+                && !lookup.findsOne()
                 && StreamChains.callsAfter(call).stream().noneMatch(next -> TERMINALS.contains(next.getNameAsString()))) {
             return Optional.empty();
         }
@@ -98,7 +114,11 @@ public final class LookupCallers {
                 .map(binding -> new Summary(method, binding, lookup));
     }
 
-    public static List<Repetition> find(CallGraph.Incoming graph, Summary summary, int depth) {
+    public static List<Repetition> find(CallGraph.Invocations graph, Summary summary, int depth) {
+        return find(graph, summary, depth, 0);
+    }
+
+    public static List<Repetition> find(CallGraph.Invocations graph, Summary summary, int depth, int targetJava) {
         List<Repetition> result = new ArrayList<>();
         ArrayDeque<Step> pending = new ArrayDeque<>();
         pending.add(new Step(summary.method(), summary.inputs()));
@@ -107,28 +127,31 @@ public final class LookupCallers {
         while (!pending.isEmpty()) {
             Step step = pending.removeFirst();
             // Два вызова одной функции у разных полей (primary.has и archive.has) читают разные списки.
-            Node context = step.inputs().usesField() && step.call() != null ? step.call() : step.method();
+            Node context = step.call() == null ? step.method() : step.call();
             if (step.depth() >= depth
                     || !visited.computeIfAbsent(context, ignored -> new HashSet<>()).add(step.inputs())) {
                 continue;
             }
-            for (CallGraph.Call call : graph.uniqueCallsTo(step.method())) {
+            for (CallGraph.Invocation call : graph.uniqueCallsTo(step.method())) {
                 MethodCallExpr site = call.site();
                 if (site.getArguments().size() != step.method().getParameters().size()
-                        || TestClasses.isInside(site) || LazyPipeline.insideDormantCallback(site)) {
+                        || !LookupRepeat.active(site)) {
                     continue;
                 }
                 Optional<Expression> source = step.inputs().argument(site, step.method());
                 List<Expression> keys = step.inputs().keys().stream().map(site::getArgument).toList();
-                Optional<Node> iteration = Loops.enclosingIteration(site);
+                Optional<Node> iteration = LookupRepeat.iteration(site, targetJava);
                 if (iteration.isPresent()) {
-                    if (repeated(site, iteration.get(), source, keys)) {
+                    if (LookupRepeat.repeated(site, iteration.get(), source, keys)
+                            && LookupRepeat.sharedAtCaller(summary.lookup().collection(), source, site, iteration.get())
+                            && step.reaches(site, summary.lookup().place())) {
                         result.add(new Repetition(site, step.path(), step.sourceName(source, summary),
                                 freshOwner(source, summary)));
                     }
-                } else if (step.depth() + 1 < depth && !Nodes.isInNestedScope(site, call.caller())) {
-                    inputs(call.caller(), source, keys).ifPresent(binding ->
-                            pending.addLast(new Step(call.caller(), binding, step, site, step.depth() + 1)));
+                } else if (step.depth() + 1 < depth && call.caller() instanceof MethodDeclaration caller
+                        && !Loops.isRepeated(site) && !Nodes.isInNestedScope(site, caller)) {
+                    inputs(caller, source, keys).ifPresent(binding ->
+                            pending.addLast(new Step(caller, binding, step, site, step.depth() + 1)));
                 }
             }
         }
@@ -143,22 +166,10 @@ public final class LookupCallers {
                         .filter(initializer -> initializer.asObjectCreationExpr().getArguments().isEmpty()).isPresent();
     }
 
-    private static boolean repeated(MethodCallExpr site, Node iteration, Optional<Expression> source, List<Expression> keys) {
-        if (Nodes.isInNestedScope(site, iteration) || Loops.endsIteration(site)) {
-            return false;
-        }
-        // lookup(order.getItems(), key) и order.lookup(key) могут обрабатывать разные списки.
-        if (source.isPresent() && declarationOf(source.get())
-                .filter(declaration -> Loops.isDeclaredOutside(iteration, declaration)).isEmpty()) {
-            return false;
-        }
-        return keys.stream().anyMatch(key -> KeyLookups.varyingKey(iteration, key));
-    }
-
-    private static Optional<Inputs> inputs(MethodDeclaration method, Optional<Expression> source, List<Expression> keys) {
+    public static Optional<Inputs> inputs(MethodDeclaration method, Optional<Expression> source, List<Expression> keys) {
         int position = RECEIVER;
         if (source.isPresent()) {
-            Node declaration = declarationOf(source.get()).orElse(null);
+            Node declaration = LookupRepeat.declarationOf(source.get()).orElse(null);
             if (declaration instanceof Parameter parameter && !parameter.isVarArgs()
                     && parameter.getParentNode().orElse(null) == method) {
                 position = method.getParameters().indexOf(parameter);
@@ -191,23 +202,5 @@ public final class LookupCallers {
             }
         }
         return Set.copyOf(parameters);
-    }
-
-    private static Optional<Node> declarationOf(Expression source) {
-        Expression base = Nodes.unwrap(source);
-        while (true) {
-            if (LinearSources.mapView(base)) {
-                base = Nodes.unwrap(base.asMethodCallExpr().getScope().orElseThrow());
-            }
-            Optional<Expression> alias = LocalTypes.stableLocal(base).flatMap(VariableDeclarator::getInitializer)
-                    .map(Nodes::unwrap).filter(value -> value.isNameExpr() || value.isFieldAccessExpr()
-                            || LinearSources.mapView(value));
-            if (alias.isEmpty() || alias.get().getBegin().isEmpty() || base.getBegin().isEmpty()
-                    || !alias.get().getBegin().get().isBefore(base.getBegin().get())) {
-                break;
-            }
-            base = alias.get();
-        }
-        return LocalTypes.findDeclaration(base).filter(KeyLookups::stableCollection);
     }
 }

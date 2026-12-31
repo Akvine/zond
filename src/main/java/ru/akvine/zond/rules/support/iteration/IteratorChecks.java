@@ -1,6 +1,5 @@
 package ru.akvine.zond.rules.support.iteration;
 
-import com.github.javaparser.ast.DataKey;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.CallableDeclaration;
 import com.github.javaparser.ast.expr.Expression;
@@ -14,9 +13,9 @@ import com.github.javaparser.ast.stmt.TryStmt;
 import com.github.javaparser.ast.stmt.WhileStmt;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import ru.akvine.zond.models.SourceFile;
-import ru.akvine.zond.models.SourceIndexes;
 import ru.akvine.zond.rules.support.ConstantValues;
 import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.PerSources;
 import ru.akvine.zond.rules.support.Review;
 
 import java.util.ArrayList;
@@ -24,6 +23,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /** Общая модель продвижения и разрешённых операций для Iterator, ListIterator и Enumeration. */
@@ -57,7 +57,7 @@ public final class IteratorChecks {
     public record Problem(Kind kind, MethodCallExpr call) {
     }
 
-    private static final DataKey<SourceIndexes.Slot<List<Problem>>> INDEX = new DataKey<>() {};
+    private static final PerSources<Map<SourceFile, List<Problem>>> INDEX = new PerSources<>();
     private static final Set<String> MOVEMENT = Set.of("next", "previous", "nextElement", "forEachRemaining");
     private static final Set<String> MUTATION = Set.of("remove", "set", "add");
 
@@ -65,8 +65,10 @@ public final class IteratorChecks {
     }
 
     public static void inspect(Review scan, Kind kind) {
-        for (SourceFile source : scan.context().sources()) {
-            for (Problem problem : of(source)) {
+        List<SourceFile> sources = scan.context().sources();
+        Map<SourceFile, List<Problem>> problems = index(sources);
+        for (SourceFile source : sources) {
+            for (Problem problem : problems.getOrDefault(source, List.of())) {
                 if (problem.kind() == kind) {
                     scan.reportAt(problem.call().getName(), kind.message());
                 }
@@ -74,19 +76,24 @@ public final class IteratorChecks {
         }
     }
 
-    public static List<Problem> of(SourceFile source) {
-        SourceIndexes.Slot<List<Problem>> slot;
-        synchronized (source.unit()) {
-            slot = source.unit().findData(INDEX).orElse(null);
-            if (slot == null) {
-                slot = new SourceIndexes.Slot<>();
-                source.unit().setData(INDEX, slot);
+    public static Map<SourceFile, List<Problem>> index(List<SourceFile> sources) {
+        return INDEX.get(sources, files -> {
+            Map<SourceFile, List<Problem>> problems = new IdentityHashMap<>();
+            for (SourceFile file : files) {
+                List<Problem> findings = collect(file, files);
+                if (!findings.isEmpty()) {
+                    problems.put(file, findings);
+                }
             }
-        }
-        return slot.get("IteratorChecks", () -> collect(source));
+            return Collections.unmodifiableMap(problems);
+        });
     }
 
-    private static List<Problem> collect(SourceFile source) {
+    public static List<Problem> of(SourceFile source) {
+        return index(List.of(source)).getOrDefault(source, List.of());
+    }
+
+    public static List<Problem> collect(SourceFile source, List<SourceFile> sources) {
         List<MethodCallExpr> calls = source.nodesOf(MethodCallExpr.class);
         Set<Node> affected = Collections.newSetFromMap(new IdentityHashMap<>());
         for (MethodCallExpr call : calls) {
@@ -98,11 +105,10 @@ public final class IteratorChecks {
             return List.of();
         }
         List<MethodCallExpr> operations = calls.stream()
-                .filter(call -> call.getScope().isPresent() && call.getEnd().isPresent())
-                .filter(call -> candidate(call) || IterationHistory.writes(call) || MUTATION.contains(call.getNameAsString()))
+                .filter(call -> call.getEnd().isPresent() && (candidate(call) || ListEffects.potential(call)))
                 .filter(call -> affected.contains(Nodes.enclosingCallable(call).orElse(source.unit())))
                 .sorted(Comparator.comparing(call -> call.getEnd().orElseThrow())).toList();
-        IterationHistory history = new IterationHistory();
+        IterationHistory history = new IterationHistory(new ListEffects(sources));
         List<Problem> findings = new ArrayList<>();
         for (MethodCallExpr call : operations) {
             Kind result = check(history, call);
@@ -126,8 +132,8 @@ public final class IteratorChecks {
             IterationCursor cursor = IterationCursor.find(call);
             return cursor != null && history.invalidPosition(cursor, call) ? Kind.POSITION : null;
         }
-        Expression scope = call.getScope().orElseThrow();
-        if ((MOVEMENT.contains(method) || MUTATION.contains(method)) && arity(call)) {
+        Expression scope = call.getScope().orElse(null);
+        if (scope != null && (MOVEMENT.contains(method) || MUTATION.contains(method)) && arity(call)) {
             IterationCursor cursor = IterationCursor.find(scope);
             if (cursor != null && cursor.accepts(method)) {
                 Kind problem = history.check(cursor, call);
@@ -137,8 +143,8 @@ public final class IteratorChecks {
                 return problem;
             }
         }
-        if (IterationHistory.writes(call)) {
-            history.recordWrite(call, scope);
+        if (ListEffects.potential(call)) {
+            history.recordWrite(call);
         }
         return null;
     }

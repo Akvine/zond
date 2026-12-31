@@ -14,6 +14,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class AnalysisCoverage {
     private static final DataKey<Path> PATH = new DataKey<>() {};
     private final Map<Path, Set<Gap>> gaps = new ConcurrentHashMap<>();
+    private final Map<Path, IncompleteMethod> incompleteMethods = new ConcurrentHashMap<>();
     private final Set<String> missing = ConcurrentHashMap.newKeySet();
     private final Set<String> reasons = ConcurrentHashMap.newKeySet();
     private List<String> missingModels = List.of();
@@ -34,6 +35,14 @@ public final class AnalysisCoverage {
     public void inputs(LoadResult loaded, Collection<String> unresolved) {
         failedFiles = List.copyOf(loaded.failedFiles());
         diagnostics = loaded.diagnostics();
+        if (diagnostics.stream().anyMatch(JavaParseDiagnostic::recovered)) {
+            for (SourceFile source : loaded.sources()) {
+                IncompleteMethod fragment = IncompleteMethod.of(source.unit());
+                if (fragment.present()) {
+                    incompleteMethods.put(source.path(), fragment);
+                }
+            }
+        }
         for (JavaParseDiagnostic diagnostic : diagnostics) {
             if (diagnostic.recovered()) {
                 gaps.computeIfAbsent(diagnostic.file(), ignored -> ConcurrentHashMap.newKeySet())
@@ -73,7 +82,15 @@ public final class AnalysisCoverage {
         return missingInputs() || !reasons.isEmpty();
     }
 
+    public boolean incompleteBody(Path file, int line) {
+        IncompleteMethod fragment = incompleteMethods.get(file);
+        return fragment != null && fragment.contains(line);
+    }
+
     public boolean limited(Path file, int line) {
+        if (incompleteBody(file, line)) {
+            return true;
+        }
         for (Gap gap : gaps.getOrDefault(file, Set.of())) {
             if (gap.start() <= line && line <= gap.end()) {
                 return true;

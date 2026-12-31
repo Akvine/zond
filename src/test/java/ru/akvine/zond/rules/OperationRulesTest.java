@@ -172,7 +172,7 @@ class OperationRulesTest {
                                 return repository.findAll(PageRequest.of(request.getPage(), request.getSize()));
                             }
                             @PostMapping("/safe-search")
-                            Page<Item> safeSearch(@RequestBody SafeRequest request) {
+                            Page<Item> safeSearch(@RequestBody @Valid SafeRequest request) {
                                 return repository.findAll(PageRequest.of(request.getPage(), request.getSize()));
                             }
                         }

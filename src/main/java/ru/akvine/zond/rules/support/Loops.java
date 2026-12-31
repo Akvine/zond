@@ -12,6 +12,7 @@ import com.github.javaparser.ast.stmt.BreakStmt;
 import com.github.javaparser.ast.stmt.DoStmt;
 import com.github.javaparser.ast.stmt.ForEachStmt;
 import com.github.javaparser.ast.stmt.ForStmt;
+import com.github.javaparser.ast.stmt.IfStmt;
 import com.github.javaparser.ast.stmt.LabeledStmt;
 import com.github.javaparser.ast.stmt.ReturnStmt;
 import com.github.javaparser.ast.stmt.Statement;
@@ -36,7 +37,7 @@ public class Loops {
     private final static Set<String> ITERATING_METHODS = Set.of(
             "forEach", "forEachOrdered", "map", "flatMap", "filter", "peek", "anyMatch", "allMatch", "noneMatch",
             "mapToInt", "mapToLong", "mapToDouble", "mapToObj", "flatMapToInt", "flatMapToLong", "flatMapToDouble",
-            "mapMulti", "mapMultiToInt", "mapMultiToLong", "mapMultiToDouble", "removeIf", "replaceAll", "computeIfAbsent",
+            "mapMulti", "mapMultiToInt", "mapMultiToLong", "mapMultiToDouble", "removeIf", "replaceAll",
             // Функции коллекторов: Collectors.toMap(s -> UUID.randomUUID(), identity()) - ключ на каждый элемент
             "toMap", "toConcurrentMap", "toUnmodifiableMap", "groupingBy", "groupingByConcurrent", "partitioningBy",
             "mapping", "filtering", "flatMapping", "reduce",
@@ -130,19 +131,79 @@ public class Loops {
         if (statement.get().isReturnStmt() || statement.get().isThrowStmt()) {
             return exitsRepeatedScope(statement.get()) && !canResume(statement.get());
         }
-        Optional<Node> parent = statement.get().getParentNode();
+        return exitsAfter(statement.get());
+    }
+
+    /** Проверяет выход из внешнего цикла после целого оператора, включая вложенный for или while. */
+    public boolean exitsAfter(Statement statement) {
+        Optional<Node> parent = statement.getParentNode();
         if (parent.isEmpty() || !(parent.get() instanceof BlockStmt block)) {
             return false;
         }
-        List<Statement> statements = block.getStatements();
-        for (int index = 0; index < statements.size() - 1; index++) {
-            if (statements.get(index) == statement.get()) {
-                Statement next = statements.get(index + 1);
-                if (next instanceof BreakStmt stop) {
-                    return exitsOuterLoop(stop) && !canResume(stop);
-                }
-                return (next.isThrowStmt() || next.isReturnStmt()) && exitsRepeatedScope(next) && !canResume(next);
+        Statement current = statement;
+        BlockStmt enclosing = block;
+        for (int step = 0; step < 8; step++) {
+            if (endsAfter(current, enclosing)) {
+                return true;
             }
+            Node container = enclosing.getParentNode().orElse(null);
+            if (container instanceof TryStmt attempt && attempt.getTryBlock() == enclosing
+                    && attempt.getCatchClauses().isEmpty() && attempt.getFinallyBlock().isEmpty()) {
+                current = attempt;
+            } else if (container instanceof IfStmt branch) {
+                current = branch;
+            } else {
+                return false;
+            }
+            if (!(current.getParentNode().orElse(null) instanceof BlockStmt outer)) {
+                return false;
+            }
+            enclosing = outer;
+        }
+        return false;
+    }
+
+    /** Несколько вычислений между вызовом и безусловным выходом не образуют следующей итерации. */
+    public boolean endsAfter(Statement current, BlockStmt block) {
+        boolean found = false;
+        for (Statement next : block.getStatements()) {
+            if (!found) {
+                found = next == current;
+                continue;
+            }
+            if (alwaysExits(next, 0)) {
+                return true;
+            }
+            if (!current.isExpressionStmt() || !(next.isExpressionStmt() || next.isEmptyStmt())
+                    || block.findAncestor(TryStmt.class).isPresent()) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    /** Выход также возможен через постоянное условие или обе ветви if. */
+    public boolean alwaysExits(Statement statement, int depth) {
+        if (depth >= 8) {
+            return false;
+        }
+        if (statement instanceof BreakStmt stop) {
+            return exitsOuterLoop(stop) && !canResume(stop);
+        }
+        if (statement.isThrowStmt() || statement.isReturnStmt()) {
+            return exitsRepeatedScope(statement) && !canResume(statement);
+        }
+        if (statement instanceof BlockStmt block && block.getStatements().size() == 1) {
+            return alwaysExits(block.getStatement(0), depth + 1);
+        }
+        if (statement instanceof IfStmt branch && branch.findAncestor(TryStmt.class).filter(Loops::isRepeated).isEmpty()) {
+            Boolean condition = ConstantValues.condition(branch.getCondition())
+                    .or(() -> IterationNulls.condition(branch.getCondition())).orElse(null);
+            if (!Boolean.FALSE.equals(condition) && !alwaysExits(branch.getThenStmt(), depth + 1)) {
+                return false;
+            }
+            return Boolean.TRUE.equals(condition)
+                    || branch.getElseStmt().filter(other -> alwaysExits(other, depth + 1)).isPresent();
         }
         return false;
     }
@@ -324,5 +385,13 @@ public class Loops {
                 .filter(call -> ITERATING_METHODS.contains(call.getNameAsString()) && !isOnOptional(call)
                         && !isOnSingleValue(call) && !IterationBounds.singleInvocation(call))
                 .isPresent();
+    }
+
+    public static boolean skipsRest(Statement statement) {
+        Statement exit = statement;
+        if (exit instanceof BlockStmt block && block.getStatements().size() == 1) {
+            exit = block.getStatement(0);
+        }
+        return exit.isContinueStmt() || alwaysExits(exit, 0);
     }
 }

@@ -81,10 +81,17 @@ public record IterationView(Node root, Kind kind, Integer size) {
                 return read(Nodes.unwrap(call.getScope().get()), depth + 1);
             }
             String name = call.getNameAsString();
-            if ((name.startsWith("unmodifiable") || name.startsWith("synchronized"))
+            if (ListStorage.slice(call)) {
+                IterationView source = read(Nodes.unwrap(call.getScope().orElseThrow()), depth + 1);
+                Integer first = number(call.getArgument(0));
+                Integer end = number(call.getArgument(1));
+                Integer length = first != null && end != null && first >= 0 && end >= first ? end - first : null;
+                return new IterationView(root, source.kind(), length);
+            }
+            if (ListStorage.wrapper(call) || (name.startsWith("unmodifiable") || name.startsWith("synchronized"))
                     && call.getArguments().size() == 1 && LibrarySymbols.qualified(call, "java.util.Collections")) {
                 IterationView source = read(Nodes.unwrap(call.getArgument(0)), depth + 1);
-                Kind mode = name.startsWith("synchronized") ? source.kind
+                Kind mode = !name.startsWith("unmodifiable") ? source.kind
                         : source.concurrent() ? Kind.SNAPSHOT : Kind.READ_ONLY;
                 return new IterationView(source.root, mode, source.size);
             }

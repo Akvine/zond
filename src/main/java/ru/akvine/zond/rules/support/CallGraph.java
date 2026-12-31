@@ -24,7 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import ru.akvine.zond.loaders.ProjectDeclarations;
 import ru.akvine.zond.models.IndexProfile;
 import ru.akvine.zond.models.SourceFile;
@@ -45,6 +45,9 @@ public final class CallGraph {
     private final Map<MethodDeclaration, List<Call>> incoming = new IdentityHashMap<>();
 
     private final Map<MethodDeclaration, List<Call>> testIncoming = new IdentityHashMap<>();
+    // У инициализатора нет вызывающего MethodDeclaration. Такой вход нельзя игнорировать при доказательстве
+    // свойства для всех вызовов метода по его входящим рёбрам.
+    private final Map<MethodDeclaration, List<Initialization>> initializerCalls = new IdentityHashMap<>();
     private final Set<MethodDeclaration> testMethods = Collections.newSetFromMap(new IdentityHashMap<>());
 
     // Файл и позиция объявления -> метод: по ним находим свой узел для метода, который нашел решатель
@@ -84,7 +87,37 @@ public final class CallGraph {
      * @param caller метод, в котором стоит вызов
      * @param target вызванный метод
      */
-    public record Call(MethodCallExpr site, MethodDeclaration caller, MethodDeclaration target) {}
+    public record Call(MethodCallExpr site, MethodDeclaration caller, MethodDeclaration target) implements Invocation {}
+
+    public record Initialization(MethodCallExpr site, Node caller, MethodDeclaration target) implements Invocation {}
+
+    public sealed interface Invocation permits Call, Initialization {
+        public MethodCallExpr site();
+        public Node caller();
+        public MethodDeclaration target();
+    }
+
+    /** Включает входы из конструкторов, инициализаторов, полей и констант перечислений. */
+    @FunctionalInterface
+    public interface Invocations {
+        public List<Invocation> uniqueCallsTo(MethodDeclaration target);
+    }
+
+    public static Invocations invocations(List<SourceFile> sources) {
+        CallGraph graph = CACHE.get(sources, CallGraph::new);
+        return target -> graph.invocationsTo(sources, target, false);
+    }
+
+    public static Invocations unambiguousInvocations(List<SourceFile> sources) {
+        CallGraph graph = CACHE.get(sources, CallGraph::new);
+        return target -> graph.invocationsTo(sources, target, true);
+    }
+
+    /** Вызовы абстрактного контракта, для которого реализацию генерирует библиотека. */
+    public static Invocations contractInvocations(List<SourceFile> sources) {
+        CallGraph graph = CACHE.get(sources, CallGraph::new);
+        return target -> graph.contractCallsTo(sources, target);
+    }
 
     /** Для обратного поиска достаточно разрешить перегрузки и реализации только у нужных имён. */
     @FunctionalInterface
@@ -141,6 +174,33 @@ public final class CallGraph {
     // Частичный граф не передаём другим правилам. Они получают полный граф после достройки под тем же монитором.
     private synchronized List<Call> uniqueCallsTo(List<SourceFile> sources, MethodDeclaration target,
                                                   boolean requireAll) {
+        resolveIncoming(sources, target);
+        List<Call> calls = callsTo(target);
+        List<Call> unique = calls.stream().filter(call -> targetsOf(call.site()).size() == 1
+                && targetsOf(call.site()).getFirst() == target).toList();
+        return requireAll && (unique.size() != calls.size() || hasInitializerCall(target)) ? List.of() : unique;
+    }
+
+    public synchronized List<Invocation> contractCallsTo(List<SourceFile> sources, MethodDeclaration target) {
+        resolveIncoming(sources, target);
+        List<Call> calls = callsTo(target);
+        if (calls.stream().anyMatch(call -> contracts.get(call.site()) != target)) {
+            return List.of();
+        }
+        List<Initialization> initializers = initializerCalls.getOrDefault(target, List.of());
+        if (initializers.isEmpty()) {
+            return List.copyOf(calls);
+        }
+        if (initializers.stream().anyMatch(call -> contracts.get(call.site()) != target)) {
+            return List.of();
+        }
+        List<Invocation> result = new ArrayList<>(calls.size() + initializers.size());
+        result.addAll(calls);
+        result.addAll(initializers);
+        return result;
+    }
+
+    public synchronized void resolveIncoming(List<SourceFile> sources, MethodDeclaration target) {
         if (!complete) {
             if (pending == null) {
                 pending = new PendingCalls();
@@ -148,10 +208,28 @@ public final class CallGraph {
             }
             pending.resolve(target.getNameAsString(), this::link);
         }
-        List<Call> calls = callsTo(target);
-        List<Call> unique = calls.stream().filter(call -> targetsOf(call.site()).size() == 1
-                && targetsOf(call.site()).getFirst() == target).toList();
-        return requireAll && unique.size() != calls.size() ? List.of() : unique;
+    }
+
+    public synchronized List<Invocation> invocationsTo(List<SourceFile> sources, MethodDeclaration target,
+                                                        boolean requireAll) {
+        List<Call> unique = uniqueCallsTo(sources, target, false);
+        if (requireAll && unique.size() != callsTo(target).size()) {
+            return List.of();
+        }
+        List<Initialization> initializers = initializerCalls.getOrDefault(target, List.of());
+        if (initializers.isEmpty()) {
+            return List.copyOf(unique);
+        }
+        List<Invocation> result = new ArrayList<>(unique);
+        for (Initialization call : initializers) {
+            List<MethodDeclaration> targets = targetsOf(call.site());
+            if (targets.size() == 1 && targets.getFirst() == target) {
+                result.add(call);
+            } else if (requireAll) {
+                return List.of();
+            }
+        }
+        return List.copyOf(result);
     }
 
     private void complete(List<SourceFile> sources) {
@@ -181,42 +259,46 @@ public final class CallGraph {
         complete = true;
     }
 
-    private void candidates(List<SourceFile> sources, BiConsumer<MethodDeclaration, MethodCallExpr> consumer) {
+    public void candidates(List<SourceFile> sources, Consumer<PendingCalls.Candidate> consumer) {
         for (SourceFile source : sources) {
-            for (MethodDeclaration caller : source.nodesOf(MethodDeclaration.class)) {
-                if (caller.getBody().isEmpty()) {
+            boolean tests = ExecutionSources.test(source);
+            for (MethodCallExpr site : source.nodesOf(MethodCallExpr.class)) {
+                if (!mayBeProjectMethod(site)) {
                     continue;
                 }
-                for (MethodCallExpr site : caller.getBody().orElseThrow().findAll(MethodCallExpr.class)) {
-                    if (mayBeProjectMethod(site) && Nodes.enclosingCallable(site).orElse(null) == caller) {
-                        consumer.accept(caller, site);
-                    }
+                Node owner = Nodes.invocationOwner(site).orElse(null);
+                if (owner == null) {
+                    continue;
                 }
+                boolean testing = owner instanceof MethodDeclaration method ? testMethods.contains(method)
+                        : tests || enclosingType(owner).filter(TestClasses::isTestClass).isPresent();
+                consumer.accept(new PendingCalls.Candidate(owner, site, testing));
             }
         }
     }
 
     public static final class PendingCalls {
-        public record Candidate(MethodDeclaration caller, MethodCallExpr site) {}
+        public record Candidate(Node owner, MethodCallExpr site, boolean testing) {}
 
         private final Map<String, List<Candidate>> byName = new HashMap<>();
         private final Map<MethodCallExpr, Integer> order = new IdentityHashMap<>();
 
-        public void add(MethodDeclaration caller, MethodCallExpr site) {
-            byName.computeIfAbsent(site.getNameAsString(), ignored -> new ArrayList<>()).add(new Candidate(caller, site));
+        public void add(Candidate candidate) {
+            MethodCallExpr site = candidate.site();
+            byName.computeIfAbsent(site.getNameAsString(), ignored -> new ArrayList<>()).add(candidate);
             order.put(site, order.size());
         }
 
-        public void resolve(String name, BiConsumer<MethodDeclaration, MethodCallExpr> link) {
+        public void resolve(String name, Consumer<Candidate> link) {
             List<Candidate> group = byName.remove(name);
             if (group != null) {
-                group.forEach(candidate -> link.accept(candidate.caller(), candidate.site()));
+                group.forEach(link);
             }
         }
 
-        public void finish(BiConsumer<MethodDeclaration, MethodCallExpr> link, Map<MethodDeclaration, List<Call>> outgoing) {
+        public void finish(Consumer<Candidate> link, Map<MethodDeclaration, List<Call>> outgoing) {
             for (List<Candidate> group : byName.values()) {
-                group.forEach(candidate -> link.accept(candidate.caller(), candidate.site()));
+                group.forEach(link);
             }
             // Все входящие рёбра одного метода создаются вместе. Исходящие возвращаем в исходный порядок AST.
             Comparator<Call> byPosition = Comparator.comparingInt(call -> order.get(call.site()));
@@ -241,6 +323,10 @@ public final class CallGraph {
     /** Вызовы из тестов используются как свидетельство использования API, а не как условие его работы. */
     public List<Call> testCallsTo(MethodDeclaration method) {
         return testIncoming.getOrDefault(method, List.of());
+    }
+
+    public boolean hasInitializerCall(MethodDeclaration method) {
+        return initializerCalls.containsKey(method);
     }
 
     public boolean testMethod(MethodDeclaration method) {
@@ -321,8 +407,9 @@ public final class CallGraph {
         }
     }
 
-    private void link(MethodDeclaration caller, MethodCallExpr site) {
-        boolean testing = testMethods.contains(caller);
+    public void link(PendingCalls.Candidate candidate) {
+        MethodCallExpr site = candidate.site();
+        boolean testing = candidate.testing();
         if (testing && TestDoubles.simulated(site)) {
             return;
         }
@@ -347,6 +434,20 @@ public final class CallGraph {
         }
         if (!targets.isEmpty()) {
             targetsBySite.put(site, List.copyOf(targets));
+        }
+        if (!(candidate.owner() instanceof MethodDeclaration caller)) {
+            if (!testing) {
+                if (declared.size() == 1 && declared.getFirst().getBody().isEmpty() && targets.isEmpty()) {
+                    MethodDeclaration contract = declared.getFirst();
+                    initializerCalls.computeIfAbsent(contract, key -> new ArrayList<>(1))
+                            .add(new Initialization(site, candidate.owner(), contract));
+                }
+                for (MethodDeclaration target : targets) {
+                    initializerCalls.computeIfAbsent(target, key -> new ArrayList<>(1))
+                            .add(new Initialization(site, candidate.owner(), target));
+                }
+            }
+            return;
         }
         Map<MethodDeclaration, List<Call>> callers = testing ? testIncoming : incoming;
         for (MethodDeclaration target : targets) {
@@ -501,7 +602,7 @@ public final class CallGraph {
         if (written.isPresent()) {
             Optional<TypeDeclaration<?>> owner = classes.resolveType(written.get());
             if (owner.isPresent()) {
-                return choose(site, VisibleMethods.of(owner.get(), site.getNameAsString()), testing);
+                return choose(site, owner.get(), VisibleMethods.of(owner.get(), site.getNameAsString()), testing);
             }
             if (explicitName(written.get()).isPresent()) {
                 // Даже единственный Gateway в проекте может не иметь отношения к импортированному vendor.Gateway.
@@ -515,6 +616,12 @@ public final class CallGraph {
                         .toList();
         if (candidates.size() > 1) {
             candidates = visibleFrom(site, candidates);
+            // У статического вызова нет декларации переменной-получателя. Если класс определён
+            // однозначно, применяем к его перегрузкам те же преобразования, что и у объекта.
+            if (candidates.size() > 1 && candidates.getFirst().getParentNode().orElse(null) instanceof TypeDeclaration<?> owner
+                    && candidates.stream().allMatch(method -> method.getParentNode().orElse(null) == owner)) {
+                return choose(site, owner, candidates, testing);
+            }
         }
         return MethodCalls.selectOverload(site, candidates).stream().toList();
     }
@@ -525,7 +632,7 @@ public final class CallGraph {
         while (owner.isPresent()) {
             List<MethodDeclaration> methods = VisibleMethods.of(owner.get(), name);
             if (!methods.isEmpty()) {
-                return choose(site, methods, testing);
+                return choose(site, owner.get(), methods, testing);
             }
             if (site.getScope().isPresent()) {
                 return List.of();
@@ -576,14 +683,21 @@ public final class CallGraph {
                 }
             }
         }
-        return choose(site, candidates, testing);
+        return choose(site, null, candidates, testing);
     }
 
-    private List<MethodDeclaration> choose(MethodCallExpr site, List<MethodDeclaration> methods, boolean testing) {
+    public List<MethodDeclaration> choose(MethodCallExpr site, TypeDeclaration<?> receiver,
+                                          List<MethodDeclaration> methods, boolean testing) {
         List<MethodDeclaration> matching = methods.stream()
                 .filter(method -> testing || !testMethods.contains(method))
                 .filter(method -> MethodCalls.matches(method, site))
                 .toList();
+        if (receiver != null && matching.size() > 1) {
+            Optional<MethodDeclaration> preferred = InvocationOverloads.select(site, receiver, matching);
+            if (preferred.isPresent()) {
+                return List.of(preferred.get());
+            }
+        }
         return MethodCalls.selectOverload(site, matching).stream().toList();
     }
 

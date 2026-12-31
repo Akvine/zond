@@ -11,6 +11,7 @@ import ru.akvine.zond.rules.support.CodeContexts;
 import ru.akvine.zond.rules.support.ConstantValues;
 import ru.akvine.zond.rules.support.Guards;
 import ru.akvine.zond.rules.support.IterationBounds;
+import ru.akvine.zond.rules.support.IterationUse;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Loops;
 import ru.akvine.zond.rules.support.Nodes;
@@ -34,7 +35,7 @@ public record AccumulatorLoop(Node iteration, Node declaration) {
             return Optional.empty();
         }
         return CodeContexts.loopOverOuter(site, declaration)
-                .filter(loop -> !IterationBounds.isSmallIteration(loop))
+                .filter(loop -> !IterationBounds.isSmallIteration(loop) && !IterationUse.small(site))
                 .filter(loop -> !Nodes.isInNestedScope(site, loop) && !ConstantValues.isUnreachable(site, loop))
                 .map(loop -> new AccumulatorLoop(loop, declaration))
                 .filter(loop -> loop.keepsValue(site) && !loop.hasSizeLimit(site));
@@ -59,7 +60,7 @@ public record AccumulatorLoop(Node iteration, Node declaration) {
                 && field.getNameAsString().equals("length") && refersTo(field.getScope());
     }
 
-    private boolean keepsValue(Node site) {
+    public boolean keepsValue(Node site) {
         return iteration.findFirst(AssignExpr.class, assignment -> assignment != site
                 && refersTo(assignment.getTarget()) && !Nodes.isInNestedScope(assignment, iteration)
                 && !ConstantValues.isUnreachable(assignment, iteration)).isEmpty();
@@ -100,6 +101,12 @@ public record AccumulatorLoop(Node iteration, Node declaration) {
 
     private boolean measuresSize(Expression value) {
         Expression size = Nodes.unwrap(value);
+        if (size.isNameExpr()) {
+            Expression initial = LocalTypes.initialExpression(size);
+            if (Nodes.isInside(initial, iteration)) {
+                size = initial;
+            }
+        }
         return isArrayLength(size)
                 || size instanceof MethodCallExpr call && call.getArguments().isEmpty()
                 && (call.getNameAsString().equals("size") || call.getNameAsString().equals("length"))

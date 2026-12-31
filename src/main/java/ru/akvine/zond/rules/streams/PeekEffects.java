@@ -50,6 +50,10 @@ public final class PeekEffects {
         this.special = new PeekTargets(graph.classes());
     }
 
+    public boolean exhausted() {
+        return remaining <= 0;
+    }
+
     public Node first(Expression action) {
         return callback(action, new PeekScope(action, graph, new ArgumentFacts(), false), 0, false);
     }

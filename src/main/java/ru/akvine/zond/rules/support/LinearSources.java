@@ -18,7 +18,10 @@ public final class LinearSources {
             "List", "ArrayList", "LinkedList", "CopyOnWriteArrayList", "Vector", "Stack");
     private static final Set<String> OTHER_COLLECTIONS = Set.of(
             "Collection", "Set", "HashSet", "LinkedHashSet", "TreeSet", "SortedSet", "NavigableSet",
-            "Deque", "Queue", "ArrayDeque", "PriorityQueue", "CopyOnWriteArraySet", "ConcurrentLinkedQueue");
+            "Deque", "Queue", "ArrayDeque", "PriorityQueue", "CopyOnWriteArraySet", "ConcurrentLinkedQueue",
+            "ConcurrentLinkedDeque", "LinkedBlockingQueue", "LinkedBlockingDeque", "ArrayBlockingQueue",
+            "PriorityBlockingQueue", "LinkedTransferQueue", "ConcurrentSkipListSet", "DelayQueue", "EnumSet",
+            "BlockingQueue", "TransferQueue", "BlockingDeque");
     private static final Set<String> VIEWS = Set.of("entrySet", "keySet", "values");
     private static final Set<String> MAPS = Set.of(
             "Map", "HashMap", "LinkedHashMap", "TreeMap", "ConcurrentMap", "ConcurrentHashMap",
@@ -34,6 +37,10 @@ public final class LinearSources {
         return libraryType(type, LISTS);
     }
 
+    public static boolean collectionType(Type type) {
+        return listType(type) || libraryType(type, OTHER_COLLECTIONS);
+    }
+
     public static boolean mapType(Type type) {
         return libraryType(type, MAPS);
     }
@@ -41,7 +48,10 @@ public final class LinearSources {
     public static boolean libraryType(Type type, Set<String> names) {
         String name = LocalTypes.typeName(type);
         String owner = switch (name) {
-            case "CopyOnWriteArrayList", "ConcurrentMap", "ConcurrentHashMap" -> "java.util.concurrent." + name;
+            case "CopyOnWriteArrayList", "CopyOnWriteArraySet", "ConcurrentMap", "ConcurrentHashMap",
+                    "ConcurrentLinkedQueue", "ConcurrentLinkedDeque", "LinkedBlockingQueue", "LinkedBlockingDeque",
+                    "ArrayBlockingQueue", "PriorityBlockingQueue", "LinkedTransferQueue", "ConcurrentSkipListSet",
+                    "DelayQueue", "BlockingQueue", "TransferQueue", "BlockingDeque" -> "java.util.concurrent." + name;
             default -> "java.util." + name;
         };
         return names.contains(name) && LibraryTypes.compatible(type, owner);

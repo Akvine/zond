@@ -69,6 +69,8 @@ public final class FindingFilters {
         mergeAccesses(visible, RuleCodes.EMPTY_OPTIONAL_ACCESS_RULE_CODE, RuleCodes.OPTIONAL_MISUSE_RULE_CODE);
         mergeOptionalCalls(visible);
         preferSpecializedRules(visible);
+        mergeQueryWork(visible);
+        IndexFindings.merge(visible);
         mergeAccesses(visible, RuleCodes.ALWAYS_NULL_DEREFERENCE_RULE_CODE, RuleCodes.NULLABLE_DEREFERENCE_RULE_CODE);
         mergeAccesses(visible, RuleCodes.ALWAYS_NULL_DEREFERENCE_RULE_CODE, RuleCodes.NULL_UNBOXING_RULE_CODE);
         mergeAccesses(visible, RuleCodes.INDEX_OUT_OF_BOUNDS_RULE_CODE, RuleCodes.UNCHECKED_SEARCH_INDEX_RULE_CODE);
@@ -77,6 +79,42 @@ public final class FindingFilters {
         preferAtSameSite(visible, RuleCodes.INDEX_OUT_OF_BOUNDS_RULE_CODE, RuleCodes.CHARACTER_TABLE_INDEX_RULE_CODE, false);
         visible.sort(BY_LOCATION);
         return new Result(ReportPrivacy.protect(context, visible), suppressed, lowConfidence);
+    }
+
+    /** У одного запроса могут совпасть предупреждения о findAll, сборе потока и последующей фильтрации.
+     * Сравниваем позиции исходного вызова после применения настроек, в том числе для цепочек в несколько строк. */
+    public static void mergeQueryWork(List<Violation> visible) {
+        Map<FindingEvidence.Origin, Integer> priorities = new HashMap<>();
+        for (Violation warning : visible) {
+            int rank = queryPriority(warning);
+            if (rank > 0) {
+                for (FindingEvidence.Origin site : warning.evidence().origins()) {
+                    priorities.merge(site, rank, Math::max);
+                }
+            }
+        }
+        if (!priorities.isEmpty()) {
+            visible.removeIf(warning -> {
+                int rank = queryPriority(warning);
+                return rank > 0 && rank < priorities.get(warning.evidence().origins().getFirst());
+            });
+        }
+    }
+
+    public static int queryPriority(Violation warning) {
+        List<FindingEvidence.Origin> origins = warning.evidence().origins();
+        if (origins.isEmpty() || !origins.getFirst().precise()) {
+            return 0;
+        }
+        return switch (warning.ruleCode()) {
+            case RuleCodes.LIST_LOADED_FOR_COUNT_RULE_CODE, RuleCodes.IN_MEMORY_LIMIT_AFTER_QUERY_RULE_CODE,
+                    RuleCodes.IN_MEMORY_AGGREGATE_RULE_CODE -> 5;
+            case RuleCodes.IN_MEMORY_FILTERING_RULE_CODE -> 4;
+            case RuleCodes.FIND_ALL_WITHOUT_PAGING_RULE_CODE -> 3;
+            case RuleCodes.UNBOUNDED_DAO_RESULT_RULE_CODE -> 2;
+            case RuleCodes.COLLECT_UNBOUNDED_STREAM_RULE_CODE -> 1;
+            default -> 0;
+        };
     }
 
     /** Подавленная или отключённая специализированная проверка не скрывает общее предупреждение. */

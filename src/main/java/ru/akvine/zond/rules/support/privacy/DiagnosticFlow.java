@@ -18,8 +18,9 @@ import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import ru.akvine.zond.rules.support.ArgumentFacts;
 import ru.akvine.zond.rules.support.ArraySources;
+import ru.akvine.zond.rules.support.ConstantDeclarations;
 import ru.akvine.zond.rules.support.ConstantValues;
-import ru.akvine.zond.rules.support.CallGraph.Call;
+import ru.akvine.zond.rules.support.CallGraph.Invocation;
 import ru.akvine.zond.rules.support.FactoryInputs;
 import ru.akvine.zond.rules.support.FallbackSelection;
 import ru.akvine.zond.rules.support.FormattedValues;
@@ -117,11 +118,11 @@ public final class DiagnosticFlow {
     }
 
     /** Цепочка собрана от места вывода к вызывающему коду, а аргументы вычисляются в прямом порядке. */
-    public Assessment replay(Node site, List<Field> fields, List<Call> chain) {
+    public Assessment replay(Node site, List<Field> fields, List<Invocation> chain) {
         Evaluation evaluation = new Evaluation();
         Frame frame = new Frame(0);
         for (int i = chain.size() - 1; i >= 0; i--) {
-            Call edge = chain.get(i);
+            Invocation edge = chain.get(i);
             if (!frame.facts.reachable(edge.site(), edge.caller())) {
                 return new Assessment(SAFE, false);
             }
@@ -456,6 +457,10 @@ public final class DiagnosticFlow {
                 return PrivateValue.credential(Origin.MODEL, Confidence.PROBABLE);
             }
             Node declaration = LocalTypes.findDeclaration(value).orElse(null);
+            if (declaration == null) {
+                declaration = ConstantDeclarations.externalField(value)
+                        .filter(ConstantDeclarations::stable).orElse(null);
+            }
             if (value.isFieldAccessExpr()) {
                 Expression scope = value.asFieldAccessExpr().getScope();
                 Optional<PrivateValue> property = current(scope, DiagnosticLabels.name(value), RenderFormat.TEXT,

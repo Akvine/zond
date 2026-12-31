@@ -204,9 +204,14 @@ public class FileSystemSourceLoader implements SourceLoader {
         JavaParseDiagnostic diagnostic;
         Optional<CompilationUnit> result;
         try {
-            ParseResult<CompilationUnit> parsed = reusable ? cache.parseResult(file, parser) : parser.parse(file);
+            ParseResult<CompilationUnit> parsed = reusable
+                    ? cache.parseResult(file, parser) : UnnamedBindings.accept(parser.parse(file));
             if (parsed.isSuccessful()) {
-                return Optional.of(prepare(parsed.getResult().orElseThrow(), solver));
+                CompilationUnit unit = parsed.getResult().orElseThrow();
+                if (unit.getStorage().isEmpty()) {
+                    unit.setStorage(file, StandardCharsets.UTF_8);
+                }
+                return Optional.of(prepare(unit, solver));
             }
             if (report == null) {
                 return Optional.empty();

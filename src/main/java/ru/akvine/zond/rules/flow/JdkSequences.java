@@ -96,13 +96,17 @@ public final class JdkSequences {
                     return null;
                 }
                 List<FlowValue> values = arrays.read(input, state, 0, length);
-                return values == null ? null : new Sequence(kind, values);
+                if (values == null || kind != STREAM && values.stream().anyMatch(FlowValue::isNull)) {
+                    return null;
+                }
+                return new Sequence(kind, values);
             }
         }
-        if (call.getScope().isEmpty() && args.size() <= Sequence.LIMIT
-                && LibrarySymbols.qualified(call, "java.util.stream.Stream")) {
-            if (args.size() == 1 && (call.getArgument(0).isNullLiteralExpr()
-                    || arrays.staticType(call.getArgument(0), state).endsWith("[]"))) {
+        if (args.size() <= Sequence.LIMIT && LibrarySymbols.on(call, "java.util.stream.Stream")) {
+            // Stream.of(null) получает null вместо массива varargs. Stream.of((String) null) создаёт поток.
+            if (args.size() == 1 && (Nodes.unwrap(call.getArgument(0)).isNullLiteralExpr()
+                    || args.getFirst().length() != FlowValue.NO_LENGTH
+                    || ArrayContents.spreads(call, arrays.staticType(call.getArgument(0), state)))) {
                 return null;
             }
             return new Sequence(STREAM, args);
@@ -133,7 +137,8 @@ public final class JdkSequences {
         List<FlowValue> values = new ArrayList<>(first.values());
         values.addAll(second.values());
         boolean ordered = first.kind() == STREAM && second.kind() == STREAM;
-        return new Sequence(ordered ? STREAM : Sequence.Kind.UNORDERED_STREAM, values);
+        return new Sequence(ordered ? STREAM : Sequence.Kind.UNORDERED_STREAM, values)
+                .withParallel(first.parallel() || second.parallel());
     }
 
     private static Sequence collection(MethodCallExpr call, String method, List<FlowValue> args) {
@@ -176,7 +181,8 @@ public final class JdkSequences {
                 if (input.isNullLiteralExpr() || type.isEmpty() && length != FlowValue.NO_LENGTH) {
                     return null;
                 }
-                return value.isNotNull() || input.isCastExpr() ? new Sequence(LIST, args) : null;
+                return value.isNotNull() || input.isCastExpr() || value.isNull() && !type.isEmpty()
+                        ? new Sequence(LIST, args) : null;
             }
         }
         if (length == FlowValue.NO_LENGTH || !list && !consumedImmediately(call)) {

@@ -2,6 +2,7 @@ package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.MethodReferenceExpr;
@@ -59,7 +60,7 @@ public class MethodReferences {
      * которым объявлено поле priceClient, а если это интерфейс - его реализации. При неоднозначной перегрузке оставляем список пустым
      */
     public List<MethodDeclaration> targets(MethodReferenceExpr reference, ProjectClasses classes) {
-        Optional<ClassOrInterfaceDeclaration> owner = ownerOf(reference, classes);
+        Optional<TypeDeclaration<?>> owner = ReferenceReceiver.owner(reference, classes);
         if (owner.isEmpty()) {
             return List.of();
         }
@@ -73,31 +74,16 @@ public class MethodReferences {
         return classes.hierarchy().implementations(owner.get(), named.getFirst());
     }
 
-    public static List<MethodDeclaration> declarations(MethodReferenceExpr reference, ClassOrInterfaceDeclaration owner) {
-        return ReferenceOverloads.select(reference, VisibleMethods.of(owner, reference.getIdentifier()));
+    public static List<MethodDeclaration> declarations(MethodReferenceExpr reference, TypeDeclaration<?> owner) {
+        return ReferenceOverloads.select(reference, owner, VisibleMethods.of(owner, reference.getIdentifier()));
     }
 
     /**
      * @return класс проекта, метод которого вызывает ссылка
      */
     public Optional<ClassOrInterfaceDeclaration> ownerOf(MethodReferenceExpr reference, ProjectClasses classes) {
-        Expression scope = Nodes.unwrap(reference.getScope());
-        if (scope.isThisExpr()) {
-            return reference.findAncestor(ClassOrInterfaceDeclaration.class);
-        }
-        String name = scopeName(reference);
-        if (!name.isEmpty()) {
-            Optional<ClassOrInterfaceType> written = LocalTypes.findDeclaration(reference, name)
-                    .flatMap(LibraryTypes::declarationType).flatMap(type -> type.toClassOrInterfaceType());
-            if (written.isPresent()) {
-                return classes.resolve(written.get());
-            }
-        }
-        if (scope.isTypeExpr() && scope.asTypeExpr().getType() instanceof ClassOrInterfaceType owner
-                && owner.getScope().isPresent()) {
-            return classes.resolve(owner);
-        }
-        return scopeType(reference).flatMap(classes::find);
+        return ReferenceReceiver.owner(reference, classes).filter(TypeDeclaration::isClassOrInterfaceDeclaration)
+                .map(TypeDeclaration::asClassOrInterfaceDeclaration);
     }
 
     /**
@@ -150,5 +136,17 @@ public class MethodReferences {
                 .flatMap(LocalTypes::typeOf)
                 .filter(STREAM_TYPES::contains)
                 .isPresent();
+    }
+
+    public static ClassOrInterfaceType constructedType(Expression site) {
+        if (site.isObjectCreationExpr()) {
+            return site.asObjectCreationExpr().getType();
+        }
+        if (site instanceof MethodReferenceExpr reference && reference.getIdentifier().equals("new")
+                && reference.getScope().isTypeExpr()
+                && reference.getScope().asTypeExpr().getType().isClassOrInterfaceType()) {
+            return reference.getScope().asTypeExpr().getType().asClassOrInterfaceType();
+        }
+        return null;
     }
 }

@@ -76,6 +76,12 @@ public final class JavaSyntaxRecovery {
                     && syntax.expectedTokenSequences[0].length > 0) {
                 reason += ", ожидался " + tokenName(syntax.expectedTokenSequences[0][0]);
             }
+            if (Files.size(file) <= MAX_RECOVERY_BYTES) {
+                Optional<Attempt> partial = StatementRecovery.recover(file, parsed, syntax.currentToken, reason);
+                if (partial.isPresent()) {
+                    return partial.get();
+                }
+            }
             return failed(file, token.beginLine, token.beginColumn, reason);
         }
         Optional<Position> position = problem.getLocation()
@@ -129,7 +135,7 @@ public final class JavaSyntaxRecovery {
         char[] copy = source.toCharArray();
         copy[open] = ' ';
         copy[close] = ' ';
-        ParseResult<CompilationUnit> retry = parser.parse(new String(copy));
+        ParseResult<CompilationUnit> retry = UnnamedBindings.accept(parser.parse(new String(copy)));
         if (!retry.isSuccessful()) {
             return Optional.empty();
         }
@@ -163,7 +169,7 @@ public final class JavaSyntaxRecovery {
         if (content.indexOf('\0') >= 0 || content.isBlank()) {
             return Optional.empty();
         }
-        ParseResult<CompilationUnit> retry = parser.parse(" ".repeat(start) + content);
+        ParseResult<CompilationUnit> retry = UnnamedBindings.accept(parser.parse(" ".repeat(start) + content));
         if (!retry.isSuccessful()) {
             return Optional.empty();
         }

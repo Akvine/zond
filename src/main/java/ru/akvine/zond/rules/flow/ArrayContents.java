@@ -1,5 +1,6 @@
 package ru.akvine.zond.rules.flow;
 
+import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.ArrayCreationExpr;
 import com.github.javaparser.ast.expr.ArrayInitializerExpr;
 import com.github.javaparser.ast.expr.CastExpr;
@@ -106,6 +107,12 @@ public final class ArrayContents {
         if (!declared.isEmpty() && !declared.equals("var")) {
             return declared;
         }
+        if (input instanceof MethodCallExpr call) {
+            MethodDeclaration declaration = state.accessorTarget(call);
+            if (declaration != null) {
+                return declaration.getType().asString();
+            }
+        }
         String name = FlowInterpreter.key(input, state);
         String runtime = name == null ? null : state.heap.runtimeType(name);
         return runtime == null ? "" : runtime;
@@ -130,8 +137,10 @@ public final class ArrayContents {
             rank++;
             type = type.substring(0, type.length() - 2);
         }
-        // int[][] совместим с Object[], но не с Object[][].
-        if (PRIMITIVE_ARRAYS.contains(type + "[]")) {
+        // int[][] совместим с Object[] и c T[] при T = int[], но не с Object[][].
+        boolean primitiveTarget = call.getTypeArguments().filter(types -> types.size() == 1)
+                .map(types -> types.get(0).getElementType().isPrimitiveType()).orElse(false);
+        if (!primitiveTarget && PRIMITIVE_ARRAYS.contains(type + "[]")) {
             rank--;
         }
         return rank > expectedRank;

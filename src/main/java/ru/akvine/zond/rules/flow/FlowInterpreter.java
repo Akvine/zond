@@ -81,10 +81,12 @@ import ru.akvine.zond.rules.support.ConstantOperations;
 import ru.akvine.zond.rules.support.DeclaredMembers;
 import ru.akvine.zond.rules.support.EmptyPredicates;
 import ru.akvine.zond.rules.support.Guards;
+import ru.akvine.zond.rules.support.LocalDefinitions;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.OptionalFailures;
+import ru.akvine.zond.rules.support.RandomDraw;
 import ru.akvine.zond.rules.support.Types;
 import static ru.akvine.zond.rules.flow.FlowAccessPaths.THIS;
 import static ru.akvine.zond.rules.flow.FlowAccessPaths.LENGTH;
@@ -270,6 +272,7 @@ public final class FlowInterpreter {
     private final ExpressionValues<Expression, Map<String, FlowValue>> constructed = new ExpressionValues<>();
     private final HttpBodyReads httpBodies = new HttpBodyReads(constructed);
     private BlockStmt methodBody;
+    private LocalDefinitions randomInputs;
     private FlowAccesses accesses;
     private BranchCorrelations correlations;
     private FlowRangeRefinement ranges;
@@ -366,6 +369,7 @@ public final class FlowInterpreter {
         }
 
         methodBody = body.get();
+        randomInputs = null;
         ranges = new FlowRangeRefinement(methodBody, primitiveTypes);
         fields = callable.findAncestor(TypeDeclaration.class)
                 .map(host::initialFields)
@@ -2589,19 +2593,32 @@ public final class FlowInterpreter {
             return SequenceOps.Result.scalar(
                     FlowValue.number(IntegralRange.constant(positive == element.isNotNull() ? 1 : 0, false)));
         }
-        if (!(fn instanceof LambdaExpr lambda)
-                || lambda.getParameters().size() != (element == null ? 0 : 1)
-                || lambda.getExpressionBody().isEmpty()
-                || mappingDepth >= 3) {
+        if (!(fn instanceof LambdaExpr lambda) || lambda.getParameters().size() != (element == null ? 0 : 1)) {
             return null;
         }
-        Expression body = lambda.getExpressionBody().get();
-        if (body.findFirst(AssignExpr.class).isPresent()) {
+        return evaluateFunction(lambda, element, null, state);
+    }
+
+    public FlowValue combine(LambdaExpr lambda, FlowValue left, FlowValue right, FlowState state) {
+        SequenceOps.Result result = evaluateFunction(lambda, left, right, state);
+        return result == null ? null : result.scalar();
+    }
+
+    public SequenceOps.Result evaluateFunction(LambdaExpr lambda, FlowValue element, FlowValue next, FlowState state) {
+        if (mappingDepth >= 3) {
+            return null;
+        }
+        Expression body = StreamFunctions.returned(lambda);
+        if (body == null || body.findFirst(AssignExpr.class).isPresent()
+                || body.findFirst(UnaryExpr.class, change -> change.getOperator().name().contains("CREMENT")).isPresent()) {
             return null;
         }
         FlowState inner = state.copy();
         if (element != null) {
             inner.assign(lambda.getParameter(0).getNameAsString(), element);
+        }
+        if (next != null) {
+            inner.assign(lambda.getParameter(1).getNameAsString(), next);
         }
         if (element == null
                 || lambda.getParentNode()
@@ -2683,6 +2700,48 @@ public final class FlowInterpreter {
         return FlowValue.notNull("объект создан через Lombok @Builder", call);
     }
 
+    public boolean invalidSelection(Sequence stream, MethodCallExpr call, FlowState state) {
+        FlowValue selected = StreamReductions.selected(stream, call,
+                (lambda, left, right) -> combine(lambda, left, right, state));
+        String method = call.getNameAsString();
+        if (selected != null && selected.isNull()) {
+            if (!CodeContexts.handlesRuntimeFailure(call, "NullPointerException")) {
+                String advice = method.equals("reduce")
+                        ? "Проверьте элементы и результат функции свёртки"
+                        : "Исключите null перед выбором элемента";
+                report(FlowAnalysis.Kind.NULL_STREAM_ELEMENT, call,
+                        "Результат " + method + "() равен null. При создании Optional возникает NullPointerException. "
+                                + advice, null, selected.origin());
+            }
+            return true;
+        }
+        if (StreamReductions.concurrentRisk(stream, call)
+                && !CodeContexts.handlesRuntimeFailure(call, "NullPointerException")) {
+            Node origin = stream.values().stream().filter(FlowValue::isNull).findFirst().orElseThrow().origin();
+            report(FlowAnalysis.Kind.PARALLEL_NULL_SELECTION, call,
+                    "При параллельном " + method + "() одна из задач может выбрать null и выбросить "
+                            + "NullPointerException до завершения остальных задач. "
+                            + "Отфильтруйте null перед выбором элемента",
+                    Confidence.SUSPICION, origin);
+        }
+        return false;
+    }
+
+    public void rememberSequence(MethodCallExpr call, FlowState state, String name, Sequence source, Sequence result) {
+        if (result.stream()) {
+            String method = call.getNameAsString();
+            boolean switchesMode = method.equals("parallel") || method.equals("sequential");
+            boolean parallel = switchesMode ? method.equals("parallel")
+                    : method.equals("parallelStream") || source != null && source.parallel();
+            result = result.withParallel(parallel);
+            // parallel() и sequential() меняют режим всего конвейера даже при игнорировании результата.
+            if (switchesMode && name != null && source != null && source.stream()) {
+                state.heap.replaceSequence(name, result);
+            }
+        }
+        sequences.put(call, result);
+    }
+
     public FlowValue modeledCall(
             MethodCallExpr call, FlowState state, FlowValue owner, Sequence source, List<FlowValue> arguments) {
         FlowValue array = arrayOperations.evaluate(call, state, owner, source, arguments);
@@ -2704,6 +2763,9 @@ public final class FlowInterpreter {
         }
         IntegralRange integers = IntegerFunctions.result(call, arguments);
         if (integers != null) {
+            if (randomInputs == null && RandomDraw.value(call) != null) {
+                randomInputs = new LocalDefinitions(call);
+            }
             return FlowValue.number(integers).withReason("диапазон результата " + call.getNameAsString() + "()", call);
         }
         Expression scope = call.getScope().orElse(null);
@@ -2871,12 +2933,8 @@ public final class FlowInterpreter {
                 checkIndex(arguments.getFirst(), 0, call);
             }
         }
-        if (source != null && arguments.isEmpty() && source.selectsNull(method)) {
-            if (!CodeContexts.isCaught(call, NULL_POINTER)) {
-                report(FlowAnalysis.Kind.NULL_STREAM_ELEMENT, call,
-                        "Поток выбирает null в " + method + "(). Возникает NullPointerException ещё до "
-                                + "создания Optional. Исключите null перед выбором элемента");
-            }
+        if (source != null && source.stream() && StreamReductions.terminal(call)
+                && invalidSelection(source, call, state)) {
             return FlowValue.unknown();
         }
         if (source != null
@@ -2911,7 +2969,7 @@ public final class FlowInterpreter {
             return null;
         }
         if (result.sequence() != null) {
-            sequences.put(call, result.sequence());
+            rememberSequence(call, state, name, source, result.sequence());
         }
         if (result.scalar().numeric() && ("isEmpty".equals(method) || "isPresent".equals(method))) {
             return result.scalar().withReason("содержимое известно", call);
@@ -3023,6 +3081,21 @@ public final class FlowInterpreter {
                 }
             }
             if (canReport() && !arguments.isEmpty()) {
+                if (arguments.getLast().isNull() && VarargsFactory.rejectsArray(call, state, arrays)
+                        && !CodeContexts.handlesRuntimeFailure(call, "NullPointerException")) {
+                    report(FlowAnalysis.Kind.NULL_VARARGS_ARRAY, call.getArgument(arguments.size() - 1),
+                            "Вызов " + method + "() получает null вместо массива varargs. "
+                                    + "Возникнет NullPointerException. Передайте пустой массив или укажите тип "
+                                    + "одного элемента, если метод допускает null",
+                            Confidence.CONFIRMED, arguments.getLast().origin());
+                }
+                if (RandomDraw.generatorMethod(method)) {
+                    String error = RandomRanges.invalid(call, arguments);
+                    if (error != null && !CodeContexts.handlesRuntimeFailure(call, "IllegalArgumentException")) {
+                        report(FlowAnalysis.Kind.INVALID_RANDOM_RANGE, call, error
+                                + ". Вызов " + method + "() приведёт к IllegalArgumentException.", Confidence.CONFIRMED);
+                    }
+                }
                 ArrayRanges.Failure failure = ArrayRanges.violation(call, arguments);
                 if (failure != null && !failure.handled(call)) {
                     report(FlowAnalysis.Kind.INDEX_OUT_OF_BOUNDS, call, failure.message(call), Confidence.CONFIRMED);
@@ -3486,6 +3559,17 @@ public final class FlowInterpreter {
         }
     }
 
+    /** Для переопределяемого метода даже единственное видимое тело не гарантирует выбор во время исполнения. */
+    public static boolean exactBody(MethodDeclaration method) {
+        if (method == null) {
+            return false;
+        }
+        Node owner = method.getParentNode().orElse(null);
+        return method.isPrivate() || method.isStatic() || method.isFinal()
+                || owner instanceof ClassOrInterfaceDeclaration type && type.isFinal()
+                || owner instanceof TypeDeclaration<?> declaration && declaration.isRecordDeclaration();
+    }
+
     private FlowValue applySummary(
             MethodCallExpr call, FlowSummary summary, List<FlowValue> arguments, FlowState state, boolean specialized) {
         String method = call.getNameAsString();
@@ -3578,8 +3662,9 @@ public final class FlowInterpreter {
         if (returned.fp() != null) {
             return FlowValue.floating(returned.fp());
         }
-        if (specialized && returned.isNull()) {
-            return FlowValue.nullValue("метод '" + method + "' с этими аргументами возвращает null", call);
+        if (returned.isNull() && (specialized || exactBody(host.accessorTarget(call)))) {
+            String condition = specialized ? " с этими аргументами" : "";
+            return FlowValue.nullValue("метод '" + method + "'" + condition + " возвращает null", call);
         }
         if (returned.isNullish() && !returned.isNull() && NullableResultGuards.excludesNull(call, host)) {
             return FlowValue.unknown();
@@ -3986,6 +4071,14 @@ public final class FlowInterpreter {
             }
             reportConstant(comparison, truth, "следует из значений операндов с плавающей точкой");
             return truth ? new Branches(state, null) : new Branches(null, state);
+        }
+        if (randomInputs != null && left.numeric() && right.numeric()
+                && !(boxed(leftExpression, state) && boxed(rightExpression, state))) {
+            Boolean result = RandomDraw.compare(comparison, randomInputs);
+            if (result != null) {
+                reportConstant(comparison, result, "генератор включает нижнюю и исключает верхнюю границу");
+                return result ? new Branches(state, null) : new Branches(null, state);
+            }
         }
         if (SearchIndex.isNotFoundConstant(rightExpression, right, left)) {
             right = FlowValue.number(-1, -1);

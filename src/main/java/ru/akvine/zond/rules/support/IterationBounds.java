@@ -1,7 +1,9 @@
 package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.EnumDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
+import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.ArrayCreationExpr;
 import com.github.javaparser.ast.expr.ArrayInitializerExpr;
@@ -15,17 +17,19 @@ import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.UnaryExpr;
 import com.github.javaparser.ast.expr.VariableDeclarationExpr;
+import com.github.javaparser.ast.stmt.DoStmt;
 import com.github.javaparser.ast.stmt.ForEachStmt;
 import com.github.javaparser.ast.stmt.ForStmt;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
+import ru.akvine.zond.loaders.ProjectDeclarations;
 
 /** Верхняя граница числа элементов на входе конкретной операции, до выполнения её лямбды. */
 public final class IterationBounds {
     private static final long UNKNOWN = -1;
     private static final int MAX_STEPS = 24;
-    private static final int SMALL_INPUT = 20;
+    public static final int SMALL_INPUT = 20;
     private static final Set<String> STREAMS = Set.of("Stream", "IntStream", "LongStream", "DoubleStream");
     private static final Set<String> PRESERVING = Set.of(
             "filter", "map", "mapToObj", "mapToInt", "mapToLong", "mapToDouble",
@@ -44,11 +48,14 @@ public final class IterationBounds {
 
     /** Порог для оценки стоимости обходов. Для правил корректности по-прежнему важен даже второй вызов. */
     public static boolean isSmallIteration(Node iteration) {
+        if (iteration instanceof DoStmt loop) {
+            return RandomDraw.singlePass(loop);
+        }
         if (iteration instanceof ForStmt loop) {
             return atMost(loop, SMALL_INPUT);
         }
         if (iteration instanceof ForEachStmt loop) {
-            return isSmallSource(loop.getIterable());
+            return isSmallSource(loop.getIterable()) || GuardedSize.smallSource(loop.getIterable(), loop);
         }
         return iteration instanceof LambdaExpr lambda
                 && lambda.getParentNode().orElse(null) instanceof MethodCallExpr call
@@ -182,8 +189,12 @@ public final class IterationBounds {
             }
             return upperBound(variable.getInitializer().get(), remaining - 1);
         }
-        if (!(source instanceof MethodCallExpr call) || call.getScope().isEmpty()) {
+        if (!(source instanceof MethodCallExpr call)) {
             return UNKNOWN;
+        }
+        long enumSize = enumSize(call);
+        if (enumSize != UNKNOWN || call.getScope().isEmpty()) {
+            return enumSize;
         }
         Expression receiver = Nodes.unwrap(call.getScope().get());
         String method = call.getNameAsString();
@@ -200,6 +211,14 @@ public final class IterationBounds {
             long input = upperBound(receiver, remaining - 1);
             long skipped = nonNegative(call.getArgument(0));
             return input == UNKNOWN || skipped == UNKNOWN ? input : Math.max(0, input - skipped);
+        }
+        if (method.equals("subList") && arguments == 2 && LinearSources.isList(receiver)) {
+            long left = nonNegative(call.getArgument(0));
+            long right = nonNegative(call.getArgument(1));
+            if (left >= 0 && right >= left) {
+                return right - left;
+            }
+            return upperBound(receiver, remaining - 1);
         }
         if (arguments == 0 && LinearSources.mapView(call)) {
             return upperBound(receiver, remaining - 1);
@@ -260,6 +279,9 @@ public final class IterationBounds {
             // Один аргумент может быть массивом, переданным как varargs.
             if (arguments == 1) {
                 Expression argument = Nodes.unwrap(call.getArgument(0));
+                if (singleElement(argument)) {
+                    return 1;
+                }
                 if (argument.isArrayCreationExpr() || LocalTypes.typeOf(argument)
                         .map(type -> type.endsWith("[]") || type.equals("var")).orElse(true)) {
                     return upperBound(argument, remaining - 1);
@@ -268,6 +290,50 @@ public final class IterationBounds {
             return arguments;
         }
         return UNKNOWN;
+    }
+
+    /** У get() списка массивов varargs разворачивает массив, у списка сущностей передаёт один объект. */
+    public static boolean singleElement(Expression value) {
+        if (!(value instanceof MethodCallExpr call) || call.getScope().isEmpty()
+                || !Evidence.named(call, "get", "getFirst", "getLast")) {
+            return false;
+        }
+        Expression scope = call.getScope().get();
+        return LinearSources.isList(scope) && LibraryTypes.declared(scope)
+                .flatMap(type -> LibraryTypes.argument(type, 0))
+                .flatMap(type -> type.toClassOrInterfaceType())
+                .filter(type -> LibraryTypes.parameter(type, type.getNameAsString()).isEmpty()).isPresent();
+    }
+
+    /** Проверяем объявление enum. Одноимённый метод values у словаря возвращает живое представление. */
+    public static long enumSize(MethodCallExpr call) {
+        String method = call.getNameAsString();
+        String name;
+        if (method.equals("values") && call.getArguments().isEmpty()) {
+            if (call.getScope().isEmpty()) {
+                for (Node scope = call; scope != null; scope = scope.getParentNode().orElse(null)) {
+                    if (scope instanceof TypeDeclaration<?> type) {
+                        return type instanceof EnumDeclaration enumeration ? enumeration.getEntries().size() : UNKNOWN;
+                    }
+                }
+                return UNKNOWN;
+            }
+            Expression receiver = call.getScope().orElseThrow();
+            if ((!receiver.isNameExpr() && !receiver.isFieldAccessExpr()) || LocalTypes.findDeclaration(receiver).isPresent()) {
+                return UNKNOWN;
+            }
+            name = Nodes.text(receiver);
+        } else if (method.equals("allOf") && call.getArguments().size() == 1 && call.getArgument(0).isClassExpr()
+                && LibrarySymbols.on(call, "java.util.EnumSet")) {
+            name = call.getArgument(0).asClassExpr().getType().asString();
+        } else if (method.equals("getEnumConstants") && call.getArguments().isEmpty()
+                && call.getScope().filter(Expression::isClassExpr).isPresent()) {
+            name = call.getScope().orElseThrow().asClassExpr().getType().asString();
+        } else {
+            return UNKNOWN;
+        }
+        return ProjectDeclarations.of(call).find(name, call).filter(EnumDeclaration.class::isInstance)
+                .map(type -> (long) type.asEnumDeclaration().getEntries().size()).orElse(UNKNOWN);
     }
 
     // У одноимённой операции прикладного объекта нет контракта Stream.limit.

@@ -140,16 +140,23 @@ public final class DbSchema {
      */
     public record Change(
             Kind kind, String table, String column, String value, List<Column> columns, boolean primaryKey,
-            boolean opaque, boolean expressionIndex) {
+            boolean opaque, boolean expressionIndex, IndexFilter filter) {
+        public Change(Kind kind, String table, String column, String value, List<Column> columns, boolean primaryKey,
+                      boolean opaque, boolean expressionIndex) {
+            this(kind, table, column, value, columns, primaryKey, opaque, expressionIndex,
+                    expressionIndex ? IndexFilter.EXPRESSION : IndexFilter.ALL);
+        }
+
         public Change(Kind kind, String table, String column, String value, List<Column> columns, boolean primaryKey,
                       boolean opaque) {
             this(kind, table, column, value, columns, primaryKey, opaque, false);
         }
 
-        private static Change index(String table, String indexName, String columns, boolean unique) {
+        public static Change index(String table, String indexName, String columns, boolean unique, String statement) {
             Kind kind = unique ? Kind.ADD_UNIQUE : Kind.ADD_INDEX;
             boolean expression = columns.contains("(");
-            return new Change(kind, table, keyColumns(columns), indexName, List.of(), false, false, expression);
+            return new Change(kind, table, keyColumns(columns), indexName, List.of(), false, false, expression,
+                    IndexFilter.parse(statement));
         }
 
         private static Change of(Kind kind, String table, String column, String value) {
@@ -164,7 +171,23 @@ public final class DbSchema {
      * @param columns колонки в том порядке, в каком они стоят в ключе, в виде, пригодном для сравнения
      * @param unique  значения в этих колонках не повторяются: уникальное ограничение, уникальный индекс, первичный ключ
      */
-    private record Key(String name, List<String> columns, boolean unique, boolean primary, boolean expression) {
+    /** Снимки транзакций разделяют неизменяемые индексы до переименования колонки. */
+    public record Key(String name, List<String> columns, boolean unique, boolean primary, boolean expression,
+                      IndexFilter filter) {
+        public Key {
+            columns = List.copyOf(columns);
+        }
+
+        public Key rename(String before, String after) {
+            String previous = loose(before);
+            IndexFilter updated = filter.renamed(before, after);
+            if (!columns.contains(previous)) {
+                return updated == filter ? this : new Key(name, columns, unique, primary, expression, updated);
+            }
+            String replacement = loose(after);
+            List<String> renamed = columns.stream().map(column -> column.equals(previous) ? replacement : column).toList();
+            return new Key(name, renamed, unique, primary, expression, updated);
+        }
     }
 
     public static final class Table {
@@ -193,10 +216,7 @@ public final class DbSchema {
             copy.otherDefinitions.addAll(otherDefinitions);
             copy.primaryKey = primaryKey;
             copy.opaque = opaque;
-            for (Key key : keys) {
-                copy.keys.add(new Key(key.name(), new ArrayList<>(key.columns()), key.unique(), key.primary(),
-                        key.expression()));
-            }
+            copy.keys.addAll(keys);
             return copy;
         }
 
@@ -363,9 +383,23 @@ public final class DbSchema {
          * колонка стоит второй или дальше, для поиска только по ней бесполезен
          */
         public boolean hasIndexOn(Collection<String> columnNames) {
-            Set<String> wanted = new LinkedHashSet<>();
-            columnNames.forEach(column -> wanted.add(loose(column)));
-            return keys.stream().anyMatch(key -> wanted.contains(key.columns().get(0)));
+            Set<IndexFilter.Fact> facts = new HashSet<>();
+            for (String column : columnNames) {
+                facts.add(new IndexFilter.Fact(column, IndexFilter.NON_NULL));
+            }
+            return hasIndexOn(columnNames, facts);
+        }
+
+        public boolean hasIndexOn(Collection<String> columnNames, Set<IndexFilter.Fact> facts) {
+            for (String column : columnNames) {
+                String wanted = loose(column);
+                for (Key key : keys) {
+                    if (wanted.equals(key.columns().getFirst()) && key.filter().covers(facts)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
         }
 
         /**
@@ -540,16 +574,19 @@ public final class DbSchema {
         if (modules == null || !modules.hasSeveralApplications()) {
             return this;
         }
-        Optional<Path> file = Modules.fileOf(code);
-        if (file.isEmpty()) {
+        return Modules.fileOf(code).map(this::visibleFrom).orElse(this);
+    }
+
+    public synchronized DbSchema visibleFrom(Path file) {
+        if (modules == null || !modules.hasSeveralApplications()) {
             return this;
         }
-        Optional<Path> module = modules.moduleOf(file.get());
+        Optional<Path> module = modules.moduleOf(file);
         if (module.isEmpty()) {
             return this;
         }
         return byApplication.computeIfAbsent(module.get(), key -> fromScripts(plan.scripts().stream()
-                .filter(script -> !modules.areSeparate(script.file().path(), file.get()))
+                .filter(script -> !modules.areSeparate(script.file().path(), file))
                 .toList(), dialect));
     }
 
@@ -602,6 +639,7 @@ public final class DbSchema {
      * @return изменения схемы, которые делает команда; пустой список, если команда схему не меняет либо не понята
      */
     public static List<Change> changes(String statement) {
+        String original = statement;
         statement = ddl(statement);
         Matcher create = CREATE_TABLE.matcher(statement);
         if (create.matches()) {
@@ -627,7 +665,7 @@ public final class DbSchema {
                     && !FILTERED_INDEX.matcher(columns.substring(end + 1)).find();
             String indexName = index.group(INDEX_NAME) == null ? null : name(index.group(INDEX_NAME));
             return end < 0 ? List.of() : List.of(Change.index(name(index.group(INDEX_TABLE)), indexName,
-                    columns.substring(1, end), unique));
+                    columns.substring(1, end), unique, original));
         }
         Matcher dropIndex = DROP_INDEX.matcher(statement);
         if (dropIndex.matches()) {
@@ -1083,7 +1121,8 @@ public final class DbSchema {
             case DROP_COLUMN -> {
                 table.columns.remove(change.column());
                 // Вместе с колонкой исчезают ограничение и индекс, в которые она входила
-                table.removeKeys(key -> key.columns().contains(loose(change.column())));
+                table.removeKeys(key -> key.columns().contains(loose(change.column()))
+                        || key.filter().required().stream().anyMatch(fact -> fact.column().equals(change.column())));
             }
             case ADD_UNIQUE, ADD_INDEX -> {
                 // Набор с порядком вставки: колонка в ключе одна, а ее место в нем важно
@@ -1094,8 +1133,8 @@ public final class DbSchema {
                     }
                 }
                 if (!key.isEmpty()) {
-                    table.keys.add(new Key(change.value() == null ? "" : change.value(), new ArrayList<>(key),
-                            change.kind() == Kind.ADD_UNIQUE, change.primaryKey(), change.expressionIndex()));
+                    table.keys.add(new Key(change.value() == null ? "" : change.value(), List.copyOf(key),
+                            change.kind() == Kind.ADD_UNIQUE, change.primaryKey(), change.expressionIndex(), change.filter()));
                     if (change.primaryKey()) {
                         for (String name : change.column().split(COLUMNS_DELIMITER)) {
                             table.columns.computeIfPresent(name, (keyName, old) -> old.notNull() ? old
@@ -1113,9 +1152,7 @@ public final class DbSchema {
                     table.columns.put(change.value(), new Column(change.value(), column.type(), column.length(),
                             column.notNull(), column.references(), column.file(), column.line()));
                     // Место колонки в ключе при переименовании сохраняется: от него зависит, поможет ли индекс
-                    for (Key key : table.keys) {
-                        key.columns().replaceAll(name -> name.equals(loose(change.column())) ? loose(change.value()) : name);
-                    }
+                    table.keys.replaceAll(key -> key.rename(change.column(), change.value()));
                 }
             }
             case CHANGE_TYPE -> {

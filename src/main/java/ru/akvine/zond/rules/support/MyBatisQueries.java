@@ -42,20 +42,29 @@ public final class MyBatisQueries {
         }
     }
 
-    public static void collect(TextFile file, List<SqlSources.Query> target) {
+    public static MapperTag parse(TextFile file) {
         MapperTag mapper;
         try {
             mapper = MapperTag.parse(String.join("\n", file.lines()));
         } catch (XMLStreamException | IllegalArgumentException ignored) {
             // Неполный документ не доказывает, что в команде отсутствует условие.
-            return;
+            return null;
         }
-        if (mapper == null || !mapper.name().equals("mapper")) {
+        return mapper != null && mapper.name().equals("mapper") ? mapper : null;
+    }
+
+    public static boolean statement(MapperTag tag) {
+        return COMMANDS.contains(tag.name());
+    }
+
+    public static void collect(TextFile file, List<SqlSources.Query> target) {
+        MapperTag mapper = parse(file);
+        if (mapper == null) {
             return;
         }
         MyBatisQueries engine = new MyBatisQueries(mapper);
         for (MapperTag statement : mapper.children()) {
-            if (!COMMANDS.contains(statement.name())) {
+            if (!statement(statement)) {
                 continue;
             }
             engine.steps = 0;

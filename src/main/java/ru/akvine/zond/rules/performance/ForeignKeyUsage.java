@@ -1,21 +1,14 @@
 package ru.akvine.zond.rules.performance;
 
-import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
-import com.github.javaparser.ast.body.FieldDeclaration;
-import com.github.javaparser.ast.body.VariableDeclarator;
+import ru.akvine.zond.rules.performance.EntityColumns.Mapping;
 import ru.akvine.zond.models.ScanContext;
 import ru.akvine.zond.rules.files.DbSchema;
-import ru.akvine.zond.rules.support.Annotations;
-import ru.akvine.zond.rules.support.EntityMapping;
-import ru.akvine.zond.rules.support.JpqlPaths;
-import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.ProjectClasses;
 import ru.akvine.zond.rules.support.QueryTexts;
 import ru.akvine.zond.rules.support.SqlTokens;
 
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -25,14 +18,10 @@ public final class ForeignKeyUsage {
     private static final Set<String> CLAUSES = Set.of("where", "join", "on", "order", "group", "set", "having",
             "left", "right", "inner", "outer", "full", "cross", "limit", "returning", "union", "offset");
     private static final Set<String> PREDICATES = Set.of("where", "on", "join");
-    private final Map<ClassOrInterfaceDeclaration, Mapping> mappings = new IdentityHashMap<>();
     private final Map<String, Site> sites = new HashMap<>();
     private final DbSchema schema;
-    private final ProjectClasses classes;
-    private final JpqlPaths entities;
+    private final EntityColumns entities;
     private final Set<String> candidates;
-
-    public record Mapping(String table, Map<String, String> fields) {}
 
     public record Site(String location, boolean otherIndex) {
         public Site preferred(Site candidate) {
@@ -43,8 +32,7 @@ public final class ForeignKeyUsage {
     public ForeignKeyUsage(ScanContext context, Set<String> candidates) {
         this.candidates = candidates;
         schema = DbSchema.of(context);
-        classes = ProjectClasses.of(context.sources());
-        entities = new JpqlPaths(classes);
+        entities = new EntityColumns(ProjectClasses.of(context.sources()));
         for (QueryTexts.QueryText query : QueryTexts.of(context)) {
             inspect(query);
         }
@@ -66,8 +54,7 @@ public final class ForeignKeyUsage {
         }
         int end = sql.qualifiedNameEnd(from + 1);
         String target = query.text().substring(sql.tokens().get(from + 1).start(), sql.tokens().get(end).end());
-        Mapping mapping = entities.resolve(target, new JpqlPaths.Scope(null))
-                .map(type -> mappings.computeIfAbsent(type, this::map))
+        Mapping mapping = entities.resolve(target)
                 .orElseGet(() -> new Mapping(sql.name(end), Map.of()));
         int after = sql.is(end + 1, "as") ? end + 2 : end + 1;
         String alias = sql.identifier(after) && !CLAUSES.contains(sql.symbol(after)) ? sql.name(after) : sql.name(end);
@@ -128,37 +115,6 @@ public final class ForeignKeyUsage {
                 site = new Site(query.file().getFileName() + ":" + query.line(), otherIndex);
             }
             sites.merge(key, site, Site::preferred);
-        }
-    }
-
-    public Mapping map(ClassOrInterfaceDeclaration entity) {
-        String table = EntityMapping.tableName(entity, classes).map(DbSchema::name).orElse("");
-        Map<String, String> fields = new HashMap<>();
-        ClassOrInterfaceDeclaration current = entity;
-        for (int depth = 0; depth < 16 && current != null; depth++) {
-            for (EntityMapping.MappedField field : EntityMapping.fields(current, classes)) {
-                fields.putIfAbsent(field.variable().getNameAsString(), DbSchema.name(field.column()));
-            }
-            for (FieldDeclaration field : current.getFields()) {
-                if (Annotations.has(field, "EmbeddedId") && !Annotations.has(field, "AttributeOverride")
-                        && !Annotations.has(field, "AttributeOverrides")) {
-                    mapEmbeddedKey(fields, field);
-                }
-            }
-            current = classes.parent(current).filter(type -> Annotations.has(type, "MappedSuperclass")).orElse(null);
-        }
-        return new Mapping(table, fields);
-    }
-
-    public void mapEmbeddedKey(Map<String, String> fields, FieldDeclaration field) {
-        for (VariableDeclarator id : field.getVariables()) {
-            classes.find(LocalTypes.typeName(id.getType())).filter(type -> Annotations.has(type, "Embeddable"))
-                    .ifPresent(type -> {
-                        for (EntityMapping.MappedField part : EntityMapping.fields(type, classes)) {
-                            String path = id.getNameAsString() + "." + part.variable().getNameAsString();
-                            fields.putIfAbsent(path, DbSchema.name(part.column()));
-                        }
-                    });
         }
     }
 }

@@ -25,6 +25,21 @@ public class MethodSignatures {
                         && count >= method.getParameters().size() - 1;
     }
 
+    /** Размерность включает массивы в объявлении, аргументе типа и развёрнутом varargs. */
+    public record ParameterType(Type element, int dimensions) {
+        public static ParameterType of(Type type) {
+            return new ParameterType(type.getElementType(), type.getArrayLevel());
+        }
+
+        public ParameterType withArrays(int extra) {
+            return extra == 0 ? this : new ParameterType(element, dimensions + extra);
+        }
+
+        public boolean unresolved() {
+            return ElementTypes.isTypeVariable(element);
+        }
+    }
+
     /** Ищет сигнатуру, которую нельзя изменить в одной реализации без изменения контракта. */
     public boolean inherited(MethodDeclaration method) {
         if (method.isPrivate() || method.isStatic()
@@ -53,7 +68,7 @@ public class MethodSignatures {
             Type expected = declared.getParameter(i).getType().getElementType();
             Parameter actual = method.getParameter(i);
             if (ElementTypes.isTypeVariable(expected) && !ElementTypes.isTypeVariable(actual.getType().getElementType())
-                    && binding(expected, actual).filter(type -> !ElementTypes.isTypeVariable(type.getElementType())).isEmpty()) {
+                    && binding(expected, actual).filter(type -> !type.unresolved()).isEmpty()) {
                 return false;
             }
         }
@@ -81,35 +96,24 @@ public class MethodSignatures {
     }
 
     private boolean sameParameter(Parameter actual, Parameter declared, TypeDeclaration<?> receiver) {
-        Type expected = declared.getType().getElementType();
-        int dimensions = dimensions(declared);
-        if (ElementTypes.isTypeVariable(expected)) {
-            // Port<T>.send(T) и Writer implements Port<Long>: сравниваем с Long. Если подстановка неизвестна,
-            // не отбрасываем возможную реализацию только из-за написания переменной типа.
-            Optional<Type> bound = binding(expected, receiver);
-            if (bound.isEmpty() || ElementTypes.isTypeVariable(bound.get().getElementType())) {
-                return true;
-            }
-            dimensions += bound.get().getArrayLevel();
-            expected = bound.get().getElementType();
+        ParameterType inherited = parameterType(declared, receiver);
+        if (inherited.unresolved()) {
+            // При неполном classpath не отвергаем возможную реализацию только по имени переменной типа.
+            return true;
         }
-        Type provided = parameterElement(actual, receiver);
-        if (dimensions != dimensions(actual) + provided.getArrayLevel()
-                || !LocalTypes.typeName(expected).equals(LocalTypes.typeName(provided.getElementType()))) {
+        ParameterType implementation = parameterType(actual, receiver);
+        Type expected = inherited.element();
+        Type provided = implementation.element();
+        if (inherited.dimensions() != implementation.dimensions()
+                || !LocalTypes.typeName(expected).equals(LocalTypes.typeName(provided))) {
             return false;
         }
-        provided = provided.getElementType();
-        if (!expected.isClassOrInterfaceType()) {
+        if (!expected.isClassOrInterfaceType() || !provided.isClassOrInterfaceType()) {
             return true;
         }
         Optional<String> first = qualifiedName(expected.asClassOrInterfaceType());
         Optional<String> second = qualifiedName(provided.asClassOrInterfaceType());
         return first.isEmpty() || second.isEmpty() || first.equals(second);
-    }
-
-    // String... и String[] задают одну сигнатуру.
-    private int dimensions(Parameter parameter) {
-        return parameter.getType().getArrayLevel() + (parameter.isVarArgs() ? 1 : 0);
     }
 
     public Optional<String> qualifiedName(ClassOrInterfaceType type) {
@@ -124,31 +128,39 @@ public class MethodSignatures {
                 .or(() -> ProjectDeclarations.of(type).find(name, type).flatMap(TypeDeclaration::getFullyQualifiedName));
     }
 
-    private Optional<Type> binding(Type variable, Parameter actual) {
+    public Optional<ParameterType> binding(Type variable, Parameter actual) {
         Node child = actual.getParentNode().flatMap(Node::getParentNode).orElse(null);
         return child instanceof TypeDeclaration<?> type ? binding(variable, type) : Optional.empty();
     }
 
-    public Type parameterElement(Parameter parameter, TypeDeclaration<?> receiver) {
-        Type element = parameter.getType().getElementType();
-        return ElementTypes.isTypeVariable(element) ? binding(element, receiver).orElse(element) : element;
+    public ParameterType parameterType(Parameter parameter, TypeDeclaration<?> receiver) {
+        Type declared = parameter.getType();
+        Type element = declared.getElementType();
+        int dimensions = declared.getArrayLevel() + (parameter.isVarArgs() ? 1 : 0);
+        if (ElementTypes.isTypeVariable(element)) {
+            Optional<ParameterType> bound = binding(element, receiver);
+            if (bound.isPresent()) {
+                return bound.get().withArrays(dimensions);
+            }
+        }
+        return new ParameterType(element, dimensions);
     }
 
-    private Optional<Type> binding(Type variable, TypeDeclaration<?> receiver) {
+    public Optional<ParameterType> binding(Type variable, TypeDeclaration<?> receiver) {
         if (receiver == null) {
             return Optional.empty();
         }
         String name = LocalTypes.typeName(variable);
-        MethodDeclaration declared = variable.findAncestor(MethodDeclaration.class).orElseThrow();
-        if (declared.getTypeParameters().stream().anyMatch(type -> type.getNameAsString().equals(name))
+        MethodDeclaration declared = variable.findAncestor(MethodDeclaration.class).orElse(null);
+        if (declared == null || declared.getTypeParameters().stream().anyMatch(type -> type.getNameAsString().equals(name))
                 || !(declared.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration parent)) {
             return Optional.empty();
         }
         return binding(receiver, parent, name, Collections.newSetFromMap(new IdentityHashMap<>()));
     }
 
-    private Optional<Type> binding(TypeDeclaration<?> child, ClassOrInterfaceDeclaration target, String name,
-                                   Set<TypeDeclaration<?>> visited) {
+    public Optional<ParameterType> binding(TypeDeclaration<?> child, ClassOrInterfaceDeclaration target, String name,
+                                           Set<TypeDeclaration<?>> visited) {
         if (!visited.add(child)) {
             return Optional.empty();
         }
@@ -160,23 +172,26 @@ public class MethodSignatures {
             if (parent == target) {
                 return substitute(parent, reference, name);
             }
-            Optional<Type> inherited = binding(parent, target, name, visited);
+            Optional<ParameterType> inherited = binding(parent, target, name, visited);
             if (inherited.isPresent()) {
                 // Writer implements Base<Long>, Base<U> extends Port<U>: U заменяем на Long.
-                Type type = inherited.get();
-                return ElementTypes.isTypeVariable(type)
-                        ? substitute(parent, reference, LocalTypes.typeName(type))
-                        : inherited;
+                ParameterType type = inherited.get();
+                if (type.unresolved()) {
+                    return substitute(parent, reference, LocalTypes.typeName(type.element()))
+                            .map(value -> value.withArrays(type.dimensions()));
+                }
+                return inherited;
             }
         }
         return Optional.empty();
     }
 
-    private Optional<Type> substitute(ClassOrInterfaceDeclaration parent, ClassOrInterfaceType reference, String name) {
+    public Optional<ParameterType> substitute(ClassOrInterfaceDeclaration parent, ClassOrInterfaceType reference, String name) {
         for (int i = 0; i < parent.getTypeParameters().size(); i++) {
             if (parent.getTypeParameter(i).getNameAsString().equals(name)) {
                 int index = i;
-                return reference.getTypeArguments().filter(args -> index < args.size()).map(args -> args.get(index));
+                return reference.getTypeArguments().filter(args -> index < args.size())
+                        .map(args -> ParameterType.of(args.get(index)));
             }
         }
         return Optional.empty();

@@ -2,7 +2,11 @@ package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.DataKey;
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
+import com.github.javaparser.ast.body.TypeDeclaration;
+import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.resolution.UnsolvedSymbolException;
 import com.github.javaparser.resolution.types.ResolvedType;
 import com.github.javaparser.symbolsolver.JavaSymbolSolver;
@@ -21,6 +25,9 @@ public final class MethodReceivers {
     }
 
     public static boolean unresolved(MethodCallExpr call) {
+        if (generatedAccessor(call)) {
+            return true;
+        }
         if (!(call.getScope().orElse(null) instanceof MethodCallExpr receiver)) {
             return false;
         }
@@ -84,6 +91,9 @@ public final class MethodReceivers {
     }
 
     private static boolean resolveType(MethodCallExpr current) {
+        if (generatedAccessor(current)) {
+            return false;
+        }
         try {
             StaticOverloads.result(current);
             return true;
@@ -92,7 +102,41 @@ public final class MethodReceivers {
         }
     }
 
-    private static boolean standardResolver(MethodCallExpr receiver) {
+    /** В исходном дереве отсутствует сгенерированный Lombok метод. Обычный поиск бросает исключение на каждом вызове. */
+    public static boolean generatedAccessor(MethodCallExpr call) {
+        String name = call.getNameAsString();
+        int count = call.getArguments().size();
+        if (call.getScope().isEmpty() || call.getTypeArguments().isPresent() || !accessorName(name, count)) {
+            return false;
+        }
+        Expression receiver = Nodes.unwrap(call.getScope().get());
+        if (!receiver.isNameExpr() && !receiver.isFieldAccessExpr()
+                && !(receiver instanceof ObjectCreationExpr object && object.getAnonymousClassBody().isEmpty())) {
+            return false;
+        }
+        if (!standardResolver(call)) {
+            return false;
+        }
+        // Явное объявление, включая наследуемый метод или перегрузку, требует обычного разрешения.
+        TypeDeclaration<?> source = Types.projectType(receiver).orElse(null);
+        if (!(source instanceof ClassOrInterfaceDeclaration owner) || owner.isInterface()
+                || !owner.getExtendedTypes().isEmpty() || !owner.getImplementedTypes().isEmpty()
+                || !DeclaredMembers.of(owner).methods(name).isEmpty()) {
+            return false;
+        }
+        LombokAccessors accessors = LombokAccessors.of(owner);
+        return count == 0 ? accessors.getter(name).isPresent() : accessors.writtenField(name).isPresent();
+    }
+
+    public static boolean accessorName(String name, int count) {
+        return switch (count) {
+            case 0 -> name.startsWith("is") || name.startsWith("get") && !name.equals("getClass");
+            case 1 -> name.startsWith("set");
+            default -> false;
+        };
+    }
+
+    public static boolean standardResolver(MethodCallExpr receiver) {
         return receiver.findCompilationUnit()
                 .flatMap(unit -> unit.findData(Node.SYMBOL_RESOLVER_KEY))
                 .filter(solver -> solver.getClass() == JavaSymbolSolver.class)

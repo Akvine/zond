@@ -70,11 +70,21 @@ public class TestClasses {
 
     public boolean isTestMethod(MethodDeclaration method) {
         for (AnnotationExpr annotation : method.getAnnotations()) {
-            if (TEST_METHOD_ANNOTATIONS.contains(annotation.getName().getIdentifier())) {
+            String name = annotation.getName().getIdentifier();
+            if (TEST_METHOD_ANNOTATIONS.contains(name)
+                    || name.equals("FuzzTest") && libraryAnnotation(annotation, "com.code_intelligence.jazzer.junit.FuzzTest")
+                    || name.equals("Property") && (libraryAnnotation(annotation, "net.jqwik.api.Property")
+                            || libraryAnnotation(annotation, "com.pholser.junit.quickcheck.Property"))
+                    || name.equals("Theory") && libraryAnnotation(annotation, "org.junit.experimental.theories.Theory")) {
                 return true;
             }
         }
         return false;
+    }
+
+    public boolean libraryAnnotation(AnnotationExpr annotation, String owner) {
+        String name = annotation.getNameAsString();
+        return name.contains(".") ? name.equals(owner) : LibraryTypes.imported(annotation, owner, name);
     }
 
     // Сравниваем по простому имени, чтобы поймать и короткую, и полную запись аннотации

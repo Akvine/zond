@@ -65,4 +65,37 @@ public class FindingFiltersTest {
     public Violation issue(Path file, int line, Confidence confidence) {
         return new Violation(ErrorLevel.MAJOR, ErrorType.LOGICAL, "jr:1", "SampleRule", file, line, "message", confidence);
     }
+
+    @Test
+    public void repeatedIndexAdviceKeepsVisibleLocationsInOneFileOnly(@TempDir Path root) throws IOException {
+        Path source = root.resolve("LedgerDao.java");
+        Path other = root.resolve("AnotherDao.java");
+        Files.writeString(source, """
+                class LedgerDao {
+                    int hidden; // zond:ignore
+                    int code;
+                    int title;
+                    int second;
+                    int third;
+                }
+                """);
+        Files.writeString(other, "class AnotherDao {}\n");
+        ScanOptions options = ScanOptions.defaults().withMinConfidence(Confidence.SUSPICION);
+        FindingFilters filters = new FindingFilters(options, List.of());
+        ScanContext context = new ScanContext(root, List.of(), List.of(), List.of());
+        List<Violation> findings = List.of(index(source, 6, "ledger.code"), index(source, 2, "ledger.code"),
+                index(source, 3, "ledger.code"), index(source, 4, "ledger.title"), index(source, 5, "ledger.code"),
+                index(other, 1, "ledger.code"));
+        FindingFilters.Result selected = filters.select(findings, context);
+        assertThat(selected.suppressedCount()).isOne();
+        assertThat(selected.violations()).extracting(Violation::line).containsExactly(1, 3, 4);
+        Violation grouped = selected.violations().get(1);
+        assertThat(grouped.message()).contains("5, 6").doesNotContain("2,");
+        assertThat(grouped.evidence().origins()).extracting(origin -> origin.line()).containsExactly(3, 5, 6);
+    }
+
+    public Violation index(Path file, int line, String column) {
+        return new Violation(ErrorLevel.MAJOR, ErrorType.PERFORMANCE, "jr:391", "QueryWithoutIndexRule",
+                file, line, "Проверьте индекс по " + column, Confidence.SUSPICION);
+    }
 }

@@ -59,7 +59,9 @@ public final class SelectDocument {
         for (SelectBlock block : query.blocks.values()) {
             SelectFunctions functions = new SelectFunctions(block);
             functions.inspect();
-            if (nativeSql) {
+            if (!nativeSql) {
+                SelectJoins.inspectFilters(block);
+            } else {
                 SelectJoins.inspect(block, functions);
                 new SelectSubqueries(block, functions).inspect();
                 if (query.postgres) {
@@ -68,6 +70,19 @@ public final class SelectDocument {
                 }
             }
         }
+    }
+
+    /** Для анализа объёма загрузки нужен только внешний блок без диагностик синтаксиса. */
+    public static boolean smallResult(String text, DbSchema schema) {
+        SqlTokens tokens = SqlTokens.parse(text);
+        int start = tokens.command();
+        if (tokens.size() > MAX_TOKENS || !tokens.singleStatement() || !tokens.is(start, "select")
+                || tokens.find(start, 0, "where") < 0) {
+            return false;
+        }
+        SelectDocument document = new SelectDocument(text, tokens, schema, true, false, (kind, message) -> {});
+        SelectBlock outer = document.index() ? document.block(start) : null;
+        return outer != null && new SelectionKeys(outer).small();
     }
 
     private boolean index() {

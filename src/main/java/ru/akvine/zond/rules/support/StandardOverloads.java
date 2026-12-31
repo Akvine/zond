@@ -41,8 +41,12 @@ public final class StandardOverloads {
             types.put(primitive.getSimpleName(), primitive);
             types.put(wrapper.getSimpleName(), wrapper);
         });
-        for (Class<?> type : List.of(Object.class, Number.class, String.class, CharSequence.class, Comparable.class,
-                java.io.Serializable.class)) {
+        for (Class<?> type : List.of(Object.class, Number.class, String.class, StringBuilder.class, StringBuffer.class,
+                CharSequence.class, Comparable.class, Cloneable.class, java.io.Serializable.class, Iterable.class,
+                java.util.Collection.class, java.util.List.class, java.util.Set.class, java.util.Map.class,
+                java.util.ArrayList.class, java.util.LinkedList.class, java.util.HashSet.class, java.util.HashMap.class,
+                java.util.SortedSet.class, java.util.SortedMap.class, java.util.Deque.class, java.util.Queue.class,
+                java.math.BigInteger.class, java.math.BigDecimal.class, java.time.LocalDate.class, java.time.Instant.class)) {
             types.put(type.getSimpleName(), type);
         }
         return Map.copyOf(types);
@@ -100,11 +104,8 @@ public final class StandardOverloads {
             }
             if (widens(from, target)) {
                 strict.add(new Candidate(declaration, target));
-            } else if (from.isPrimitive() != target.isPrimitive()) {
-                Class<?> converted = from.isPrimitive() ? BOXED.get(from) : UNBOXED.get(from);
-                if (converted != null && widens(converted, target)) {
-                    loose.add(new Candidate(declaration, target));
-                }
+            } else if (converts(from, target)) {
+                loose.add(new Candidate(declaration, target));
             }
         }
         List<Candidate> applicable = strict.isEmpty() ? loose : strict;
@@ -122,11 +123,45 @@ public final class StandardOverloads {
 
     public static Class<?> standard(ErasedParameter value) {
         Class<?> type = TYPES.get(value.name());
-        if (type == null || value.dimensions() != 0) {
+        if (type == null) {
             return null;
         }
-        return value.qualified().isEmpty() && type != java.io.Serializable.class
-                || type.getName().equals(value.qualified()) ? type : null;
+        boolean implicit = value.qualified().isEmpty() && (type.isPrimitive() || type.getPackageName().equals("java.lang"));
+        if (!implicit && !type.getName().equals(value.qualified())) {
+            return null;
+        }
+        return asArray(type, value.dimensions());
+    }
+
+    public static Class<?> asArray(Class<?> element, int dimensions) {
+        if (element == null || dimensions < 0 || dimensions > 32) {
+            return null;
+        }
+        Class<?> type = element;
+        for (int i = 0; i < dimensions; i++) {
+            type = type.arrayType();
+        }
+        return type;
+    }
+
+    public static Class<?> named(String name) {
+        return TYPES.get(name);
+    }
+
+    public static Class<?> primitive(Class<?> type) {
+        return type.isPrimitive() ? type : UNBOXED.get(type);
+    }
+
+    public static Class<?> boxed(Class<?> type) {
+        return BOXED.getOrDefault(type, type);
+    }
+
+    public static boolean converts(Class<?> from, Class<?> target) {
+        if (from.isPrimitive() == target.isPrimitive()) {
+            return false;
+        }
+        Class<?> converted = from.isPrimitive() ? BOXED.get(from) : UNBOXED.get(from);
+        return converted != null && widens(converted, target);
     }
 
     public static boolean widens(Class<?> from, Class<?> target) {

@@ -21,7 +21,7 @@ import java.util.regex.Pattern;
 @UtilityClass
 public class DerivedQueries {
     private static final Pattern METHOD = Pattern.compile(
-            "^(find|read|get|query|search|stream|count|exists|delete|remove)(?:\\p{Upper}\\w*?)?By(\\p{Upper}.*)$");
+            "^(find|read|get|query|search|stream|count|exists|delete|remove)(?:By|\\p{Upper}\\w*?By)(\\p{Upper}.*)$");
     private static final Set<String> EXISTENCE_ACTIONS = Set.of("exists", "count");
     private static final Pattern ORDER_BY = Pattern.compile("OrderBy\\p{Upper}.*$");
     private static final Pattern OR = Pattern.compile("(?<=[a-z0-9])Or(?=\\p{Upper})");
@@ -175,17 +175,50 @@ public class DerivedQueries {
         return new PropertyIndex(fields).fieldOf(property);
     }
 
-    private Part partOf(String text) {
+    public record Criterion(Part part, String keyword) {
+    }
+
+    /** В Spring Data And имеет приоритет над Or. AllIgnoreCase распространяется на все строковые поля. */
+    public List<List<Criterion>> branches(String methodName) {
+        Matcher method = METHOD.matcher(methodName);
+        if (!method.matches()) {
+            return List.of();
+        }
+        String condition = ORDER_BY.matcher(method.group(2)).replaceFirst("");
+        boolean all = condition.contains("AllIgnoreCase") || condition.contains("AllIgnoringCase");
+        if (all) {
+            condition = condition.replace("AllIgnoreCase", "").replace("AllIgnoringCase", "");
+        }
+        List<List<Criterion>> result = new ArrayList<>();
+        for (String branch : OR.split(condition)) {
+            List<Criterion> terms = new ArrayList<>();
+            for (String text : AND_OR.split(branch)) {
+                if (!text.isEmpty()) {
+                    terms.add(criterion(text, all));
+                }
+            }
+            if (!terms.isEmpty()) {
+                result.add(List.copyOf(terms));
+            }
+        }
+        return List.copyOf(result);
+    }
+
+    public Part partOf(String text) {
+        return criterion(text, false).part();
+    }
+
+    public Criterion criterion(String text, boolean all) {
         String rest = IGNORE_CASE.matcher(text).replaceFirst("");
-        boolean ignoreCase = rest.length() != text.length();
+        boolean ignoreCase = all || rest.length() != text.length();
         for (Map.Entry<String, Operator> suffix : SUFFIXES) {
             // Слово должно стоять после имени свойства: само свойство может называться Null или In
             if (rest.length() > suffix.getKey().length() && rest.endsWith(suffix.getKey())) {
                 String property = rest.substring(0, rest.length() - suffix.getKey().length());
-                return new Part(lowerFirst(property), suffix.getValue(), ignoreCase);
+                return new Criterion(new Part(lowerFirst(property), suffix.getValue(), ignoreCase), suffix.getKey());
             }
         }
-        return new Part(lowerFirst(rest), Operator.EQUALS, ignoreCase);
+        return new Criterion(new Part(lowerFirst(rest), Operator.EQUALS, ignoreCase), "");
     }
 
     private String lowerFirst(String name) {
