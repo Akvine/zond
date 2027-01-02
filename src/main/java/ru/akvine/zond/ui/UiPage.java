@@ -140,6 +140,8 @@ class UiPage {
             <label id="workingField" class="field" hidden>С чем сравнивать в Git (пусто — с HEAD)
             <input id="changedSince" type="text" placeholder="main, origin/main, v1.2.0"></label>
             </div>
+            <label id="impactField" hidden><input type="checkbox" id="includeImpacted">
+            Также искать новые проблемы в неизменённых файлах Git (две полные проверки)</label>
             <div id="scopeHint" class="message" aria-live="polite" hidden></div>
             </div>
             <div class="grid">
@@ -303,7 +305,7 @@ class UiPage {
               } else if (branch.value === base) {
                 scopeHint('Выберите другую точку отсчёта для сравнения.', true);
               } else {
-                scopeHint('Только файлы, изменённые в коммитах ветки «' + branch.value
+                scopeHint('Изменения в коммитах ветки «' + branch.value
                     + '» после расхождения с «' + base + '». Рабочие правки не входят.');
               }
             }
@@ -311,6 +313,7 @@ class UiPage {
               const scope = byId('scope').value;
               byId('branchField').hidden = byId('baseField').hidden = scope !== 'branch';
               byId('workingField').hidden = scope !== 'working';
+              byId('impactField').hidden = scope === 'all';
               if (scope === 'branch') {
                 loadBranches(selected);
               } else {
@@ -426,6 +429,7 @@ class UiPage {
               byId('disabledRules').value = state.settings.disabledRules;
               byId('exclude').value = state.settings.exclude;
               const { branch, changedOnly, changedSince } = state.settings;
+              byId('includeImpacted').checked = Boolean(state.settings.includeImpacted);
               byId('scope').value = branch ? 'branch' : changedOnly ? 'working' : 'all';
               byId(branch ? 'base' : 'changedSince').value = changedSince;
               changeScope(branch);
@@ -483,6 +487,7 @@ class UiPage {
                   skipTests: byId('skipTests').checked,
                   scope,
                   changedOnly: scope !== 'all',
+                  includeImpacted: byId('includeImpacted').checked,
                   branch: scope === 'branch' ? byId('branch').value : '',
                   onlyRules: byId('onlyRules').value,
                   disabledRules: byId('disabledRules').value,

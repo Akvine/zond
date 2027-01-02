@@ -29,11 +29,32 @@ public record EncodingTransfers(Kind kind, Expression input) {
         }
         return switch (name) {
             case "encode", "decode" -> transform(method, 0);
+            case "formatHex" -> formattedHex(method);
+            case "decodeHex", "encodeHex" -> LibrarySymbols.qualified(method, "org.apache.commons.codec.binary.Hex")
+                    ? value(method.getArgument(0)) : UNKNOWN;
+            case "decodeBase64", "encodeBase64URLSafeString" ->
+                    LibrarySymbols.qualified(method, "org.apache.commons.codec.binary.Base64")
+                            ? value(method.getArgument(0)) : UNKNOWN;
+            case "encodeToUrlSafeString", "decodeFromString", "decodeFromUrlSafeString", "decodeFromUrlSafe" ->
+                    LibrarySymbols.qualified(method, "org.springframework.util.Base64Utils")
+                            ? value(method.getArgument(0)) : UNKNOWN;
+            case "encodePath", "encodePathSegment", "encodeQuery", "encodeQueryParam", "encodeFragment" ->
+                    LibrarySymbols.qualified(method, "org.springframework.web.util.UriUtils")
+                            ? value(method.getArgument(0)) : UNKNOWN;
             case "wrap" -> wrap(method);
             case "parseHex" -> method.getScope().filter(EncodingTransfers::hexFormat).isPresent()
                     ? value(method.getArgument(0)) : UNKNOWN;
             default -> UNKNOWN;
         };
+    }
+
+    public static EncodingTransfers formattedHex(MethodCallExpr method) {
+        if (method.getScope().filter(EncodingTransfers::hexFormat).isEmpty()) {
+            return UNKNOWN;
+        }
+        int count = method.getArguments().size();
+        int source = count == 2 || count == 4 ? 1 : 0;
+        return value(method.getArgument(source));
     }
 
     public static EncodingTransfers value(Expression source) {
@@ -50,7 +71,9 @@ public record EncodingTransfers(Kind kind, Expression input) {
     public static EncodingTransfers transform(MethodCallExpr method, int depth) {
         boolean encode = method.getNameAsString().equals("encode");
         Expression argument = method.getArgument(0);
-        if (LibrarySymbols.on(method, encode ? "java.net.URLEncoder" : "java.net.URLDecoder")) {
+        if (LibrarySymbols.on(method, encode ? "java.net.URLEncoder" : "java.net.URLDecoder")
+                || LibrarySymbols.qualified(method, "org.springframework.web.util.UriUtils")
+                || LibrarySymbols.qualified(method, "org.springframework.util.Base64Utils")) {
             return value(argument);
         }
         Expression scope = method.getScope().orElse(null);

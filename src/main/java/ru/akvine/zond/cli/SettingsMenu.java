@@ -160,6 +160,8 @@ public class SettingsMenu {
                 "Все файлы",
                 "Изменения ветки Git (только коммиты)",
                 "Изменения рабочей копии (без Git — с прошлой проверки)",
+                "Включать новые проблемы в неизменённых файлах Git (две проверки) · "
+                        + (settings.isIncludeImpacted() ? "да" : "нет"),
                 BACK));
         switch (choice) {
             case 1 -> {
@@ -180,6 +182,10 @@ public class SettingsMenu {
                 }
             }
             case 3 -> chooseChangedSince(settings);
+            case 4 -> {
+                settings.setIncludeImpacted(!settings.isIncludeImpacted());
+                save(settings);
+            }
             default -> {
                 return target;
             }

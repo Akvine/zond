@@ -435,7 +435,9 @@ public class Types {
                 return Optional.empty();
             }
             return Optional.of(CallOverloads.select(call));
-        } catch (RuntimeException | StackOverflowError unresolved) {
+        } catch (RuntimeException unresolved) {
+            return ExactOverloads.recover(call);
+        } catch (StackOverflowError tooDeep) {
             return Optional.empty();
         }
     }
@@ -492,6 +494,10 @@ public class Types {
             if (!(expression instanceof MethodCallExpr method)) {
                 return Optional.of(valueType(expression.calculateResolvedType()));
             }
+            Optional<ResolvedType> target = ClassLiteralCollections.target(method);
+            if (target.isPresent()) {
+                return target;
+            }
             if (MethodReceivers.resultUnavailable(method)) {
                 return MappedResults.recover(method).or(() -> Lombok.resolve(method));
             }
@@ -517,8 +523,13 @@ public class Types {
 
     /** Только точное объявление в исходниках и результат без подстановки переменных типа. */
     public synchronized Optional<ResolvedType> concreteSourceResult(MethodCallExpr call) {
+        if (!call.containsData(CALL_TARGET) && call.getArguments().size() == 1
+                && call.getArgument(0) instanceof MethodCallExpr inner && ClassLiteralCollections.factory(inner) != null) {
+            target(call);
+        }
         if (!call.containsData(CALL_TARGET) || call.getTypeArguments().isPresent()
-                || call.getScope().filter(scope -> !scope.isNameExpr() && !scope.isThisExpr()).isPresent()) {
+                || call.getScope().filter(scope -> !scope.isNameExpr() && !scope.isThisExpr()
+                && !(scope.isObjectCreationExpr() && scope.asObjectCreationExpr().getAnonymousClassBody().isEmpty())).isPresent()) {
             return Optional.empty();
         }
         CallTarget target = call.getData(CALL_TARGET);

@@ -3,6 +3,7 @@ package ru.akvine.zond.rules.support;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.BodyDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.LambdaExpr;
@@ -33,6 +34,11 @@ import java.util.regex.Pattern;
  */
 @UtilityClass
 public class Loops {
+    private static final Set<String> WEB_FILTERS = Set.of(
+            "org.springframework.web.reactive.function.client.ExchangeFilterFunction",
+            "org.springframework.web.reactive.function.server.HandlerFilterFunction",
+            "org.springframework.web.servlet.function.HandlerFilterFunction",
+            "org.springframework.web.server.WebFilter");
     // Операции, которые выполняют лямбду для каждого элемента
     private final static Set<String> ITERATING_METHODS = Set.of(
             "forEach", "forEachOrdered", "map", "flatMap", "filter", "peek", "anyMatch", "allMatch", "noneMatch",
@@ -377,12 +383,25 @@ public class Loops {
         return LocalTypes.typeOf(value).filter(OPTIONAL_TYPES::contains).isPresent();
     }
 
+    // Второй аргумент web-фильтра продолжает обработку текущего запроса. В Stream.filter аргумент один.
+    private boolean webFilter(MethodCallExpr call) {
+        if (!call.getNameAsString().equals("filter") || call.getArguments().size() != 2) {
+            return false;
+        }
+        Expression scope = call.getScope().orElse(null);
+        if (scope == null || scope.isThisExpr()) {
+            return call.findAncestor(TypeDeclaration.class).flatMap(type -> type.getFullyQualifiedName())
+                    .filter(WEB_FILTERS::contains).isPresent();
+        }
+        return WEB_FILTERS.stream().anyMatch(type -> LibraryTypes.isType(scope, type));
+    }
+
     // items.forEach(item -> ...), stream.map(item -> ...)
     private boolean isIteratingLambda(LambdaExpr lambda) {
         return lambda.getParentNode()
                 .filter(parent -> parent instanceof MethodCallExpr)
                 .map(parent -> (MethodCallExpr) parent)
-                .filter(call -> ITERATING_METHODS.contains(call.getNameAsString()) && !isOnOptional(call)
+                .filter(call -> ITERATING_METHODS.contains(call.getNameAsString()) && !webFilter(call) && !isOnOptional(call)
                         && !isOnSingleValue(call) && !IterationBounds.singleInvocation(call))
                 .isPresent();
     }

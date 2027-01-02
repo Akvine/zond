@@ -46,7 +46,8 @@ public final class SingleResultQueries {
             return !queries.isEmpty() && (!alternatives.symbolic() || alternatives.plan().expand().exhaustive())
                     && queries.stream().allMatch(SingleRowSql::returnsRow);
         }
-        return builtInOperation(argument) || ConstructorQueries.returnsRow(argument, files);
+        return builtInOperation(argument) || new SingleRowInputs(argument, files).returnsRow(argument)
+                || ConstructorQueries.returnsRow(argument, files);
     }
 
     private static Expression argument(MethodCallExpr call) {

@@ -74,6 +74,7 @@ final class HeapState {
     private final Map<Ref, Data> objects = new HashMap<>();
     private final Map<Integer, Ref> parameters = new HashMap<>();
     private boolean linked;
+    private ReferenceConstraints constraints = ReferenceConstraints.EMPTY;
     private final Set<Integer> changed = new HashSet<>();
     private final Set<Ref> escaped = new HashSet<>();
     private ResourceLifecycle resources = ResourceLifecycle.EMPTY;
@@ -165,6 +166,7 @@ final class HeapState {
 
     public void adopt(HeapState source) {
         resources = source.resources;
+        constraints = source.constraints;
         escaped.clear();
         escaped.addAll(source.escaped);
         linked = source.linked;
@@ -197,6 +199,16 @@ final class HeapState {
     }
 
     // На ветви a == b переносим тождество и на сохранённые ссылки, включая рёбра полей.
+    public boolean same(String a, String b) {
+        Set<Ref> first = resolve(a);
+        Set<Ref> second = resolve(b);
+        return !first.isEmpty() && first.size() == 1 && first.equals(second);
+    }
+
+    public String tracked(String name) {
+        return name != null && !resolve(name).isEmpty() ? name : null;
+    }
+
     public boolean assumeSame(String a, String b) {
         Set<HeapState.Ref> left = ensure(a);
         Set<HeapState.Ref> right = ensure(b);
@@ -220,7 +232,7 @@ final class HeapState {
         if (x == y) {
             return true;
         }
-        if (x.fresh && y.fresh) {
+        if (constraints.distinct(x, y)) {
             return false;
         }
         Data l = objects.getOrDefault(x, Data.EMPTY), r = objects.getOrDefault(y, Data.EMPTY);
@@ -229,6 +241,7 @@ final class HeapState {
         objects.put(x, new Data(Map.copyOf(cells), Objects.equals(l.sequence, r.sequence) ? l.sequence : null));
         objects.remove(y);
         resources = resources.substitute(y, x);
+        constraints = constraints.replace(y, x);
         if (escaped.remove(y)) {
             escaped.add(x);
         }
@@ -251,7 +264,9 @@ final class HeapState {
     public void assumeDistinct(String first, String second) {
         Set<Ref> left = resolve(first);
         Set<Ref> right = resolve(second);
-        if (left.size() == 1 && right.size() > 1) {
+        if (left.size() == 1 && right.size() == 1) {
+            constraints = constraints.separate(left.iterator().next(), right.iterator().next());
+        } else if (left.size() == 1 && right.size() > 1) {
             excludeTarget(second, right, left.iterator().next());
         } else if (right.size() == 1 && left.size() > 1) {
             excludeTarget(first, left, right.iterator().next());
@@ -520,6 +535,16 @@ final class HeapState {
             return;
         }
         Set<Ref> refs = ensure(name);
+        if (mutation) {
+            for (Ref sibling : possibleArrays(refs)) {
+                Data data = objects.get(sibling);
+                Map<String, Cell> fields = new HashMap<>(data.properties);
+                for (int i = 0; i < elements.size(); i++) {
+                    weaken(fields, "[" + (start + i) + "]", elements.get(i));
+                }
+                objects.put(sibling, new Data(Map.copyOf(fields), null));
+            }
+        }
         for (Ref ref : refs) {
             if (mutation) {
                 markChanged(ref);
@@ -543,8 +568,63 @@ final class HeapState {
         }
     }
 
+    /** Запись через другой параметр может изменить уже известный элемент, но не гарантирует его значение. */
+    public Set<Ref> possibleArrays(Set<Ref> targets) {
+        if (parameters.size() < 2 || objects.isEmpty()) {
+            return Set.of();
+        }
+        Set<Ref> result = null;
+        for (Ref target : targets) {
+            if (target.parameter < 0 || target.type == null || !target.type.endsWith("[]")) {
+                continue;
+            }
+            for (Ref candidate : parameters.values()) {
+                if (targets.contains(candidate) || !objects.containsKey(candidate)
+                        || !arrayCompatible(target.type, candidate.type) || constraints.distinct(target, candidate)) {
+                    continue;
+                }
+                if (result == null) {
+                    result = new HashSet<>();
+                }
+                result.add(candidate);
+            }
+        }
+        return result == null ? Set.of() : result;
+    }
+
+    public static boolean arrayCompatible(String left, String right) {
+        if (right == null || !right.endsWith("[]")) {
+            return false;
+        }
+        return left.equals(right) || !primitiveArray(left) && !primitiveArray(right);
+    }
+
+    public static boolean primitiveArray(String type) {
+        return switch (type) {
+            case "boolean[]", "byte[]", "char[]", "short[]", "int[]", "long[]", "float[]", "double[]" -> true;
+            default -> false;
+        };
+    }
+
+    public void weaken(Map<String, Cell> fields, String property, Cell value) {
+        Cell previous = fields.get(property);
+        if (previous != null) {
+            fields.put(property, previous.merge(value));
+        }
+    }
+
     private void put(Set<Ref> refs, String property, Cell value, boolean mutation) {
         linked |= !value.targets.isEmpty();
+        if (mutation && property.startsWith("[")) {
+            for (Ref sibling : possibleArrays(refs)) {
+                Data previous = objects.get(sibling);
+                if (previous.properties.containsKey(property)) {
+                    Map<String, Cell> fields = new HashMap<>(previous.properties);
+                    weaken(fields, property, value);
+                    objects.put(sibling, new Data(Map.copyOf(fields), null));
+                }
+            }
+        }
         for (Ref ref : refs) {
             if (mutation) {
                 markChanged(ref);
@@ -567,9 +647,10 @@ final class HeapState {
     // ссылки восстанавливает общие объекты и циклы при входе в вызываемый метод.
     public record Slot(String owner, String property, FlowValue value, SmtFormula.Term term, String target) {}
 
-    public record Slice(Map<String, String> aliases, List<Slot> slots, Map<String, Sequence> sequences) {
+    public record Slice(Map<String, String> aliases, List<Slot> slots, Map<String, Sequence> sequences,
+                        Set<ReferenceConstraints.Distinct> distinct) {
         public boolean empty() {
-            return aliases.isEmpty() && slots.isEmpty() && sequences.isEmpty();
+            return aliases.isEmpty() && slots.isEmpty() && sequences.isEmpty() && distinct.isEmpty();
         }
     }
 
@@ -594,6 +675,7 @@ final class HeapState {
                 aliases.put(formal, old);
             }
         });
+        Set<ReferenceConstraints.Distinct> distinct = constraints.export(paths);
         while (!queue.isEmpty() && slots.size() < MAX_PROPERTIES) {
             Visit visit = queue.removeFirst();
             Data data = objects.get(visit.ref);
@@ -625,11 +707,12 @@ final class HeapState {
                 }
             }
         }
-        return new Slice(Map.copyOf(aliases), List.copyOf(slots), Map.copyOf(sequences));
+        return new Slice(Map.copyOf(aliases), List.copyOf(slots), Map.copyOf(sequences), distinct);
     }
 
     public void seed(Slice slice) {
-        slice.aliases.forEach(this::alias);
+        slice.aliases.forEach((name, original) -> assumeSame(original, name));
+        slice.distinct.forEach(pair -> assumeDistinct(pair.left(), pair.right()));
         for (Slot slot : slice.slots) {
             Set<Ref> targets = slot.target == null ? Set.of() : ensure(slot.target);
             put(ensure(slot.owner), slot.property, new Cell(slot.value, slot.term, targets), false);
@@ -698,6 +781,9 @@ final class HeapState {
         for (Ref ref : refs) {
             markChanged(ref);
         }
+        for (Ref sibling : possibleArrays(refs)) {
+            objects.remove(sibling);
+        }
         for (Ref ref : reachable(refs)) {
             if (ref.parameter >= 0) {
                 changed.add(ref.parameter);
@@ -735,6 +821,7 @@ final class HeapState {
 
     public void join(HeapState a, HeapState b) {
         resources = a.resources.join(b.resources);
+        constraints = a.constraints.intersect(b.constraints);
         escaped.addAll(a.escaped);
         escaped.addAll(b.escaped);
         linked = a.linked || b.linked;
@@ -799,7 +886,7 @@ final class HeapState {
     }
 
     public boolean sameAs(HeapState other) {
-        return resources.equals(other.resources) && points.equals(other.points)
+        return constraints.equals(other.constraints) && resources.equals(other.resources) && points.equals(other.points)
                 && objects.equals(other.objects) && changed.equals(other.changed);
     }
 

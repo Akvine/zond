@@ -2,6 +2,7 @@ package ru.akvine.zond.rules.support.privacy;
 
 import ru.akvine.zond.enums.TextFileType;
 import ru.akvine.zond.loaders.FileSystemConfigLoader;
+import ru.akvine.zond.loaders.ResourceLines;
 import ru.akvine.zond.models.ConfigFile;
 import ru.akvine.zond.models.ConfigProperty;
 import ru.akvine.zond.models.ScanContext;
@@ -86,7 +87,7 @@ public record PrivateDataIndex(List<Finding> findings) {
             }
             if (size <= MAX_TREE_BYTES && (name.endsWith(".xml") || name.endsWith(".properties")
                     || name.endsWith(".yml") || name.endsWith(".yaml"))) {
-                read(name, Files.readAllLines(file, StandardCharsets.UTF_8), found, true);
+                read(name, ResourceLines.read(file), found, true);
                 return;
             }
             PrivateDataLines lines = new PrivateDataLines(found, name, true);

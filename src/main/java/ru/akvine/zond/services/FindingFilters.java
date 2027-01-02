@@ -20,7 +20,7 @@ import ru.akvine.zond.rules.RuleCodes;
 
 /** Готовит находки для отчёта, сохраняя исходные результаты правил. */
 public final class FindingFilters {
-    private static final Comparator<Violation> BY_LOCATION =
+    public static final Comparator<Violation> BY_LOCATION =
             Comparator.comparing((Violation issue) -> issue.file().toString()).thenComparingInt(Violation::line);
 
     private final ScanOptions options;
@@ -70,6 +70,7 @@ public final class FindingFilters {
         mergeOptionalCalls(visible);
         preferSpecializedRules(visible);
         mergeQueryWork(visible);
+        OperationFindings.mergeWrites(visible);
         IndexFindings.merge(visible);
         mergeAccesses(visible, RuleCodes.ALWAYS_NULL_DEREFERENCE_RULE_CODE, RuleCodes.NULLABLE_DEREFERENCE_RULE_CODE);
         mergeAccesses(visible, RuleCodes.ALWAYS_NULL_DEREFERENCE_RULE_CODE, RuleCodes.NULL_UNBOXING_RULE_CODE);
@@ -84,21 +85,35 @@ public final class FindingFilters {
     /** У одного запроса могут совпасть предупреждения о findAll, сборе потока и последующей фильтрации.
      * Сравниваем позиции исходного вызова после применения настроек, в том числе для цепочек в несколько строк. */
     public static void mergeQueryWork(List<Violation> visible) {
-        Map<FindingEvidence.Origin, Integer> priorities = new HashMap<>();
-        for (Violation warning : visible) {
+        Map<FindingEvidence.Origin, Integer> best = new HashMap<>();
+        for (int i = 0; i < visible.size(); i++) {
+            Violation warning = visible.get(i);
             int rank = queryPriority(warning);
             if (rank > 0) {
                 for (FindingEvidence.Origin site : warning.evidence().origins()) {
-                    priorities.merge(site, rank, Math::max);
+                    if (site.precise()) {
+                        best.merge(site, i, (old, next) -> queryPriority(visible.get(old)) >= rank ? old : next);
+                    }
                 }
             }
         }
-        if (!priorities.isEmpty()) {
-            visible.removeIf(warning -> {
-                int rank = queryPriority(warning);
-                return rank > 0 && rank < priorities.get(warning.evidence().origins().getFirst());
-            });
+        if (best.isEmpty()) {
+            return;
         }
+        Set<Violation> duplicates = new HashSet<>();
+        for (Violation warning : visible) {
+            int rank = queryPriority(warning);
+            if (rank == 0) {
+                continue;
+            }
+            Integer index = best.get(warning.evidence().origins().getFirst());
+            Violation primary = visible.get(index);
+            if (queryPriority(primary) > rank) {
+                visible.set(index, OperationFindings.linked(primary, warning));
+                duplicates.add(warning);
+            }
+        }
+        visible.removeIf(duplicates::contains);
     }
 
     public static int queryPriority(Violation warning) {

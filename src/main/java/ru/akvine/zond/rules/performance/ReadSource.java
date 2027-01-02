@@ -3,19 +3,15 @@ package ru.akvine.zond.rules.performance;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
-import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
-import ru.akvine.zond.loaders.ProjectDeclarations;
 import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.CallGraph;
-import ru.akvine.zond.rules.support.Evidence;
 import ru.akvine.zond.rules.support.JdbcBatches;
 import ru.akvine.zond.rules.support.JdbcClientCall;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.ProjectClasses;
-import ru.akvine.zond.rules.support.ProxyAnnotations;
 import ru.akvine.zond.rules.support.Queries;
 import ru.akvine.zond.rules.support.QueryRead;
 import ru.akvine.zond.rules.support.QueryTexts;
@@ -30,7 +26,12 @@ import java.util.regex.Pattern;
 
 /** Непосредственное чтение. Внутренний ключ содержит SQL, заголовок для пользователя содержит только имена. */
 public record ReadSource(String key, String title, String name, boolean identityLookup, int firstArgument,
-                         JdbcClientCall command) {
+                         JdbcClientCall command, boolean conditionalCache) {
+    public ReadSource(String key, String title, String name, boolean identityLookup, int firstArgument,
+                      JdbcClientCall command) {
+        this(key, title, name, identityLookup, firstArgument, command, false);
+    }
+
     private static final Pattern READ = Pattern.compile("(find|get|read|query|search|load|fetch|select|count|exists)\\w*");
     private static final Pattern CHANGING = Pattern.compile(
             "Next(?:[A-Z]|$)|[Ii]ncrement|[Gg]enerate|[Ll]ock(?:[A-Z]|$)|ForUpdate|[Rr]andom|[Rr]eference");
@@ -53,7 +54,8 @@ public record ReadSource(String key, String title, String name, boolean identity
                 || JdbcClientCall.result(name) && !name.equals("stream") && call.getArguments().isEmpty());
     }
 
-    public static Optional<ReadSource> direct(MethodCallExpr call, CallGraph graph, ProjectClasses classes) {
+    public static Optional<ReadSource> direct(MethodCallExpr call, CallGraph graph, ProjectClasses classes,
+                                              ReadCache cache) {
         if (!candidate(call)) {
             return Optional.empty();
         }
@@ -79,7 +81,8 @@ public record ReadSource(String key, String title, String name, boolean identity
             return Optional.empty();
         }
         MethodDeclaration declared = graph.declarationOf(call).orElse(null);
-        if (declared != null && (cached(call, declared) || restricted(declared) || QueryRead.inMemory(declared))) {
+        ReadCache.Mode mode = cache.mode(call, declared);
+        if (declared != null && (mode == ReadCache.Mode.REUSABLE || restricted(declared) || QueryRead.inMemory(declared))) {
             return Optional.empty();
         }
         if (QueryRead.reactive(call)) {
@@ -92,7 +95,8 @@ public record ReadSource(String key, String title, String name, boolean identity
                 .anyMatch(parent -> parent.getNameAsString().equals("JpaRepository"))).isPresent()
                 && (declared == null || !Annotations.hasAny(declared, Set.of("Query", "EntityGraph", "NativeQuery"))
                 && !TransactionScopes.leavesTransaction(call, declared));
-        return Optional.of(new ReadSource(title + ":" + signature, title, name, identity, 0));
+        return Optional.of(new ReadSource(title + ":" + signature, title, name, identity, 0, null,
+                mode == ReadCache.Mode.CONDITIONAL));
     }
 
     public static boolean restricted(MethodDeclaration method) {
@@ -106,16 +110,8 @@ public record ReadSource(String key, String title, String name, boolean identity
         return parsed.complete() && SELECT.matcher(parsed.text()).find() && !UNSTABLE.matcher(parsed.text()).find();
     }
 
-    /** Вызов внутри самого сервиса обходит кеширующий прокси. */
-    public static boolean cached(MethodCallExpr call, MethodDeclaration target) {
-        if (!(target.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration owner)
-                || !TransactionScopes.throughProxy(call, target)) {
-            return false;
-        }
-        Optional<AnnotationExpr> advice = ProxyAnnotations.advice(target, owner, Set.of("Cacheable"),
-                ProjectDeclarations.of(target).ancestors(owner));
-        return advice.filter(a -> !"false".equalsIgnoreCase(Evidence.member(a, "condition").trim())
-                && !"true".equalsIgnoreCase(Evidence.member(a, "unless").trim())).isPresent();
+    public ReadSource conditional() {
+        return conditionalCache ? this : new ReadSource(key, title, name, identityLookup, firstArgument, command, true);
     }
 
     public static String qualifiedName(MethodDeclaration method) {
@@ -125,6 +121,6 @@ public record ReadSource(String key, String title, String name, boolean identity
     }
 
     public ReadSource separateContext() {
-        return identityLookup ? new ReadSource(key, title, name, false, firstArgument) : this;
+        return identityLookup ? new ReadSource(key, title, name, false, firstArgument, command, conditionalCache) : this;
     }
 }

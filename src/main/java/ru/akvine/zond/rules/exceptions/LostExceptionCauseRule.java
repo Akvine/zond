@@ -72,8 +72,10 @@ public class LostExceptionCauseRule extends AbstractRule {
             }
             String caught = clause.getParameter().getNameAsString();
             Map<ThrowStmt, String> lost = new ExceptionCauses(clause).analyze();
+            Map<ThrowStmt, String> possible = lost.size() == exits.size() ? Map.of()
+                    : new ExceptionCauses(clause).assumingEmptyCause();
             for (ThrowStmt throwStmt : exits) {
-                String created = lost.get(throwStmt);
+                String created = lost.getOrDefault(throwStmt, possible.get(throwStmt));
                 if (created != null && !isClassified(throwStmt, clause, caught)
                         && !WITHOUT_CAUSE_CONSTRUCTOR.contains(created)
                         && !ValidationConversions.translatesEnum(clause, created)) {
@@ -81,8 +83,13 @@ public class LostExceptionCauseRule extends AbstractRule {
                             ? "Повторно выбросьте '" + caught + "' или сохраните причину через initCause()."
                             : "Проверьте, что конструктор передаёт '" + caught
                                     + "' как причину в конструктор суперкласса или в initCause().";
-                    String title = "Исключение " + created + " не сохраняет исходное '" + caught + "'. ";
-                    if (numericInput(clause)) {
+                    String title = "В цепочке причин " + created + " отсутствует исходное исключение '" + caught + "'. ";
+                    if (!lost.containsKey(throwStmt)) {
+                        violations.add(violation(sourceFile, throwStmt, "Если у '" + caught
+                                + "' нет вложенной причины, " + created + " потеряет стек исходного исключения. "
+                                + "Передайте само исключение или проверьте результат getCause().")
+                                .withConfidence(Confidence.SUSPICION));
+                    } else if (numericInput(clause)) {
                         violations.add(violation(sourceFile, throwStmt, title
                                 + "Для проверки числового ввода достаточно обработать NumberFormatException."
                                 + " Если возможны другие сбои, сохраните их причины.")

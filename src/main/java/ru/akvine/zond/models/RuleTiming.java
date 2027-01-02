@@ -16,6 +16,13 @@ public record RuleTiming(String code, String name, long nanos, long allocatedByt
         this(code, name, nanos, -1L);
     }
 
+    public static RuleTiming sum(RuleTiming before, RuleTiming after) {
+        long bytes = before.allocatedBytes() < 0 || after.allocatedBytes() < 0
+                ? -1 : before.allocatedBytes() + after.allocatedBytes();
+        return new RuleTiming(after.code(), after.name(), before.nanos() + after.nanos(), bytes,
+                java.util.stream.Stream.concat(before.indexes().stream(), after.indexes().stream()).toList());
+    }
+
     public long indexNanos() {
         return indexes.stream().mapToLong(IndexProfile.Timing::nanos).sum();
     }

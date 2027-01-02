@@ -6,7 +6,7 @@ import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.rules.AbstractTransactionalBlockingCallRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.support.OperationIndex;
+import ru.akvine.zond.rules.support.CallGraph;
 
 import java.util.Optional;
 
@@ -33,8 +33,8 @@ public class TransactionalFileIoRule extends AbstractTransactionalBlockingCallRu
     }
 
     @Override
-    protected Optional<String> describeBlockingCall(Node node, OperationIndex operations) {
-        return operations.file(node);
+    protected Optional<String> describeBlockingCall(Node node, Node entry, CallGraph graph) {
+        return graph.operations().file(node);
     }
 
     @Override

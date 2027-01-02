@@ -56,8 +56,7 @@ public final class JmixFieldValues {
         if (choice != null && !choice.attribute("property").isEmpty()) {
             return JmixBoundValues.checked(screen, choice, call, field);
         }
-        if (choice != null && !choice.attribute("nullOptionVisible").equals("false")
-                || !unchanged(field, INVALIDATIONS)) {
+        if (!unchanged(field, INVALIDATIONS) || (choice != null && !keepsSelection(choice, field))) {
             return false;
         }
         MethodDeclaration method = call.findAncestor(MethodDeclaration.class).orElse(null);
@@ -76,6 +75,21 @@ public final class JmixFieldValues {
         }
         return writes.stream().allMatch(write -> textAssignment(write, id))
                 && writes.stream().anyMatch(write -> onEmptyValue(write, id));
+    }
+
+    // В Jmix UI у обоих видов ComboBox есть отдельный обработчик Shift+Delete.
+    // Скрытие пустого пункта списка не блокирует очистку доступного необязательного поля.
+    private static boolean keepsSelection(XmlElement choice, VariableDeclarator field) {
+        if (!choice.attribute("class").isEmpty() || !"false".equalsIgnoreCase(choice.attribute("nullOptionVisible"))) {
+            return false;
+        }
+        boolean required = "true".equalsIgnoreCase(choice.attribute("required"))
+                && unchanged(field, Set.of("setRequired"));
+        boolean disabled = "false".equalsIgnoreCase(choice.attribute("enabled"))
+                && unchanged(field, Set.of("setEnabled"));
+        boolean readOnly = "false".equalsIgnoreCase(choice.attribute("editable"))
+                && unchanged(field, Set.of("setEditable"));
+        return required || disabled || readOnly;
     }
 
     private static boolean checkBoxEvent(JmixScreenDescriptors screen, Parameter parameter) {

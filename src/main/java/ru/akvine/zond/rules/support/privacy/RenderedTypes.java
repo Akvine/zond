@@ -12,7 +12,7 @@ import ru.akvine.zond.rules.support.privacy.PrivateValue.Origin;
 import ru.akvine.zond.rules.support.privacy.RenderProjection.Field;
 
 import java.util.ArrayList;
-import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -35,9 +35,9 @@ public final class RenderedTypes implements DiagnosticFlow.ObjectRendering {
     private final DiagnosticPaths paths;
     private final DiagnosticBindings bindings;
     private final Map<Type, RenderShape> simpleShapes = new IdentityHashMap<>();
-    private final Map<RenderFormat, Map<TypeDeclaration<?>, PrivateValue>> summaries = new EnumMap<>(RenderFormat.class);
+    private final Map<RenderFormat, Map<TypeDeclaration<?>, PrivateValue>> summaries = new HashMap<>();
 
-    private final Map<RenderFormat, Map<TypeDeclaration<?>, RenderProjection>> projections = new EnumMap<>(RenderFormat.class);
+    private final Map<RenderFormat, Map<TypeDeclaration<?>, RenderProjection>> projections = new HashMap<>();
 
     public RenderedTypes(ProtectedProperties properties) {
         this(properties, new DiagnosticPaths(List.of()));
@@ -52,10 +52,6 @@ public final class RenderedTypes implements DiagnosticFlow.ObjectRendering {
         this.bindings = bindings;
         this.paths = paths;
         this.probe = new DiagnosticFlow(properties);
-        for (RenderFormat format : RenderFormat.values()) {
-            projections.put(format, new IdentityHashMap<>());
-            summaries.put(format, new IdentityHashMap<>());
-        }
     }
 
     @Override
@@ -74,14 +70,15 @@ public final class RenderedTypes implements DiagnosticFlow.ObjectRendering {
     }
 
     public RenderProjection projection(TypeDeclaration<?> owner, RenderFormat format) {
-        return projections.get(format).computeIfAbsent(owner, type -> new RenderProjection(type, format, probe));
+        return projections.computeIfAbsent(format, ignored -> new IdentityHashMap<>())
+                .computeIfAbsent(owner, type -> new RenderProjection(type, format, probe));
     }
 
     public PrivateValue memberStep(PrivateValue value, Field field, RenderFormat format) {
         if (!value.disclosed()) {
             return value;
         }
-        String contract = switch (format) {
+        String contract = switch (format.codec()) {
             case TEXT -> "toString()";
             case JACKSON -> "Jackson";
             case GSON -> "Gson";
@@ -139,7 +136,8 @@ public final class RenderedTypes implements DiagnosticFlow.ObjectRendering {
             return UNKNOWN;
         }
         if (type.declaration() != null && type.arguments().isEmpty()) {
-            return summaries.get(format).computeIfAbsent(type.declaration(),
+            return summaries.computeIfAbsent(format, ignored -> new IdentityHashMap<>())
+                    .computeIfAbsent(type.declaration(),
                     ignored -> new Walk().describe(type, format, 0, true));
         }
         return new Walk().describe(type, format, 0, true);

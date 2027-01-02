@@ -9,6 +9,7 @@ import java.util.Optional;
 import java.util.Properties;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /** Владельцем индексов, снимков ресурсов и лимитов служит конкретный запуск сканера. */
 public final class AnalysisRun {
@@ -27,12 +28,16 @@ public final class AnalysisRun {
     }
 
     public AnalysisRun(List<SourceFile> files, MethodStore store, int memoryMb, boolean insights) {
+        this(files, store, memoryMb, insights, source -> TestPaths.isTest(source.path()));
+    }
+
+    public AnalysisRun(List<SourceFile> files, MethodStore store, int memoryMb, boolean insights, Predicate<SourceFile> tests) {
         this.store = store;
         long available = Runtime.getRuntime().maxMemory() / (1024 * 1024);
         long budget = memoryMb > 0 ? Math.min(memoryMb, available) : available / 8;
         eventLimit = (int) Math.clamp(budget * 16, 512L, 4096L);
         contextLimit = (int) Math.clamp(budget * 96, 256L, 12_000L);
-        statistics = insights ? Optional.of(new AnalysisStatistics(files)) : Optional.empty();
+        statistics = insights ? Optional.of(new AnalysisStatistics(files, tests)) : Optional.empty();
         for (SourceFile file : files) {
             coverage.register(file);
             file.unit().setData(KEY, this);

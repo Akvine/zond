@@ -37,6 +37,9 @@ public final class TextReplacement {
         String pattern = LogBindings.text(needle).orElse("");
         Optional<String> replace = LogBindings.text(replacement);
         PrivateValue original = evaluate.apply(receiver);
+        if (name.equals("replace") && TextDisclosure.same(receiver, needle)) {
+            return Optional.of(evaluate.apply(replacement));
+        }
         if (name.equals("replace") && !pattern.isEmpty()) {
             Optional<String> text = LogBindings.text(receiver);
             if (text.isPresent() && !text.get().contains(pattern)) {
@@ -46,14 +49,27 @@ public final class TextReplacement {
                 return Optional.of(evaluate.apply(replacement));
             }
         }
-        boolean all = !name.equals("replace") && (ENTIRE_TEXT.contains(pattern)
-                || name.equals("replaceAll") && EVERY_CHARACTER.contains(pattern));
+        String normalized = ungroup(pattern);
+        boolean whole = ENTIRE_TEXT.contains(normalized) && (name.equals("replaceAll")
+                || normalized.startsWith("(?s)") || normalized.startsWith("[\\s\\S]"));
+        boolean all = !name.equals("replace") && (whole
+                || name.equals("replaceAll") && EVERY_CHARACTER.contains(normalized));
         boolean reference = replace.isEmpty() || replace.get().indexOf('$') >= 0;
         PrivateValue remainder = all && !reference ? SAFE : original;
         if (!all && !name.equals("replace") && replace.isPresent() && isMask(replace.get())) {
             remainder = remainder.tentative();
         }
         return Optional.of(remainder.or(evaluate.apply(replacement).indirect(!all)));
+    }
+
+    public static String ungroup(String pattern) {
+        String prefix = pattern.startsWith("(?s)") ? "(?s)" : "";
+        String body = pattern.substring(prefix.length());
+        if (body.startsWith("(") && body.endsWith(")")) {
+            int start = body.startsWith("(?:") ? 3 : 1;
+            return prefix + body.substring(start, body.length() - 1);
+        }
+        return pattern;
     }
 
     public static boolean isMask(String value) {

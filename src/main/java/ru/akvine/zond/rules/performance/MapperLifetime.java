@@ -33,6 +33,7 @@ public final class MapperLifetime {
     private RepeatedExecutions repeated;
     private MapperInitializers initializers;
     private MapperBeans beans;
+    private FactoryCache cache;
 
     public enum Frequency {
         ELEMENT, METHOD, TASK, SCOPED
@@ -58,7 +59,14 @@ public final class MapperLifetime {
         if (!RepeatedExecutions.active(site)) {
             return null;
         }
-        if (executions().repeated(site)) {
+        RepeatedExecutions calls = executions();
+        if (cache == null) {
+            cache = new FactoryCache(CallGraph.of(files), calls, initializers);
+        }
+        if (cache.retained(site)) {
+            return null;
+        }
+        if (calls.repeated(site)) {
             return new Use(Frequency.ELEMENT, site, true);
         }
         Expression function = CallbackLoops.enclosingFunction(site);
@@ -75,7 +83,9 @@ public final class MapperLifetime {
             return null;
         }
         if (scope instanceof MethodDeclaration method) {
-            return methodUse(method, owner);
+            Use use = methodUse(method, owner);
+            return use != null && use.frequency() == Frequency.METHOD && MapperProduct.returnedByBuilder(method, site)
+                    ? null : use;
         }
         Use use = initializers.instanceUse(scope, owner);
         if (use == null && BeanScopes.isShortLived(owner) && scope instanceof ConstructorDeclaration) {

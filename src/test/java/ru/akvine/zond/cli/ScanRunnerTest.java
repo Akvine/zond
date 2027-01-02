@@ -174,6 +174,7 @@ class ScanRunnerTest {
                 "zond.scan.skip-tests=true",
                 "zond.scan.threads=4",
                 "zond.scan.changed-only=true",
+                "zond.scan.include-impacted=false",
                 "zond.scan.branch=",
                 "zond.scan.changed-since=origin/main",
                 "zond.scan.exclude=generated, *Dto.java",
@@ -387,6 +388,17 @@ class ScanRunnerTest {
         assertThat(pageSettings.isChangedOnly()).isTrue();
         assertThat(pageSettings.getBranch()).isEqualTo("origin/заказ+1");
         assertThat(pageSettings.getChangedSince()).isEqualTo("release/2");
+    }
+
+    @Test
+    public void includeImpactedCanBeOverriddenForOneRun() {
+        environment.setProperty("zond.scan.include-impacted", "true");
+        runner("").run(new DefaultApplicationArguments("--ui", "--branch=feature/orders"));
+        assertThat(pageSettings.isIncludeImpacted()).isTrue();
+        runner("").run(new DefaultApplicationArguments("--ui", "--changed-only", "--include-impacted=false"));
+        assertThat(pageSettings.isIncludeImpacted()).isFalse();
+        runner("").run(new DefaultApplicationArguments("--ui", "--changed-only", "--include-impacted"));
+        assertThat(pageSettings.isIncludeImpacted()).isTrue();
     }
 
     @Test

@@ -80,7 +80,7 @@ public class FileSystemTextFileLoader implements TextFileLoader {
                         ? Optional.of(new TextFile(path, Files.readAllLines(path, StandardCharsets.UTF_8), type.get()))
                         : Optional.empty();
             }
-            List<String> lines = Files.readAllLines(path, StandardCharsets.UTF_8);
+            List<String> lines = ResourceLines.read(path);
             // XML и YAML бывают какими угодно: что это за файл, видно только по содержимому
             Optional<TextFileType> type = TextFileType.of(path, lines);
             if (type.isEmpty()) {

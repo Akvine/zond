@@ -8,6 +8,8 @@ import ru.akvine.zond.models.MethodStore;
 import ru.akvine.zond.models.ScanContext;
 import ru.akvine.zond.rules.logical.ClosedHibernateSessionRule;
 import ru.akvine.zond.rules.logical.InvalidEntityStateRule;
+import ru.akvine.zond.rules.support.PersistenceOrigins;
+import ru.akvine.zond.rules.support.Review;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -232,5 +234,149 @@ public class PersistenceTraversalPrecisionTest {
         assertThat(rule.checkContext(explicit)).hasSize(1);
         assertThat(rule.checkContext(defaults)).isEmpty();
         assertThat(run.partial()).isFalse();
+    }
+
+    @Test
+    public void unresolvedCollectionCallsCannotCreateAPersistenceContext() {
+        String code = """
+                class View {
+                    Object make() { return new Object(); }
+                    void route() {
+                        %s
+                        items().remove("key");
+                        reader().close();
+                    }
+                }
+                """.formatted("make();".repeat(75));
+        assertThat(inspect(code, 0).partial()).isFalse();
+    }
+
+    @Test
+    public void closedSessionProofRejectsUnrelatedExplicitSessionTypes() {
+        String sample = """
+                import %s.Session;
+                class Store {
+                    public void call(Session session) {
+                        session.close();
+                        session.clear();
+                    }
+                }
+                """;
+        ClosedHibernateSessionRule rule = new ClosedHibernateSessionRule();
+        assertThat(RuleTests.lines(rule, sample.formatted("org.hibernate"))).containsExactly(5);
+        assertThat(RuleTests.lines(rule, sample.formatted("vendor.storage"))).isEmpty();
+        assertThat(RuleTests.lines(rule, sample.formatted("vendor.storage")
+                .replace("Session session", "org.hibernate.Session session"))).containsExactly(5);
+    }
+
+    @Test
+    public void sessionsFromFactoriesAndHelpersStayVisible() {
+        String source = """
+                import org.hibernate.SessionFactory;
+                class Store {
+                    public void apply(SessionFactory sessions) {
+                        Session session = sessions.getCurrentSession();
+                        session.close();
+                        session.clear();
+                    }
+                }
+                """;
+        ClosedHibernateSessionRule rule = new ClosedHibernateSessionRule();
+        assertThat(RuleTests.lines(rule, source)).containsExactly(6);
+        assertThat(RuleTests.lines(rule, source.replace("org.hibernate", "vendor.storage").replace("Session session", "vendor.storage.Session session"))).isEmpty();
+        assertThat(RuleTests.lines(rule, source.replace("session.close();", ""))).isEmpty();
+        String direct = """
+                import org.hibernate.SessionFactory;
+                class Store {
+                    public void call(SessionFactory sessions) {
+                        sessions.getCurrentSession().refresh(new Order());
+                    }
+                }
+                """;
+        assertThat(inspect(direct, 1).partial()).isFalse();
+        assertThat(inspect(direct.replace("org.hibernate", "vendor.storage"), 0).partial()).isFalse();
+        assertThat(inspect("""
+                class Order {}
+                class Base { protected EntityManager manager; }
+                class Store extends Base {
+                    public EntityManager source() { return manager; }
+                    public void use() { source().refresh(new Order()); }
+                }
+                """, 1).partial()).isFalse();
+    }
+
+    @Test
+    public void straightDtoProjectionsReachTheLazyAccessInsideTheLastConstructor() {
+        StringBuilder chain = new StringBuilder();
+        for (int i = 1; i < 9; i++) {
+            chain.append("public Box layer").append(i)
+                    .append("(Order item) { return new Box(layer").append(i + 1).append("(item)); }\n");
+        }
+        String program = """
+                class Order { String getName() { return ""; } }
+                class Box { public Box(Object data) {} }
+                class Store {
+                    public void read(EntityManager em) {
+                        Order item = em.getReference(Order.class, 1);
+                        em.detach(item);
+                        layer1(item);
+                    }
+                    public Box layer9(Order item) { return new Box(item.getName()); }
+                    %s
+                }
+                """.formatted(chain);
+        ClosedHibernateSessionRule rule = new ClosedHibernateSessionRule();
+        assertThat(RuleTests.lines(rule, program)).containsExactly(9);
+        assertThat(RuleTests.lines(rule, program.replace("em.detach(item);", ""))).isEmpty();
+    }
+
+    @Test
+    public void contextSourcesUseTheSameEdgesAsTheInterpreter() {
+        String program = """
+                @@Store.java
+                public interface Store { public void read(); }
+                @@Database.java
+                public class Database implements Store {
+                    private EntityManager em;
+                    public void read() { em.clear(); }
+                }
+                @@Memory.java
+                public class Memory implements Store { public void read() {} }
+                @@Service.java
+                public class Service {
+                    public void unknown(Store store) { store.read(); }
+                    public void certain() { Store store = new Database(); store.read(); }
+                    public void transit() { certain(); }
+                    public void local() { Store store = new Memory(); store.read(); }
+                }
+                """;
+        ScanContext context = EnterpriseSamples.sample(program);
+        Review scan = new Review(context, new InvalidEntityStateRule());
+        assertThat(new PersistenceOrigins(scan).callers(scan.graph()))
+                .extracting(method -> method.getNameAsString()).contains("certain", "transit")
+                .doesNotContain("unknown", "local");
+    }
+
+    @Test
+    public void hiddenContextInSingleTargetDoesNotLoseDetachedEntity() {
+        String program = """
+                @@EntitySource.java
+                public class EntitySource {
+                    private EntityManager em;
+                    public Order load() { return em.find(Order.class, 1); }
+                    public void release(Order record) { em.detach(record); }
+                    public void check(Order record) { em.refresh(record); }
+                }
+                @@Service.java
+                public class Service {
+                    public void work(EntitySource source) {
+                        Order order = source.load();
+                        source.release(order);
+                        source.check(order);
+                    }
+                }
+                """;
+        assertThat(inspect(program, 1).partial()).isFalse();
+        assertThat(inspect(program.replace("source.release(order);", ""), 0).partial()).isFalse();
     }
 }

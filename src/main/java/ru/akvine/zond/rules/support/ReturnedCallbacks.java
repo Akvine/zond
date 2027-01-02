@@ -28,13 +28,68 @@ public final class ReturnedCallbacks {
     private ReturnedCallbacks() {
     }
 
-    public record Invocation(MethodDeclaration factory, LambdaExpr body) {
+    public record Invocation(MethodDeclaration factory, MethodCallExpr creation, LambdaExpr body) {
         public boolean excludes(Node site) {
             if (Nodes.enclosingCallable(site).orElse(null) == factory) {
                 return !body.isAncestorOf(site) || CodeContexts.isDeferred(site, body);
             }
             return CodeContexts.isDeferred(site);
         }
+    }
+
+    /** Функция могла пройти через устойчивое локальное имя, адаптер или промежуточную фабрику. */
+    public static boolean returnedBy(Expression value, MethodDeclaration method) {
+        if (value == null || !functional(method) || method.getBody().isEmpty()) {
+            return false;
+        }
+        for (ReturnStmt result : method.getBody().orElseThrow().findAll(ReturnStmt.class)) {
+            if (Nodes.enclosingCallable(result).orElse(null) == method && !insideLambda(result, method)
+                    && result.getExpression().isPresent() && !ConstantValues.isUnreachable(result, method)
+                    && exposes(result.getExpression().orElseThrow(), value, 12)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean functional(MethodDeclaration method) {
+        String type = LocalTypes.typeName(method.getType());
+        return type.endsWith("Predicate") || type.endsWith("Function") || type.endsWith("Supplier")
+                || type.endsWith("Consumer") || type.endsWith("Operator")
+                || type.equals("Runnable") || type.equals("Callable") || type.equals("Comparator");
+    }
+
+    public static boolean exposes(Expression expression, Expression target, int remaining) {
+        Expression value = Nodes.unwrap(expression);
+        if (value == target) {
+            return true;
+        }
+        if (remaining <= 0) {
+            return false;
+        }
+        if (value instanceof CastExpr cast) {
+            return exposes(cast.getExpression(), target, remaining - 1);
+        }
+        if (value instanceof ConditionalExpr choice) {
+            return exposes(choice.getThenExpr(), target, remaining / 2)
+                    || exposes(choice.getElseExpr(), target, remaining / 2);
+        }
+        if (value.isNameExpr()) {
+            return LocalTypes.stableLocal(value).flatMap(VariableDeclarator::getInitializer)
+                    .filter(initial -> exposes(initial, target, remaining - 1)).isPresent();
+        }
+        if (value instanceof MethodCallExpr call) {
+            if (call.getScope().isPresent() && DataCallbacks.adapter(call, call.getScope().orElseThrow())
+                    && exposes(call.getScope().orElseThrow(), target, remaining / 2)) {
+                return true;
+            }
+            for (Expression argument : call.getArguments()) {
+                if (DataCallbacks.adapter(call, argument) && exposes(argument, target, remaining / 2)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     public static boolean deferred(Node node, Node boundary) {
@@ -47,7 +102,7 @@ public final class ReturnedCallbacks {
         return false;
     }
 
-    private static boolean returned(LambdaExpr lambda) {
+    public static boolean returned(LambdaExpr lambda) {
         Node parent = lambda.getParentNode().orElse(null);
         while (parent instanceof EnclosedExpr || parent instanceof CastExpr || parent instanceof ConditionalExpr) {
             parent = parent.getParentNode().orElse(null);
@@ -86,7 +141,7 @@ public final class ReturnedCallbacks {
             expression = Nodes.unwrap(cast.getExpression());
         }
         if (expression instanceof LambdaExpr lambda && lambda.getParameters().size() == call.getArguments().size()) {
-            return Optional.of(new Invocation(method, lambda));
+            return Optional.of(new Invocation(method, factory, lambda));
         }
         return Optional.empty();
     }

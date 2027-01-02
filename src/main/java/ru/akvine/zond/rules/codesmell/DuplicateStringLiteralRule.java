@@ -1,10 +1,12 @@
 package ru.akvine.zond.rules.codesmell;
 
+import com.github.javaparser.Range;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.BinaryExpr;
+import com.github.javaparser.ast.expr.ConditionalExpr;
 import com.github.javaparser.ast.expr.EnclosedExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.NameExpr;
@@ -27,6 +29,7 @@ import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.TestClasses;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -75,6 +78,7 @@ public class DuplicateStringLiteralRule extends AbstractRule {
 
         List<Violation> findings = new ArrayList<>();
         int threshold = value(MIN_OCCURRENCES);
+        Set<List<Range>> repetitions = new HashSet<>();
         for (Map.Entry<String, List<StringLiteralExpr>> entry : occurrences.entrySet()) {
             List<StringLiteralExpr> uses = entry.getValue();
             if (uses.size() < threshold) {
@@ -82,6 +86,12 @@ public class DuplicateStringLiteralRule extends AbstractRule {
             }
             uses.removeIf(literal -> isMessage(literal, true));
             if (!uses.isEmpty() && uses.size() >= threshold) {
+                // Пара фрагментов в тех же конкатенациях образует один повторяющийся шаблон.
+                List<Range> spans = uses.stream().map(DuplicateStringLiteralRule::template)
+                        .flatMap(node -> node.getRange().stream()).toList();
+                if (spans.size() == uses.size() && !repetitions.add(spans)) {
+                    continue;
+                }
                 String lines = uses.stream().flatMap(literal -> literal.getBegin().stream())
                         .map(position -> position.line).distinct().limit(5)
                         .map(String::valueOf).collect(Collectors.joining(", "));
@@ -103,6 +113,15 @@ public class DuplicateStringLiteralRule extends AbstractRule {
         return ErrorType.CODE_SMELL;
     }
 
+    public static Node template(StringLiteralExpr literal) {
+        Node part = literal;
+        while (part.getParentNode().orElse(null) instanceof BinaryExpr sum
+                && sum.getOperator() == BinaryExpr.Operator.PLUS) {
+            part = sum;
+        }
+        return part;
+    }
+
     // Аннотации и сами объявления констант не считаем; в тестах повторы строк - обычное дело
     private boolean isExcluded(StringLiteralExpr literal) {
         Node current = literal.getParentNode().orElse(null);
@@ -122,6 +141,7 @@ public class DuplicateStringLiteralRule extends AbstractRule {
         Node part = value;
         Node parent = part.getParentNode().orElse(null);
         while (parent instanceof BinaryExpr || parent instanceof EnclosedExpr
+                || parent instanceof ConditionalExpr branch && branch.getCondition() != part
                 || parent instanceof MethodCallExpr call && isFormatTemplate(call, part)) {
             part = parent;
             parent = part.getParentNode().orElse(null);

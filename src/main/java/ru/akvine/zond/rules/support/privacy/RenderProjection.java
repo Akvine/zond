@@ -47,7 +47,7 @@ public final class RenderProjection {
         this.format = format;
         this.probe = probe;
         this.fields = List.copyOf(collectFields(owner, format));
-        this.json = format == RenderFormat.JACKSON ? new JacksonProjection(owner, fields, probe) : null;
+        this.json = format.jackson() ? new JacksonProjection(owner, fields, probe, format.view()) : null;
         this.text = TextContract.of(owner);
     }
 
@@ -135,7 +135,7 @@ public final class RenderProjection {
             classes.add(owner);
             member = member.inherited(classes);
         }
-        return switch (format) {
+        return switch (format.codec()) {
             case TEXT -> text(field, member, children);
             case JACKSON -> jackson(field, member, children);
             case GSON -> !(field.annotations() instanceof FieldDeclaration declaration && declaration.isTransient());

@@ -39,6 +39,10 @@ public final class SpringConditions {
     }
 
     public static SpringConditions resolve(ScanContext context) {
+        return resolve(context, List.of());
+    }
+
+    public static SpringConditions resolve(ScanContext context, List<String> selected) {
         List<ConfigFile> files = context.configFiles().stream()
                 .filter(file -> !TestPaths.isTest(file.path()))
                 .filter(file -> !ConfigKeys.profile(file.path()).isEmpty() || !file.isNonProduction())
@@ -56,6 +60,9 @@ public final class SpringConditions {
                     }
                 }
             }
+        }
+        if (!selected.isEmpty()) {
+            base.put("spring.profiles.active", String.join(",", selected));
         }
         List<String> active = activeProfiles(base);
         Map<String, Map<String, String>> layers = new HashMap<>();
@@ -97,6 +104,9 @@ public final class SpringConditions {
             for (String profile : active) {
                 effective.putAll(layers.getOrDefault(profile, Map.of()));
             }
+        }
+        if (!selected.isEmpty()) {
+            effective.put(ConfigKeys.normalize("spring.profiles.active"), String.join(",", selected));
         }
         return new SpringConditions(effective, active);
     }
@@ -201,9 +211,13 @@ public final class SpringConditions {
     }
 
     public static void install(List<ScanContext> parts) {
+        install(parts, SpringEnvironments.AUTOMATIC);
+    }
+
+    public static void install(List<ScanContext> parts, SpringEnvironments environments) {
         Map<CompilationUnit, SpringConditions> owners = new IdentityHashMap<>();
         for (ScanContext part : parts) {
-            SpringConditions conditions = of(part);
+            SpringConditions conditions = environments.install(part);
             part.sources().forEach(file -> owners.merge(file.unit(), conditions, (a, b) -> EMPTY));
         }
         owners.forEach((unit, conditions) -> unit.setData(KEY, conditions));

@@ -69,6 +69,6 @@ public final class InheritedOverloads {
         } else {
             return null;
         }
-        return type == null ? null : ProjectDeclarations.of(type).find(type.getNameWithScope(), type).orElse(null);
+        return type == null ? null : ProjectDeclarations.of(type).writtenType(type).orElse(null);
     }
 }

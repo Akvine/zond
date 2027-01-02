@@ -1,13 +1,18 @@
 package ru.akvine.zond.rules.support;
 
+import com.github.javaparser.ast.CompilationUnit;
+import com.github.javaparser.ast.ImportDeclaration;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.Parameter;
+import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.nodeTypes.NodeWithTypeParameters;
+import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import com.github.javaparser.ast.type.Type;
 import com.github.javaparser.ast.type.TypeParameter;
 import ru.akvine.zond.loaders.ProjectDeclarations;
+import ru.akvine.zond.loaders.TypeImports;
 
 import java.util.Optional;
 import java.util.Set;
@@ -58,7 +63,7 @@ public final class LibraryTypes {
                 value.findCompilationUnit().filter(unit -> unit.getTypes().stream()
                         .noneMatch(type -> type.getNameAsString().equals(name)))
                         .filter(unit -> unit.getImports().stream().noneMatch(item ->
-                                item.getNameAsString().endsWith("." + name) && !isLibrary(item.getNameAsString())))
+                                item.getName().getIdentifier().equals(name) && !isLibrary(item.getNameAsString())))
                         .isPresent());
     }
 
@@ -102,17 +107,23 @@ public final class LibraryTypes {
         if (ProjectDeclarations.of(value).find(name, value).isPresent() || parameter(value, name).isPresent()) {
             return false;
         }
-        return value.findCompilationUnit().map(unit -> {
-            Optional<String> explicit = unit.getImports().stream()
-                    .filter(item -> !item.isAsterisk() && item.getNameAsString().endsWith("." + name))
-                    .map(item -> item.getNameAsString()).findFirst();
-            if (explicit.isPresent()) {
-                return explicit.get().equals(qualifiedName);
+        CompilationUnit unit = value.findCompilationUnit().orElse(null);
+        int split = qualifiedName.lastIndexOf('.');
+        if (unit == null || split < 0) {
+            return false;
+        }
+        boolean implicit = qualifiedName.startsWith("java.lang.") && split == "java.lang".length();
+        for (ImportDeclaration item : unit.getImports()) {
+            if (!item.isAsterisk()) {
+                if (item.getName().getIdentifier().equals(name)) {
+                    return item.getNameAsString().equals(qualifiedName);
+                }
+            } else if (!implicit && !item.isStatic()) {
+                String packageName = item.getNameAsString();
+                implicit = packageName.length() == split && qualifiedName.startsWith(packageName);
             }
-            String namespace = qualifiedName.substring(0, qualifiedName.lastIndexOf('.'));
-            return namespace.equals("java.lang") || unit.getImports().stream().anyMatch(item ->
-                    item.isAsterisk() && !item.isStatic() && item.getNameAsString().equals(namespace));
-        }).orElse(false);
+        }
+        return implicit;
     }
 
     /** Проверяем отсутствие конфликтующих типов. Для фрагмента с неполными импортами возможна лишь оценка. */
@@ -127,7 +138,7 @@ public final class LibraryTypes {
             return false;
         }
         return scope.findCompilationUnit().stream().flatMap(unit -> unit.getImports().stream())
-                .noneMatch(item -> item.getNameAsString().endsWith("." + name)
+                .noneMatch(item -> item.getName().getIdentifier().equals(name)
                         && !item.getNameAsString().equals(owner));
     }
 
@@ -145,11 +156,31 @@ public final class LibraryTypes {
             return false;
         }
         return type.findCompilationUnit().stream().flatMap(unit -> unit.getImports().stream())
-                .noneMatch(item -> !item.isAsterisk() && item.getNameAsString().endsWith("." + written)
+                .noneMatch(item -> !item.isAsterisk() && item.getName().getIdentifier().equals(written)
                         && !item.getNameAsString().equals(qualifiedName));
     }
 
     public static boolean isLibrary(String qualifiedName) {
         return qualifiedName.startsWith("java.") || qualifiedName.startsWith("com.google.common.");
+    }
+
+    /** Имя типа из исходников с учётом явного импорта внешнего или вложенного класса. */
+    public static String qualifiedName(ClassOrInterfaceType type) {
+        TypeDeclaration<?> declared = ProjectDeclarations.of(type).writtenType(type).orElse(null);
+        String written = type.getNameWithScope();
+        if (declared != null) {
+            return declared.getFullyQualifiedName().orElse(written);
+        }
+        int split = written.indexOf('.');
+        String first = split < 0 ? written : written.substring(0, split);
+        if (!first.isEmpty() && Character.isUpperCase(first.charAt(0)) && type.findCompilationUnit().isPresent()) {
+            String suffix = "." + first;
+            for (String imported : TypeImports.of(type.findCompilationUnit().get()).explicit()) {
+                if (imported.endsWith(suffix)) {
+                    return imported + written.substring(first.length());
+                }
+            }
+        }
+        return written;
     }
 }

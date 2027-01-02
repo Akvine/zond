@@ -152,6 +152,10 @@ public class ZondSettings {
         return Boolean.parseBoolean(environment.getProperty(CHANGED_ONLY, "").trim());
     }
 
+    public boolean includeImpacted() {
+        return Boolean.parseBoolean(environment.getProperty("zond.scan.include-impacted", "false").trim());
+    }
+
     public String branch() {
         return environment.getProperty(BRANCH, "").trim();
     }

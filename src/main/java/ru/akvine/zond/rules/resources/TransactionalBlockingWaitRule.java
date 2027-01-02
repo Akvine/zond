@@ -12,7 +12,7 @@ import ru.akvine.zond.rules.AbstractTransactionalBlockingCallRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.ConstantValues;
 import ru.akvine.zond.rules.support.Guards;
-import ru.akvine.zond.rules.support.OperationIndex;
+import ru.akvine.zond.rules.support.CallGraph;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
@@ -62,7 +62,7 @@ public class TransactionalBlockingWaitRule extends AbstractTransactionalBlocking
     }
 
     @Override
-    protected Optional<String> describeBlockingCall(Node node, OperationIndex operations) {
+    protected Optional<String> describeBlockingCall(Node node, Node entry, CallGraph graph) {
         if (!(node instanceof MethodCallExpr call) || call.getScope().isEmpty()) {
             return Optional.empty();
         }

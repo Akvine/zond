@@ -2,9 +2,11 @@ package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.DataKey;
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.BodyDeclaration;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.resolution.UnsolvedSymbolException;
@@ -21,10 +23,14 @@ public final class MethodReceivers {
     private static final DataKey<Boolean> SOLVED = new DataKey<>() {
     };
 
+    private static final DataKey<Boolean> BOUND = new DataKey<>() {
+    };
+
     private MethodReceivers() {
     }
 
     public static boolean unresolved(MethodCallExpr call) {
+        bindLambda(call);
         if (generatedAccessor(call)) {
             return true;
         }
@@ -46,6 +52,23 @@ public final class MethodReceivers {
         }
     }
 
+    /** При обходе с конца блока первый вызов на параметре мог запомнить непроецированную переменную типа. */
+    private static void bindLambda(MethodCallExpr call) {
+        for (Node node = call; node != null && !(node instanceof BodyDeclaration<?>);
+             node = node.getParentNode().orElse(null)) {
+            if (node instanceof LambdaExpr lambda && lambda.getBody().isBlockStmt()) {
+                if (!lambda.containsData(BOUND) && !lambda.getParameters().isEmpty()
+                        && lambda.getParentNode().orElse(null) instanceof MethodCallExpr parent && standardResolver(parent)) {
+                    lambda.setData(BOUND, true);
+                    if (DeclaredResults.of(parent) != null) {
+                        Types.resolve(parent);
+                    }
+                }
+                return;
+            }
+        }
+    }
+
     /** Проверка типа результата не отменяет отдельное разрешение объявления через call.resolve(). */
     public static boolean resultUnavailable(MethodCallExpr call) {
         return call.containsData(SOLVED) ? !call.getData(SOLVED) : unresolved(call);
@@ -56,7 +79,7 @@ public final class MethodReceivers {
         boolean receiver = call.getParentNode().orElse(null) instanceof MethodCallExpr parent
                 && parent.getScope().orElse(null) == call && !call.containsData(SOLVED) && standardResolver(call);
         try {
-            ResolvedType type = StaticOverloads.result(call);
+            ResolvedType type = result(call);
             if (receiver) {
                 call.setData(SOLVED, true);
             }
@@ -67,6 +90,28 @@ public final class MethodReceivers {
             }
             throw unresolved;
         }
+    }
+
+    private static ResolvedType result(MethodCallExpr call) {
+        ResolvedType projected = InvariantArguments.result(call);
+        ResolvedType type = projected != null ? projected : DeclaredResults.of(call);
+        if (type == null) {
+            return StaticOverloads.result(call);
+        }
+        // JavaParser связывает неявные параметры лямбды при выводе типа всего вызова.
+        // Подстановка результата из сигнатуры не должна оставлять тело без этой информации.
+        for (Expression argument : call.getArguments()) {
+            if (Nodes.unwrap(argument) instanceof LambdaExpr lambda) {
+                lambda.setData(BOUND, true);
+                try {
+                    call.calculateResolvedType();
+                } catch (RuntimeException | StackOverflowError ignored) {
+                    // Тип результата уже известен независимо от типа аргумента.
+                }
+                break;
+            }
+        }
+        return type;
     }
 
     private static boolean blockedByReceiver(MethodCallExpr receiver) {
@@ -95,7 +140,7 @@ public final class MethodReceivers {
             return false;
         }
         try {
-            StaticOverloads.result(current);
+            result(current);
             return true;
         } catch (UnsolvedSymbolException unresolved) {
             return false;

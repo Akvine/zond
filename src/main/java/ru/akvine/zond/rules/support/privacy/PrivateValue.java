@@ -21,6 +21,7 @@ public record PrivateValue(Proof credential, Proof personal, boolean safe, Proof
     public static final PrivateValue SAFE = new PrivateValue(null, null, true);
 
     public enum Origin {
+        SHORT_EMAIL("Маска сохраняет первую букву и домен. Если имя состоит из одного символа, адрес восстанавливается полностью"),
         NAME("Имя поля, параметра или метода указывает на чувствительные данные"),
         KEY("Значение прочитано по ключу с чувствительными данными"),
         LABEL("Назначение значения видно из подписи в сообщении"),

@@ -120,6 +120,7 @@ public final class ProjectUsages {
             "MethodSource", "Bean", "Qualifier", "Resource", "Value", "ContextConfiguration", "SpringBootTest");
     private final UsageText words;
     private final Set<CompilationUnit> testUnits = identitySet();
+    private final Set<TypeDeclaration<?>> testTypes = identitySet();
     // Модуль файла - путь до каталога src: activiti-core/activiti-engine, bitcoinj/core
     private final Map<CompilationUnit, String> moduleOf = new IdentityHashMap<>();
     private final Set<String> modulesWithEntry = new HashSet<>();
@@ -143,6 +144,7 @@ public final class ProjectUsages {
 
     private final Set<TypeDeclaration<?>> liveTypes = identitySet();
     private final Set<MethodDeclaration> liveMethods = identitySet();
+    private final Set<MethodDeclaration> reachableFromModuleApi = identitySet();
     private final Map<MethodDeclaration, Set<String>> testOnlyMethods = new IdentityHashMap<>();
     // То же, что liveTypes, но без тестов: до этих классов доходит сам код приложения
     private final Set<TypeDeclaration<?>> productionTypes = identitySet();
@@ -227,6 +229,7 @@ public final class ProjectUsages {
         markLiveTypes();
         overrides = OverrideContracts.find(classes, liveTypes);
         markLiveMethods(graph);
+        indexModuleApiCalls();
         if (!testUnits.isEmpty()) {
             detectTestOnlyMethods(graph);
         }
@@ -371,9 +374,40 @@ public final class ProjectUsages {
         return names;
     }
 
+    /**
+     * Если код модуля вызывают снаружи, доступными становятся и его внутренние помощники.
+     * Отдельный проход по разрешённым рёбрам сохраняет разницу между возможным входом и реальным вызовом.
+     */
+    public void indexModuleApiCalls() {
+        Deque<MethodDeclaration> queue = new ArrayDeque<>();
+        for (MethodDeclaration method : callsByMethod.keySet()) {
+            if (!liveMethods.contains(method) && isModuleApi(method) && reachableFromModuleApi.add(method)) {
+                queue.addLast(method);
+            }
+        }
+        while (!queue.isEmpty()) {
+            Calls calls = callsByMethod.get(queue.removeFirst());
+            if (calls == null) {
+                continue;
+            }
+            for (MethodDeclaration target : calls.targets()) {
+                if (!liveMethods.contains(target) && reachableFromModuleApi.add(target)) {
+                    queue.addLast(target);
+                }
+            }
+        }
+    }
+
+    public boolean isReachableFromModuleApi(MethodDeclaration method) {
+        return reachableFromModuleApi.contains(method);
+    }
+
     public void indexDeclarations(SourceFile source) {
         for (TypeDeclaration<?> type : source.nodesOf(TypeDeclaration.class)) {
             types.add(type);
+            if (testUnits.contains(source.unit()) || TestClasses.isInside(type)) {
+                testTypes.add(type);
+            }
             typesByName.computeIfAbsent(type.getNameAsString(), ignored -> new ArrayList<>()).add(type);
         }
         for (MethodDeclaration method : source.nodesOf(MethodDeclaration.class)) {
@@ -833,7 +867,16 @@ public final class ProjectUsages {
     }
 
     private boolean isInTests(Node node) {
-        return TestClasses.isInside(node) || node.findCompilationUnit().filter(testUnits::contains).isPresent();
+        // Метааннотации и внешние тестовые классы проверены один раз при сборе объявлений.
+        for (Node current = node; current != null; current = current.getParentNode().orElse(null)) {
+            if (current instanceof TypeDeclaration<?> type) {
+                return testTypes.contains(type);
+            }
+            if (current instanceof CompilationUnit unit) {
+                return testUnits.contains(unit);
+            }
+        }
+        return false;
     }
 
     // META-INF/services/com.hazelcast.SerializerHook: com.hazelcast.jet.avro.impl.AvroSerializerHooks$GenericContainerHook

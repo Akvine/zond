@@ -35,6 +35,9 @@ final class LibraryContracts {
                     }
                 }
             }
+            if (method.equals("requireNonNullElseGet") && args.size() == 2) {
+                return first.isNotNull() ? first : FlowValue.notNull("Objects.requireNonNullElseGet", call);
+            }
             if (method.equals("requireNonNullElse") && args.size() == 2) {
                 if (first.isNotNull()) {
                     return first;

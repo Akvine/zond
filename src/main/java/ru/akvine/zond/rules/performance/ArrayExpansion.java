@@ -31,19 +31,31 @@ public record ArrayExpansion(CopyBindings bindings) {
         NONE, FIXED, BLOCK, PARAMETER
     }
 
+    public record Assessment(Step step, CountdownGrowth growth) {
+        private static final Assessment NONE = new Assessment(Step.NONE, CountdownGrowth.LIMITED);
+    }
+
     public static Step of(AssignExpr assignment) {
+        return assess(assignment).step();
+    }
+
+    public static Assessment assess(AssignExpr assignment) {
         Expression target = Nodes.unwrap(assignment.getTarget());
         if (!target.isNameExpr() && !target.isFieldAccessExpr()
                 || LibraryTypes.declared(target).filter(type -> type.isArrayType() || type.isVarType()).isEmpty()) {
-            return Step.NONE;
+            return Assessment.NONE;
         }
         AccumulatorLoop loop = AccumulatorLoop.find(assignment, target).orElse(null);
         if (loop == null) {
-            return Step.NONE;
+            return Assessment.NONE;
         }
         ArrayExpansion expansion = new ArrayExpansion(CopyBindings.at(loop, assignment));
         Step step = expansion.classify(assignment.getValue());
-        return step != Step.NONE && expansion.limitedGrowth() ? Step.NONE : step;
+        if (step == Step.NONE) {
+            return Assessment.NONE;
+        }
+        CountdownGrowth growth = expansion.bound();
+        return growth == CountdownGrowth.LIMITED ? Assessment.NONE : new Assessment(step, growth);
     }
 
     public Step classify(Expression expression) {
@@ -145,6 +157,39 @@ public record ArrayExpansion(CopyBindings bindings) {
         return Step.NONE;
     }
 
+    public CountdownGrowth bound() {
+        if (limitedGrowth()) {
+            return CountdownGrowth.LIMITED;
+        }
+        IterationIndex index = IterationIndex.of(bindings.loop().iteration());
+        if (index == null || index.ascending() || !emptyAtEntry()) {
+            return CountdownGrowth.POSSIBLE;
+        }
+        Expression start = index.counter().getInitializer().map(Nodes::unwrap).orElse(null);
+        Expression threshold = start instanceof BinaryExpr offset && offset.getOperator() == BinaryExpr.Operator.MINUS
+                ? Nodes.unwrap(offset.getLeft()) : start;
+        if (threshold == null || !Guards.guardedByBranch(bindings.write(),
+                (guard, truth) -> requiresThreshold(guard, truth, threshold))) {
+            return CountdownGrowth.POSSIBLE;
+        }
+        return CountdownGrowth.whenAtLeast(index, threshold, bindings.write());
+    }
+
+    private boolean requiresThreshold(Expression guard, boolean truth, Expression threshold) {
+        if (!(guard instanceof BinaryExpr test) || !Nodes.isInside(guard, bindings.loop().iteration())) {
+            return false;
+        }
+        boolean left = length(test.getLeft());
+        if (!left && !length(test.getRight()) || !bindings.resolve(left ? test.getRight() : test.getLeft()).equals(threshold)) {
+            return false;
+        }
+        return switch (test.getOperator()) {
+            case GREATER, GREATER_EQUALS -> left == truth;
+            case LESS, LESS_EQUALS -> left != truth;
+            default -> false;
+        };
+    }
+
     /** Размер растёт. Равенство с неизменной величиной или убывающим индексом возможно только один раз. */
     public boolean limitedGrowth() {
         return Guards.guardedByBranch(bindings.write(), (guard, truth) -> {
@@ -179,8 +224,8 @@ public record ArrayExpansion(CopyBindings bindings) {
     /** Неизменившаяся нулевая длина не может достигнуть числа элементов ненулевого входа. */
     public boolean emptyAtEntry() {
         return bindings.loop().declaration() instanceof VariableDeclarator local
-                && bindings.loop().iteration().getParentNode().orElse(null) instanceof BlockStmt block
-                && Nodes.isInside(local, block) && local.getInitializer().filter(AccumulatorLoop::isKnownEmpty).isPresent()
-                && IterationUse.onlyWrite(block, local) == bindings.write();
+                && local.getInitializer().filter(AccumulatorLoop::isKnownEmpty).isPresent()
+                && local.findAncestor(BlockStmt.class).filter(block -> Nodes.isInside(bindings.loop().iteration(), block)
+                && IterationUse.onlyWrite(block, local) == bindings.write()).isPresent();
     }
 }

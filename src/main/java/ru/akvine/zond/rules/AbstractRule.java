@@ -4,6 +4,7 @@ import com.github.javaparser.ast.Node;
 import org.springframework.beans.factory.annotation.Autowired;
 import ru.akvine.zond.config.RuleSettings;
 import ru.akvine.zond.models.RuleParameter;
+import ru.akvine.zond.models.FindingEvidence;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 
@@ -47,6 +48,6 @@ public abstract class AbstractRule implements Rule {
                 name(),
                 sourceFile.path(),
                 node.getBegin().map(position -> position.line).orElse(0),
-                message);
+                message).withEvidence(FindingEvidence.at(node, FindingEvidence.Kind.RULE, java.util.List.of()));
     }
 }

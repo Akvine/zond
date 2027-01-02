@@ -167,6 +167,11 @@ public final class ClassFiles implements AutoCloseable {
         return readEntry(additional ? ADDITIONAL : CONFIGURATION, 2 * 1024 * 1024);
     }
 
+    public byte[] manifest() throws IOException {
+        checkOpen();
+        return jar == null ? null : readEntry(JarFile.MANIFEST_NAME, 128 * 1024);
+    }
+
     public byte[] read(String name, int maximum) throws IOException {
         checkOpen();
         if (!className(name)) {

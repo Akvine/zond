@@ -61,4 +61,36 @@ class MagicNumberRuleTest {
                 }
                 """)).isEmpty();
     }
+
+
+    @Test
+    public void distinguishesCharacterCodesFromArbitraryBusinessNumbers() {
+        String source = """
+                class Decoder {
+                    public int digit(char input) {
+                        switch (input) {
+                            case '@': return 101;
+                            case '$': return 102;
+                            case '#': return 103;
+                            case '&': return 104;
+                            default: return 500;
+                        }
+                    }
+                    public int extended(char input) {
+                        return switch (input) {
+                            case 'A' -> 17;
+                            case 'B' -> 18;
+                            case 'C' -> 19;
+                            case 'D' -> 20;
+                            default -> throw new IllegalArgumentException();
+                        };
+                    }
+                }
+                """;
+        assertThat(RuleTests.lines(rule, source)).containsExactly(8);
+        assertThat(RuleTests.lines(rule, source.replace("return 103", "return 207")))
+                .containsExactly(4, 5, 6, 7, 8);
+        assertThat(RuleTests.lines(rule, source.replace("case 'C' -> 19", "case 'C' -> retry(19)")))
+                .containsExactly(8, 13, 14, 15, 16);
+    }
 }

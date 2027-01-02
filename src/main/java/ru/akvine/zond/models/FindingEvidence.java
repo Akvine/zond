@@ -6,7 +6,19 @@ import java.util.List;
 
 /** Основание вывода без ссылки на AST. Столбец отличает два выражения на одной строке. */
 public record FindingEvidence(Kind kind, int column, int endLine, int endColumn, String explanation,
-                              List<Origin> origins, String preferredRule) {
+                              List<Origin> origins, String preferredRule, Kind basis, List<String> relatedRules,
+                              FindingContext context) {
+    public FindingEvidence(Kind kind, int column, int endLine, int endColumn, String explanation,
+                           List<Origin> origins, String preferredRule, Kind basis, List<String> relatedRules) {
+        this(kind, column, endLine, endColumn, explanation, origins, preferredRule, basis, relatedRules,
+                FindingContext.DEFAULT);
+    }
+
+    public FindingEvidence(Kind kind, int column, int endLine, int endColumn, String explanation,
+                           List<Origin> origins, String preferredRule) {
+        this(kind, column, endLine, endColumn, explanation, origins, preferredRule, kind, List.of());
+    }
+
     public FindingEvidence(Kind kind, int column, int endLine, int endColumn, String explanation, List<Origin> origins) {
         this(kind, column, endLine, endColumn, explanation, origins, "");
     }
@@ -37,6 +49,7 @@ public record FindingEvidence(Kind kind, int column, int endLine, int endColumn,
 
     public FindingEvidence {
         origins = List.copyOf(origins);
+        relatedRules = List.copyOf(relatedRules);
     }
 
     public FindingEvidence(Kind kind, int column, int endLine, int endColumn, String explanation) {
@@ -59,15 +72,35 @@ public record FindingEvidence(Kind kind, int column, int endLine, int endColumn,
 
     /** Специализированная проверка описывает тот же дефект на точно таком же участке кода. */
     public FindingEvidence coveredBy(String primary) {
-        return new FindingEvidence(kind, column, endLine, endColumn, explanation, origins, primary);
+        return new FindingEvidence(kind, column, endLine, endColumn, explanation, origins, primary, basis, relatedRules, context);
+    }
+
+    public FindingEvidence withContext(FindingContext value) {
+        return value.equals(context) ? this : new FindingEvidence(kind, column, endLine, endColumn, explanation,
+                origins, preferredRule, basis, relatedRules, value);
+    }
+
+    public FindingEvidence withOrigins(List<Origin> sites) {
+        return new FindingEvidence(kind, column, endLine, endColumn, explanation, sites, preferredRule, basis, relatedRules, context);
+    }
+
+    public FindingEvidence withExplanation(String text) {
+        return new FindingEvidence(kind, column, endLine, endColumn, text, origins, preferredRule, basis, relatedRules, context);
+    }
+
+    public FindingEvidence relatedTo(List<String> codes) {
+        List<String> merged = java.util.stream.Stream.concat(relatedRules.stream(), codes.stream())
+                .distinct().sorted().toList();
+        return new FindingEvidence(kind, column, endLine, endColumn, explanation, origins, preferredRule, basis, merged, context);
     }
 
     public FindingEvidence withKind(Kind basis) {
-        return new FindingEvidence(basis, column, endLine, endColumn, explanation, origins, preferredRule);
+        return new FindingEvidence(basis, column, endLine, endColumn, explanation, origins, preferredRule, basis, relatedRules, context);
     }
 
-    public FindingEvidence withReason(Kind basis, String reason) {
-        return new FindingEvidence(basis, column, endLine, endColumn,
-                explanation.isEmpty() ? reason : explanation + " " + reason, origins, preferredRule);
+    public FindingEvidence withReason(Kind result, String reason) {
+        Kind original = result == Kind.PARTIAL || result == Kind.CALIBRATED ? basis : result;
+        return new FindingEvidence(result, column, endLine, endColumn,
+                explanation.isEmpty() ? reason : explanation + " " + reason, origins, preferredRule, original, relatedRules, context);
     }
 }

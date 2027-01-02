@@ -12,6 +12,10 @@ public record GitComparison(String branch, String base, String commit, String an
     }
 
     public static GitComparison between(Path target, String selected, String since) {
+        return between(target, selected, since, false);
+    }
+
+    public static GitComparison between(Path target, String selected, String since, boolean withDeletions) {
         String branch = GitBranches.validate(selected);
         GitBranches.References refs = GitBranches.references(target).orElseThrow(() ->
                 new IllegalArgumentException("Для проверки ветки нужна рабочая копия Git и установленный Git."));
@@ -35,7 +39,8 @@ public record GitComparison(String branch, String base, String commit, String an
                 .orElseThrow(() -> new IllegalArgumentException("Git не нашёл общего предка ветки и базы. "
                         + "Проверьте выбранные ветки и полноту локальной истории."));
         String names = GitCommand.run(directory, "diff", "--no-ext-diff", "--no-textconv", "--no-renames",
-                        "--relative", "--name-only", "-z", "--diff-filter=AMT", ancestor, commit, "--", ".")
+                        "--relative", "--name-only", "-z", withDeletions ? "--diff-filter=AMDT" : "--diff-filter=AMT",
+                        ancestor, commit, "--", ".")
                 .orElseThrow(() -> new IllegalStateException("Не удалось прочитать изменения ветки Git."));
         Set<Path> files = new LinkedHashSet<>();
         boolean singleFile = Files.isRegularFile(target);

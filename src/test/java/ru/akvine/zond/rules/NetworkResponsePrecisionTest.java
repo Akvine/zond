@@ -80,4 +80,162 @@ public class NetworkResponsePrecisionTest {
         assertThat(lines(start + "other.join(); pending.isDone();")).isEmpty();
         assertThat(lines(start + "pending.getNow(null);")).isEmpty();
     }
+
+    public List<Integer> jetty(String request) {
+        return RuleTests.lines(new HttpCallInLoopRule(), """
+                import java.util.List;
+                import org.eclipse.jetty.client.HttpClient;
+                import org.eclipse.jetty.client.Request;
+                class Send {
+                    public void run(List<String> ids, HttpClient httpClient, Request request) throws Exception {
+                        for (String id : ids) {
+                            %s
+                        }
+                    }
+                }
+                """.formatted(request));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"httpClient.start();", "httpClient.newRequest(id);", "httpClient.POST(id).path(id);",
+            "httpClient.newRequest(id).method(\"POST\").send(listener);", "request.send(listener);"})
+    public void jettySetupAndAsyncRequestsDoNotWaitForPayloads(String request) {
+        assertThat(jetty(request)).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"httpClient.GET(id);", "httpClient.newRequest(id).method(\"GET\").send();",
+            "httpClient.POST(id).path(id).send();", "Request created = httpClient.newRequest(id); created.send();",
+            "request.send();"})
+    public void jettyBlockingRequestIsCountedAtSend(String request) {
+        assertThat(jetty(request)).containsExactly(7);
+    }
+
+    @Test
+    public void startCanBeAnApplicationEndpoint() {
+        String code = """
+                import org.springframework.web.service.annotation.GetExchange;
+                import java.util.List;
+                interface JobClient { @GetExchange("/start") public String start(String id); }
+                class Jobs {
+                    public void scan(List<String> ids, JobClient client) {
+                        for (String id : ids) { client.start(id); }
+                    }
+                }
+                """;
+        assertThat(RuleTests.lines(new HttpCallInLoopRule(), code)).containsExactly(6);
+    }
+
+    public List<Integer> netty(String request) {
+        return RuleTests.lines(new HttpCallInLoopRule(), """
+                import java.util.List;
+                import reactor.netty.http.client.HttpClient;
+                import reactor.core.publisher.Mono;
+                import reactor.test.StepVerifier;
+                class Send {
+                    public void run(List<String> ids, HttpClient httpClient) {
+                        for (String id : ids) {
+                            %s
+                        }
+                    }
+                }
+                """.formatted(request));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"httpClient.runOn(loops);", "httpClient.responseTimeout(timeout);",
+            "httpClient.request(method);", "httpClient.get().uri(id).response();",
+            "httpClient.post().uri(id).send(content).responseSingle(handler).subscribe();",
+            "Mono<?> response = httpClient.get().uri(id).response(); StepVerifier.create(response).expectComplete();",
+            "Mono<?> response = httpClient.get().uri(id).response(); StepVerifier.create(other).verifyComplete();",
+            "Mono<?> response = httpClient.get().uri(id).response(); response = cached(); StepVerifier.create(response).verifyComplete();",
+            "Mono<?> response = httpClient.get().uri(id).response(); other.verifyComplete();",
+            "Mono<?> response = httpClient.get().uri(id).response(); vendor.StepVerifier.create(response).verifyComplete();"})
+    public void reactorNettyConfigurationAndPendingPublishersDoNotWaitForANetworkResponse(String request) {
+        assertThat(netty(request)).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"httpClient.get().uri(id).response().block();",
+            "httpClient.request(method).uri(id).responseContent().aggregate().asString().block();",
+            "httpClient.post().uri(id).send(content).responseSingle(handler).toFuture().join();",
+            "Mono<?> response = httpClient.get().uri(id).response(); response.block();",
+            "Mono<?> response = httpClient.get().uri(id).response(); StepVerifier.create(response).expectNextCount(1).verifyComplete();",
+            "StepVerifier.create(httpClient.get().uri(id).response()).expectComplete().verify();",
+            "Mono<?> response = httpClient.get().uri(id).response(); Mono<?> next = response.map(f); next.block();",
+            "Mono<?> response = httpClient.get().uri(id).response(); StepVerifier.create(response.map(f)).expectComplete().verify(timeout);"})
+    public void awaitingTheSameResponseWhetherDirectlyOrThroughAStepVerifierIsVisible(String request) {
+        assertThat(netty(request)).containsExactly(8);
+    }
+
+    public List<Integer> testClient(String client, String factory, String statement) {
+        return RuleTests.lines(new HttpCallInLoopRule(), """
+                import java.util.List;
+                import org.springframework.test.web.reactive.server.WebTestClient;
+                import org.springframework.test.web.servlet.client.RestTestClient;
+                class Sample {
+                    public void run(List<String> ids) {
+                        %s testClient = %s;
+                        for (String id : ids) {
+                            %s
+                        }
+                    }
+                }
+                """.formatted(client, factory, statement));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"WebTestClient.bindToController(handler).configureClient().build()",
+            "WebTestClient.bindToApplicationContext(context).build()",
+            "WebTestClient.bindToRouterFunction(route).build()", "WebTestClient.bindToWebHandler(handler).build()",
+            "RestTestClient.bindToController(handler).build()", "RestTestClient.bindTo(mvc).build()"})
+    public void aSpringClientBoundToInProcessHandlersDoesNotUseTheNetwork(String factory) {
+        assertThat(testClient(factory.substring(0, factory.indexOf('.')), factory,
+                "testClient.get().uri(id).exchange().expectStatus().isOk();")).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"WebTestClient", "RestTestClient"})
+    public void aSpringClientBoundToAServerExecutesAtExchange(String client) {
+        String factory = client + ".bindToServer().baseUrl(address).build()";
+        assertThat(testClient(client, factory, "testClient.get().uri(id);")).isEmpty();
+        assertThat(testClient(client, factory, "testClient.get().uri(id).exchange().expectStatus().isOk();"))
+                .containsExactly(8);
+        assertThat(testClient(client, client + ".bindToApplicationContext(context).build()",
+                "testClient = " + factory + "; testClient.get().uri(id).exchange();")).containsExactly(8);
+    }
+
+    @Test
+    public void springTestTransportCanBeSetOnceInTheConstructor() {
+        String code = """
+                import java.util.List;
+                import org.springframework.test.web.servlet.client.RestTestClient;
+                class Sample {
+                    private final RestTestClient client;
+                    public Sample() { this.client = RestTestClient.%s.build(); }
+                    public void run(List<String> ids) {
+                        for (String id : ids) { this.client.get().uri(id).exchange().expectStatus().isOk(); }
+                    }
+                }
+                """;
+        HttpCallInLoopRule rule = new HttpCallInLoopRule();
+        assertThat(RuleTests.lines(rule, code.formatted("bindTo(mvc)"))).isEmpty();
+        assertThat(RuleTests.lines(rule, code.formatted("bindToServer(factory)"))).containsExactly(7);
+    }
+
+    @Test
+    public void applicationContextSpecOnlyBindsTheSpringType() {
+        String source = """
+                package org.springframework.test.web.reactive.server;
+                import java.util.List;
+                class Sample {
+                    public void run(List<String> ids, Object context) {
+                        ApplicationContextSpec spec = new ApplicationContextSpec(context);
+                        WebTestClient testClient = spec.configureClient().build();
+                        for (String id : ids) { testClient.get().uri(id).exchange(); }
+                    }
+                }
+                """;
+        assertThat(RuleTests.lines(new HttpCallInLoopRule(), source)).isEmpty();
+    }
 }

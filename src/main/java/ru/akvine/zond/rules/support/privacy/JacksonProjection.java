@@ -24,6 +24,7 @@ public final class JacksonProjection {
     }
 
     private final TypeDeclaration<?> owner;
+    private final TypeDeclaration<?> view;
     private final DiagnosticFlow probe;
     private final String fields;
     private final String getters;
@@ -32,7 +33,12 @@ public final class JacksonProjection {
     private final List<Accessor> properties = new ArrayList<>();
 
     public JacksonProjection(TypeDeclaration<?> owner, List<Field> members, DiagnosticFlow probe) {
+        this(owner, members, probe, null);
+    }
+
+    public JacksonProjection(TypeDeclaration<?> owner, List<Field> members, DiagnosticFlow probe, TypeDeclaration<?> view) {
         this.owner = owner;
+        this.view = view;
         this.probe = probe;
         AnnotationExpr detect = JacksonProperties.annotation(owner, "JsonAutoDetect").orElse(null);
         fields = visibility(detect, "fieldVisibility");
@@ -54,7 +60,8 @@ public final class JacksonProjection {
             String property = name.orElse(method.getNameAsString());
             NodeWithAnnotations<?> declaration = owner.getFieldByName(property)
                     .<NodeWithAnnotations<?>>map(field -> field).orElse(method);
-            if (!JacksonProperties.hidden(owner, declaration, property, OUTPUT)) {
+            if (!JacksonProperties.hidden(owner, declaration, property, OUTPUT)
+                    && JacksonViews.visible(view, owner, declaration, method)) {
                 properties.add(new Accessor(property, method));
             }
         }
@@ -116,6 +123,9 @@ public final class JacksonProjection {
     }
 
     public boolean field(Field field, RenderMember member, Optional<MethodDeclaration> getter) {
+        if (!JacksonViews.visible(view, owner, field.annotations(), getter.orElse(null))) {
+            return false;
+        }
         if (getter.isPresent() && visible(getter.get())) {
             return probe.projects(getter.get(), member);
         }

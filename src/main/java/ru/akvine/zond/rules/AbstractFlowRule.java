@@ -18,6 +18,7 @@ import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.env.Environment;
 import ru.akvine.zond.enums.Confidence;
+import ru.akvine.zond.models.AnalysisCoverage;
 import ru.akvine.zond.models.AnalysisRun;
 import ru.akvine.zond.models.FindingEvidence;
 import ru.akvine.zond.models.SourceFile;
@@ -93,12 +94,16 @@ public abstract class AbstractFlowRule extends AbstractRule implements ProjectRu
                     FindingEvidence.Kind basis = finding.cause() == null
                             ? FindingEvidence.Kind.FLOW : FindingEvidence.Kind.CALL_CHAIN;
                     Finding root = finding;
+                    List<FindingEvidence.Origin> origins = finding.cause() == null ? List.of() : new java.util.ArrayList<>();
                     while (root.cause() != null) {
                         root = root.cause();
+                        Node site = root.node();
+                        if (site.findCompilationUnit().orElse(null) == located.file().unit()) {
+                            origins.add(FindingEvidence.Origin.at(located.file().path(), site));
+                        } else {
+                            AnalysisCoverage.origin(site).ifPresent(origins::add);
+                        }
                     }
-                    List<FindingEvidence.Origin> origins = root != finding
-                            && root.node().findCompilationUnit().orElse(null) == located.file().unit()
-                            ? List.of(FindingEvidence.Origin.at(located.file().path(), root.node())) : List.of();
                     Violation violation = violation(located.file(), finding.node(), finding.message())
                             .withEvidence(FindingEvidence.at(finding.node(), basis, origins));
                     Optional<AnalysisRun> run = ru.akvine.zond.models.AnalysisRun.of(finding.node());

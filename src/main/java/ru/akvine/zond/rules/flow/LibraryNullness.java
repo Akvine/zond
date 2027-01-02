@@ -16,7 +16,8 @@ import static org.springframework.asm.Opcodes.ASM9;
 public final class LibraryNullness {
     private static final String MARKED = "Lorg/jspecify/annotations/NullMarked;";
     private static final String UNMARKED = "Lorg/jspecify/annotations/NullUnmarked;";
-    private static final String CONTRACT = "Lorg/jetbrains/annotations/Contract;";
+    private static final Set<String> CONTRACTS = Set.of(
+            "Lorg/jetbrains/annotations/Contract;", "Lorg/springframework/lang/Contract;");
     private static final Set<String> REQUIRED = Set.of("NotNull", "NonNull", "Nonnull", "NotBlank", "NotEmpty");
     private static final Set<String> NULLABLE = Set.of("Nullable", "CheckForNull");
     private final Set<Integer> required = new HashSet<>();
@@ -26,6 +27,7 @@ public final class LibraryNullness {
     private final Type result;
     private boolean marked;
     private boolean pure;
+    private Set<Integer> checked = Set.of();
 
     public LibraryNullness(boolean marked, String descriptor) {
         this.marked = marked;
@@ -92,7 +94,7 @@ public final class LibraryNullness {
             nullable.add(index);
         } else if ("Lorg/jspecify/annotations/NullnessUnspecified;".equals(descriptor)) {
             unspecified.add(index);
-        } else if (index < 0 && CONTRACT.equals(descriptor)) {
+        } else if (index < 0 && CONTRACTS.contains(descriptor)) {
             return new AnnotationVisitor(ASM9) {
                 @Override
                 public void visit(String property, Object value) {
@@ -109,29 +111,13 @@ public final class LibraryNullness {
 
     /** Только безусловный отказ для null на одной позиции. Прочие параметры должны быть произвольными. */
     public void failures(String contract) {
-        for (String clause : contract.split(";")) {
-            String[] sides = clause.split("->", 2);
-            if (sides.length != 2 || !sides[1].strip().equals("fail")) {
-                continue;
-            }
-            String[] inputs = sides[0].split(",", -1);
-            if (inputs.length != parameters.length) {
-                continue;
-            }
-            int position = -1;
-            for (int i = 0; i < inputs.length; i++) {
-                String input = inputs[i].strip();
-                if (position < 0 && input.equals("null")) {
-                    position = i;
-                } else if (!input.equals("_")) {
-                    position = -1;
-                    break;
-                }
-            }
-            if (position >= 0) {
-                required.add(position);
-            }
-        }
+        checked = NullFailures.parse(contract, parameters.length);
+        required.addAll(checked);
+    }
+
+    /** @Nullable допускает явную проверку. При нормальном возврате значение всё равно было непустым. */
+    public Set<Integer> checked() {
+        return checked;
     }
 
     public boolean required(int index, Type type, boolean generic) {

@@ -49,8 +49,11 @@ public class HttpCalls {
             "close", "shutdown", "shutdownNow", "destroy", "stop", "dispose", "connectionPool", "dispatcher",
             "newBuilder", "mutate", "builder", "getConnectionManager", "closeExpiredConnections",
             "closeIdleConnections", "evictAll");
-    private static final Set<String> LOCAL_RESOURCE_METHODS = Set.of(
-            "getResource", "findResource", "getSystemResource", "toURL", "getLocation");
+
+    private static final Set<String> NETTY_CONFIGURATION = Set.of(
+            "runOn", "responseTimeout", "option", "secure", "wiretap", "compress", "protocol", "keepAlive",
+            "followRedirect", "baseUrl", "headers", "metrics", "proxy", "noProxy", "port", "resolver",
+            "proxyWithSystemProperties", "httpResponseDecoder", "doOnRequest", "doOnResponse", "doOnConnected");
 
     private static final String EXCHANGE = "exchange";
     private static final int MIN_EXCHANGE_ARGUMENTS = 2;
@@ -105,8 +108,12 @@ public class HttpCalls {
         String method = call.getNameAsString();
         // client.close(), httpClient.connectionPool(): закрытие и настройка клиента - не запрос;
         // getClass().getResource("x").openStream(): файл из своих ресурсов, а не обращение по сети
-        if (NOT_REQUEST_METHODS.contains(method) || isLocalResource(scope)) {
+        if (NOT_REQUEST_METHODS.contains(method) || preparation(scope, method)
+                || UrlOrigins.opensUrl(call) && UrlOrigins.protocol(scope) == UrlOrigins.Protocol.LOCAL) {
             return false;
+        }
+        if (method.equals("send") && jettyRequest(scope)) {
+            return call.getArguments().isEmpty();
         }
         if (Types.isKindOf(scope, URL_TYPES).orElse(false)) {
             return HTTP_METHODS.contains(method);
@@ -141,14 +148,44 @@ public class HttpCalls {
         return byMethod || isClientByName(call, scope, receiver, guessByClientName);
     }
 
-    // URL url = loader.getResource(name); url.openStream(): адрес указывает на файл в classpath или на диске
-    private boolean isLocalResource(Expression scope) {
-        Expression value = Nodes.unwrap(scope);
-        Expression source = value.isNameExpr()
-                ? LocalTypes.findInitializer(value).map(Nodes::unwrap).orElse(value)
-                : value;
-        return source.isMethodCallExpr()
-                && LOCAL_RESOURCE_METHODS.contains(source.asMethodCallExpr().getNameAsString());
+    public static boolean preparation(Expression scope, String method) {
+        if (NETTY_CONFIGURATION.contains(method) && reactorClient(scope)) {
+            return true;
+        }
+        if (method.equals("start")) {
+            return LibraryTypes.isType(scope, "org.eclipse.jetty.client.HttpClient")
+                    || LibraryTypes.isType(scope, "org.apache.hc.client5.http.impl.async.CloseableHttpAsyncClient")
+                    || LibraryTypes.isType(scope, "org.apache.http.impl.nio.client.CloseableHttpAsyncClient");
+        }
+        // Jetty GET сразу отдаёт ответ, а POST и newRequest создают изменяемый Request.
+        return (method.equals("newRequest") || method.equals("POST"))
+                && LibraryTypes.isType(scope, "org.eclipse.jetty.client.HttpClient");
+    }
+
+    public static boolean reactorClient(Expression value) {
+        Expression current = value;
+        for (int step = 0; step < 16 && current instanceof MethodCallExpr call && call.getScope().isPresent(); step++) {
+            if (call.getNameAsString().equals("create") && LibrarySymbols.qualified(call, "reactor.netty.http.client.HttpClient")) {
+                return true;
+            }
+            current = Nodes.unwrap(call.getScope().get());
+        }
+        return LibraryTypes.isType(current, "reactor.netty.http.client.HttpClient");
+    }
+
+    public static boolean jettyRequest(Expression value) {
+        Expression receiver = Nodes.unwrap(value);
+        if (LibraryTypes.isType(receiver, "org.eclipse.jetty.client.Request")
+                || LibraryTypes.isType(receiver, "org.eclipse.jetty.client.api.Request")) {
+            return true;
+        }
+        for (int step = 0; step < 16 && receiver instanceof MethodCallExpr call && call.getScope().isPresent(); step++) {
+            receiver = Nodes.unwrap(call.getScope().get());
+            if (call.getNameAsString().equals("newRequest") || call.getNameAsString().equals("POST")) {
+                return LibraryTypes.isType(receiver, "org.eclipse.jetty.client.HttpClient");
+            }
+        }
+        return false;
     }
 
     // Тип неизвестен: судим по имени получателя - apiClient, paymentGateway

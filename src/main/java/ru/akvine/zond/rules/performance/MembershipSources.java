@@ -3,6 +3,7 @@ package ru.akvine.zond.rules.performance;
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.FieldDeclaration;
+import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.Expression;
@@ -134,6 +135,10 @@ public final class MembershipSources {
     }
 
     public Repeated repeated(MethodReferenceExpr reference, Access access) {
+        return repeated(reference, referenceOrigin(reference, access));
+    }
+
+    public Origin referenceOrigin(MethodReferenceExpr reference, Access access) {
         Expression receiver = Nodes.unwrap(reference.getScope());
         Origin origin;
         if (receiver.isTypeExpr()) {
@@ -143,7 +148,28 @@ public final class MembershipSources {
         } else {
             origin = expression(receiver, access, reference, 0);
         }
-        return repeated(reference, origin);
+        return origin;
+    }
+
+    public List<Repeated> returned(Expression function, MethodDeclaration method, Expression search) {
+        Origin origin;
+        if (search instanceof MethodReferenceExpr reference) {
+            origin = referenceOrigin(reference, reference.getIdentifier().equals("containsValue")
+                    ? Access.VALUES : Access.SEARCH);
+        } else if (search instanceof MethodCallExpr call && call.getScope().isPresent()
+                && call.getArguments().size() == 1) {
+            Access access = call.getNameAsString().equals("containsValue") ? Access.VALUES : Access.SEARCH;
+            origin = expression(call.getScope().orElseThrow(), access, call, 0);
+        } else {
+            return List.of();
+        }
+        return origin == null ? List.of() : callers.returned(function, method, origin);
+    }
+
+    public SourceFile sourceOf(Node entry, SourceFile fallback) {
+        CompilationUnit unit = entry.findCompilationUnit().orElse(null);
+        return unit == fallback.unit() ? fallback : sources.stream()
+                .filter(source -> source.unit() == unit).findFirst().orElse(fallback);
     }
 
     public Repeated repeated(Node usage, Origin origin) {

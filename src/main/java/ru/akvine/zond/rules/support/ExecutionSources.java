@@ -26,6 +26,7 @@ public final class ExecutionSources {
             SourceSet origin = options.isTestFile(root, source.path()) ? SourceSet.TEST
                     : options.skipTests() ? SourceSet.APPLICATION_WITHOUT_TESTS : SourceSet.APPLICATION;
             source.unit().setData(ORIGIN, origin);
+            source.unit().getTypes().forEach(TestClasses::index);
         }
     }
 

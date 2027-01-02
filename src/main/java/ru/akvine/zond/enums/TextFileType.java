@@ -23,6 +23,7 @@ import java.util.regex.Pattern;
 @Getter
 public enum TextFileType {
     SQL(FileKind.SQL),
+    QUERY_PLAN(FileKind.SQL),
     PROTOBUF(FileKind.PROTOBUF),
     MONGODB(FileKind.NOSQL),
     CQL(FileKind.NOSQL),
@@ -110,7 +111,7 @@ public enum TextFileType {
     public static boolean isCandidate(Path path, Predicate<FileKind> allowed) {
         String name = lowerName(path);
         if (name.endsWith(".json")) {
-            return allowed.test(FileKind.OPENAPI) || allowed.test(FileKind.KUBERNETES);
+            return allowed.test(FileKind.OPENAPI) || allowed.test(FileKind.KUBERNETES) || allowed.test(FileKind.SQL);
         }
         if (name.endsWith(".xml")) {
             if (POM_NAME.equals(name)) {

@@ -1,8 +1,6 @@
 package ru.akvine.zond.rules.support;
 
-import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.FieldDeclaration;
-import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.Expression;
@@ -12,7 +10,6 @@ import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.ast.expr.UnaryExpr;
 import com.github.javaparser.ast.stmt.BlockStmt;
 import com.github.javaparser.ast.stmt.Statement;
-import com.github.javaparser.ast.stmt.TryStmt;
 import com.github.javaparser.ast.stmt.WhileStmt;
 import java.util.Set;
 
@@ -61,16 +58,21 @@ public final class TaskSignals {
         return initial.isBooleanLiteralExpr() && initial.asBooleanLiteralExpr().getValue();
     }
 
-    /** После перехваченного прерывания или таймаута задача всё ещё может выполняться. */
-    public static BlockStmt successfulRegion(MethodCallExpr wait) {
-        for (Node node = wait.getParentNode().orElse(null); node != null; node = node.getParentNode().orElse(null)) {
-            if (node instanceof LambdaExpr || node instanceof MethodDeclaration) {
-                return null;
-            }
-            if (node instanceof TryStmt attempt && Nodes.isInside(wait, attempt.getTryBlock())
-                    && attempt.getCatchClauses().stream().anyMatch(handler -> !exits(handler.getBody()))) {
-                return attempt.getTryBlock();
-            }
+    public static MethodCallExpr successfulPoll(Expression condition, boolean branch) {
+        Expression value = Nodes.unwrap(condition);
+        if (value instanceof UnaryExpr unary && unary.getOperator() == UnaryExpr.Operator.LOGICAL_COMPLEMENT) {
+            return successfulPoll(unary.getExpression(), !branch);
+        }
+        if (!(value instanceof BinaryExpr test)
+                || test.getOperator() != BinaryExpr.Operator.NOT_EQUALS && test.getOperator() != BinaryExpr.Operator.EQUALS
+                || branch != (test.getOperator() == BinaryExpr.Operator.NOT_EQUALS)) {
+            return null;
+        }
+        Expression read = test.getRight().isNullLiteralExpr() ? test.getLeft()
+                : test.getLeft().isNullLiteralExpr() ? test.getRight() : null;
+        if (read != null && LocalTypes.initialExpression(read) instanceof MethodCallExpr call
+                && Evidence.named(call, "poll", "pollFirst", "pollLast", "peek", "peekFirst", "peekLast")) {
+            return call;
         }
         return null;
     }

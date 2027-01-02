@@ -75,7 +75,13 @@ public class ThisEscapeInConstructorRule extends AbstractRule {
                     continue;
                 }
 
-                Optional<Node> escape = findEscape(thisExpr, constructor).filter(reported::add);
+                Optional<Node> escape = findEscape(thisExpr, constructor);
+                if (escape.isPresent()) {
+                    Node site = ConstructorContainment.publicationSite(escape.get());
+                    if (!reported.add(site) || ConstructorContainment.retained(site, constructor)) {
+                        continue;
+                    }
+                }
                 if (escape.isEmpty() || isScopeOfConstructTree(escape.get(), constructor)) {
                     continue;
                 }

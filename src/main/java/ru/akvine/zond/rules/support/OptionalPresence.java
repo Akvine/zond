@@ -10,6 +10,8 @@ import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.NameExpr;
 
 import ru.akvine.zond.models.SourceFile;
+import ru.akvine.zond.rules.support.optional.JupiterInvocations;
+import ru.akvine.zond.rules.support.optional.JupiterTestInfo;
 import ru.akvine.zond.rules.support.optional.OptionalGetters;
 
 import java.util.IdentityHashMap;
@@ -27,12 +29,18 @@ public final class OptionalPresence {
     private final FieldHistory fields = new FieldHistory();
 
     private final OptionalGetters getters;
+    private final JupiterInvocations callbacks;
 
     public OptionalPresence() {
         this(null);
     }
 
     public OptionalPresence(SourceFile file) {
+        this(file, new JupiterInvocations(java.util.List.of()));
+    }
+
+    public OptionalPresence(SourceFile file, JupiterInvocations callbacks) {
+        this.callbacks = callbacks;
         getters = new OptionalGetters(file);
     }
 
@@ -120,7 +128,8 @@ public final class OptionalPresence {
             return present(Nodes.unwrap(value.asConditionalExpr().getThenExpr()), depth + 1)
                     && present(Nodes.unwrap(value.asConditionalExpr().getElseExpr()), depth + 1);
         }
-        if (value instanceof MethodCallExpr terminal && StreamPresence.proven(terminal)) {
+        if (value instanceof MethodCallExpr terminal
+                && (JupiterTestInfo.hasMethod(terminal, callbacks) || StreamPresence.proven(terminal))) {
             return true;
         }
         if (value instanceof MethodCallExpr unwrap && unwrap.getNameAsString().equals("orElseThrow")

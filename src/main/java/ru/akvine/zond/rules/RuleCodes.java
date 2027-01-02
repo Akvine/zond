@@ -1320,4 +1320,8 @@ public class RuleCodes {
     public static final String INVALID_PAGE_REQUEST_RULE_CODE = "jr:1311";
     public static final String PARALLEL_NULL_SELECTION_RULE_CODE = "jr:1312";
     public static final String FETCH_WITHOUT_OWNER_RULE_CODE = "jr:1313";
+    public static final String REPEATED_DECODING_RULE_CODE = "jr:1314";
+    public static final String MEASURED_DATABASE_COST_RULE_CODE = "jr:1315";
+    public static final String SIMULTANEOUS_COPIES_RULE_CODE = "jr:1316";
+    public static final String LIBRARY_ANNOTATION_CONTRACT_RULE_CODE = "jr:1317";
 }

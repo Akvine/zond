@@ -298,7 +298,7 @@ public class HtmlPrinter implements Printer {
                 .append("<span class=\"badge\">").append(violation.errorLevel()).append("</span>")
                 .append("<span class=\"line\">").append(violation.line() > 0 ? ":" + violation.line() : "").append("</span>")
                 .append("<span class=\"code\">").append(escape(violation.ruleCode())).append("</span>")
-                .append("<span class=\"text\">").append(escape(violation.message())).append(escape(extra));
+                .append("<span class=\"text\">").append(escape(violation.description())).append(escape(extra));
         if (!violation.steps().isEmpty()) {
             html.append("<details><summary>Путь ошибки</summary><ol>");
             violation.steps().forEach(step -> html.append("<li>").append(escape(step.describe())).append("</li>"));

@@ -8,7 +8,6 @@ import ru.akvine.zond.concurrent.ParallelWork;
 import ru.akvine.zond.models.IndexProfile;
 import ru.akvine.zond.models.RuleTiming;
 import ru.akvine.zond.models.Violation;
-import ru.akvine.zond.rules.AbstractFlowRule;
 import ru.akvine.zond.rules.Rule;
 
 /** Распределяет правила между потоками, сохраняя порядок каталога в результате и замерах. */
@@ -51,28 +50,9 @@ public final class RuleExecutor {
             return;
         }
 
-        // Первое правило потока данных строит общую модель. Его потребители идут в той же
-        // задаче, чтобы другие потоки могли проверять независимые правила, пока модель строится.
-        int[] taskStarts = new int[rules.size()];
-        int taskCount = 0;
-        List<Integer> flowRules = new ArrayList<>();
-        for (int index = 0; index < rules.size(); index++) {
-            if (rules.get(index) instanceof AbstractFlowRule) {
-                flowRules.add(index);
-                if (flowRules.size() > 1) {
-                    continue;
-                }
-            }
-            taskStarts[taskCount++] = index;
-        }
-
-        ParallelWork.forEachCancellable(taskCount, threads, cancelled -> task -> {
-            int first = taskStarts[task];
-            if (flowRules.isEmpty() || first != flowRules.getFirst()) {
-                runRule.accept(first);
-                return;
-            }
-            for (int index : flowRules) {
+        List<List<Integer>> tasks = RuleWorkPlan.schedule(rules);
+        ParallelWork.forEachCancellable(tasks.size(), threads, cancelled -> task -> {
+            for (int index : tasks.get(task)) {
                 if (cancelled.getAsBoolean()) {
                     return;
                 }

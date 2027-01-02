@@ -20,6 +20,7 @@ import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.LibraryTypes;
+import ru.akvine.zond.rules.support.ExecutionSources;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.OutboundRequests;
 import ru.akvine.zond.rules.support.ProjectClasses;
@@ -75,12 +76,17 @@ public class UnboundedRequestCollectionRule extends AbstractRule implements Proj
     public List<Violation> checkProject(List<SourceFile> sourceFiles) {
         ProjectClasses classes = ProjectClasses.of(sourceFiles);
         RequestModels inputs = RequestModels.of(sourceFiles);
-        Set<ClassOrInterfaceDeclaration> outbound =
+        Set<TypeDeclaration<?>> outbound =
                 inputs.handlersKnown() ? Set.of() : OutboundRequests.find(sourceFiles, classes);
         Set<VariableDeclarator> checked = inputs.empty() ? Set.of()
                 : RequestCollectionLimits.checks(sourceFiles, classes, RequestModels::accepts);
         List<Violation> violations = new ArrayList<>();
         for (SourceFile file : sourceFiles) {
+            // Имя тестовой заглушки не доказывает, что это объект входящего запроса.
+            // Явная связь с обработчиком сохраняет приоритет над расположением исходника.
+            if (!inputs.handlersKnown() && ExecutionSources.test(file)) {
+                continue;
+            }
             for (ClassOrInterfaceDeclaration type : file.nodesOf(ClassOrInterfaceDeclaration.class)) {
                 if (type.isInterface() || inputs.handlersKnown() && inputs.routes(type).isEmpty()
                         || !inputs.handlersKnown() && (!looksLikeRequest(type) || outbound.contains(type))) {
@@ -98,7 +104,8 @@ public class UnboundedRequestCollectionRule extends AbstractRule implements Proj
                 }
             }
             for (RecordDeclaration record : file.nodesOf(RecordDeclaration.class)) {
-                if (inputs.handlersKnown() ? inputs.routes(record).isEmpty() : !looksLikeRequest(record)) {
+                if (inputs.handlersKnown() ? inputs.routes(record).isEmpty()
+                        : !looksLikeRequest(record) || outbound.contains(record)) {
                     continue;
                 }
                 for (Parameter component : record.getParameters()) {

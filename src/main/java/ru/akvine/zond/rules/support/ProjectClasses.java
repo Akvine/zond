@@ -177,6 +177,10 @@ public final class ProjectClasses {
         if (nested.isPresent()) {
             return nested;
         }
+        Optional<TypeDeclaration<?>> inherited = ProjectDeclarations.of(usage).inheritedMember(simpleName, usage);
+        if (inherited.isPresent() && candidates.stream().anyMatch(type -> type == inherited.get())) {
+            return inherited;
+        }
         // import ru.shop.dto.*
         List<String> wildcards = unit.get().getImports().stream()
                 .filter(declaration -> declaration.isAsterisk() && !declaration.isStatic())

@@ -11,6 +11,8 @@ import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
+import ru.akvine.zond.models.AnalysisCoverage;
+import ru.akvine.zond.models.FindingEvidence;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
@@ -123,7 +125,17 @@ public class MissingBatchProcessingRule extends AbstractRule implements ProjectR
             detail = " Запись выполняется при обработке ошибки. Проверьте стоимость при массовых сбоях."
                     + " Учитывайте, что для отдельных задач может требоваться независимая фиксация результата.";
         }
-        Violation finding = violation(file, DataSteps.location(call), operation + where + "." + detail);
+        List<FindingEvidence.Origin> path = new ArrayList<>();
+        if (origin != null) {
+            AnalysisCoverage.origin(origin.site()).ifPresent(path::add);
+            for (Node intermediate : origin.intermediate()) {
+                AnalysisCoverage.origin(intermediate).ifPresent(path::add);
+            }
+        }
+        path.add(FindingEvidence.Origin.at(file.path(), call));
+        FindingEvidence.Kind basis = origin == null ? FindingEvidence.Kind.INDIVIDUAL : FindingEvidence.Kind.CALL_CHAIN;
+        Violation finding = violation(file, DataSteps.location(call), operation + where + "." + detail)
+                .withEvidence(FindingEvidence.at(DataSteps.location(call), basis, path));
         if (recovery || kind == Kind.MANAGED || origin != null && !origin.exact()) {
             finding = finding.withConfidence(Confidence.SUSPICION);
         }
@@ -134,6 +146,11 @@ public class MissingBatchProcessingRule extends AbstractRule implements ProjectR
             Node start = origin == null ? Loops.enclosingIteration(call).orElse(call) : origin.site();
             if (start != call) {
                 steps.add(start, "Повторение при обработке данных");
+            }
+        }
+        if (origin != null) {
+            for (Node intermediate : origin.intermediate()) {
+                steps.add(intermediate, "Передача элемента на запись");
             }
         }
         steps.add(call, "Вызов " + name + "(...)");

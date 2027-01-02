@@ -32,7 +32,7 @@ public class IteratorNextWithoutHasNextRule extends AbstractRule implements Proj
         List<Violation> findings = new ArrayList<>();
         for (SourceFile source : sources) {
             for (IteratorChecks.Problem problem : problems.getOrDefault(source, List.of())) {
-                if (problem.kind() == IteratorChecks.Kind.NEXT) {
+                if (problem.kind() == IteratorChecks.Kind.NEXT && !SnapshotIterator.firstRead(problem.call())) {
                     findings.add(violation(source, problem.call(), problem.kind().message()));
                 }
             }

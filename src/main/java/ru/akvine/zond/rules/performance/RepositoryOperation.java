@@ -66,7 +66,19 @@ public final class RepositoryOperation {
             return Optional.of(new LoopOperation("Команда MyBatis '" + describeCall(call) + "' в цикле",
                     Confidence.PROBABLE));
         }
-        if (graph.operations().repositoryAccess(call) || DatabaseIterations.repeatedSql(call, graph.operations())) {
+        boolean repository = graph.operations().repositoryAccess(call);
+        if (repository && maxDepth > 0) {
+            // Реальный DAO может делегировать запрос другому объекту. Сохраняем точный адрес операции.
+            for (MethodDeclaration target : graph.targetsOf(call)) {
+                if (target.getBody().isPresent()) {
+                    Optional<CallChains.Found> path = findOperation(call, target);
+                    if (path.isPresent()) {
+                        return Optional.of(through(call, path.get()));
+                    }
+                }
+            }
+        }
+        if (repository || DatabaseIterations.repeatedSql(call, graph.operations())) {
             // Репозиторий, опознанный только по имени объекта (параметр лямбды repository без типа), - не улика
             // уровня "подтверждено"
             return Optional.of(new LoopOperation(
@@ -85,16 +97,20 @@ public final class RepositoryOperation {
         }
 
         // enrich(order) в цикле, а запрос к БД - внутри enrich или еще глубже
-        for (MethodDeclaration target : graph.targetsOf(call)) {
+        for (MethodDeclaration target : graph.repeatedTargets(call)) {
             Optional<CallChains.Found> found = findOperation(call, target);
             if (found.isPresent()) {
-                return Optional.of(new LoopOperation(
-                        "Вызов '" + call.getNameAsString() + "(...)' в цикле приводит к операции с БД '"
-                                + found.get().operation() + "' (через вызов " + found.get().chain() + ")",
-                        found.get().confidence(graph.isExact(call)), found));
+                return Optional.of(through(call, found.get()));
             }
         }
         return Optional.empty();
+    }
+
+    public LoopOperation through(MethodCallExpr call, CallChains.Found path) {
+        String entry = graph.operations().repositoryAccess(call) ? describeCall(call) : call.getNameAsString();
+        return new LoopOperation("Вызов '" + entry + "(...)' в цикле приводит к операции с БД '"
+                + path.operation() + "' (через вызов " + path.chain() + ")",
+                path.confidence(graph.isExact(call)), Optional.of(path));
     }
 
     public Optional<LoopOperation> describe(MethodReferenceExpr reference) {

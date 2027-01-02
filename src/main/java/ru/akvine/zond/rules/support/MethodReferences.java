@@ -62,11 +62,16 @@ public class MethodReferences {
     public List<MethodDeclaration> targets(MethodReferenceExpr reference, ProjectClasses classes) {
         Optional<TypeDeclaration<?>> owner = ReferenceReceiver.owner(reference, classes);
         if (owner.isEmpty()) {
-            return List.of();
+            MethodDeclaration functional = FunctionalDispatch.reference(reference, classes);
+            return functional == null ? List.of() : List.of(functional);
         }
         List<MethodDeclaration> named = declarations(reference, owner.get());
         if (named.size() != 1) {
             return List.of();
+        }
+        MethodDeclaration exact = ReceiverBinding.implementation(reference.getScope(), named.getFirst(), classes);
+        if (exact != null) {
+            return List.of(exact);
         }
         if (named.get(0).getBody().isPresent()) {
             return named;

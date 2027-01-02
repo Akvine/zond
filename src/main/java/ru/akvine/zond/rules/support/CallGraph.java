@@ -9,7 +9,9 @@ import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.FieldAccessExpr;
+import com.github.javaparser.ast.expr.InstanceOfExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.TypePatternExpr;
 import com.github.javaparser.ast.nodeTypes.NodeWithType;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import java.util.ArrayDeque;
@@ -25,6 +27,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import ru.akvine.zond.loaders.ProjectDeclarations;
 import ru.akvine.zond.models.IndexProfile;
 import ru.akvine.zond.models.SourceFile;
@@ -56,6 +59,8 @@ public final class CallGraph {
     private final List<SourceFile> sources;
     private final SourceIndexes.Slot<TransactionCallbacks> templateCallbacks = new SourceIndexes.Slot<>();
     private final SpringBeans.Factories factories;
+    private final Map<MethodCallExpr, Optional<BeanAcquisition.Binding>> acquisitions =
+            Collections.synchronizedMap(new IdentityHashMap<>());
     private final Map<String, List<MethodDeclaration>> byTypeName = new HashMap<>();
     private final Set<String> methodNames = new HashSet<>();
     // Имя метода -> сколько параметров бывает у методов проекта с таким именем
@@ -67,6 +72,12 @@ public final class CallGraph {
     private final Set<MethodCallExpr> linkedSites = Collections.newSetFromMap(new IdentityHashMap<>());
     // Вызовы, цель которых определена разрешением типов: в них анализ уверен
     private final Set<MethodCallExpr> injectedSites = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Set<MethodCallExpr> concreteSites = Collections.newSetFromMap(new IdentityHashMap<>());
+
+    /** Единственный адресат подтверждён выделением объекта, включая возврат из фабрики. */
+    public boolean hasConcreteReceiver(MethodCallExpr site) {
+        return concreteSites.contains(site) && targetsOf(site).size() == 1;
+    }
 
     public boolean isInjected(MethodCallExpr site) {
         return injectedSites.contains(site);
@@ -148,6 +159,37 @@ public final class CallGraph {
 
     public ProjectClasses classes() {
         return classes;
+    }
+
+    public Optional<BeanAcquisition.Binding> acquisition(MethodCallExpr site) {
+        if (!BeanAcquisition.lookup(site)) {
+            return Optional.empty();
+        }
+        Optional<BeanAcquisition.Binding> cached = acquisitions.get(site);
+        if (cached != null) {
+            return cached;
+        }
+        Optional<BeanAcquisition.Binding> found = Optional.ofNullable(BeanAcquisition.resolve(site, classes, factories));
+        acquisitions.putIfAbsent(site, found);
+        return found;
+    }
+
+    /** Инициализаторы прототипов исполняются при каждом запросе, даже если получатель ленивый. */
+    public List<MethodDeclaration> repeatedTargets(MethodCallExpr site) {
+        List<MethodDeclaration> targets = targetsOf(site);
+        if (!BeanAcquisition.lookup(site)) {
+            return targets;
+        }
+        BeanAcquisition.Binding binding = acquisition(site).orElse(null);
+        if (binding == null || binding.repeated().isEmpty()) {
+            return targets;
+        }
+        if (targets.isEmpty()) {
+            return binding.repeated();
+        }
+        List<MethodDeclaration> result = new ArrayList<>(binding.repeated());
+        result.addAll(targets);
+        return result;
     }
 
     public OperationIndex operations() {
@@ -339,12 +381,17 @@ public final class CallGraph {
      * Это фильтр для дальнейшего анализа, достижимость конкретного пути проверяет правило.
      */
     public Set<MethodDeclaration> callersReaching(Collection<MethodDeclaration> goals) {
+        return callersReaching(goals, edge -> true);
+    }
+
+    /** Оставляет только рёбра, по которым конкретный интерпретатор может перенести состояние. */
+    public Set<MethodDeclaration> callersReaching(Collection<MethodDeclaration> goals, Predicate<Call> traversable) {
         Set<MethodDeclaration> reachable = Collections.newSetFromMap(new IdentityHashMap<>());
         reachable.addAll(goals);
         ArrayDeque<MethodDeclaration> pending = new ArrayDeque<>(reachable);
         while (!pending.isEmpty()) {
             for (Call call : callsTo(pending.removeFirst())) {
-                if (reachable.add(call.caller())) {
+                if (traversable.test(call) && reachable.add(call.caller())) {
                     pending.addLast(call.caller());
                 }
             }
@@ -368,7 +415,7 @@ public final class CallGraph {
      * @return true, если метод, на который приходится вызов, найден по типам, а не угадан по именам
      */
     public boolean isExact(MethodCallExpr site) {
-        return exactSites.contains(site);
+        return exactSites.contains(site) && targetsOf(site).size() <= 1;
     }
 
     /**
@@ -414,10 +461,18 @@ public final class CallGraph {
             return;
         }
         List<MethodDeclaration> declared = visible(resolve(site, testing, 0), testing);
+        if (declared.isEmpty()) {
+            MethodDeclaration functional = FunctionalDispatch.invocation(site, classes);
+            if (functional != null && (testing || !testMethods.contains(functional))) {
+                declared = List.of(functional);
+                concreteSites.add(site);
+                exactSites.add(site);
+            }
+        }
         if (!declared.isEmpty()) {
             linkedSites.add(site);
         }
-        List<MethodDeclaration> targets = visible(withImplementations(site, declared), testing);
+        List<MethodDeclaration> targets = visible(withImplementations(site, declared, concreteSites), testing);
         if (declared.size() == 1
                 && declared.getFirst().getBody().isEmpty()
                 && site.getScope().isPresent()
@@ -427,6 +482,8 @@ public final class CallGraph {
             if (bean.isPresent()) {
                 injectedSites.add(site);
                 targets = List.of(bean.get());
+            } else {
+                targets = SpringBeans.available(site.getScope().orElseThrow(), targets, classes, factories);
             }
         }
         if (declared.size() == 1) {
@@ -507,6 +564,12 @@ public final class CallGraph {
     private Optional<ClassOrInterfaceType> resultType(MethodCallExpr call, boolean testing, int depth) {
         if (depth >= MAX_RECEIVER_DEPTH) {
             return Optional.empty();
+        }
+        if (call.getNameAsString().equals("getBean")) {
+            ClassOrInterfaceType service = BeanAcquisition.serviceClass(call, true);
+            if (service != null) {
+                return Optional.of(service);
+            }
         }
         boolean explicit = mayBeProjectMethod(call);
         List<MethodDeclaration> candidates = explicit ? visible(resolve(call, testing, depth + 1), testing) : List.of();
@@ -791,8 +854,29 @@ public final class CallGraph {
 
     // Вызов метода без тела (интерфейс, абстрактный класс) на деле попадает в одну из реализаций
     public List<MethodDeclaration> withImplementations(MethodCallExpr site, List<MethodDeclaration> targets) {
+        return withImplementations(site, targets, null);
+    }
+
+    private List<MethodDeclaration> withImplementations(MethodCallExpr site, List<MethodDeclaration> targets,
+                                                        Set<MethodCallExpr> concrete) {
         List<MethodDeclaration> result = new ArrayList<>();
         for (MethodDeclaration target : targets) {
+            MethodDeclaration exact = ReceiverBinding.implementation(site.getScope().orElse(null), target, classes);
+            if (exact == null && !target.isStatic() && !target.isPrivate() && site.getScope().isPresent()
+                    && LocalTypes.initialExpression(site.getScope().get()) instanceof MethodCallExpr lookup
+                    && lookup.getNameAsString().equals("getBean")) {
+                BeanAcquisition.Binding binding = acquisition(lookup).orElse(null);
+                if (binding != null) {
+                    exact = ReceiverBinding.select(binding.owner(), target);
+                }
+            }
+            if (exact != null) {
+                if (targets.size() == 1 && concrete != null) {
+                    concrete.add(site);
+                }
+                result.add(exact);
+                continue;
+            }
             if (target.getBody().isPresent()) {
                 result.add(target);
                 continue;
@@ -800,10 +884,27 @@ public final class CallGraph {
             TypeDeclaration<?> declared = enclosingType(target).orElse(null);
             if (declared != null) {
                 TypeDeclaration<?> receiver = receiverOf(site, declared);
-                result.addAll(classes.hierarchy().implementations(receiver, target));
+                TypeDeclaration<?> original = patternSource(site);
+                result.addAll(classes.hierarchy().implementations(receiver, target, original));
             }
         }
         return result;
+    }
+
+    /** В «listener instanceof InitializingBean bean» объект обязан удовлетворять обоим типам. */
+    private TypeDeclaration<?> patternSource(MethodCallExpr site) {
+        Expression scope = site.getScope().map(Nodes::unwrap).orElse(null);
+        Expression original;
+        if (scope != null && scope.isNameExpr()
+                && LocalTypes.findDeclaration(scope).orElse(null) instanceof TypePatternExpr pattern
+                && pattern.getParentNode().orElse(null) instanceof InstanceOfExpr test) {
+            original = test.getExpression();
+        } else if (scope != null && scope.isCastExpr()) {
+            original = scope.asCastExpr().getExpression();
+        } else {
+            return null;
+        }
+        return receiverType(Nodes.unwrap(original)).flatMap(classes::resolveType).orElse(null);
     }
 
     public List<MethodDeclaration> overrides(MethodDeclaration method) {

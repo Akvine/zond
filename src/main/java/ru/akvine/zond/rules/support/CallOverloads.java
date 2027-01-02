@@ -83,6 +83,10 @@ public final class CallOverloads {
                 || receiver != null && !(receiver instanceof NameExpr || receiver instanceof MethodCallExpr)) {
             return call.resolve();
         }
+        if (receiver instanceof MethodCallExpr parent && DeclaredResults.known(parent) != null) {
+            ResolvedMethodDeclaration projected = ExactOverloads.projected(call, parent);
+            return projected != null ? projected : call.resolve();
+        }
         CallOverloads index = forOwner(call, false);
         String name = call.getNameAsString();
         Map<Signature, ResolvedMethodDeclaration> overloads = index == null ? null : index.methods.get(name);

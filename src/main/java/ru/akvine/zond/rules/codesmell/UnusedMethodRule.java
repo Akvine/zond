@@ -63,14 +63,18 @@ public class UnusedMethodRule extends AbstractUnusedDeclarationRule {
                 continue;
             }
 
-            // Метод, который вызывается только из мертвого кода, сам мертв: удалять их нужно вместе
+            boolean moduleApi = usages.isModuleApi(method);
+            boolean fromApi = usages.isReachableFromModuleApi(method);
             String reason = callers.isEmpty()
                     ? "нигде " + scope(sourceFile) + " не вызывается"
                     // Имена идут по алфавиту: порядок в множестве от запуска к запуску разный, а текст находки
                     // должен оставаться тем же
                     : "вызывается только из неиспользуемого кода (" + String.join(", ", new TreeSet<>(callers)) + ")";
-            if (usages.isModuleApi(method)) {
+            if (moduleApi) {
                 reason = "не имеет достижимых вызовов в проверенных исходниках и может быть частью публичного API модуля";
+            } else if (fromApi) {
+                reason = "достижим из возможного публичного API модуля, для которого в проверенных исходниках"
+                        + " нет вызовов. Прямые вызовы идут из " + String.join(", ", new TreeSet<>(callers));
             }
             String signature = type.getMethodsByName(method.getNameAsString()).size() > 1
                     ? " (" + method.getSignature().asString() + ")" : "";
@@ -78,7 +82,7 @@ public class UnusedMethodRule extends AbstractUnusedDeclarationRule {
                     "Метод '" + type.getNameAsString() + "." + method.getNameAsString() + "'" + signature + " " + reason + coverage(sourceFile)
                             + ". Перед удалением проверьте вызовы из других модулей, шаблонов и через рефлексию.")
                     // Открытый метод модуля без точки входа - API, его могут вызывать снаружи проекта
-                    .withConfidence(usages.isModuleApi(method) ? Confidence.SUSPICION : null));
+                    .withConfidence(moduleApi || fromApi ? Confidence.SUSPICION : null));
         }
     }
 

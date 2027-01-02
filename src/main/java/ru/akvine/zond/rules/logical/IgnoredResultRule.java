@@ -18,6 +18,7 @@ import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.LibraryResultUsage;
 import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.TestDoubles;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Types;
 
@@ -76,7 +77,7 @@ public class IgnoredResultRule extends AbstractRule {
 
             MethodCallExpr call = statement.getExpression().asMethodCallExpr();
             String method = call.getNameAsString();
-            if (SIDE_EFFECT_METHODS.contains(method) || method.endsWith(EXACT_SUFFIX)
+            if (TestDoubles.intercepted(call) || SIDE_EFFECT_METHODS.contains(method) || method.endsWith(EXACT_SUFFIX)
                     || call.getScope().isEmpty() && !method.equals("copyOf") && !method.equals("copyOfRange")) {
                 continue;
             }

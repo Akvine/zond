@@ -27,7 +27,7 @@ public class BeanScopes {
             Set.of("RequestScope", "SessionScope", "StepScope", "JobScope", "ServerEndpoint");
 
     // Области, в которых экземпляр остается общим для всего приложения
-    private static final List<String> SHARED_SCOPES = List.of("singleton", "application");
+    private static final List<String> SHARED_SCOPES = List.of("singleton", "application", "scope_singleton", "scope_application");
 
     /**
      * @param declaration класс бина либо метод с @Bean
@@ -42,7 +42,7 @@ public class BeanScopes {
         // и WebApplicationContext, и proxyMode
         return Annotations.find(declaration, SCOPE)
                 .map(BeanScopes::scopeName)
-                .filter(name -> SHARED_SCOPES.stream().noneMatch(name::endsWith))
+                .filter(name -> !SHARED_SCOPES.contains(name))
                 .isPresent();
     }
 

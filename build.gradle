@@ -38,7 +38,32 @@ repositories {
 	}
 }
 
+sourceSets {
+	indexer {
+		compileClasspath += sourceSets.main.compileClasspath
+		runtimeClasspath += sourceSets.main.runtimeClasspath
+	}
+}
+
+// Индекс строится только для поставляемого приложения. В IDE и тестах Spring видит обычный classpath.
+def springComponents = tasks.register('springComponents', JavaExec) {
+	group = 'build'
+	description = 'Строит индекс компонентов для быстрого запуска исполняемого JAR.'
+	classpath = sourceSets.indexer.runtimeClasspath
+	mainClass = 'ru.akvine.zond.indexer.SpringComponentIndex'
+	def index = layout.buildDirectory.file('generated/indexer/spring.components')
+	outputs.file(index)
+	args index.get().asFile.absolutePath
+}
+
+tasks.named('bootJar') {
+	from(springComponents) {
+		into 'BOOT-INF/classes/META-INF'
+	}
+}
+
 dependencies {
+	testImplementation sourceSets.indexer.output
 	implementation 'org.springframework.boot:spring-boot-starter'
 	implementation 'org.yaml:snakeyaml'
 	implementation 'tools.jackson.core:jackson-core'
@@ -96,4 +121,21 @@ tasks.register('accuracyTest', Test) {
 			'**/FindingAssessmentTest.class', '**/ReceiverEffectsTest.class', '**/WitnessAndSliceTest.class',
 			'**/CompletionStageOrderingTest.class', '**/IterationBoundsTest.class', '**/InsightsTest.class'
 	shouldRunAfter test
+}
+
+tasks.register('accuracyGate', JavaExec) {
+	group = 'verification'
+	description = 'Проверяет размеченные случаи, полноту, точность, время и память в отдельной JVM.'
+	classpath = sourceSets.test.runtimeClasspath
+	mainClass = 'ru.akvine.zond.rules.quality.AccuracyGate'
+	maxHeapSize = '1024m'
+	jvmArgs '-XX:ActiveProcessorCount=4', '-XX:+UseG1GC', '-Dfile.encoding=UTF-8'
+	systemProperty 'zond.gate.corpus', providers.gradleProperty('zondGateCorpus').getOrElse('')
+	systemProperty 'zond.gate.reference', providers.gradleProperty('zondGateReference').getOrElse('')
+	args layout.buildDirectory.dir('reports/accuracy-gate').get().asFile.absolutePath
+	shouldRunAfter test, accuracyTest
+}
+
+tasks.named('check') {
+	dependsOn 'accuracyGate'
 }

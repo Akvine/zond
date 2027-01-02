@@ -226,9 +226,77 @@ public final class ProjectDeclarations {
         if (!annotationNames.contains(usage.getName().getIdentifier())) {
             return Optional.empty();
         }
-        return find(usage.getNameAsString(), usage)
-                .filter(type -> type instanceof AnnotationDeclaration)
-                .map(type -> (AnnotationDeclaration) type);
+        String name = usage.getNameAsString();
+        Optional<TypeDeclaration<?>> declared = find(name, usage);
+        if (declared.isPresent() || usage.getName().getQualifier().isPresent()) {
+            return declared.filter(AnnotationDeclaration.class::isInstance).map(AnnotationDeclaration.class::cast);
+        }
+        return inheritedMember(name, usage).filter(AnnotationDeclaration.class::isInstance)
+                .map(AnnotationDeclaration.class::cast);
+    }
+
+    /** Вложенное имя может быть унаследовано как самим классом, так и внешним классом. */
+    public Optional<TypeDeclaration<?>> inheritedMember(String name, Node usage) {
+        List<Declaration> candidates = byName.getOrDefault(name, List.of());
+        if (candidates.isEmpty() || candidates.stream().noneMatch(candidate ->
+                candidate.type().getParentNode().orElse(null) instanceof TypeDeclaration<?>)) {
+            return Optional.empty();
+        }
+        for (Node node = usage.getParentNode().orElse(null); node != null; node = node.getParentNode().orElse(null)) {
+            // В заголовке implements ещё не видны собственные унаследованные типы.
+            if (!(node instanceof TypeDeclaration<?> scope) || usage.getParentNode().orElse(null) == scope) {
+                continue;
+            }
+            TypeDeclaration<?> inherited = null;
+            Set<TypeDeclaration<?>> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+            List<TypeDeclaration<?>> queue = new ArrayList<>();
+            queue.add(scope);
+            for (int i = 0; i < queue.size() && i < MAX_ANCESTORS; i++) {
+                TypeDeclaration<?> current = queue.get(i);
+                if (!seen.add(current)) {
+                    continue;
+                }
+                if (current != scope) {
+                    for (Declaration candidate : candidates) {
+                        if (candidate.type().getParentNode().orElse(null) == current) {
+                            if (inherited != null || !visibleMember(current, candidate.type(), scope)) {
+                                return Optional.empty();
+                            }
+                            inherited = candidate.type();
+                        }
+                    }
+                }
+                // Пока строится карта предков, рекурсивно обращаться к ней самой нельзя.
+                for (ClassOrInterfaceType parent : declaredParents(current)) {
+                    find(parent.getNameWithScope(), current).ifPresent(queue::add);
+                }
+            }
+            if (queue.size() > MAX_ANCESTORS) {
+                return Optional.empty();
+            }
+            if (inherited != null) {
+                return Optional.of(inherited);
+            }
+        }
+        return Optional.empty();
+    }
+
+    public Optional<TypeDeclaration<?>> writtenType(ClassOrInterfaceType type) {
+        Optional<TypeDeclaration<?>> declared = find(type.getNameWithScope(), type);
+        return declared.isPresent() || type.getScope().isPresent() ? declared : inheritedMember(type.getNameAsString(), type);
+    }
+
+    private static boolean visibleMember(TypeDeclaration<?> parent, TypeDeclaration<?> member,
+                                          TypeDeclaration<?> child) {
+        if (member.isPrivate()) {
+            return false;
+        }
+        if (member.isPublic() || member.isProtected() || parent.isAnnotationDeclaration()
+                || parent.isClassOrInterfaceDeclaration() && parent.asClassOrInterfaceDeclaration().isInterface()) {
+            return true;
+        }
+        return parent.findCompilationUnit().map(TypeImports::of).map(TypeImports::packageName)
+                .equals(child.findCompilationUnit().map(TypeImports::of).map(TypeImports::packageName));
     }
 
     /**
@@ -282,7 +350,7 @@ public final class ProjectDeclarations {
     public List<TypeDeclaration<?>> parents(TypeDeclaration<?> type) {
         List<TypeDeclaration<?>> parents = new ArrayList<>();
         for (ClassOrInterfaceType parent : declaredParents(type)) {
-            find(parent.getNameWithScope(), type).ifPresent(parents::add);
+            writtenType(parent).ifPresent(parents::add);
         }
         return parents;
     }

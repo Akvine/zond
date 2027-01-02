@@ -48,6 +48,26 @@ public class ResourceFilesTest {
     }
 
     @Test
+    public void onlyRecognizablePropertiesCanFallBackToLatin1(@TempDir Path root) throws IOException {
+        String data = "clé=café";
+        Path primary = Files.writeString(root.resolve("application.properties"), data);
+        Path legacy = Files.writeString(root.resolve("application-fr.properties"), data,
+                java.nio.charset.StandardCharsets.ISO_8859_1);
+        Path yaml = Files.writeString(root.resolve("application.yml"), "clé: café",
+                java.nio.charset.StandardCharsets.ISO_8859_1);
+        Path binary = Files.writeString(root.resolve("application-bin.properties"), data + (char) 0,
+                java.nio.charset.StandardCharsets.ISO_8859_1);
+        assertThat(ResourceLines.read(primary)).containsExactly(data);
+        assertThat(ResourceLines.read(legacy)).containsExactly(data);
+        assertThat(new FileSystemConfigLoader().read(legacy).properties()).singleElement()
+                .satisfies(property -> assertThat(property.value()).isEqualTo("café"));
+        for (Path invalid : List.of(yaml, binary)) {
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> ResourceLines.read(invalid))
+                    .isInstanceOf(java.nio.charset.CharacterCodingException.class);
+        }
+    }
+
+    @Test
     public void acceptsDirectFilesAndIgnoresMissingInputs(@TempDir Path root) throws IOException {
         Path sql = write(root, "target/schema.sql");
         Path properties = write(root, "out/application.properties");

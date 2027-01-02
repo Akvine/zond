@@ -8,6 +8,7 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractTaintRule;
 import ru.akvine.zond.rules.RuleCodes;
+import ru.akvine.zond.rules.support.LibrarySymbols;
 import ru.akvine.zond.rules.support.Taint;
 
 import java.util.ArrayList;
@@ -30,16 +31,18 @@ public class ReflectionFromRequestRule extends AbstractTaintRule {
     }
 
     @Override
-    protected List<Violation> check(SourceFile sourceFile, Taint taint) {
+    public List<Violation> check(SourceFile sourceFile, Taint taint) {
         List<Violation> violations = new ArrayList<>();
         for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
             if (!REFLECTION_METHODS.contains(call.getNameAsString()) || call.getArguments().isEmpty()) {
                 continue;
             }
+            if (call.getNameAsString().equals("forName") && LibrarySymbols.on(call, "java.nio.charset.Charset")) {
+                continue;
+            }
             taint.findSource(call.getArgument(0)).ifPresent(source -> violations.add(violation(taint, sourceFile, call,
-                    "Имя для '" + call.getNameAsString() + "' берется из данных клиента '" + source + "':"
-                            + " клиент сможет создать любой класс или вызвать любой метод приложения;"
-                            + " выбирайте из заранее заданного набора")));
+                    "Имя для '" + call.getNameAsString() + "' зависит от источника '" + source + "'. "
+                            + "Проверьте, что поиск ограничен разрешёнными классами и членами класса.")));
         }
         return violations;
     }

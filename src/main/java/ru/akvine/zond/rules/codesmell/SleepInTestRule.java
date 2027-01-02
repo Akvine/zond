@@ -2,6 +2,7 @@ package ru.akvine.zond.rules.codesmell;
 
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.ErrorLevel;
@@ -50,6 +51,10 @@ public class SleepInTestRule extends AbstractRule {
         boolean elapsed = TIME_DEPENDENT.matcher(test).find() || TIME_DEPENDENT.matcher(call.getArguments().toString()).find();
         String alternative = elapsed ? "Для проверки истечения времени используйте управляемые часы или планировщик."
                 : "При ожидании фоновой операции дождитесь её завершения с ограничением времени.";
+        if (call.findAncestor(LambdaExpr.class).isPresent()) {
+            return "'" + call + "' блокирует поток, выполняющий лямбда-выражение в тесте. "
+                    + "Проверьте, нужна ли для этого сценария реальная задержка.";
+        }
         return "'" + call + "' останавливает поток теста. " + alternative;
     }
 

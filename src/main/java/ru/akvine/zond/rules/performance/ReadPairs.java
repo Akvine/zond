@@ -42,10 +42,10 @@ public final class ReadPairs {
     public record Pair(SourceFile file, Site first, Site second, boolean exact, String guard) {
     }
 
-    public ReadPairs(List<SourceFile> sources) {
+    public ReadPairs(List<SourceFile> sources, ReadCache cache) {
         graph = CallGraph.of(sources);
         changes = new ReadChanges(graph);
-        summaries = new ReadSummaries(graph, ProjectClasses.of(sources), changes);
+        summaries = new ReadSummaries(graph, ProjectClasses.of(sources), changes, cache);
     }
 
     public void forEach(List<SourceFile> sources, boolean acrossMethods, Consumer<Pair> consumer) {

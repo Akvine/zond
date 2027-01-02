@@ -312,6 +312,7 @@ public class UiServer {
                         "threads", String.valueOf(session.getThreads()),
                         "skipTests", String.valueOf(session.isSkipTests()),
                         "changedOnly", String.valueOf(session.isChangedOnly()),
+                        "includeImpacted", String.valueOf(session.isIncludeImpacted()),
                         "branch", Json.text(session.getBranch()),
                         "onlyRules", Json.text(session.getOnlyRules()),
                         "disabledRules", Json.text(session.disabledRulesAsText()),
@@ -484,6 +485,9 @@ public class UiServer {
         session.setThreads(threads);
         session.setSkipTests(TRUE.equals(form.get("skipTests")));
         session.setChangedOnly(changedOnly);
+        if (form.containsKey("includeImpacted")) {
+            session.setIncludeImpacted(TRUE.equals(form.get("includeImpacted")));
+        }
         session.setBranch(branch);
         session.setChangedSince(changedSince);
         session.setExclusions(PathExclusions.parse(form.getOrDefault("exclude", "")));

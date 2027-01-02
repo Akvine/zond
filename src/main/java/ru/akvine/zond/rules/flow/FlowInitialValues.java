@@ -5,6 +5,7 @@ import com.github.javaparser.ast.body.BodyDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
+import com.github.javaparser.ast.body.RecordDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AnnotationExpr;
@@ -41,6 +42,18 @@ public final class FlowInitialValues {
     // Поля объявившего метод класса. Поля volatile не отслеживаются: их меняют другие потоки
     public static FlowFields describeFields(TypeDeclaration<?> owner) {
         List<FlowFields.Field> fields = new ArrayList<>();
+        if (owner instanceof RecordDeclaration record) {
+            for (Parameter component : record.getParameters()) {
+                Type type = component.getType();
+                boolean array = component.isVarArgs();
+                FlowValue value = array ? FlowValue.unknown() : typedUnknown(type);
+                if (!type.isPrimitiveType() && hasAnnotation(component.getAnnotations(), NULLABLE_ANNOTATIONS)) {
+                    value = FlowValue.maybeNull("компонент записи помечен @Nullable", component);
+                }
+                fields.add(new FlowFields.Field(THIS + component.getNameAsString(),
+                        declaredType(type) + (array ? "[]" : ""), type.isPrimitiveType() && !array, value, false, null));
+            }
+        }
         for (BodyDeclaration<?> member : owner.getMembers()) {
             if (!(member instanceof FieldDeclaration field) || field.isVolatile()) {
                 continue;

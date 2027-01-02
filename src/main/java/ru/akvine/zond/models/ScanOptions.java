@@ -78,10 +78,6 @@ public record ScanOptions(
 
     private static final int SINGLE_THREAD = 1;
     private static final String SEPARATOR = "[,;\\s]+";
-    // src/test, tests, javatests (Bazel и Google), integrationTest и testFixtures (Gradle). "it" сюда не входит:
-    // так называют и пакеты (com.company.it)
-    private static final Set<String> TEST_DIRECTORIES = Set.of(
-            "test", "tests", "javatests", "integrationTest", "integration-test", "integration-tests", "testFixtures");
     private static final String SOURCE_DIRECTORY = "src";
     private static final Set<String> BUILD_DIRECTORIES = Set.of("build", "target", "out");
     private static final Set<String> VENDORED_DIRECTORIES = Set.of(
@@ -256,19 +252,7 @@ public record ScanOptions(
      * исходников Gradle (src/internalClusterTest, src/javaRestTest): тестовый код и его ресурсы
      */
     public boolean isTestFile(Path root, Path file) {
-        // Смотрим только на часть пути ниже корня: если сканировать попросили сам каталог test, его и проверяем
-        Path absoluteRoot = root.toAbsolutePath().normalize();
-        Path absoluteFile = file.toAbsolutePath().normalize();
-        Path relative = absoluteFile.startsWith(absoluteRoot) ? absoluteRoot.relativize(absoluteFile) : file;
-        String previous = "";
-        for (Path part : relative) {
-            String name = part.toString();
-            if (TEST_DIRECTORIES.contains(name) || TestPaths.isTestSourceSet(previous, name)) {
-                return true;
-            }
-            previous = name;
-        }
-        return false;
+        return TestPaths.isTestSource(root, file);
     }
 
     /**

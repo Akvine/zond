@@ -15,6 +15,7 @@ import ru.akvine.zond.rules.support.Evidence;
 import ru.akvine.zond.rules.support.Review;
 import ru.akvine.zond.rules.support.SpringBeans;
 import ru.akvine.zond.rules.support.SpringConditions;
+import ru.akvine.zond.rules.support.SpringEnvironments;
 
 import java.util.HashSet;
 import java.util.List;
@@ -30,9 +31,15 @@ public class ProfileSpecificBeanMissingRule extends EnterpriseRule {
     }
 
     @Override
-    protected void inspect(Review scan) {
-        SpringConditions conditions = SpringConditions.of(scan.context());
+    public void inspect(Review scan) {
         List<ClassOrInterfaceDeclaration> beans = scan.classes().all().stream().filter(SpringBeans::isBean).toList();
+        for (SpringEnvironments.Model model : SpringEnvironments.models(scan.context())) {
+            inspect(scan, beans, model);
+        }
+    }
+
+    public void inspect(Review scan, List<ClassOrInterfaceDeclaration> beans, SpringEnvironments.Model model) {
+        SpringConditions conditions = model.conditions();
         Set<String> available = new HashSet<>();
         Set<String> excluded = new HashSet<>();
         for (ClassOrInterfaceDeclaration bean : beans) {
@@ -87,7 +94,9 @@ public class ProfileSpecificBeanMissingRule extends EnterpriseRule {
                 if (!excluded.contains(d.type())) {
                     continue;
                 }
-                scan.report(d.declaredType(), "Условия конфигурации исключают найденные реализации " + d.type());
+                String profile = model.label().isEmpty() ? "" : " для профилей " + model.label();
+                scan.report(d.declaredType(), "Условия конфигурации исключают найденные реализации "
+                        + d.type() + profile);
             }
         }
     }

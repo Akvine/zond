@@ -81,6 +81,10 @@ public record ReadUse(Key key, ReadSource source, ReadConditions conditions, Met
                 before.bind(call, naming(summary)), after.bind(call, naming(summary))));
     }
 
+    public ReadUse withConditionalCache() {
+        return new ReadUse(key, source.conditional(), conditions, origin, before, after);
+    }
+
     public ReadUse between(ReadConditions earlier, ReadConditions later) {
         if (earlier == ReadConditions.ALWAYS && later == ReadConditions.ALWAYS) {
             return this;

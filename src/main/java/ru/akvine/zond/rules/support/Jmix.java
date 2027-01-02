@@ -44,6 +44,10 @@ public class Jmix {
         return methods.contains(call.getNameAsString()) && call.getScope().filter(Jmix::isDataManager).isPresent();
     }
 
+    public boolean isCollection(String type) {
+        return COLLECTIONS.contains(type);
+    }
+
     /**
      * @return true, если повторение только кажется поэлементным: цикл идет по пачкам (каждый шаг - один запрос
      * на всю пачку) либо стрим останавливается на первом же элементе (findFirst, findAny)
@@ -54,7 +58,7 @@ public class Jmix {
             return false;
         }
         if (iteration.get() instanceof ForEachStmt loop) {
-            return COLLECTIONS.contains(LocalTypes.typeName(loop.getVariable().getCommonType()));
+            return isCollection(LocalTypes.typeName(loop.getVariable().getCommonType()));
         }
         if (!(iteration.get() instanceof LambdaExpr lambda)) {
             return false;

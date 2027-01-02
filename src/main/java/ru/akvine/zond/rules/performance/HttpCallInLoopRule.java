@@ -80,6 +80,7 @@ public class HttpCallInLoopRule extends AbstractRule implements ProjectRule {
         CallGraph graph = CallGraph.of(sourceFiles);
         Lifecycle lifecycle = Lifecycle.of(sourceFiles);
         CallbackLoops callbacks = new CallbackLoops(targetJava);
+        ReturnedNetworkCalls returned = new ReturnedNetworkCalls(graph, callbacks, targetJava);
         ProjectClasses classes = ProjectClasses.of(sourceFiles);
         List<Violation> violations = new ArrayList<>();
         for (SourceFile sourceFile : sourceFiles) {
@@ -102,12 +103,14 @@ public class HttpCallInLoopRule extends AbstractRule implements ProjectRule {
             for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
                 // Цикл повторных попыток повторяет один запрос, catch выполняется только при сбое, а вызов,
                 // после которого цикл кончается, уходит один раз
-                if (!callbacks.overData(call, CodeContexts::isRepeatedOverData) || CodeContexts.isInCatch(call)
+                if ((!returned.repeated(call) && !callbacks.overData(call, CodeContexts::isRepeatedOverData))
+                        || CodeContexts.isInCatch(call)
                         || Loops.endsIteration(call)
                         || isConfigurationCode(call)) {
                     continue;
                 }
                 describe(call, graph, classes)
+                        .or(() -> returned.describe(call, value(MAX_CALL_DEPTH)))
                         .filter(problem -> callbacks.mayRepeat(call))
                         .filter(problem -> !NetworkLoopContext.storedTask(call, graph))
                         .filter(problem -> !NetworkLoopContext.simulated(call, problem, graph))
@@ -138,6 +141,14 @@ public class HttpCallInLoopRule extends AbstractRule implements ProjectRule {
     private static final Pattern URL_OPENING = Pattern.compile("\\.open(Stream|Connection)$");
 
     public static String advice(MethodCallExpr call, LoopOperation problem, CallbackLoops callbacks) {
+        if (problem.chain().filter(CallChains.Found::unboundInitializer).isPresent()) {
+            return problem.text() + ". Для повторных сетевых запросов требуется повторная инициализация бина."
+                    + " Проверьте, какой бин получает вызывающий код и какова его область видимости.";
+        }
+        if (problem.chain().filter(CallChains.Found::uncertainResource).isPresent()) {
+            return problem.text() + ". Адрес Spring Resource не определён."
+                    + " Проверьте, поступает ли в цикл удалённый ресурс или локальный файл.";
+        }
         if (problem.confidence() == Confidence.SUSPICION) {
             return problem.text() + ". За запрос передаётся целая группа записей."
                     + " Проверьте, как растёт число групп и сколько записей обычно приходится на один ключ.";
@@ -159,11 +170,19 @@ public class HttpCallInLoopRule extends AbstractRule implements ProjectRule {
     }
 
     public Optional<LoopOperation> describe(MethodCallExpr call, CallGraph graph, ProjectClasses classes) {
+        SpringTestTransport binding = SpringTestTransport.of(call);
+        if (binding == SpringTestTransport.IN_PROCESS || binding == SpringTestTransport.PREPARATION) {
+            return Optional.empty();
+        }
+        if (binding == SpringTestTransport.SERVER && !graph.operations().simulated(call)) {
+            return direct(call, graph, "Вызов exchange() в цикле обращается к серверу через тестовый HTTP-клиент",
+                    Confidence.PROBABLE);
+        }
         Optional<String> direct = describeBlocking(call, graph);
         if (direct.isPresent()) {
             return direct(call, graph, "Сетевой вызов '" + direct.get() + "' в цикле", certainty(direct.get()));
         }
-        List<MethodDeclaration> targets = graph.targetsOf(call);
+        List<MethodDeclaration> targets = graph.repeatedTargets(call);
         if (targets.isEmpty()) {
             return Optional.empty();
         }
@@ -201,11 +220,13 @@ public class HttpCallInLoopRule extends AbstractRule implements ProjectRule {
         for (MethodDeclaration target : targets) {
             int depth = value(MAX_CALL_DEPTH);
             NetworkBatches batches = new NetworkBatches(graph, site, target, depth);
-            Predicate<Node> outside = site instanceof MethodCallExpr call && classes != null
-                    ? FreshArgumentGuards.excluded(call, target, classes) : node -> false;
+            Predicate<Node> outside = ReturnedNetworkCalls.excludeBody(target, site,
+                    site instanceof MethodCallExpr call && classes != null
+                            ? FreshArgumentGuards.excluded(call, target, classes) : node -> false);
             Set<Node> groups = Collections.newSetFromMap(new IdentityHashMap<>());
             Optional<CallChains.Found> individual = CallChains.operationFrom(graph,
-                        new OperationReachability(site), target, depth, edge -> false,
+                        OperationReachability.network(site),
+                        target, depth, edge -> false,
                     node -> describeBlocking(node, graph, site)
                             .filter(operation -> !(site instanceof MethodCallExpr call)
                                     || !NetworkLoopContext.mockedTransport(call, target, node))
@@ -221,12 +242,14 @@ public class HttpCallInLoopRule extends AbstractRule implements ProjectRule {
                 CallChains.Found path = individual.get();
                 Confidence confidence = site instanceof MethodCallExpr call && !path.conditional()
                         && !isLocalOrRemote(path.operation()) ? path.confidence(graph.isExact(call)) : Confidence.PROBABLE;
-                return Optional.of(describePath(text, path, confidence));
+                return Optional.of(describePath(text, path, path.unboundInitializer() || path.uncertainResource()
+                        ? Confidence.SUSPICION : confidence));
             }
             // Не даём целой группе скрыть соседний запрос к единственной записи в другом обработчике.
             if (grouped == null && !groups.isEmpty()) {
                 grouped = CallChains.operationFrom(graph,
-                        new OperationReachability(site), target, depth, edge -> false,
+                        OperationReachability.network(site),
+                        target, depth, edge -> false,
                                 node -> groups.contains(node) ? describeBlocking(node, graph, site) : Optional.empty(), outside)
                         .map(path -> describePath(text, path, Confidence.SUSPICION)).orElse(null);
             }
@@ -254,11 +277,7 @@ public class HttpCallInLoopRule extends AbstractRule implements ProjectRule {
     }
 
     public static Optional<String> describeBlocking(Node node, CallGraph graph, Node site) {
-        Optional<String> operation = graph.operations().network(node);
-        if (operation.isEmpty() || node instanceof MethodCallExpr call && !NetworkResponse.blocking(call, graph, site)) {
-            return Optional.empty();
-        }
-        return operation;
+        return NetworkResponse.describe(node, graph, site);
     }
 
     // Класс настроек выполняется при запуске: clients.inMemory().withClient(id).additionalInformation(...) -

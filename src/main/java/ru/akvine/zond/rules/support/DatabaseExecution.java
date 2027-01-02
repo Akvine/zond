@@ -31,7 +31,8 @@ public final class DatabaseExecution {
 
     public static boolean executes(MethodCallExpr call) {
         String method = call.getNameAsString();
-        if (call.getScope().isEmpty() || !candidate(method)) {
+        boolean byKey = method.equals("get") && call.getArguments().size() >= 2 && call.getArgument(0).isClassExpr();
+        if (call.getScope().isEmpty() || !byKey && !candidate(method)) {
             return false;
         }
         Expression scope = Nodes.unwrap(call.getScope().orElseThrow());
@@ -39,6 +40,10 @@ public final class DatabaseExecution {
             return true;
         }
         String type = LocalTypes.typeOf(scope).orElse("");
+        if (byKey) {
+            return (type.equals("Session") || type.equals("StatelessSession"))
+                    && LibraryTypes.isType(scope, "org.hibernate." + type);
+        }
         if (TEMPLATE.contains(type)) {
             return (DaoApi.templateMethod(method) || method.equals("execute") || method.equals("batchUpdate"))
                     && JdbcBatches.hasSpringContract(scope);
@@ -49,6 +54,9 @@ public final class DatabaseExecution {
         if (JPA_QUERY.contains(type)) {
             return DaoApi.jpaExecution(method) || type.equals("StoredProcedureQuery") && method.equals("execute");
         }
+        if (type.equals("StatelessSession") && !LibraryTypes.isType(scope, "org.hibernate.StatelessSession")) {
+            return false;
+        }
         if (SESSIONS.contains(type)) {
             return ENTITY.contains(method) || !type.equals("EntityManager") && HIBERNATE.contains(method);
         }
@@ -58,7 +66,8 @@ public final class DatabaseExecution {
     /** Изменение состояния объекта может лишь попасть в очередь до flush. */
     public static boolean managedChange(MethodCallExpr call) {
         return MANAGED_CHANGES.contains(call.getNameAsString())
-                && call.getScope().flatMap(LocalTypes::typeOf).filter(SESSIONS::contains).isPresent();
+                && call.getScope().flatMap(LocalTypes::typeOf)
+                .filter(type -> type.equals("Session") || type.equals("EntityManager")).isPresent();
     }
 
     private static boolean candidate(String method) {

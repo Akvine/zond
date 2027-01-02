@@ -7,6 +7,7 @@ import com.github.javaparser.ast.expr.EnclosedExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import ru.akvine.zond.rules.support.CallGraph;
+import ru.akvine.zond.rules.support.HttpCalls;
 import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Loops;
@@ -16,6 +17,7 @@ import ru.akvine.zond.rules.support.concurrent.AwaitedValues;
 import ru.akvine.zond.rules.support.concurrent.DelegatedWaits;
 import ru.akvine.zond.rules.support.concurrent.WaitDependencies;
 
+import java.util.Optional;
 import java.util.Set;
 
 /** Отправка запроса, создание ленивого объекта ответа и ожидание результата — разные события. */
@@ -30,9 +32,21 @@ public final class NetworkResponse {
     private static final Set<String> PUBLISHERS = Set.of("Mono", "Flux");
     private static final Set<String> SYNC_METHODS = Set.of("getForObject", "getForEntity", "postForObject",
             "postForEntity", "postForLocation", "patchForObject", "send");
+    private static final Set<String> REQUEST_BUILDERS = Set.of("get", "head", "post", "put", "patch", "delete",
+            "options", "method", "uri", "retrieve", "body", "headers", "contentType", "accept", "cookie",
+            "attribute", "attributes", "httpRequest", "version", "create", "builder", "mutate");
     private static final Set<String> REST_CLIENT_RESULT = Set.of("body", "toEntity", "toBodilessEntity", "exchange");
 
     private NetworkResponse() {
+    }
+
+    public static Optional<String> describe(Node node, CallGraph graph, Node entry) {
+        Optional<String> operation = graph.operations().network(node);
+        if (operation.isEmpty() || node instanceof MethodCallExpr call
+                && (!ConnectionUse.mayConnect(call, entry) || !blocking(call, graph, entry))) {
+            return Optional.empty();
+        }
+        return operation;
     }
 
     public static boolean blocking(MethodCallExpr request, CallGraph graph, Node caller) {
@@ -45,12 +59,16 @@ public final class NetworkResponse {
         }
         boolean async = contract != null && returns(contract, FUTURES, "java.util.concurrent.");
         boolean reactive = client.equals("WebClient")
+                || receiver != null && client.equals("HttpClient") && HttpCalls.reactorClient(receiver)
                 || contract != null && returns(contract, PUBLISHERS, "reactor.core.publisher.");
         if (!async && !reactive
                 && (SYNC_METHODS.contains(operation) || client.equals("RestTemplate") || client.equals("RestOperations"))) {
             return true;
         }
-        boolean builder = client.equals("OkHttpClient") && operation.equals("newCall") || client.equals("RestClient");
+        // Имя переменной restClient не задаёт семантику постороннего метода, например getStatus().
+        boolean builder = client.equals("OkHttpClient") && operation.equals("newCall")
+                || client.equals("RestClient") && (REQUEST_BUILDERS.contains(operation)
+                        || receiver instanceof MethodCallExpr || REST_CLIENT_RESULT.contains(operation));
         Expression result = request;
         for (MethodCallExpr step = request; step != null; step = next(step)) {
             result = step;
@@ -120,7 +138,8 @@ public final class NetworkResponse {
     }
 
     public static boolean terminal(MethodCallExpr call) {
-        return waits(call) || call.getNameAsString().equals("execute") && call.getArguments().isEmpty();
+        return waits(call) || ResponsePublishers.verifies(call)
+                || call.getNameAsString().equals("execute") && call.getArguments().isEmpty();
     }
 
     public static boolean localWait(Expression site, Expression result, CallGraph graph) {
@@ -133,7 +152,8 @@ public final class NetworkResponse {
                 && (terminal(wait) || DelegatedWaits.accepts(wait, graph))
                 && Loops.enclosingIteration(wait).orElse(null) == iteration && WaitDependencies.immediate(wait, boundary)
                 && AwaitedValues.first(wait, graph, NetworkResponse::terminal,
-                        (source, invocation) -> source == result && invocation == site).isPresent()).isPresent();
+                        (source, invocation) -> source == result && invocation == site, ResponsePublishers::sources)
+                .isPresent()).isPresent();
     }
 
     /** Проверяем тип и форму последнего аргумента, не печатая дерево с URL, сообщениями и комментариями. */

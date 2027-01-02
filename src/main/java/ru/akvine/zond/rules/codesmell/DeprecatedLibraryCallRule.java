@@ -44,8 +44,9 @@ public class DeprecatedLibraryCallRule extends AbstractRule {
         List<Violation> violations = new ArrayList<>();
         for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
             if (contracts.annotations(call).deprecated() && !insideDeprecatedApi(call)) {
-                violations.add(violation(sourceFile, call, "Используемая перегрузка " + call.getNameAsString()
-                        + " помечена @Deprecated в подключённой версии библиотеки. "
+                violations.add(violation(sourceFile, call.getName(), "Используемая перегрузка " + call.getNameAsString()
+                        + " помечена @Deprecated в подключённой версии библиотеки"
+                        + contracts.version(call).map(value -> " " + value).orElse("") + ". "
                         + "Проверьте рекомендованную замену в документации этой версии"));
             }
         }

@@ -14,6 +14,7 @@ import java.math.BigInteger;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
+import ru.akvine.zond.rules.support.ConstantValues;
 import ru.akvine.zond.rules.support.CounterProgression;
 import ru.akvine.zond.rules.support.Nodes;
 
@@ -51,12 +52,44 @@ record LoopInvariant(String counter, long first, long step, IntegralRange head, 
         public void apply(FlowState exit) {
             exit.assign(
                     name,
-                    FlowValue.number(IntegralRange.constant(value, wide)).withReason("сумма по итерациям цикла", site));
+                    FlowValue.number(IntegralRange.constant(value, wide)).withReason("значение после всех итераций цикла", site));
             exit.versions.define(name, new Literal(value, wide));
         }
     }
 
-    // Арифметическая прогрессия. Приведение к разрядности аккумулятора моделирует переполнение Java.
+    /** Приводит a *= k и a = a * k к одной операции без перестановки операндов вычитания. */
+    public record Update(AssignExpr.Operator operator, Expression term) {
+        public static Update from(AssignExpr assignment, String name) {
+            Expression value = Nodes.unwrap(assignment.getValue());
+            if (assignment.getOperator() != AssignExpr.Operator.ASSIGN) {
+                return switch (assignment.getOperator()) {
+                    case PLUS, MINUS, MULTIPLY -> new Update(assignment.getOperator(), value);
+                    default -> null;
+                };
+            }
+            if (!(value instanceof BinaryExpr binary)) {
+                return null;
+            }
+            AssignExpr.Operator operator = switch (binary.getOperator()) {
+                case PLUS -> AssignExpr.Operator.PLUS;
+                case MINUS -> AssignExpr.Operator.MINUS;
+                case MULTIPLY -> AssignExpr.Operator.MULTIPLY;
+                default -> null;
+            };
+            if (operator == null) {
+                return null;
+            }
+            if (CounterProgression.counter(binary.getLeft(), name)) {
+                return new Update(operator, Nodes.unwrap(binary.getRight()));
+            }
+            if (operator != AssignExpr.Operator.MINUS && CounterProgression.counter(binary.getRight(), name)) {
+                return new Update(operator, Nodes.unwrap(binary.getLeft()));
+            }
+            return null;
+        }
+    }
+
+    // Приведение к разрядности аккумулятора моделирует переполнение Java.
     public Accumulator accelerate(
             Statement body, List<Expression> updates, FlowState before, Map<String, String> types) {
         if (last == null || updates.size() != 1) {
@@ -68,8 +101,7 @@ record LoopInvariant(String counter, long first, long step, IntegralRange head, 
         }
         if (!action.isExpressionStmt()
                 || !(action.asExpressionStmt().getExpression() instanceof AssignExpr add)
-                || !(add.getTarget() instanceof com.github.javaparser.ast.expr.NameExpr target)
-                || add.getOperator() != AssignExpr.Operator.PLUS && add.getOperator() != AssignExpr.Operator.MINUS) {
+                || !(add.getTarget() instanceof com.github.javaparser.ast.expr.NameExpr target)) {
             return null;
         }
         String name = target.getNameAsString();
@@ -80,9 +112,16 @@ record LoopInvariant(String counter, long first, long step, IntegralRange head, 
                 || !("int".equals(types.get(name)) || "long".equals(types.get(name)))) {
             return null;
         }
+        Update update = Update.from(add, name);
+        if (update == null) {
+            return null;
+        }
         BigInteger count =
                 BigInteger.valueOf(last).subtract(BigInteger.valueOf(first)).divide(BigInteger.valueOf(step));
-        Expression term = Nodes.unwrap(add.getValue());
+        Expression term = update.term();
+        if (update.operator() == AssignExpr.Operator.MULTIPLY) {
+            return product(term, initial.min(), count, name, types.get(name).equals("long"), action);
+        }
         BigInteger total;
         if (term.isNameExpr() && term.asNameExpr().getNameAsString().equals(counter)) {
             BigInteger pair =
@@ -95,12 +134,25 @@ record LoopInvariant(String counter, long first, long step, IntegralRange head, 
             }
             total = count.multiply(BigInteger.valueOf(term.isIntegerLiteralExpr() ? (int) (long) n : n));
         }
-        if (add.getOperator() == AssignExpr.Operator.MINUS) {
+        if (update.operator() == AssignExpr.Operator.MINUS) {
             total = total.negate();
         }
         BigInteger answer = total.add(BigInteger.valueOf(initial.min()));
         boolean wide = types.get(name).equals("long");
         return new Accumulator(name, wide ? answer.longValue() : answer.intValue(), wide, action);
+    }
+
+    /** Геометрическая прогрессия с переполнением по правилам int или long. Стоимость пропорциональна битам счётчика. */
+    private static Accumulator product(Expression term, long firstValue, BigInteger count,
+                                       String name, boolean wide, Statement site) {
+        Object factor = ConstantValues.evaluate(term).orElse(null);
+        if (!(factor instanceof Integer || factor instanceof Long) || count.signum() < 0) {
+            return null;
+        }
+        BigInteger value = BigInteger.valueOf(((Number) factor).longValue());
+        BigInteger power = value.modPow(count, BigInteger.ONE.shiftLeft(wide ? Long.SIZE : Integer.SIZE));
+        BigInteger result = power.multiply(BigInteger.valueOf(firstValue));
+        return new Accumulator(name, wide ? result.longValue() : result.intValue(), wide, site);
     }
 
     public static LoopInvariant infer(

@@ -7,6 +7,7 @@ import com.github.javaparser.ast.stmt.*;
 import java.beans.Introspector;
 import java.util.*;
 import java.util.regex.Matcher;
+import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation.Step;
 
 /** У каждого persistence context и каждой сущности своя идентичность, не зависящая от имени ссылки. */
@@ -61,8 +62,6 @@ public final class PersistenceFlow {
             "getResultList", "getSingleResult", "getSingleResultOrNull", "getResultStream", "list", "uniqueResult"
     };
     private static final Set<String> QUERY_TERMINALS = Set.of(QUERY_READS);
-    private static final Set<String> TO_MANY = Set.of("OneToMany", "ManyToMany", "ElementCollection");
-    private static final Set<String> TO_ONE = Set.of("OneToOne", "ManyToOne");
 
     private final Review scan;
     private final Kind kind;
@@ -96,6 +95,7 @@ public final class PersistenceFlow {
         boolean transactionBound;
         Map<String, String> managerAliases = Map.of();
         final Set<Integer> injected = new HashSet<>();
+        final Map<TransactionContext, Integer> sessions = new HashMap<>();
         final Set<Integer> opened = new HashSet<>();
         final Set<MethodDeclaration> stack = Collections.newSetFromMap(new IdentityHashMap<>());
 
@@ -103,6 +103,9 @@ public final class PersistenceFlow {
             this.traversal = traversal;
             this.transfers = transfers;
         }
+    }
+
+    public record TransactionContext(int injection, int transaction) {
     }
 
     private record Exit(int value, PersistenceFlow state) {}
@@ -113,6 +116,7 @@ public final class PersistenceFlow {
     private String receiver = "@root.";
     private int receiverId;
     private boolean transactionActive;
+    private int transactionIdentity;
     private String transactionManager = "";
     private final Map<Integer, List<Step>> history = new HashMap<>();
     private final List<Step> calls = new ArrayList<>();
@@ -124,6 +128,7 @@ public final class PersistenceFlow {
     }
 
     private final Map<EntityKey, Integer> managed = new HashMap<>();
+    private PersistenceKeys keys = new PersistenceKeys();
 
     private record Relation(int entity, String name) {}
 
@@ -168,7 +173,7 @@ public final class PersistenceFlow {
         }
         CallGraph graph = scan.graph();
         Set<Node> reported = Collections.newSetFromMap(new IdentityHashMap<>());
-        Map<String, String> managerAliases = repositories ? TransactionFacts.managerAliases(scan) : Map.of();
+        Map<String, String> managerAliases = transactionBound ? TransactionFacts.managerAliases(scan) : Map.of();
         Transfers transfers = new Transfers(graph);
         Set<MethodDeclaration> relevant = targeted ? graph.callersReaching(terminals) : Set.of();
         for (MethodDeclaration method : traversal.roots) {
@@ -181,7 +186,7 @@ public final class PersistenceFlow {
             budget.stack.add(method);
             PersistenceFlow root = new PersistenceFlow(scan, kind, budget, reported);
             BlockStmt body = method.getBody().orElseThrow();
-            root.transactionActive = repositories && TransactionScopes.isInTransaction(body, graph);
+            root.transactionActive = transactionBound && TransactionScopes.isInTransaction(body, graph);
             if (root.transactionActive && graph.callsTo(method).stream()
                     .allMatch(edge -> TransactionScopes.throughProxy(edge.site(), method))) {
                 root.transactionManager = TransactionFacts.namedManager(method);
@@ -210,21 +215,22 @@ public final class PersistenceFlow {
     private static Traversal traversal(Review scan, boolean repositories) {
         Set<MethodDeclaration> seen = Collections.newSetFromMap(new IdentityHashMap<>());
         List<MethodDeclaration> roots = new ArrayList<>();
-        scan.methods()
-                .filter(m -> m.getBody().isPresent()
-                        && m.findFirst(
-                                        MethodCallExpr.class,
-                                        c -> contextOperation(c)
-                                                || repositories
-                                                        && repositoryRead(c)
-                                                        && c.getScope()
-                                                                .flatMap(s ->
-                                                                        RepositoryEntities.entityOf(s, scan.classes()))
-                                                                .isPresent())
-                                .isPresent())
-                .filter(seen::add)
-                .forEach(roots::add);
-        if (roots.isEmpty()) {
+        PersistenceOrigins origins = new PersistenceOrigins(scan);
+        for (SourceFile source : scan.context().sources()) {
+            for (MethodCallExpr call : source.nodesOf(MethodCallExpr.class)) {
+                if (repositories && repositoryRead(call)
+                        && call.getScope().flatMap(scope -> RepositoryEntities.entityOf(scope, scan.classes())).isPresent()) {
+                    origins.supply(call);
+                } else if (!contextOperation(call, origins)) {
+                    continue;
+                }
+                MethodDeclaration method = call.findAncestor(MethodDeclaration.class).orElse(null);
+                if (method != null && method.getBody().isPresent() && seen.add(method)) {
+                    roots.add(method);
+                }
+            }
+        }
+        if (roots.isEmpty() || origins.isEmpty()) {
             return new Traversal(List.of(), Set.of(), Set.of());
         }
         CallGraph graph = scan.graph();
@@ -246,6 +252,9 @@ public final class PersistenceFlow {
                 }
             }
         }
+        // Вызываемые помощники могут получать контекст в аргументе. Фильтруем только точки входа.
+        Set<MethodDeclaration> providers = origins.callers(graph);
+        roots.removeIf(root -> !providers.contains(root));
         return new Traversal(List.copyOf(roots), routes, graph.callersReaching(observable));
     }
 
@@ -356,6 +365,32 @@ public final class PersistenceFlow {
         return call.getArguments().stream().allMatch(argument -> argument.isNameExpr() || argument.isLiteralExpr());
     }
 
+    /** DTO с прямолинейным заполнением полей не разветвляет состояние пути. */
+    public static boolean projection(MethodDeclaration method) {
+        BlockStmt body = method.getBody().orElse(null);
+        if (body == null || body.getStatements().size() != 1 || !(body.getStatement(0) instanceof ReturnStmt result)) {
+            return false;
+        }
+        Expression scope = result.getExpression().orElse(null);
+        while (scope instanceof MethodCallExpr call) {
+            scope = call.getScope().orElse(null);
+        }
+        if (!(scope instanceof ObjectCreationExpr)) {
+            return false;
+        }
+        int remaining = 128;
+        Node.PreOrderIterator nodes = new Node.PreOrderIterator(result);
+        while (nodes.hasNext()) {
+            Node part = nodes.next();
+            if (--remaining < 0 || part instanceof ConditionalExpr || part instanceof SwitchExpr
+                    || part instanceof LambdaExpr || part instanceof ObjectCreationExpr creation
+                    && creation.getAnonymousClassBody().isPresent()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static boolean repositoryRead(MethodCallExpr call) {
         String name = call.getNameAsString();
         return name.startsWith("findBy")
@@ -426,6 +461,10 @@ public final class PersistenceFlow {
     }
 
     private static boolean contextOperation(MethodCallExpr call) {
+        return contextOperation(call, null);
+    }
+
+    private static boolean contextOperation(MethodCallExpr call, PersistenceOrigins origins) {
         if (!OPERATIONS.contains(call.getNameAsString()) || call.getScope().isEmpty()) {
             return false;
         }
@@ -435,7 +474,13 @@ public final class PersistenceFlow {
         }
         Optional<String> type = call.getScope().flatMap(LocalTypes::typeOf);
         if (type.isPresent() && !type.get().equals("var")) {
-            return CONTEXTS.contains(type.get());
+            if (!CONTEXTS.contains(type.get()) || !PersistenceOrigins.allowsContext(call.getScope().orElseThrow())) {
+                return false;
+            }
+            if (origins != null) {
+                origins.supply(call);
+            }
+            return true;
         }
         // Для неизвестного получателя отбрасываем несовместимые перегрузки
         // наподобие Lock.lock(), Matcher.find() и Map.merge(key, value, fn).
@@ -513,6 +558,10 @@ public final class PersistenceFlow {
                 }
                 eval(branch.getCondition());
                 PersistenceFlow yes = fork();
+                if (kind == Kind.SESSION) {
+                    yes.refineLoad(branch.getCondition(), true);
+                    refineLoad(branch.getCondition(), false);
+                }
                 boolean thenContinues = yes.body(branch.getThenStmt());
                 boolean elseContinues = branch.getElseStmt().map(this::body).orElse(true);
                 if (!thenContinues && !elseContinues) {
@@ -526,7 +575,7 @@ public final class PersistenceFlow {
                     continue;
                 }
                 intersect(yes);
-            } else if (kind.checksPendingChanges() && Nodes.isLoop(statement)) {
+            } else if (Nodes.isLoop(statement)) {
                 inspectLoop(statement);
             } else if (statement instanceof SynchronizedStmt synchronizedBlock) {
                 if (!block(synchronizedBlock.getBody())) {
@@ -557,6 +606,10 @@ public final class PersistenceFlow {
             default -> null;
         };
         if (body == null) {
+            return;
+        }
+        if (loop instanceof ForStmt counter && IterationBounds.counterBound(counter) == 0
+                || loop instanceof ForEachStmt each && IterationBounds.upperBound(each.getIterable(), 12) == 0) {
             return;
         }
         PersistenceFlow iteration = fork();
@@ -633,7 +686,7 @@ public final class PersistenceFlow {
         if (!scope.isNameExpr() && !(scope.isFieldAccessExpr() && scope.asFieldAccessExpr().getScope().isThisExpr())) {
             return Optional.empty();
         }
-        int context = eval(scope);
+        int context = currentContext(eval(scope));
         Integer id = names.get(reference(Nodes.unwrap(call.getArgument(0))));
         Entity entity = entities.get(id);
         if (!contexts.contains(context) || closed.contains(context) || entity == null
@@ -641,6 +694,51 @@ public final class PersistenceFlow {
             return Optional.empty();
         }
         return Optional.of(negate != (entity.status == Status.MANAGED));
+    }
+
+    /** Проверка состояния даёт факт только на нужной ветви. Сам getter повторно не вызываем. */
+    public void refineLoad(Expression guard, boolean expected) {
+        Expression value = Nodes.unwrap(guard);
+        if (value instanceof UnaryExpr unary && unary.getOperator() == UnaryExpr.Operator.LOGICAL_COMPLEMENT) {
+            refineLoad(unary.getExpression(), !expected);
+            return;
+        }
+        if (value instanceof BinaryExpr binary && (expected && binary.getOperator() == BinaryExpr.Operator.AND
+                || !expected && binary.getOperator() == BinaryExpr.Operator.OR)) {
+            refineLoad(binary.getLeft(), expected);
+            refineLoad(binary.getRight(), expected);
+            return;
+        }
+        if (!expected || !(value instanceof MethodCallExpr call) || call.getArguments().isEmpty()) {
+            return;
+        }
+        boolean hibernate = call.getNameAsString().equals("isInitialized") && call.getArguments().size() == 1
+                && LibrarySymbols.on(call, "org.hibernate.Hibernate");
+        boolean jpa = call.getNameAsString().equals("isLoaded") && call.getScope().filter(scope ->
+                LocalTypes.typeOf(scope).filter(Set.of("PersistenceUnitUtil", "PersistenceUtil")::contains).isPresent()
+                        || scope instanceof MethodCallExpr util && Evidence.named(util, "getPersistenceUnitUtil", "getPersistenceUtil"))
+                .isPresent();
+        if (!hibernate && !jpa) {
+            return;
+        }
+        Expression test = Nodes.unwrap(call.getArgument(0));
+        Integer owner = names.get(reference(test));
+        if (jpa && call.getArguments().size() == 2 && call.getArgument(1).isStringLiteralExpr()) {
+            if (entities.containsKey(owner)) {
+                loaded.add(owner + "." + call.getArgument(1).asStringLiteralExpr().asString());
+            }
+        } else if (test instanceof MethodCallExpr getter && getter.getArguments().isEmpty()
+                && getter.getScope().isPresent() && getter.getNameAsString().startsWith("get")) {
+            Integer id = names.get(reference(getter.getScope().get()));
+            if (entities.containsKey(id)) {
+                loaded.add(id + "." + Introspector.decapitalize(getter.getNameAsString().substring(3)));
+            }
+        } else if (relations.containsKey(owner)) {
+            Relation relation = relations.get(owner);
+            loaded.add(relation.entity + "." + relation.name);
+        } else if (entities.containsKey(owner)) {
+            loaded.add(owner + ".*");
+        }
     }
 
     private void finishResources(List<Integer> resources, TryStmt statement) {
@@ -658,7 +756,8 @@ public final class PersistenceFlow {
         entities.entrySet().removeIf(e -> !e.getValue().equals(other.entities.get(e.getKey())));
         managed.entrySet().removeIf(e -> !e.getValue().equals(other.managed.get(e.getKey())));
         closed.retainAll(other.closed);
-        loaded.addAll(other.loaded);
+        // Гарантируем инициализацию только после загрузки на всех продолжающихся ветвях.
+        loaded.retainAll(other.loaded);
         if (kind.checksPendingChanges()) {
             // Для риска потери достаточно пути, на котором синхронизации не было.
             dirty.putAll(other.dirty);
@@ -696,7 +795,9 @@ public final class PersistenceFlow {
 
     private PersistenceFlow fork() {
         PersistenceFlow copy = new PersistenceFlow(scan, kind, budget, reported);
+        copy.keys = keys;
         copy.transactionActive = transactionActive;
+        copy.transactionIdentity = transactionIdentity;
         copy.transactionManager = transactionManager;
         copy.exits = exits;
         copy.receiver = receiver;
@@ -775,13 +876,25 @@ public final class PersistenceFlow {
                 .computeIfAbsent(name, ignored -> ++budget.next);
     }
 
+    /** Инъекция EntityManager даёт прокси. При приостановке транзакции у него меняется физический контекст. */
+    public int currentContext(int owner) {
+        if (transactionIdentity == 0 || !budget.injected.contains(owner)) {
+            return owner;
+        }
+        TransactionContext key = new TransactionContext(owner, transactionIdentity);
+        int session = budget.sessions.computeIfAbsent(key, ignored -> ++budget.next);
+        contexts.add(session);
+        budget.injected.add(session);
+        return session;
+    }
+
     private int eval(Expression expression) {
         Expression e = Nodes.unwrap(expression);
         if (e instanceof VariableDeclarationExpr declaration) {
             int id = 0;
             for (VariableDeclarator v : declaration.getVariables()) {
                 id = v.getInitializer().map(this::eval).orElse(0);
-                if (CONTEXTS.contains(LocalTypes.typeName(v.getType()))) {
+                if (PersistenceOrigins.context(v.getType())) {
                     if (id == 0) {
                         id = ++budget.next;
                     }
@@ -808,7 +921,7 @@ public final class PersistenceFlow {
             if (names.containsKey(name)) {
                 return names.get(name);
             }
-            if (LocalTypes.typeOf(e).filter(CONTEXTS::contains).isPresent()) {
+            if (LocalTypes.typeOf(e).filter(CONTEXTS::contains).isPresent() && PersistenceOrigins.allowsContext(e)) {
                 int id = contextIdentity(e, name);
                 names.put(name, id);
                 contexts.add(id);
@@ -838,18 +951,17 @@ public final class PersistenceFlow {
         String method = call.getNameAsString();
         int owner = call.getScope().map(this::eval).orElse(0);
         int[] args = call.getArguments().stream().mapToInt(this::eval).toArray();
-        if (Set.of("openSession", "createEntityManager").contains(method)
-                && call.getScope()
-                        .flatMap(LocalTypes::typeOf)
-                        .filter(t -> t.equals("SessionFactory") || t.equals("EntityManagerFactory"))
-                        .isPresent()) {
+        if ((method.equals("openSession") || method.equals("createEntityManager") || method.equals("getCurrentSession"))
+                && call.getScope().filter(PersistenceOrigins::factory).isPresent()) {
             contexts.add(++budget.next);
-            budget.opened.add(budget.next);
+            if (!method.equals("getCurrentSession")) {
+                budget.opened.add(budget.next);
+            }
             record(budget.next, call, method + "()");
             return budget.next;
         }
         if (contexts.contains(owner) && OPERATIONS.contains(method)) {
-            return operation(owner, call, args);
+            return operation(currentContext(owner), call, args);
         }
         if (call.getScope().orElse(null) instanceof MethodCallExpr get
                 && get.getNameAsString().equals("getTransaction")
@@ -910,11 +1022,8 @@ public final class PersistenceFlow {
             }
         }
         List<MethodDeclaration> targets = scan.graph().targetsOf(call);
-        MethodDeclaration target = targets.size() == 1 ? targets.getFirst() : null;
-        boolean callable = target != null && target.getBody().isPresent()
-                && target.getParameters().size() == args.length
-                && !(TransactionScopes.isAsync(target) && TransactionScopes.throughProxy(call, target))
-                && !budget.stack.contains(target);
+        MethodDeclaration target = PersistenceOrigins.target(targets, call);
+        boolean callable = target != null && !budget.stack.contains(target);
         Entity entity = entities.get(owner);
         PersistenceAccessors.Access effect = callable ? budget.transfers.accessors.find(target).orElse(null) : null;
         if (targets.isEmpty() && args.length <= 1 && !scan.graph().isLinked(call)) {
@@ -944,21 +1053,13 @@ public final class PersistenceFlow {
             loadRelation(relations.get(owner), call);
             return 0;
         }
-        if (method.equals("initialize")
-                && args.length == 1
-                && relations.containsKey(args[0])
-                && call.getScope()
-                        .filter(s -> s.toString().endsWith("Hibernate"))
-                        .isPresent()) {
+        boolean initialize = method.equals("initialize") && args.length == 1
+                && LibrarySymbols.on(call, "org.hibernate.Hibernate");
+        if (initialize && relations.containsKey(args[0])) {
             loadRelation(relations.get(args[0]), call);
             return 0;
         }
-        if (method.equals("initialize")
-                && args.length == 1
-                && entities.containsKey(args[0])
-                && call.getScope()
-                        .filter(s -> s.toString().endsWith("Hibernate"))
-                        .isPresent()) {
+        if (initialize && entities.containsKey(args[0])) {
             PersistenceFlow.Entity value = entities.get(args[0]);
             if (value.status == Status.MANAGED) {
                 loaded.add(args[0] + ".*");
@@ -987,7 +1088,8 @@ public final class PersistenceFlow {
                     return copyFields(call, owner, plan);
                 }
             }
-            if (budget.stack.size() <= MAX_FORWARDING_DEPTH && budget.expandedDepth <= DEPTH && budget.calls > 0) {
+            if (budget.stack.size() <= MAX_FORWARDING_DEPTH && budget.calls > 0
+                    && (budget.expandedDepth <= DEPTH || projection(target))) {
                 return invoke(call, target, owner, args);
             }
             String reason = budget.calls <= 0 ? "число вызовов" : "глубина";
@@ -1123,7 +1225,8 @@ public final class PersistenceFlow {
         budget.calls--;
         budget.stack.add(method);
         PersistenceFlow callee = fork();
-        if (kind == Kind.SESSION && budget.transactionBound) {
+        callee.keys = keys.bind(call, method);
+        if (budget.transactionBound) {
             // Один и тот же помощник может вызываться с транзакцией и без неё. Сохраняем
             // состояние конкретного вызова, после возврата восстанавливаем состояние вызывающего.
             boolean proxy = TransactionScopes.throughProxy(call, method);
@@ -1132,6 +1235,9 @@ public final class PersistenceFlow {
             boolean opens = TransactionScopes.containerManaged(method)
                     || proxy && SpringContexts.entryScope(method).established();
             callee.transactionActive = inherited || opens;
+            if (!inherited && (transactionActive || opens)) {
+                callee.transactionIdentity = ++budget.next;
+            }
             callee.transactionManager = inherited && TransactionScopes.enclosingCallback(call).isEmpty() ? transactionManager
                     : opens ? TransactionFacts.namedManager(method) : "";
         }
@@ -1148,7 +1254,7 @@ public final class PersistenceFlow {
                 callee.names.put(param.getNameAsString(), args[i]);
             }
         }
-        int cost = forwardsCall(method) ? 0 : 1;
+        int cost = forwardsCall(method) || projection(method) ? 0 : 1;
         budget.expandedDepth += cost;
         boolean normal = callee.block(method.getBody().orElseThrow());
         budget.expandedDepth -= cost;
@@ -1472,11 +1578,11 @@ public final class PersistenceFlow {
         if (call.getArguments().size() < 2 || budget.injected.contains(owner) && !transactionActive) {
             return Optional.empty();
         }
-        Expression key = Nodes.unwrap(call.getArgument(1));
-        if (!key.isIntegerLiteralExpr() && !key.isLongLiteralExpr() && !key.isStringLiteralExpr()) {
+        String key = keys.identify(call.getArgument(1));
+        if (key == null) {
             return Optional.empty();
         }
-        return Optional.of(new EntityKey(owner, call.getArgument(0).asClassExpr().getType().asString(), key.toString()));
+        return Optional.of(new EntityKey(owner, call.getArgument(0).asClassExpr().getType().asString(), key));
     }
 
     private void detachAll(int owner, Node site, String action) {
@@ -1527,13 +1633,11 @@ public final class PersistenceFlow {
         if (name.equals("id") || name.equals("class")) {
             return 0;
         }
-        FieldDeclaration field = scan.classes()
-                .find(entity.type)
-                .flatMap(c -> c.getFieldByName(name))
-                .orElse(null);
-        boolean lazy = field != null
-                && (Annotations.hasAny(field, TO_MANY) && !field.toString().contains("EAGER")
-                        || Annotations.hasAny(field, TO_ONE) && field.toString().contains("LAZY"));
+        PersistenceMembers member = PersistenceMembers.find(scan.classes(), entity.type, name, call.getNameAsString());
+        if (member == PersistenceMembers.IDENTIFIER) {
+            return 0;
+        }
+        boolean lazy = member == PersistenceMembers.LAZY;
         boolean proxy = entity.proxy && !loaded.contains(id + ".*");
         if (entity.status == Status.MANAGED) {
             if (proxy) {

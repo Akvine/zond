@@ -17,7 +17,7 @@ import ru.akvine.zond.rules.support.privacy.DiagnosticFlow.RenderFormat;
 import ru.akvine.zond.rules.support.routes.RequestModels;
 
 import java.util.ArrayList;
-import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -28,7 +28,7 @@ public final class ExternalProperties {
     private static final int MAX_SPECIALIZATIONS = 32;
     private final Map<TypeDeclaration<?>, Map<String, Assigned>> fields;
     private final Map<RenderFormat, Map<TypeDeclaration<?>, List<RenderShape>>> visited =
-            new EnumMap<>(RenderFormat.class);
+            new HashMap<>();
 
     public ExternalProperties(Map<TypeDeclaration<?>, Map<String, Assigned>> fields) {
         this.fields = fields;
@@ -91,7 +91,7 @@ public final class ExternalProperties {
                 continue;
             }
             if (assignments != null && assignments.get(property.name()) == Assigned.PROTECTED
-                    && (format != RenderFormat.JACKSON || !protectingSetter(property))) {
+                    && (!format.jackson() || !protectingSetter(property))) {
                 assignments.put(property.name(), Assigned.PLAIN);
             }
             visit(RenderShapes.of(property.type(), bindings), format, depth + 1);
@@ -130,7 +130,7 @@ public final class ExternalProperties {
     }
 
     public static boolean accepted(ValidationProperty property, RenderFormat format) {
-        return switch (format) {
+        return switch (format.codec()) {
             case GSON -> !(property.annotations() instanceof FieldDeclaration field && field.isTransient());
             case JACKSON -> !JacksonProperties.hidden(property.owner(), property.annotations(), property.name(),
                     JacksonProperties.Direction.INPUT);

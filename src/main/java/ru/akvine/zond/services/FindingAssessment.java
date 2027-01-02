@@ -36,7 +36,9 @@ public final class FindingAssessment {
         Set<Site> definiteNulls = new HashSet<>();
         List<Violation> assessed = new ArrayList<>(issues.size());
         for (Violation issue : issues) {
-            Violation result = calibration.apply(weigh(issue));
+            Violation weighted = weigh(issue);
+            FindingEvidence evidence = weighted.evidence().withContext(coverage.context(weighted));
+            Violation result = calibration.apply(evidence == weighted.evidence() ? weighted : weighted.withEvidence(evidence));
             if (result.ruleCode().equals(RuleCodes.ALWAYS_NULL_DEREFERENCE_RULE_CODE)
                     && result.confidenceOrDefault() == Confidence.CONFIRMED && direct(result)) {
                 definiteNulls.add(Site.of(result));
@@ -59,13 +61,14 @@ public final class FindingAssessment {
         if (coverage.incompleteBody(issue.file(), issue.line())) {
             return limited(issue, "В этом методе пропущена инструкция с синтаксической ошибкой.");
         }
-        if (coverage.missingInputs() && ABSENCE_RULES.contains(issue.ruleCode())) {
+        if (ABSENCE_RULES.contains(issue.ruleCode()) && coverage.incompleteUsages(issue.file())) {
             return limited(issue, "Поиск использований ограничен доступным кодом и зависимостями.");
         }
-        if (issue.evidence().kind() == FindingEvidence.Kind.CALL_CHAIN
-                && (coverage.limited(issue.file(), issue.line()) || issue.evidence().origins().stream()
-                .anyMatch(origin -> coverage.limited(origin.file(), origin.line())))) {
-            return limited(issue, "На этом участке не удалось завершить межпроцедурный анализ.");
+        if (issue.evidence().kind() == FindingEvidence.Kind.CALL_CHAIN) {
+            List<String> gaps = coverage.limitations(issue);
+            if (!gaps.isEmpty()) {
+                return limited(issue, "Неполный анализ пути · " + String.join(", ", gaps.stream().limit(3).toList()) + ".");
+            }
         }
         return issue;
     }

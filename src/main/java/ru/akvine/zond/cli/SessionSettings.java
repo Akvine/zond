@@ -68,6 +68,7 @@ public class SessionSettings {
      * Показывать находки только в измененных файлах: по данным git, а без него - по хешам файлов
      */
     private boolean changedOnly;
+    private boolean includeImpacted;
 
     /**
      * Ветка, в которой проверяются только зафиксированные изменения. Пустая строка оставляет рабочую копию.

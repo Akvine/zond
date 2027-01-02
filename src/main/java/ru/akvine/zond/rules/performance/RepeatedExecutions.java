@@ -38,10 +38,23 @@ public final class RepeatedExecutions {
     private final Map<MethodDeclaration, Optional<Origin>> origins = new IdentityHashMap<>();
     private Map<MethodDeclaration, Origin> references;
 
-    public record Origin(Node site, String place, boolean exact) {
+    public record Origin(Node site, String place, boolean exact, List<Node> intermediate) {
+        public Origin(Node site, String place, boolean exact) {
+            this(site, place, exact, List.of());
+        }
     }
 
-    public record Step(MethodDeclaration method, boolean exact, int depth) {
+    public record Step(MethodDeclaration method, boolean exact, int depth, Step previous, Node edge) {
+        public List<Node> intermediate() {
+            if (edge == null) {
+                return List.of();
+            }
+            List<Node> path = new java.util.ArrayList<>(depth);
+            for (Step step = this; step.edge() != null; step = step.previous()) {
+                path.add(step.edge());
+            }
+            return List.copyOf(path);
+        }
     }
 
     public RepeatedExecutions(CallGraph graph, int targetJava) {
@@ -94,7 +107,7 @@ public final class RepeatedExecutions {
     public Optional<Origin> find(MethodDeclaration start) {
         Set<MethodDeclaration> seen = Collections.newSetFromMap(new IdentityHashMap<>());
         Deque<Step> work = new ArrayDeque<>();
-        work.add(new Step(start, true, 0));
+        work.add(new Step(start, true, 0, null, null));
         int remaining = MAX_CALLS;
         while (!work.isEmpty()) {
             Step step = work.removeFirst();
@@ -103,7 +116,7 @@ public final class RepeatedExecutions {
             }
             Origin reference = references().get(step.method());
             if (reference != null) {
-                return Optional.of(new Origin(reference.site(), reference.place(), reference.exact() && step.exact()));
+                return Optional.of(new Origin(reference.site(), reference.place(), reference.exact() && step.exact(), step.intermediate()));
             }
             for (CallGraph.Call edge : graph.callsTo(step.method())) {
                 if (--remaining < 0) {
@@ -115,10 +128,10 @@ public final class RepeatedExecutions {
                 }
                 boolean exact = step.exact() && graph.isExact(call);
                 if (repeated(call)) {
-                    return Optional.of(new Origin(call, place(edge.caller()), exact));
+                    return Optional.of(new Origin(call, place(edge.caller()), exact, step.intermediate()));
                 }
                 if (step.depth() + 1 < MAX_DEPTH && !CodeContexts.isDeferred(call) && !seen.contains(edge.caller())) {
-                    work.addLast(new Step(edge.caller(), exact, step.depth() + 1));
+                    work.addLast(new Step(edge.caller(), exact, step.depth() + 1, step, call));
                 }
             }
         }

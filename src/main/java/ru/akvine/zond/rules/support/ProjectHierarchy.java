@@ -36,6 +36,11 @@ public final class ProjectHierarchy {
     }
 
     public List<MethodDeclaration> implementations(TypeDeclaration<?> receiver, MethodDeclaration contract) {
+        return implementations(receiver, contract, null);
+    }
+
+    public List<MethodDeclaration> implementations(TypeDeclaration<?> receiver, MethodDeclaration contract,
+                                                    TypeDeclaration<?> constraint) {
         if (contract.isStatic() || contract.isPrivate()) {
             return List.of();
         }
@@ -53,7 +58,7 @@ public final class ProjectHierarchy {
             if (!seen.add(type)) {
                 continue;
             }
-            if (type != receiver || !declaredHere) {
+            if ((type != receiver || !declaredHere) && satisfies(type, constraint)) {
                 for (MethodDeclaration method : candidates(type, contract)) {
                     if (method != contract && method.getBody().isPresent()
                             && MethodSignatures.overridesIn(method, contract, type) && added.add(method)) {
@@ -64,6 +69,11 @@ public final class ProjectHierarchy {
             queue.addAll(children(type));
         }
         return results;
+    }
+
+    public static boolean satisfies(TypeDeclaration<?> type, TypeDeclaration<?> constraint) {
+        return constraint == null || type == constraint
+                || ProjectDeclarations.of(type).ancestors(type).stream().anyMatch(parent -> parent == constraint);
     }
 
     /** Base может реализовать метод, хотя implements записан только у его дочернего класса. */

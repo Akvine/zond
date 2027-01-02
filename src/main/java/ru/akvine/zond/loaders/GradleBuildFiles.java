@@ -27,7 +27,7 @@ import static ru.akvine.zond.parsers.GradleScript.substitute;
  * <p>
  * Понимаются записи 'group:name:version', group: 'g', name: 'n', version: 'v', ссылки libs.spring.boot.web на
  * каталог версий, версии из свойств ($springVersion, ${springVersion}) и BOM: platform('g:n:v') и плагин
- * org.springframework.boot с версией. Тестовые конфигурации (testImplementation и другие) пропускаются. Скрипты
+ * org.springframework.boot с версией. Тестовые конфигурации доступны отдельно от основного кода. Скрипты
  * Gradle - это код, и все его возможности здесь не повторить: для разрешения типов хватает и такого разбора
  */
 final class GradleBuildFiles {
@@ -39,13 +39,17 @@ final class GradleBuildFiles {
 
     // Конфигурации, которые попадают в код приложения
     private static final String CONFIGURATIONS =
-            "(?:implementation|api|compile|compileOnly|compileOnlyApi|runtimeOnly|runtime|provided|providedCompile)";
+            "(?:implementation|api|compile|compileOnly|compileOnlyApi|provided|providedCompile)";
     private static final Pattern TEST_CONFIGURATION = Pattern.compile(
             "(?m)^\\h*test(Implementation|CompileOnly|Compile|Api)\\b");
     private static final Pattern MAP_FIELD = Pattern.compile("^\\h*\\w+\\h*[:=]");
+    private static final Set<String> EXPORTED = Set.of("api", "compile", "compileOnlyApi");
     private static final Pattern PROJECT = Pattern.compile(
-            "(?m)^\\s*" + CONFIGURATIONS + "\\s*\\(?\\s*project\\s*\\(?\\s*(?:path\\s*[:=]\\s*)?['\"]"
-                    + "(:[\\w.-]+(?::[\\w.-]+)*)['\"]");
+            "(?m)^\\h*(" + CONFIGURATIONS + ")\\h*\\(?\\h*(testFixtures\\h*\\(\\h*)?"
+                    + "(?:project\\h*\\(?\\h*(?:path\\h*[:=]\\h*)?['\"]:?([\\w.-]+(?::[\\w.-]+)*)['\"]"
+                    + "|projects\\.([\\w.]+)\\h*(?=\\)|$))");
+    private static final Pattern FIXTURE_CONFIGURATION = Pattern.compile(
+            "^testFixtures(Api|Implementation|CompileOnlyApi|CompileOnly)\\b");
     private static final Pattern CLASSPATH = Pattern.compile("^" + CONFIGURATIONS + "\\b");
     private static final Pattern CATALOG_NOTATION = Pattern.compile(
             "(?m)^\\s*" + CONFIGURATIONS + "\\s*\\(?\\s*(?:platform\\(|enforcedPlatform\\()?\\s*libs\\.([\\w.]+)");
@@ -71,7 +75,10 @@ final class GradleBuildFiles {
      * @param dependencies зависимости кода приложения
      * @param platforms    BOM, которые задают версии
      */
-    public record Declared(List<Coordinate> dependencies, List<Coordinate> platforms) {
+    public record Declared(List<Coordinate> dependencies, List<Coordinate> platforms, Set<Coordinate> exported) {
+        public Declared(List<Coordinate> dependencies, List<Coordinate> platforms) {
+            this(dependencies, platforms, Set.of());
+        }
 
         public boolean isEmpty() {
             return dependencies.isEmpty() && platforms.isEmpty();
@@ -81,11 +88,29 @@ final class GradleBuildFiles {
     private GradleBuildFiles() {
     }
 
-    public record Locks(Map<String, String> compile, Map<String, String> testCompile) {
-        public static final Locks EMPTY = new Locks(Map.of(), Map.of());
+    public record Locks(Map<String, String> compile, Map<String, String> testCompile,
+                        Map<String, String> fixtureCompile) {
+        public static final Locks EMPTY = new Locks(Map.of(), Map.of(), Map.of());
     }
 
-    public record Module(Declared libraries, Declared tests, List<Path> projects, Locks locks) {}
+    public record ProjectEdge(Path target, String scope) {}
+
+    public record Module(Declared libraries, Declared tests, List<ProjectEdge> projects, Locks locks,
+                         GradlePlatforms mainVersions, GradlePlatforms testVersions) {
+        public Locks selectedVersions(MavenClasspathResolver resolver) {
+            Map<String, String> main = mainVersions.forced(resolver);
+            Map<String, String> tests = testVersions.forced(resolver);
+            if (main.isEmpty() && tests.isEmpty()) {
+                return locks;
+            }
+            Map<String, String> compile = new HashMap<>(main);
+            compile.putAll(locks.compile());
+            Map<String, String> test = new HashMap<>(main);
+            test.putAll(tests);
+            test.putAll(locks.testCompile());
+            return new Locks(Map.copyOf(compile), Map.copyOf(test), locks.fixtureCompile());
+        }
+    }
 
     public record Scripts(String production, String tests) {}
 
@@ -94,54 +119,121 @@ final class GradleBuildFiles {
         return modules(BuildDescriptors.find(root));
     }
 
+    public static Map<String, String> variables(GradleLayout layout, Path module) {
+        Path build = layout.root(module);
+        Map<String, String> result = new HashMap<>();
+        readProperties(module.resolve(PROPERTIES_FILE), result);
+        readVariables(layout.scripts().getOrDefault(module, ""), result);
+        if (!module.equals(build)) {
+            readProperties(build.resolve(PROPERTIES_FILE), result);
+            readVariables(layout.scripts().getOrDefault(build, ""), result);
+        }
+        return result;
+    }
+
     public static Map<Path, Module> modules(BuildDescriptors descriptors) {
         Map<Path, Module> modules = new LinkedHashMap<>();
         GradleLayout layout = new GradleLayout(descriptors.directory(), descriptors.gradle());
         for (Map.Entry<Path, String> script : layout.scripts().entrySet()) {
             Path module = script.getKey();
-            String text = GradleScript.declarations(script.getValue());
+            List<GradleScript.Statement> raw = layout.declarations(module);
+            List<GradleScript.Statement> declarations = new GradleConfigurations(raw).normalize(raw);
+            String text = declarations(declarations, false);
             Path build = layout.root(module);
-            Map<String, String> variables = new HashMap<>();
-            readProperties(module.resolve(PROPERTIES_FILE), variables);
-            readVariables(script.getValue(), variables);
-            readProperties(build.resolve(PROPERTIES_FILE), variables);
-            readVariables(layout.scripts().getOrDefault(build, ""), variables);
+            Map<String, String> variables = variables(layout, module);
             Map<String, Coordinate> catalog = new HashMap<>();
             readCatalog(build.resolve(CATALOG), catalog);
             readCatalog(module.resolve(CATALOG), catalog);
-            List<Path> projects = new ArrayList<>();
-            Matcher dependency = PROJECT.matcher(text);
-            while (dependency.find()) {
-                Path target = build.resolve(dependency.group(1).substring(1).replace(':', '/')).normalize();
-                if (target.startsWith(build)) {
-                    projects.add(target);
-                }
-            }
+            List<ProjectEdge> projects = new ArrayList<>();
             Scripts scripts = separateTests(text);
-            Declared declared = readDeclarations(scripts.production(), variables, catalog);
+            Declared declared = dependencies(layout, module, scripts.production(), variables, catalog, projects, false);
             List<Coordinate> platforms = new ArrayList<>(declared.platforms());
             JmixBom.version(script.getValue(), false)
                     .or(() -> JmixBom.version(layout.parentScript(module), true))
                     .filter(version -> !version.isEmpty())
                     .map(version -> new Coordinate("io.jmix.bom", "jmix-bom", substitute(version, variables)))
                     .ifPresent(platforms::add);
-            List<Coordinate> external = new ArrayList<>();
-            for (Coordinate library : declared.dependencies()) {
-                Path target = library.classifier().isEmpty() && library.extension().isEmpty()
-                        ? layout.included(module, library) : null;
-                if (target != null) {
-                    projects.add(target);
-                } else {
-                    external.add(library);
-                }
+            Locks locks = lockedVersions(module);
+            Path fixtures = module.resolve("src/testFixtures");
+            String fixtureText = declarations(declarations, true);
+            boolean fixtureModule = !declarations(raw, true).isBlank()
+                    || Files.isDirectory(fixtures) && (text.contains("java-test-fixtures") || !fixtureText.isBlank());
+            if (fixtureModule) {
+                List<ProjectEdge> parents = new ArrayList<>();
+                parents.add(new ProjectEdge(module, ""));
+                Declared fixture = dependencies(layout, module, fixtureText, variables, catalog, parents, false);
+                modules.put(fixtures, new Module(fixture, new Declared(List.of(), List.of()), parents,
+                        new Locks(locks.fixtureCompile(), Map.of(), Map.of()),
+                        GradlePlatforms.read(layout, module, variables, GradlePlatforms.Scope.FIXTURES),
+                        new GradlePlatforms()));
             }
             Declared tests = new Declared(List.of(), List.of());
             if (Files.isDirectory(module.resolve("src/test"))) {
-                tests = readDeclarations(scripts.tests(), variables, catalog);
+                tests = dependencies(layout, module, scripts.tests(), variables, catalog, projects, true);
+                if (fixtureModule) {
+                    projects.add(new ProjectEdge(fixtures, "test"));
+                }
             }
-            modules.put(module, new Module(new Declared(external, platforms), tests, projects, lockedVersions(module)));
+            Declared main = new Declared(declared.dependencies(), platforms, declared.exported());
+            modules.put(module, new Module(main, tests, projects, locks,
+                    GradlePlatforms.read(layout, module, variables, GradlePlatforms.Scope.MAIN),
+                    GradlePlatforms.read(layout, module, variables, GradlePlatforms.Scope.TEST)));
         }
         return modules;
+    }
+
+    public static String declarations(List<GradleScript.Statement> statements, boolean fixtures) {
+        StringBuilder text = new StringBuilder();
+        for (GradleScript.Statement item : statements) {
+            if (item.constraint()) {
+                continue;
+            }
+            Matcher fixture = FIXTURE_CONFIGURATION.matcher(item.text());
+            if (fixture.find()) {
+                if (fixtures) {
+                    String scope = fixture.group(1);
+                    text.append(Character.toLowerCase(scope.charAt(0))).append(scope.substring(1))
+                            .append(item.text().substring(fixture.end())).append('\n');
+                }
+            } else if (!fixtures) {
+                text.append(item.text()).append('\n');
+            }
+        }
+        return text.toString();
+    }
+
+    public static Declared dependencies(GradleLayout layout, Path module, String text, Map<String, String> variables,
+                                        Map<String, Coordinate> catalog, List<ProjectEdge> projects, boolean test) {
+        Matcher dependency = PROJECT.matcher(text);
+        while (dependency.find()) {
+            Path target = dependency.group(3) == null ? layout.accessor(module, dependency.group(4))
+                    : layout.project(module, dependency.group(3));
+            if (target != null) {
+                if (dependency.group(2) != null) {
+                    target = target.resolve("src/testFixtures");
+                }
+                projects.add(new ProjectEdge(target, scope(test, EXPORTED.contains(dependency.group(1)))));
+            }
+        }
+        Declared declared = readDeclarations(text, variables, catalog);
+        List<Coordinate> external = new ArrayList<>();
+        for (Coordinate library : declared.dependencies()) {
+            Path target = library.classifier().isEmpty() && library.extension().isEmpty()
+                    ? layout.included(module, library) : null;
+            if (target == null) {
+                external.add(library);
+            } else {
+                projects.add(new ProjectEdge(target, scope(test, declared.exported().contains(library))));
+            }
+        }
+        return new Declared(external, declared.platforms(), declared.exported());
+    }
+
+    public static String scope(boolean test, boolean exported) {
+        if (test) {
+            return "test";
+        }
+        return exported ? "" : "implementation";
     }
 
     // Убираем из основного скрипта всю тестовую зависимость, включая platform(...) на следующей строке.
@@ -189,6 +281,7 @@ final class GradleBuildFiles {
     public static Locks lockedVersions(Path directory) {
         Map<String, String> compile = new HashMap<>();
         Map<String, String> testCompile = new HashMap<>();
+        Map<String, String> fixtureCompile = new HashMap<>();
         readText(directory.resolve("gradle.lockfile")).ifPresent(text -> text.lines().forEach(line -> {
             String[] entry = line.strip().split("=", 2);
             if (entry.length != 2 || entry[0].startsWith("#")) {
@@ -203,10 +296,11 @@ final class GradleBuildFiles {
                 switch (configuration.strip()) {
                     case "compileClasspath" -> compile.put(module, parts[2]);
                     case "testCompileClasspath" -> testCompile.put(module, parts[2]);
+                    case "testFixturesCompileClasspath" -> fixtureCompile.put(module, parts[2]);
                 }
             }
         }));
-        return new Locks(Map.copyOf(compile), Map.copyOf(testCompile));
+        return new Locks(Map.copyOf(compile), Map.copyOf(testCompile), Map.copyOf(fixtureCompile));
     }
 
     public static Declared read(String text, Map<String, String> variables, Map<String, Coordinate> catalog) {
@@ -216,17 +310,27 @@ final class GradleBuildFiles {
     private static Declared readDeclarations(String text, Map<String, String> variables, Map<String, Coordinate> catalog) {
         List<Coordinate> dependencies = new ArrayList<>();
         List<Coordinate> platforms = new ArrayList<>();
+        Set<Coordinate> exported = new HashSet<>();
         text.lines().filter(line -> CLASSPATH.matcher(line).find())
                 .map(line -> GradleLibrary.parse(line, variables))
                 .flatMap(Optional::stream)
                 .filter(library -> !library.platform())
-                .map(GradleBuildFiles::coordinate)
-                .forEach(dependencies::add);
+                .forEach(library -> {
+                    Coordinate coordinate = coordinate(library);
+                    dependencies.add(coordinate);
+                    if (EXPORTED.contains(library.scope())) {
+                        exported.add(coordinate);
+                    }
+                });
         Matcher alias = CATALOG_NOTATION.matcher(text);
         while (alias.find()) {
             Coordinate coordinate = catalog.get(normalize(alias.group(1)));
             if (coordinate != null) {
                 dependencies.add(coordinate);
+                Matcher config = CLASSPATH.matcher(alias.group().stripLeading());
+                if (config.find() && EXPORTED.contains(config.group())) {
+                    exported.add(coordinate);
+                }
                 if (alias.group().contains("platform(") || alias.group().contains("enforcedPlatform(")) {
                     platforms.add(coordinate);
                 }
@@ -241,7 +345,7 @@ final class GradleBuildFiles {
             Set<Coordinate> excluded = platforms.size() == 1 ? Set.of(platforms.getFirst()) : new HashSet<>(platforms);
             dependencies.removeAll(excluded);
         }
-        return new Declared(dependencies, platforms);
+        return new Declared(dependencies, platforms, Set.copyOf(exported));
     }
 
     private static Coordinate coordinate(GradleLibrary library) {

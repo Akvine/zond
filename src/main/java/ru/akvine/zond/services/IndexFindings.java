@@ -59,8 +59,7 @@ public final class IndexFindings {
         String message = first.message() + " Аналогичный поиск на строках " + locations + ".";
         FindingEvidence proof = first.evidence();
         List<FindingEvidence.Origin> origins = group.stream().map(FindingEvidence.Origin::of).distinct().toList();
-        FindingEvidence sites = new FindingEvidence(proof.kind(), proof.column(), proof.endLine(), proof.endColumn(),
-                proof.explanation(), origins, proof.preferredRule());
+        FindingEvidence sites = proof.withOrigins(origins);
         return new Violation(first.errorLevel(), first.errorType(), first.ruleCode(), first.ruleName(),
                 first.file(), first.line(), message, first.confidence(), first.steps(), sites);
     }

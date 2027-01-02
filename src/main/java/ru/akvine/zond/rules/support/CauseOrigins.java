@@ -26,6 +26,24 @@ public final class CauseOrigins {
     private CauseOrigins() {
     }
 
+    public static boolean mayBeEmpty(CatchClause clause) {
+        if (!clause.getParameter().getType().isClassOrInterfaceType()) {
+            return false;
+        }
+        String name = clause.getParameter().getType().asClassOrInterfaceType().getNameAsString();
+        String owner = (name.equals("IOException") ? "java.io." : "java.lang.") + name;
+        if (!STANDARD.contains(name) || !LibraryTypes.compatible(clause.getParameter().getType(), owner)) {
+            return false;
+        }
+        if (clause.getParentNode().orElse(null) instanceof TryStmt attempt
+                && attempt.getTryBlock().getStatements().size() == 1
+                && attempt.getTryBlock().getStatement(0) instanceof ThrowStmt thrown
+                && LocalTypes.initialExpression(thrown.getExpression()) instanceof ObjectCreationExpr created) {
+            return initial(created) == State.EMPTY;
+        }
+        return true;
+    }
+
     public static boolean readsCause(Expression value) {
         return value instanceof MethodCallExpr call && call.getNameAsString().equals("getCause")
                 && call.getArguments().isEmpty() && call.getScope().isPresent();

@@ -21,7 +21,7 @@ public final class TaskInterleavings {
 
     private record Launch(int parent, int task, MethodCallExpr site) {}
 
-    public record GuardedWait(int completion, int barrier, Map<Integer, Boolean> path, BlockStmt region) {}
+    public record GuardedWait(int completion, int barrier, Map<Integer, Boolean> path, TaskWaitRegion region) {}
 
     public record Snapshot(String location, Map<String, TaskLocks.Hold> locks) {}
 
@@ -73,9 +73,8 @@ public final class TaskInterleavings {
     private final List<BitSet> edges = new ArrayList<>();
     private final List<Access> events = new ArrayList<>();
     private final Map<String, Integer> ends = new HashMap<>(), serial = new HashMap<>();
-    private final Map<String, List<Integer>> releases = new HashMap<>(), waits = new HashMap<>();
-    private final Map<String, Integer> latchCounts = new HashMap<>();
-    private final Map<String, List<GuardedWait>> successfulWaits = new HashMap<>();
+    private final TaskHandoffs handoffs = new TaskHandoffs();
+    private final Map<MethodCallExpr, Integer> completions = new IdentityHashMap<>();
     private final Set<MethodCallExpr> launches = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Map<Node, String> locals = new IdentityHashMap<>();
     private final Set<String> reassigned = new HashSet<>();
@@ -437,9 +436,47 @@ public final class TaskInterleavings {
         } else {
             branches.put(id, outer);
         }
+        boolean thenExits = TaskSignals.exits(branch.getThenStmt());
+        boolean elseExits = branch.getElseStmt().filter(TaskSignals::exits).isPresent();
+        if (thenExits != elseExits) {
+            completion(condition, elseExits, lane);
+        }
+    }
+
+    public boolean completion(Expression condition, boolean branch, Lane lane) {
+        Expression success = TaskSignals.observed(condition, branch);
+        Expression failure = TaskSignals.observed(condition, !branch);
+        MethodCallExpr call = success instanceof MethodCallExpr yes ? yes
+                : failure instanceof MethodCallExpr no ? no : null;
+        if (call != null && call.getScope().isPresent()) {
+            String method = call.getNameAsString();
+            String handle = key(call.getScope().get());
+            if (completions.containsKey(call) && (method.equals("isAlive") ? failure == call : success == call)) {
+                await(lane, completions.get(call), call);
+                return true;
+            }
+            if (success == call && handle != null && (method.equals("await") && call.getArguments().size() == 2
+                    || method.equals("tryAcquire") && (call.getArguments().isEmpty() || call.getArguments().size() == 2))) {
+                String protocol = method.equals("await") ? "latch:" : "permit:";
+                handoffs.received(protocol + handle, TaskHandoffs.Receipt.of(step(lane), branches, call));
+                return true;
+            }
+        }
+        MethodCallExpr poll = TaskSignals.successfulPoll(condition, branch);
+        if (poll != null && poll.getScope().isPresent()) {
+            String handle = key(poll.getScope().get());
+            if (handle != null) {
+                handoffs.received("queue:" + handle, TaskHandoffs.Receipt.of(step(lane), branches, poll));
+                return true;
+            }
+        }
+        return false;
     }
 
     public void assume(Expression condition, boolean branch, Lane lane) {
+        if (completion(condition, branch, lane)) {
+            return;
+        }
         Expression signal = TaskSignals.observed(condition, branch);
         if (signal == null) {
             return;
@@ -448,13 +485,6 @@ public final class TaskInterleavings {
             String handle = key(call.getScope().get());
             if (call.getNameAsString().equals("tryLock")) {
                 lane.locks.enter(TaskLocks.explicit(handle));
-                return;
-            }
-            if (handle != null && (call.getNameAsString().equals("await") && call.getArguments().size() == 2
-                    || call.getNameAsString().equals("tryAcquire") && call.getArguments().isEmpty())) {
-                String protocol = call.getNameAsString().equals("await") ? "latch:" : "permit:";
-                successfulWaits.computeIfAbsent(protocol + handle, ignored -> new ArrayList<>())
-                        .add(new GuardedWait(-1, step(lane), Map.copyOf(branches), TaskSignals.successfulRegion(call)));
                 return;
             }
         }
@@ -703,6 +733,15 @@ public final class TaskInterleavings {
             }
             return;
         }
+        handoffs.observe(call, scope, handle, lane.conditional != 0, branches, () -> step(lane));
+        if (handle != null && ends.containsKey(handle) && (method.equals("isAlive") && call.getArguments().isEmpty()
+                || method.equals("join") && call.getArguments().size() == 1
+                || method.equals("resultNow") && call.getArguments().isEmpty())) {
+            completions.put(call, ends.get(handle));
+            if (method.equals("resultNow")) {
+                await(lane, ends.get(handle), call);
+            }
+        }
         if (handle != null && (call.getArguments().isEmpty() && (method.equals("join") || method.equals("get"))
                 || method.equals("get") && call.getArguments().size() == 2)) {
             if (ends.containsKey(handle)) {
@@ -718,35 +757,6 @@ public final class TaskInterleavings {
             switch (method) {
                 case "lock", "lockInterruptibly" -> lane.locks.enter(TaskLocks.explicit(handle));
                 case "unlock" -> lane.locks.leave(TaskLocks.explicit(handle));
-                case "countDown", "await" -> {
-                    if (lane.conditional == 0 && initializer(scope) instanceof ObjectCreationExpr c
-                            && c.getType().getNameAsString().equals("CountDownLatch")
-                            && c.getArguments().size() == 1
-                            && c.getArgument(0).isIntegerLiteralExpr()) {
-                        int count = c.getArgument(0)
-                                .asIntegerLiteralExpr()
-                                .asNumber()
-                                .intValue();
-                        if (count > 0) {
-                            String latch = "latch:" + handle;
-                            latchCounts.put(latch, count);
-                            (method.equals("await") ? waits : releases)
-                                    .computeIfAbsent(latch, k -> new ArrayList<>())
-                                    .add(step(lane));
-                        }
-                    }
-                }
-                case "release", "acquire", "acquireUninterruptibly" -> {
-                    if (lane.conditional == 0 && initializer(scope) instanceof ObjectCreationExpr semaphore
-                            && semaphore.getType().getNameAsString().equals("Semaphore")
-                            && !semaphore.getArguments().isEmpty()
-                            && ConstantValues.evaluate(semaphore.getArgument(0)).filter(Long.valueOf(0)::equals).isPresent()) {
-                        String permit = "permit:" + handle;
-                        latchCounts.put(permit, 1);
-                        (method.equals("release") ? releases : waits)
-                                .computeIfAbsent(permit, ignored -> new ArrayList<>()).add(step(lane));
-                    }
-                }
             }
         }
         if (handle != null && !call.getArguments().isEmpty() && atomicArrayAccess(call, handle, lane)) {
@@ -1301,8 +1311,8 @@ public final class TaskInterleavings {
         if (end < 0 || barrier < 0) {
             return;
         }
-        BlockStmt region = TaskSignals.successfulRegion(wait);
-        if (lane.conditional == 0 && region == null) {
+        TaskWaitRegion region = TaskWaitRegion.after(wait);
+        if (lane.conditional == 0 && region == TaskWaitRegion.ANY) {
             edge(end, barrier);
         } else {
             guardedWaits.add(new GuardedWait(end, barrier, Map.copyOf(branches), region));
@@ -1316,7 +1326,7 @@ public final class TaskInterleavings {
         for (TaskInterleavings.GuardedWait wait : guardedWaits) {
             if ((a.index == wait.completion || edges.get(a.index).get(wait.completion))
                     && edges.get(wait.barrier).get(b.index)
-                    && (wait.region == null || Nodes.isInside(b.site, wait.region))
+                    && wait.region.permits(b.site)
                     && wait.path.entrySet().stream()
                             .allMatch(e -> e.getValue().equals(b.branches.get(e.getKey()))
                                     || e.getValue().equals(a.branches.get(e.getKey())))) {
@@ -1347,16 +1357,11 @@ public final class TaskInterleavings {
         if (tasks == 0) {
             return;
         }
-        releases.forEach((key, signals) -> {
-            if (signals.size() == latchCounts.get(key)) {
-                waits.getOrDefault(key, List.of()).forEach(i -> signals.forEach(signal -> edge(signal, i)));
-                for (GuardedWait success : successfulWaits.getOrDefault(key, List.of())) {
-                    for (int signal : signals) {
-                        if (signal >= 0 && success.barrier >= 0) {
-                            guardedWaits.add(new GuardedWait(signal, success.barrier, success.path, success.region));
-                        }
-                    }
-                }
+        handoffs.connect((event, receipt) -> {
+            if (receipt.path().isEmpty() && receipt.region() == TaskWaitRegion.ANY) {
+                edge(event, receipt.event());
+            } else {
+                guardedWaits.add(new GuardedWait(event, receipt.event(), receipt.path(), receipt.region()));
             }
         });
         if (!closure()) {

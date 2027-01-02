@@ -42,6 +42,17 @@ public class SensitiveResourcePrecisionTest {
             new FileSystemTextFileLoader(), rules, (index, total, rule) -> {}, RuleSettings.empty());
 
     @Test
+    public void legacyPropertiesRetainTheirOwnLineAndNeverExposeTheContents() throws IOException {
+        String dummy = "unitX!41f";
+        Files.writeString(folder.resolve("partners.properties"), "# café\napi.password=" + dummy,
+                java.nio.charset.StandardCharsets.ISO_8859_1);
+        assertThat(scan()).singleElement().satisfies(item -> {
+            assertThat(item.line()).isEqualTo(2);
+            assertThat(item.message()).doesNotContain(dummy);
+        });
+    }
+
+    @Test
     public void preservesCookieHeaderWhenReadingHttpRequests() throws IOException {
         write("test.http", "Cookie: SESSION=unitX!41f\nCookie: SESSION=; Max-Age=0\nCookie: theme=dark");
         assertThat(scan()).extracting(Violation::line).containsExactly(1);

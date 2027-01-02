@@ -51,6 +51,12 @@ public final class SmtExamples {
                 return result;
             }
         }
+        // Для x % a и x % b проверяем также следующий период. Каждый пример заново
+        // проходит все условия, включая знаковую арифметику и переполнение Java.
+        Optional<Proof> periodic = tryPeriods(inputs, candidates);
+        if (periodic.isPresent()) {
+            return periodic;
+        }
         // Крайние размеры, например длина массива из нескольких полных блоков.
         candidates.add(Long.MAX_VALUE);
         candidates.add(Long.MIN_VALUE);
@@ -73,6 +79,42 @@ public final class SmtExamples {
                     }
                 }
                 values.put(input, original);
+            }
+        }
+        return Optional.empty();
+    }
+
+    public Optional<Proof> tryPeriods(List<Input> inputs, Set<Long> candidates) {
+        Set<Long> steps = new LinkedHashSet<>();
+        for (Fact fact : query.path()) {
+            if (!(fact.condition() instanceof Comparison test)) {
+                continue;
+            }
+            Term term = test.right() instanceof Cast cast ? cast.value() : test.right();
+            if (term instanceof Operation operation && operation.op() == com.github.javaparser.ast.expr.BinaryExpr.Operator.REMAINDER
+                    && operation.left() instanceof Input && operation.right() instanceof Literal divisor
+                    && divisor.value() != Long.MIN_VALUE && Math.abs(divisor.value()) > 1) {
+                steps.add(Math.abs(divisor.value()));
+            }
+        }
+        if (steps.isEmpty()) {
+            return Optional.empty();
+        }
+        int limit = Math.min(MAX_ATTEMPTS, attempts + 32);
+        for (long step : steps) {
+            for (long seed : candidates) {
+                if (attempts >= limit) {
+                    return Optional.empty();
+                }
+                long shifted = seed < 0 ? seed - step : seed + step;
+                if (candidates.contains(shifted)) {
+                    continue;
+                }
+                fill(inputs, shifted);
+                Optional<Proof> result = tryCurrent();
+                if (result.isPresent()) {
+                    return result;
+                }
             }
         }
         return Optional.empty();
@@ -120,6 +162,13 @@ public final class SmtExamples {
         if (condition instanceof Comparison comparison) {
             addLiteral(comparison.left(), candidates);
             addLiteral(comparison.right(), candidates);
+        } else if (condition instanceof Choice choice) {
+            for (Fact fact : choice.first()) {
+                boundaries(fact.condition(), candidates);
+            }
+            for (Fact fact : choice.second()) {
+                boundaries(fact.condition(), candidates);
+            }
         } else if (condition instanceof InBounds bounds) {
             addLiteral(bounds.index(), candidates);
         }

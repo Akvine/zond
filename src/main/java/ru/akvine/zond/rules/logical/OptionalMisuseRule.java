@@ -15,6 +15,7 @@ import ru.akvine.zond.models.FindingEvidence;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
+import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.AssertedValues;
 import ru.akvine.zond.rules.support.ElementTypes;
@@ -29,6 +30,7 @@ import ru.akvine.zond.rules.support.OptionalPresence;
 import ru.akvine.zond.rules.support.OptionalSelection;
 import ru.akvine.zond.rules.support.StreamCardinality;
 import ru.akvine.zond.rules.support.StreamPresence;
+import ru.akvine.zond.rules.support.optional.JupiterInvocations;
 import ru.akvine.zond.rules.support.optional.OptionalReadProof;
 import ru.akvine.zond.rules.support.optional.OptionalTypes;
 
@@ -38,7 +40,7 @@ import java.util.Optional;
 import java.util.Set;
 
 @Component
-public class OptionalMisuseRule extends AbstractRule {
+public class OptionalMisuseRule extends AbstractRule implements ProjectRule {
     private static final String OPTIONAL = "Optional";
     private static final String GET = "get";
     private static final String IS_PRESENT = "isPresent";
@@ -67,9 +69,18 @@ public class OptionalMisuseRule extends AbstractRule {
     }
 
     @Override
-    public List<Violation> check(SourceFile sourceFile) {
+    public List<Violation> checkProject(List<SourceFile> sources) {
+        JupiterInvocations callbacks = new JupiterInvocations(sources);
+        List<Violation> findings = new ArrayList<>();
+        for (SourceFile source : sources) {
+            findings.addAll(check(source, callbacks));
+        }
+        return findings;
+    }
+
+    private List<Violation> check(SourceFile sourceFile, JupiterInvocations callbacks) {
         List<Violation> violations = new ArrayList<>();
-        OptionalPresence presence = new OptionalPresence(sourceFile);
+        OptionalPresence presence = new OptionalPresence(sourceFile, callbacks);
         OptionalReadProof proof = new OptionalReadProof(sourceFile, presence);
 
         for (MethodDeclaration method : sourceFile.nodesOf(MethodDeclaration.class)) {

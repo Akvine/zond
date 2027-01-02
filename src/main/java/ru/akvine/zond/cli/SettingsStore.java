@@ -58,6 +58,7 @@ public class SettingsStore {
         values.put(SKIP_TESTS, String.valueOf(settings.isSkipTests()));
         values.put(THREADS, String.valueOf(settings.getThreads()));
         values.put(CHANGED_ONLY, String.valueOf(settings.isChangedOnly()));
+        values.put("zond.scan.include-impacted", String.valueOf(settings.isIncludeImpacted()));
         values.put(BRANCH, settings.getBranch());
         values.put(CHANGED_SINCE, settings.getChangedSince());
         values.put(EXCLUDE, String.join(LIST_DELIMITER, settings.getExclusions().patterns()));

@@ -55,7 +55,8 @@ public class CastWithoutInstanceofRule extends AbstractRule implements ProjectRu
                 .filter(cast -> LocalTypes.typeOf(cast.getExpression()).filter(OBJECT::equals).isPresent())
                 .filter(cast -> !TestClasses.isInside(cast))
                 .filter(cast -> !isDeclaredType(cast) && !isFrameworkMessage(cast)
-                        && !CastOrigins.checkedElements(cast) && !CastChecks.checked(cast, classes))
+                        && !CastOrigins.checkedElements(cast) && !CastChecks.checked(cast, classes)
+                        && !SpringReactiveAdapters.accepts(cast) && !ReflectiveReturnCast.checked(cast))
                 .map(cast -> describe(sourceFile, cast))
                 .toList();
     }

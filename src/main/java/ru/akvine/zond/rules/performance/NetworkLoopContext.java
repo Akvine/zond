@@ -73,7 +73,7 @@ public final class NetworkLoopContext {
                 && write.findAll(NameExpr.class, arg -> LocalTypes.findDeclaration(arg).orElse(null) == task).size() == 1;
     }
 
-    private static boolean collectionWrite(MethodCallExpr call) {
+    public static boolean collectionWrite(MethodCallExpr call) {
         return call.getScope().isPresent() && (call.getNameAsString().equals("add") && call.getArguments().size() == 1
                 || call.getNameAsString().equals("put") && call.getArguments().size() == 2);
     }

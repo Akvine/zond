@@ -25,6 +25,7 @@ import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.TestDoubles;
 import ru.akvine.zond.rules.support.Loggers;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.Nodes;
@@ -93,7 +94,8 @@ public class ExecutorGracefulShutdownRule extends AbstractRule {
         for (MethodCallExpr call : sourceFile.nodesOf(MethodCallExpr.class)) {
             String name = call.getNameAsString();
             boolean tracked = SHUTDOWN.equals(name) || SHUTDOWN_NOW.equals(name) || AWAIT_TERMINATION.equals(name);
-            if (!tracked || call.getScope().isEmpty() || !isExecutor(call.getScope().get())) {
+            if (!tracked || call.getScope().isEmpty() || TestDoubles.intercepted(call)
+                    || !isExecutor(call.getScope().get())) {
                 continue;
             }
             Optional<Node> callable = Nodes.enclosingCallable(call);
@@ -257,18 +259,20 @@ public class ExecutorGracefulShutdownRule extends AbstractRule {
 
     private boolean hasCall(Node region, String executor, String method) {
         return region.findAll(MethodCallExpr.class).stream()
-                .anyMatch(call -> method.equals(call.getNameAsString())
+                .anyMatch(call -> method.equals(call.getNameAsString()) && !TestDoubles.intercepted(call)
                         && call.getScope().filter(scope -> MethodCalls.receiverName(scope).equals(executor)).isPresent());
     }
 
     private boolean calls(Node region, String method) {
-        return region.findAll(MethodCallExpr.class).stream().anyMatch(call -> method.equals(call.getNameAsString()));
+        return region.findAll(MethodCallExpr.class).stream().anyMatch(call -> method.equals(call.getNameAsString())
+                && !TestDoubles.intercepted(call));
     }
 
     // Пул отдали другому методу: MoreExecutors.shutdownAndAwaitTermination(pool, ...), awaitQuietly(pool)
     private boolean isPassedOn(Node region, String executor) {
         return region.findAll(MethodCallExpr.class).stream()
-                .filter(call -> !Loggers.isLogCall(call))
+                .filter(call -> !Loggers.isLogCall(call) && !TestDoubles.instruction(call)
+                        && !TestDoubles.intercepted(call))
                 .flatMap(call -> call.getArguments().stream())
                 .map(Nodes::unwrap)
                 .filter(argument -> argument.isNameExpr() || argument.isFieldAccessExpr())
@@ -278,6 +282,9 @@ public class ExecutorGracefulShutdownRule extends AbstractRule {
     // Результаты уже собраны: pool.invokeAll(tasks), future.get(), latch.await(), CompletableFuture.allOf(...).join()
     private boolean waitsForTasks(Node callable) {
         return callable.findAll(MethodCallExpr.class).stream().anyMatch(call -> {
+            if (TestDoubles.intercepted(call)) {
+                return false;
+            }
             if (TASK_WAITS.contains(call.getNameAsString())) {
                 return true;
             }

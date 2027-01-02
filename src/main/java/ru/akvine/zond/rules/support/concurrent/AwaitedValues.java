@@ -24,6 +24,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiPredicate;
+import java.util.function.Function;
 import java.util.function.Predicate;
 
 /** Сопоставляет ожидание и источник работы только на совместимых путях выполнения. */
@@ -55,11 +56,18 @@ public final class AwaitedValues {
     /** Проверяем и саму операцию, и место её вызова в исходном методе. */
     public static Optional<MethodCallExpr> first(MethodCallExpr site, CallGraph graph, Predicate<MethodCallExpr> terminal,
                                                 BiPredicate<MethodCallExpr, MethodCallExpr> accepts) {
-        return new AwaitedValues(graph).search(site, terminal, accepts);
+        return first(site, graph, terminal, accepts, WaitDependencies::sources);
+    }
+
+    public static Optional<MethodCallExpr> first(MethodCallExpr site, CallGraph graph, Predicate<MethodCallExpr> terminal,
+                                                BiPredicate<MethodCallExpr, MethodCallExpr> accepts,
+                                                Function<MethodCallExpr, List<Expression>> dependencies) {
+        return new AwaitedValues(graph).search(site, terminal, accepts, dependencies);
     }
 
     public Optional<MethodCallExpr> search(MethodCallExpr site, Predicate<MethodCallExpr> terminal,
-                                           BiPredicate<MethodCallExpr, MethodCallExpr> accepts) {
+                                           BiPredicate<MethodCallExpr, MethodCallExpr> accepts,
+                                           Function<MethodCallExpr, List<Expression>> dependencies) {
         CallFrame root = new CallFrame(site);
         Node owner = Nodes.enclosingCallable(site).orElse(null);
         Path path = conditions.returnPath(site, owner, root);
@@ -75,7 +83,7 @@ public final class AwaitedValues {
                 if (accepts.test(call, input.invocation(call))) {
                     return Optional.of(call);
                 }
-                List<Expression> sources = WaitDependencies.sources(call);
+                List<Expression> sources = dependencies.apply(call);
                 if (sources == null) {
                     returned(call, input);
                 } else {

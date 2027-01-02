@@ -28,12 +28,13 @@ public final class BuildClasspath {
     public static final class Section {
         private final Set<Path> entries = new LinkedHashSet<>();
         private final Set<Path> sources = new LinkedHashSet<>();
+        private final Set<String> missing = new LinkedHashSet<>();
 
         public Section() {
         }
 
         public ModuleClasspath.Scope freeze() {
-            return new ModuleClasspath.Scope(List.copyOf(entries), List.copyOf(sources), Set.of(), true);
+            return new ModuleClasspath.Scope(List.copyOf(entries), List.copyOf(sources), Set.of(), true, missing);
         }
     }
 
@@ -84,6 +85,7 @@ public final class BuildClasspath {
                         .endsWith(".jar") || Files.isDirectory(library)) {
                     section.entries.add(library);
                 } else {
+                    section.missing.add(library.toString());
                     missing.add(library.toString());
                 }
             }

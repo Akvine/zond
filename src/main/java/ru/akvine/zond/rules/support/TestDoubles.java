@@ -76,8 +76,41 @@ public final class TestDoubles {
     }
 
     public static boolean verification(MethodCallExpr call) {
-        return call.getScope().map(Nodes::unwrap).filter(scope -> scope instanceof MethodCallExpr invocation
-                && invocation.getNameAsString().equals("verify") && mockito(invocation)).isPresent();
+        return call.getScope().map(Nodes::unwrap).orElse(null) instanceof MethodCallExpr invocation
+                && verifies(invocation);
+    }
+
+    private static boolean verifies(MethodCallExpr invocation) {
+        String name = invocation.getNameAsString();
+        int count = invocation.getArguments().size();
+        if (name.equals("verify") && count >= 1 && count <= 2) {
+            return mockito(invocation) || invocation.getScope()
+                    .filter(scope -> LibraryTypes.isType(scope, "org.mockito.InOrder")).isPresent();
+        }
+        return name.equals("should") && count <= 2
+                && invocation.getScope().map(Nodes::unwrap).orElse(null) instanceof MethodCallExpr then
+                && then.getNameAsString().equals("then") && then.getArguments().size() == 1
+                && LibrarySymbols.on(then, "org.mockito.BDDMockito");
+    }
+
+    /** Проверяется только граница перехвата. Вложенные вызовы в аргументах по-прежнему выполняются. */
+    public static boolean intercepted(MethodCallExpr call) {
+        if (!(call.getScope().map(Nodes::unwrap).orElse(null) instanceof MethodCallExpr invocation)) {
+            return false;
+        }
+        return instruction(invocation);
+    }
+
+    /** Передача ссылки в verify(executor) не передаёт управление жизненным циклом исполнителя. */
+    public static boolean instruction(MethodCallExpr invocation) {
+        if (invocation.getNameAsString().equals("then") && invocation.getArguments().size() == 1
+                && LibrarySymbols.on(invocation, "org.mockito.BDDMockito")) {
+            return true;
+        }
+        return verifies(invocation) || invocation.getNameAsString().equals("when")
+                && invocation.getArguments().size() == 1
+                && invocation.getScope().map(Nodes::unwrap).orElse(null) instanceof MethodCallExpr stubber
+                && STUBBERS.contains(stubber.getNameAsString()) && mockito(stubber);
     }
 
     public static boolean simulated(MethodCallExpr call) {
@@ -85,15 +118,8 @@ public final class TestDoubles {
             return false;
         }
         Expression scope = Nodes.unwrap(call.getScope().get());
-        if (scope instanceof MethodCallExpr invocation) {
-            if (verification(call)) {
-                return true;
-            }
-            if (invocation.getNameAsString().equals("when") && invocation.getScope().orElse(null)
-                    instanceof MethodCallExpr stubber && STUBBERS.contains(stubber.getNameAsString())
-                    && mockito(stubber)) {
-                return true;
-            }
+        if (scope instanceof MethodCallExpr) {
+            return intercepted(call);
         }
         if (!scope.isNameExpr() && !(scope.isFieldAccessExpr()
                 && scope.asFieldAccessExpr().getScope().isThisExpr())) {
@@ -164,13 +190,7 @@ public final class TestDoubles {
     }
 
     private static boolean mockito(MethodCallExpr call) {
-        if (call.getScope().isPresent()) {
-            String name = call.getScope().get().toString();
-            return name.equals("Mockito") || name.equals("org.mockito.Mockito");
-        }
-        return call.findCompilationUnit().stream().flatMap(unit -> unit.getImports().stream())
-                .anyMatch(entry -> entry.isStatic() && (entry.getNameAsString().equals("org.mockito.Mockito")
-                        && entry.isAsterisk() || entry.getNameAsString().equals("org.mockito.Mockito." + call.getNameAsString())));
+        return LibrarySymbols.on(call, "org.mockito.Mockito") || LibrarySymbols.on(call, "org.mockito.BDDMockito");
     }
 
     private static Setup setup(CompilationUnit unit) {

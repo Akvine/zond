@@ -19,6 +19,7 @@ import com.github.javaparser.ast.stmt.BlockStmt;
 import com.github.javaparser.ast.stmt.ForEachStmt;
 import com.github.javaparser.ast.stmt.ReturnStmt;
 import com.github.javaparser.ast.stmt.Statement;
+import ru.akvine.zond.rules.flow.ArrayContents;
 
 import java.util.List;
 import java.util.Set;
@@ -61,6 +62,10 @@ public final class NonEmptyLists {
         }
         Expression item = Nodes.unwrap(factory.getArgument(0));
         Expression argument = LocalTypes.initialExpression(item);
+        String declared = FactoryInputs.declaredType(item);
+        if (declared.endsWith("[]") && !ArrayContents.spreads(factory, declared)) {
+            return true;
+        }
         if (argument.isArrayInitializerExpr()) {
             return !argument.asArrayInitializerExpr().getValues().isEmpty();
         }
@@ -72,7 +77,14 @@ public final class NonEmptyLists {
                     .flatMap(ConstantValues::evaluate)
                     .filter(n -> n instanceof Number number && number.intValue() > 0).isPresent();
         }
-        return !LocalTypes.typeOf(item).orElse("").endsWith("[]");
+        if (declared.isEmpty() && argument instanceof MethodCallExpr call) {
+            MethodDeclaration method = CallFrame.declared(call);
+            if (method == null) {
+                return false;
+            }
+            declared = method.getTypeAsString();
+        }
+        return !ArrayContents.spreads(factory, declared);
     }
 
     private static boolean fixedInput(Expression initializer) {
@@ -143,7 +155,17 @@ public final class NonEmptyLists {
     }
 
     private static boolean readOnly(Node code, NameExpr list) {
-        for (NameExpr use : code.findAll(NameExpr.class, list::equals)) {
+        Node origin = ElementHistory.root(list);
+        return origin != null && readOnly(code, origin);
+    }
+
+    public static boolean readOnly(Node code, Node origin) {
+        for (NameExpr use : code.findAll(NameExpr.class,
+                value -> ElementHistory.aliases(value, origin) || ElementHistory.viewOf(value, origin))) {
+            if (use.getParentNode().orElse(null) instanceof VariableDeclarator alias
+                    && alias.getInitializer().orElse(null) == use && !ConstantValues.isReassigned(alias)) {
+                continue;
+            }
             if (!(use.getParentNode().orElse(null) instanceof MethodCallExpr call)
                     || call.getScope().orElse(null) != use || !READS.contains(call.getNameAsString())) {
                 return false;

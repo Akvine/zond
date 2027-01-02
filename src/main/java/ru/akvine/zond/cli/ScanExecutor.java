@@ -94,6 +94,13 @@ public class ScanExecutor {
             ScanResult result = scanBranch(target, settings);
             return publish(result, settings, reportToConsole, Changed.WHOLE_PROJECT);
         }
+        if (settings.isIncludeImpacted() && settings.isChangedOnly() && Files.isDirectory(target)) {
+            Optional<GitChangedFiles.Changes> changes = gitChanges.find(target, settings.getChangedSince(), true);
+            if (changes.isPresent() && !changes.get().revision().isEmpty()) {
+                ScanResult result = scanWorkingImpact(target.toAbsolutePath().normalize(), settings, changes.get());
+                return publish(result, settings, reportToConsole, Changed.WHOLE_PROJECT);
+            }
+        }
         Changed changed = changedFilesOf(target, settings);
         // Изменений нет - проверять нечего: проект даже не читаем, но отчет пишем, чтобы его было видно
         try (BootArtifacts packaged = new BootArtifacts()) {
@@ -105,10 +112,12 @@ public class ScanExecutor {
     }
 
     public ScanResult scanBranch(Path target, SessionSettings settings) {
-        GitComparison selection = GitComparison.between(target, settings.getBranch(), settings.getChangedSince());
+        boolean compare = settings.isIncludeImpacted() && Files.isDirectory(target);
+        GitComparison selection = GitComparison.between(target, settings.getBranch(), settings.getChangedSince(), compare);
         Path directory = GitBranches.directoryOf(target);
         ScanOptions options = settings.toScanOptions();
-        Set<Path> changed = selection.files().stream().filter(ScanInputs::supported)
+        Set<Path> changed = selection.files().stream()
+                .filter(name -> compare ? ScanInputs.forSnapshot(name) : ScanInputs.supported(name))
                 .filter(name -> options.includes(directory, directory.resolve(name))).collect(Collectors.toSet());
         if (settings.reportFile() != null) {
             System.out.println(selection.description());
@@ -124,6 +133,19 @@ public class ScanExecutor {
             Path root = snapshot.root();
             Set<Path> included = changed.stream().map(root::resolve).filter(Files::isRegularFile)
                     .collect(Collectors.toSet());
+            if (compare) {
+                GitImpact impact = previous(directory, selection.ancestor(), settings);
+                ScanOptions full = optionsOf(root, settings, null);
+                ScanOptions modified = full.withChangedFiles(included);
+                ScanResult scan = scanner.forComparison(root, full, context -> {
+                    MigrationBaseline.attach(context, directory, selection, modified);
+                    ProtoBaseline.attach(context, directory, selection, modified);
+                    OpenApiBaseline.attach(context, directory, selection, modified);
+                });
+                Set<Path> affected = changed.stream().map(directory::resolve).collect(Collectors.toSet());
+                ScanResult restored = new BranchReport(root, directory).restore(scan, target, selection.description());
+                return scanner.publishComparison(impact.select(restored, affected, included.size()));
+            }
             if (included.isEmpty()) {
                 return emptyResult(target, settings, selection.description());
             }
@@ -136,6 +158,30 @@ public class ScanExecutor {
                 OpenApiBaseline.attach(context, directory, selection, branchOptions);
             });
             return new BranchReport(root, directory).restore(scan, target, selection.description());
+        }
+    }
+
+    public ScanResult scanWorkingImpact(Path directory, SessionSettings settings, GitChangedFiles.Changes range) {
+        ScanOptions options = settings.toScanOptions();
+        Set<Path> changed = range.files().stream().filter(path -> path.startsWith(directory))
+                .filter(path -> ScanInputs.forSnapshot(directory.relativize(path)) && options.includes(directory, path))
+                .collect(Collectors.toSet());
+        if (changed.isEmpty()) {
+            return emptyResult(directory, settings);
+        }
+        GitImpact impact = previous(directory, range.revision(), settings);
+        ScanResult current = scanner.forComparison(directory, optionsOf(directory, settings, null), context -> {});
+        int files = Math.toIntExact(changed.stream().filter(Files::isRegularFile).count());
+        return scanner.publishComparison(impact.select(current, changed, files));
+    }
+
+    public GitImpact previous(Path directory, String revision, SessionSettings settings) {
+        ScanOptions options = settings.toScanOptions();
+        try (GitSnapshot previous = GitSnapshot.open(directory, revision, path -> ScanInputs.forSnapshot(path)
+                && options.includes(directory, directory.resolve(path)))) {
+            Path root = previous.root();
+            ScanResult scan = scanner.forComparison(root, optionsOf(root, settings, null), context -> {});
+            return new GitImpact(new BranchReport(root, directory).restore(scan, directory, ""));
         }
     }
 

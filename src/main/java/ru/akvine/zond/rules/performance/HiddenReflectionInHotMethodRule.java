@@ -1,10 +1,8 @@
 package ru.akvine.zond.rules.performance;
 
 import com.github.javaparser.ast.body.MethodDeclaration;
-import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
-import com.github.javaparser.ast.expr.SimpleName;
 import org.springframework.stereotype.Component;
 import ru.akvine.zond.enums.Confidence;
 import ru.akvine.zond.enums.ErrorLevel;
@@ -50,9 +48,6 @@ public class HiddenReflectionInHotMethodRule extends AbstractRule implements Pro
     // field.getDeclaringClass()
     private static final Pattern RETURNS_CLASS = Pattern.compile(
             "getClass|getSuperclass|forName|loadClass|get\\w*Class|\\w*[cC]lassOf|classFor\\w*");
-    // Метод сам хранит результат: поле-кеш либо computeIfAbsent
-    private static final Pattern CACHE_TYPE = Pattern.compile(".*(Map|Cache|ClassValue)$");
-    private static final String COMPUTE_IF_ABSENT = "computeIfAbsent";
 
     @Override
     public String code() {
@@ -82,7 +77,7 @@ public class HiddenReflectionInHotMethodRule extends AbstractRule implements Pro
                     continue;
                 }
                 Optional<MethodDeclaration> method = call.findAncestor(MethodDeclaration.class);
-                if (method.isEmpty() || reported.contains(method.get()) || isCached(method.get())) {
+                if (method.isEmpty() || reported.contains(method.get()) || ReflectionCache.guards(method.get(), call)) {
                     continue;
                 }
                 if (hotMethods == null) {
@@ -95,10 +90,10 @@ public class HiddenReflectionInHotMethodRule extends AbstractRule implements Pro
                 reported.add(method.get());
                 Violation violation = violation(sourceFile, call.getName(),
                         "'" + call.getNameAsString() + "(...)' в методе '" + method.get().getNameAsString()
-                                + "', который вызывается на каждом элементе (" + site.get().place() + "): рефлексия"
-                                + " заново собирает описание класса на каждый элемент, хотя у объектов одного"
-                                + " класса оно одинаково; сохраняйте результат по классу - ClassValue либо"
-                                + " ConcurrentHashMap.computeIfAbsent(type, ...)");
+                                + "' может выполняться при обходе данных в " + site.get().place()
+                                + ". Если один класс встречается многократно, проверьте число повторных запросов"
+                                + " метаданных. Для переиспользования подойдут ClassValue или"
+                                + " ConcurrentHashMap.computeIfAbsent(type, ...).");
                 violations.add(site.get().exact() ? violation : violation.withConfidence(Confidence.SUSPICION));
             }
         }
@@ -142,21 +137,5 @@ public class HiddenReflectionInHotMethodRule extends AbstractRule implements Pro
         // Тип неизвестен. По тому, как объект получен, либо по имени метода, которого у других объектов нет
         return value.isMethodCallExpr() && RETURNS_CLASS.matcher(value.asMethodCallExpr().getNameAsString()).matches()
                 || !AMBIGUOUS_SCANS.contains(scan);
-    }
-
-    // Метод обращается к полю-кешу своего класса либо сам вызывается как загрузчик computeIfAbsent
-    private boolean isCached(MethodDeclaration method) {
-        boolean computes = method.findAll(MethodCallExpr.class).stream()
-                .anyMatch(call -> COMPUTE_IF_ABSENT.equals(call.getNameAsString()));
-        if (computes) {
-            return true;
-        }
-        for (SimpleName name : method.findAll(SimpleName.class)) {
-            Optional<VariableDeclarator> field = LocalTypes.findField(name, name.getIdentifier());
-            if (field.isPresent() && CACHE_TYPE.matcher(LocalTypes.typeName(field.get().getType())).matches()) {
-                return true;
-            }
-        }
-        return false;
     }
 }

@@ -4,12 +4,6 @@ import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.MethodCallExpr;
-import com.github.javaparser.ast.stmt.BlockStmt;
-import com.github.javaparser.ast.stmt.CatchClause;
-import com.github.javaparser.ast.stmt.ReturnStmt;
-import com.github.javaparser.ast.stmt.ThrowStmt;
-import com.github.javaparser.ast.stmt.TryStmt;
-import ru.akvine.zond.rules.support.CodeContexts;
 import ru.akvine.zond.rules.support.Evidence;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
@@ -19,7 +13,6 @@ import java.util.Set;
 
 /** Формирование запроса не всегда запускает обмен. Повторы требуют, чтобы ошибка дошла до политики. */
 public final class RetryCompletion {
-    private static final Set<String> TRANSPORT = Set.of("RestClientException", "RuntimeException", "Exception", "Throwable");
     private static final Set<String> TERMINALS = Set.of("body", "toEntity", "toBodilessEntity", "toEntityList",
             "block", "blockOptional", "blockFirst", "blockLast");
 
@@ -27,18 +20,7 @@ public final class RetryCompletion {
     }
 
     public static boolean handled(MethodCallExpr invocation) {
-        CatchClause clause = CodeContexts.catchingClause(invocation, TRANSPORT).orElse(null);
-        if (clause == null || !(clause.getParentNode().orElse(null) instanceof TryStmt attempt)
-                || Nodes.isInNestedScope(invocation, attempt) || attempt.getFinallyBlock().isPresent()
-                || clause.getBody().findFirst(ThrowStmt.class).isPresent()) {
-            return false;
-        }
-        if (clause.getBody().getStatements().getLast().filter(ReturnStmt.class::isInstance).isPresent()) {
-            return true;
-        }
-        return attempt.getParentNode().orElse(null) instanceof BlockStmt block
-                && block.getStatements().getLast().orElse(null) == attempt
-                && block.getParentNode().orElse(null) instanceof MethodDeclaration;
+        return !RetryTrace.later(invocation) && RetryTrace.through(invocation, "RestClientException") == null;
     }
 
     public static boolean executed(MethodCallExpr retrieve, ResponsePath path, boolean reactiveRetry) {

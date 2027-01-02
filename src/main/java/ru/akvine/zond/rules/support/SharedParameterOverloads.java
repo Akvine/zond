@@ -25,7 +25,7 @@ public final class SharedParameterOverloads {
         MethodDeclaration first = methods.getFirst();
         for (MethodDeclaration method : methods) {
             if (method.getParameters().size() != arity || method.getParameter(arity - 1).isVarArgs()
-                    || !method.getTypeParameters().isEmpty()
+                    || !method.getTypeParameters().equals(first.getTypeParameters())
                     || method.getParentNode().orElse(null) != first.getParentNode().orElse(null)) {
                 return Optional.empty();
             }
@@ -39,11 +39,14 @@ public final class SharedParameterOverloads {
         if (positions.isEmpty() || positions.size() == arity) {
             return Optional.empty();
         }
+        if (!first.getTypeParameters().isEmpty()) {
+            return ReifiableParameters.select(site, methods, positions);
+        }
         List<InvocationType> arguments = new ArrayList<>(positions.size());
         for (int index : positions) {
             InvocationType actual = InvocationType.argument(site.getArgument(index));
             if (actual == null) {
-                return Optional.empty();
+                return ReifiableParameters.select(site, methods, positions);
             }
             arguments.add(actual);
         }
@@ -52,7 +55,7 @@ public final class SharedParameterOverloads {
         for (MethodDeclaration method : methods) {
             Candidate candidate = slice(method, receiver, positions);
             if (candidate == null) {
-                return Optional.empty();
+                return ReifiableParameters.select(site, methods, positions);
             }
             if (candidate.applicable(arguments, Phase.STRICT)) {
                 strict.add(candidate);

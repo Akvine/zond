@@ -81,14 +81,38 @@ public class SarifPrinter implements Printer {
                     pair("ruleIndex", String.valueOf(ruleIndexes.get(violation.ruleCode()))),
                     pair("level", string(levelOf(violation.errorLevel()))),
                     pair("message", "{ " + pair("text", string(violation.message())) + " }")));
+            List<String> properties = new ArrayList<>();
             if (showConfidence) {
-                List<String> properties = new ArrayList<>();
                 properties.add(pair("confidence", string(violation.confidenceOrDefault().name())));
                 properties.add(pair("evidence", string(violation.evidence().kind().name())));
+                properties.add(pair("framework", string(violation.evidence().context().framework().name())));
+                properties.add(pair("coverage", string(violation.evidence().context().completeness().name())));
+                if (violation.evidence().context().beforeCalibration() != null) {
+                    properties.add(pair("confidenceBeforeCalibration",
+                            string(violation.evidence().context().beforeCalibration().name())));
+                }
                 if (!violation.evidence().explanation().isEmpty()) {
                     properties.add(pair("confidenceReason", string(violation.evidence().explanation())));
                 }
+                if (violation.evidence().basis() != violation.evidence().kind()) {
+                    properties.add(pair("originalEvidence", string(violation.evidence().basis().name())));
+                }
+            }
+            if (!violation.evidence().relatedRules().isEmpty()) {
+                properties.add(pair("relatedRuleIds", array(6, violation.evidence().relatedRules().stream()
+                        .map(this::string).toList())));
+            }
+            if (!properties.isEmpty()) {
                 fields.add(pair("properties", "{ " + String.join(", ", properties) + " }"));
+            }
+            if (!violation.evidence().origins().isEmpty()) {
+                List<String> dependencies = violation.evidence().origins().stream()
+                        .filter(origin -> origin.line() > 0)
+                        .map(origin -> "{ " + physical(result.root(), origin.file(), origin.line(), origin.column()) + " }")
+                        .distinct().toList();
+                if (!dependencies.isEmpty()) {
+                    fields.add(pair("relatedLocations", array(5, dependencies)));
+                }
             }
             fields.add(pair("locations", "[ " + location(result.root(), violation) + " ]"));
             Detail detail = result.insights().details().get(violation);

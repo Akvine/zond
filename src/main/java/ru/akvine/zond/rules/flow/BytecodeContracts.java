@@ -13,6 +13,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import org.springframework.asm.*;
 import ru.akvine.zond.loaders.ClassFiles;
+import ru.akvine.zond.loaders.LibraryApi;
 import ru.akvine.zond.loaders.ParserSession;
 import ru.akvine.zond.rules.support.Types;
 
@@ -20,6 +21,7 @@ import ru.akvine.zond.rules.support.Types;
 public final class BytecodeContracts {
     public static final DataKey<BytecodeContracts> KEY = new DataKey<>() {};
     private final Function<String, Optional<Path>> libraryForClass;
+    private final LibraryApi api;
     private final ClassFiles.Pool archives = ParserSession.archives();
     private final Map<MethodCallExpr, List<Instruction>> sites = new IdentityHashMap<>();
     private final Map<String, Map<String, List<Instruction>>> classes = new ConcurrentHashMap<>();
@@ -38,8 +40,14 @@ public final class BytecodeContracts {
         ABSTRACT_GETTER
     }
 
-    public record Annotations(boolean nullable, boolean required, Set<Integer> nonNull, Read read, boolean deprecated, boolean pure) {
-        static final Annotations EMPTY = new Annotations(false, false, Set.of(), Read.NONE, false, false);
+    public record Annotations(boolean nullable, boolean required, Set<Integer> nonNull, Read read,
+                              boolean deprecated, boolean pure, Set<Integer> checked) {
+        public static final Annotations EMPTY = new Annotations(false, false, Set.of(), Read.NONE, false, false);
+
+        public Annotations(boolean nullable, boolean required, Set<Integer> nonNull, Read read,
+                           boolean deprecated, boolean pure) {
+            this(nullable, required, nonNull, read, deprecated, pure, Set.of());
+        }
     }
 
     public static final class Metadata extends MethodVisitor {
@@ -92,7 +100,7 @@ public final class BytecodeContracts {
             boolean nullable = nullness.nullable();
             boolean required = nullness.resultRequired(generic);
             Set<Integer> nonNull = nullness.parameters(generic);
-            if (deprecated || nullable || required || !nonNull.isEmpty()) {
+            if (deprecated || nullable || required || !nonNull.isEmpty() || !nullness.checked().isEmpty()) {
                 destination.put(
                         key,
                         new Annotations(
@@ -102,7 +110,7 @@ public final class BytecodeContracts {
                                 mv instanceof Code code && code.readsField()
                                         ? Read.FIELD
                                         : abstractGetter ? Read.ABSTRACT_GETTER : Read.NONE,
-                                deprecated, nullness.pure()));
+                                deprecated, nullness.pure(), nullness.checked()));
             }
         }
     }
@@ -117,10 +125,29 @@ public final class BytecodeContracts {
     public BytecodeContracts(List<Path> jars) {
         List<Path> classpath = List.copyOf(jars);
         this.libraryForClass = name -> locate(classpath, name.replace('.', '/') + ".class");
+        this.api = new LibraryApi(libraryForClass, archives);
     }
 
     public BytecodeContracts(Function<String, Optional<Path>> libraryForClass) {
         this.libraryForClass = libraryForClass;
+        this.api = new LibraryApi(libraryForClass, archives);
+    }
+
+    public LibraryApi api() {
+        return api;
+    }
+
+    public Optional<String> version(MethodCallExpr call) {
+        try {
+            synchronized (Types.class) {
+                if (Types.bytecodeMethod(call).orElse(null) instanceof JavassistMethodDeclaration method) {
+                    return api.version(method.declaringType().getQualifiedName());
+                }
+            }
+        } catch (RuntimeException | StackOverflowError unavailable) {
+            return Optional.empty();
+        }
+        return Optional.empty();
     }
 
     public record DeclaredReturn(String type, boolean exactLibrary) {
@@ -506,6 +533,31 @@ public final class BytecodeContracts {
         };
     }
 
+    /** При вызове f(element) контракт T... относится к новому массиву, а не к переданному элементу. */
+    public static Annotations adaptVarargs(MethodCallExpr call, JavassistMethodDeclaration method, Annotations meta) {
+        int last = call.getArguments().size() - 1;
+        if (last < 0 || !meta.nonNull().contains(last) && !meta.checked().contains(last)) {
+            return meta;
+        }
+        try {
+            synchronized (Types.class) {
+                if (!method.hasVariadicParameter() || call.getArgument(last).isNullLiteralExpr()
+                        || Types.resolve(call.getArgument(last)).filter(type -> type.isArray()
+                                && method.getParam(last).getType().isAssignableBy(type)).isPresent()) {
+                    return meta;
+                }
+            }
+        } catch (RuntimeException | StackOverflowError unavailable) {
+            // Если привязку последнего аргумента установить не удалось, сохраняем контракты остальных.
+        }
+        Set<Integer> required = new HashSet<>(meta.nonNull());
+        Set<Integer> checked = new HashSet<>(meta.checked());
+        required.remove(last);
+        checked.remove(last);
+        return new Annotations(meta.nullable(), meta.required(), Set.copyOf(required), meta.read(),
+                meta.deprecated(), meta.pure(), Set.copyOf(checked));
+    }
+
     private List<Instruction> resolve(MethodCallExpr call) {
         try {
             if (!(Types.bytecodeMethod(call).orElse(null) instanceof JavassistMethodDeclaration target)
@@ -519,7 +571,8 @@ public final class BytecodeContracts {
             String file = binary.replace('.', '/') + ".class";
             String key = target.getName() + target.toDescriptor();
             Map<String, List<BytecodeContracts.Instruction>> methods = classes.computeIfAbsent(file, this::parse);
-            resolved.put(call, annotations.getOrDefault(file + "#" + key, Annotations.EMPTY));
+            Annotations meta = annotations.getOrDefault(file + "#" + key, Annotations.EMPTY);
+            resolved.put(call, key.indexOf('[') < 0 ? meta : adaptVarargs(call, target, meta));
             return methods.getOrDefault(key, List.of());
         } catch (RuntimeException ignored) {
             return List.of();

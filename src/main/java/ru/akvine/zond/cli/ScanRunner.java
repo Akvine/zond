@@ -237,6 +237,13 @@ public class ScanRunner implements ApplicationRunner, ExitCodeGenerator {
     }
 
     public void configureScope(ApplicationArguments args, SessionSettings session) {
+        String impacted = optionValue(args, "include-impacted");
+        if (impacted != null && !impacted.isBlank() && !TRUE.equalsIgnoreCase(impacted.trim())
+                && !FALSE.equalsIgnoreCase(impacted.trim())) {
+            throw new IllegalArgumentException("--include-impacted принимает true или false");
+        }
+        session.setIncludeImpacted(args.containsOption("include-impacted")
+                ? impacted == null || !FALSE.equalsIgnoreCase(impacted.trim()) : settings.includeImpacted());
         String changedOnly = optionValue(args, CHANGED_ONLY_OPTION);
         if (changedOnly != null && FALSE.equalsIgnoreCase(changedOnly.trim())) {
             // Полный запуск из CI должен работать и вне Git, даже если локально сохранена ветка.

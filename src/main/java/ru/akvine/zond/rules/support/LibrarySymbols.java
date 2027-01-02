@@ -1,9 +1,12 @@
 package ru.akvine.zond.rules.support;
 
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.FieldAccessExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import ru.akvine.zond.loaders.ProjectDeclarations;
 import ru.akvine.zond.loaders.StaticMemberImports;
 
 /** Владелец статического метода или поля с учётом статических импортов и локальных имён. */
@@ -20,6 +23,31 @@ public final class LibrarySymbols {
         String name = owner.substring(owner.lastIndexOf('.') + 1);
         return scope.isNameExpr() && scope.asNameExpr().getNameAsString().equals(name)
                 && LibraryTypes.imported(call, owner, name) && on(call, owner);
+    }
+
+    /** При анализе самой библиотеки её класс доступен как исходник. Сверяем полное имя владельца. */
+    public static boolean contract(MethodCallExpr call, String owner) {
+        if (qualified(call, owner)) {
+            return true;
+        }
+        MethodDeclaration method = Types.declaration(call).orElse(null);
+        if (method != null) {
+            return method.isStatic() && method.getParentNode().orElse(null) instanceof TypeDeclaration<?> type
+                    && type.getFullyQualifiedName().filter(owner::equals).isPresent();
+        }
+        Expression scope = call.getScope().orElse(null);
+        TypeDeclaration<?> type;
+        if (scope == null) {
+            type = call.findAncestor(TypeDeclaration.class).orElse(null);
+        } else {
+            if (!scope.isNameExpr() || LocalTypes.findDeclaration(scope).isPresent()) {
+                return false;
+            }
+            type = ProjectDeclarations.of(call).find(scope.asNameExpr().getNameAsString(), call).orElse(null);
+        }
+        return type != null && type.getFullyQualifiedName().filter(owner::equals).isPresent()
+                && type.getMethodsByName(call.getNameAsString()).stream().anyMatch(candidate -> candidate.isStatic()
+                && candidate.getParameters().size() == call.getArguments().size());
     }
 
     public static boolean on(MethodCallExpr call, String owner) {

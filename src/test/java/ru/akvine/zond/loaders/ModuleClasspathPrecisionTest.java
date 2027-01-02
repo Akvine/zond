@@ -1,5 +1,6 @@
 package ru.akvine.zond.loaders;
 
+import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -7,10 +8,16 @@ import org.junit.jupiter.api.io.TempDir;
 import ru.akvine.zond.models.AnalysisCoverage;
 import ru.akvine.zond.models.LoadResult;
 import ru.akvine.zond.models.ModuleClasspath;
+import ru.akvine.zond.models.ScanContext;
 import ru.akvine.zond.models.ScanOptions;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.rules.codesmell.DeprecatedLibraryCallRule;
 import ru.akvine.zond.rules.flow.BytecodeContracts;
+import ru.akvine.zond.rules.logical.LibraryAnnotationContractRule;
+import ru.akvine.zond.rules.performance.RepositoryCallInLoopRule;
+import ru.akvine.zond.rules.support.CallOverloads;
+import ru.akvine.zond.rules.support.Types;
+import ru.akvine.zond.rules.support.retry.RetryPolicy;
 
 import javax.tools.ToolProvider;
 import java.io.ByteArrayOutputStream;
@@ -23,6 +30,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
+import java.util.jar.Manifest;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -73,6 +81,54 @@ public class ModuleClasspathPrecisionTest {
 
     private String variant(String name, String version, String options) {
         return dependency(name, version).replace("</dependency>", options + "</dependency>");
+    }
+
+    @Test
+    public void missingLibraryIsTrackedForEachConsumerEvenWhenTheCoordinateRepeats() throws IOException {
+        Path clean = module("clean", "", "");
+        Path shared = module("shared", "", "");
+        String absent = dependency("absent", "1");
+        Path first = module("first", absent + dependency("shared", "1"), "");
+        Path second = module("second", absent, "");
+        Path testOnly = module("test-only", variant("absent", "1", "<scope>test</scope>"), "");
+        Path tests = Files.createDirectories(testOnly.resolve("src/test"));
+        MavenClasspathResolver.Resolved result = resolver.resolve(root);
+        assertThat(result.missing()).containsExactly("demo:absent:1");
+        for (Path consumer : List.of(first, second, tests)) {
+            assertThat(result.modules().modules().get(consumer).missing()).containsExactly("demo:absent:1");
+        }
+        for (Path independent : List.of(clean, shared, testOnly)) {
+            assertThat(result.modules().modules().get(independent).missing()).isEmpty();
+        }
+        AnalysisCoverage coverage = new AnalysisCoverage();
+        coverage.inputs(new LoadResult(List.of(), List.of()), result.missing());
+        coverage.libraries(result.modules());
+        assertThat(coverage.partial()).isTrue();
+        assertThat(coverage.incompleteUsages(clean.resolve("Clean.java"))).isFalse();
+        assertThat(coverage.incompleteUsages(shared.resolve("Api.java"))).isTrue();
+        assertThat(coverage.incompleteUsages(first.resolve("First.java"))).isTrue();
+        assertThat(coverage.incompleteUsages(testOnly.resolve("Main.java"))).isTrue();
+        assertThat(coverage.incompleteUsages(root.resolve("Unknown.java"))).isTrue();
+    }
+
+    @Test
+    public void importedClasspathKeepsMissingJarsWithTheirSection() throws IOException {
+        Path first = module("alpha", "", "");
+        Path second = module("beta", "", "");
+        Path export = Files.writeString(folder.resolve("classpath.txt"), """
+                @module alpha
+                @module beta
+                missing.jar
+                """);
+        BuildClasspath.Export selection = BuildClasspath.read(root, export);
+        assertThat(selection.modules().modules().get(first).missing()).isEmpty();
+        assertThat(selection.modules().modules().get(second).missing()).containsExactly(folder.resolve("missing.jar").toString());
+        AnalysisCoverage coverage = new AnalysisCoverage();
+        coverage.libraries(selection.modules());
+        assertThat(coverage.incompleteUsages(first.resolve("Clean.java"))).isFalse();
+        assertThat(coverage.incompleteUsages(second.resolve("Read.java"))).isTrue();
+        coverage.inputs(new LoadResult(List.of(), List.of()), List.of("unassigned.jar"));
+        assertThat(coverage.incompleteUsages(first.resolve("Clean.java"))).isTrue();
     }
 
     @Test
@@ -617,6 +673,63 @@ public class ModuleClasspathPrecisionTest {
         assertThat(ScanInputs.forSnapshot(Path.of("api/gradle.lockfile"))).isTrue();
     }
 
+    @Test
+    public void projectEdgesRespectTestClasspathRemappingAndJavaLibraryVisibility() throws IOException {
+        Path app = gradleModule("app", """
+                implementation(projects.apps.publicApi)
+                testImplementation(project(path = ":test-fixtures"))
+                runtimeOnly(project(":runtime"))
+                """);
+        Files.createDirectories(app.resolve("src/test/java"));
+        Path api = gradleModule("modules/facade", """
+                api(project(":ports"))
+                implementation(projects.internal)
+                implementation("demo:engine:1")
+                compileOnlyApi("demo:annotations:1")
+                """);
+        Path internal = gradleModule("internal", "");
+        Path ports = gradleModule("ports", "");
+        Path fixtures = gradleModule("support/fixtures", "");
+        gradleModule("runtime", "");
+        Path annotations = install("annotations", "1", "");
+        Path engine = install("engine", "1", "");
+        Files.writeString(root.resolve("settings.gradle.kts"), """
+                include(
+                    ":app", ":apps:public-api", ":internal", ":ports", ":test-fixtures", ":runtime"
+                )
+                project(":apps:public-api").projectDir = file("modules/facade")
+                project(":test-fixtures").projectDir = File(rootDir, "support/fixtures")
+                """);
+        ModuleClasspath scopes = resolver.resolve(root).modules();
+        ModuleClasspath.Scope main = scopes.forFile(app.resolve("src/main/java/Main.java"));
+        assertThat(main.sources()).containsExactly(app, api, ports);
+        assertThat(main.jars()).containsExactly(annotations);
+        ModuleClasspath.Scope tests = scopes.forFile(app.resolve("src/test/java/MainTest.java"));
+        assertThat(tests.sources()).containsExactlyInAnyOrder(app.resolve("src/test"), app, api, fixtures, ports);
+        assertThat(tests.jars()).containsExactly(annotations);
+        assertThat(scope(api).sources()).containsExactlyInAnyOrder(api, ports, internal);
+        assertThat(scope(api).jars()).containsExactlyInAnyOrder(engine, annotations);
+    }
+
+    @Test
+    public void ambiguousAccessorAndPathOutsideTheWorkspaceCannotChooseAnotherProject() throws IOException {
+        Path app = gradleModule("app", "implementation(projects.apiCore); api(project(':bad'))");
+        gradleModule("api-core", "");
+        gradleModule("api_core", "");
+        gradleModule("bad", "");
+        Files.writeString(root.resolve("settings.gradle"), """
+                include ':app', ':api-core', ':api_core', ':bad'
+                project(':bad').projectDir = new File(settingsDir, '../other')
+                """);
+        assertThat(scope(app).sources()).containsExactly(app);
+    }
+
+    public Path gradleModule(String name, String script) throws IOException {
+        Path path = Files.createDirectories(root.resolve(name));
+        Files.writeString(path.resolve("build.gradle.kts"), "dependencies {\n" + script + "\n}");
+        return path;
+    }
+
     public Path library(String version, String type, String value, String annotation) throws IOException {
         Path jar = install("lib", version, "");
         Path directory = Files.createDirectories(folder.resolve("compiled" + version));
@@ -630,6 +743,105 @@ public class ModuleClasspathPrecisionTest {
             out.closeEntry();
         }
         return jar;
+    }
+
+    public void retryLibrary(String version, String api) throws IOException {
+        apiLibrary(version, "org.springframework.retry.annotation", "Retryable",
+                "public @interface Retryable { " + api + " }");
+    }
+
+    public void apiLibrary(String version, String owner, String type, String body) throws IOException {
+        Path jar = install("lib", version, "");
+        Path directory = Files.createDirectories(folder.resolve("compiled" + version));
+        Path java = Files.writeString(directory.resolve(type + ".java"), "package " + owner + "; " + body);
+        assertThat(ToolProvider.getSystemJavaCompiler().run(null, null, null,
+                "-proc:none", "-d", directory.toString(), java.toString())).isZero();
+        Manifest manifest = new Manifest();
+        manifest.getMainAttributes().putValue("Manifest-Version", "1.0");
+        manifest.getMainAttributes().putValue("Implementation-Version", version + ".0");
+        manifest.getMainAttributes().putValue("Bundle-Version", "1234.1");
+        try (JarOutputStream out = new JarOutputStream(Files.newOutputStream(jar), manifest)) {
+            String name = owner.replace('.', '/') + "/" + type + ".class";
+            out.putNextEntry(new JarEntry(name));
+            Files.copy(directory.resolve(name), out);
+            out.closeEntry();
+        }
+    }
+
+    public void retryClient(String moduleName, String version, String source) throws IOException {
+        Path client = module(moduleName, dependency("lib", version), "");
+        Path directory = Files.createDirectories(client.resolve("src/main/java/demo"));
+        Files.writeString(directory.resolve("Use.java"), "package demo; " + source);
+    }
+
+    @Test
+    public void annotationDefaultsFollowSelectedBytecodeDespiteTheSameJavaSource() throws IOException {
+        retryLibrary("1", "int maxAttempts() default 1;");
+        retryLibrary("2", "int maxAttempts() default 4;");
+        String client = "import org.springframework.retry.annotation.*; class Use {"
+                + " @Retryable public void send() {} @Retryable(maxAttempts=6) public void fetch() {} }";
+        retryClient("a", "1", client);
+        retryClient("b", "2", client);
+        List<SourceFile> sources = read(new FileSystemSourceLoader());
+        assertThat(sources).hasSize(2);
+        assertThat(sources.getFirst().nodesOf(MethodDeclaration.class)).extracting(RetryPolicy::of)
+                .extracting(RetryPolicy::attempts).containsExactly(1L, 6L);
+        assertThat(sources.getLast().nodesOf(MethodDeclaration.class)).extracting(RetryPolicy::of)
+                .extracting(RetryPolicy::attempts).containsExactly(4L, 6L);
+    }
+
+    @Test
+    public void annotationContractChecksOnlyAnExactVersionAndIgnoresShadowing() throws IOException {
+        retryLibrary("1", "int limit(); int value() default 1;");
+        retryLibrary("2", "int maxAttempts() default 3;");
+        String client = "import org.springframework.retry.annotation.Retryable; class Use {"
+                + " @Retryable(maxAttempts=4) public void send() {} }";
+        retryClient("a", "1", client);
+        retryClient("b", "2", client);
+        retryClient("c", "1", "import org.springframework.retry.annotation.*; "
+                + "@interface Retryable {} @Retryable class Use {}");
+        retryClient("d", "", "import org.springframework.retry.annotation.Retryable; @Retryable(4) class Use {}");
+        retryClient("e", "1", "@org.springframework.retry.annotation.Retryable(4) class Use {}");
+        retryClient("f", "1", "@org.springframework.retry.annotation.Retryable(limit=4) class Use {}");
+        List<SourceFile> sources = read(new FileSystemSourceLoader());
+        assertThat(sources).hasSize(6);
+        LibraryAnnotationContractRule rule = new LibraryAnnotationContractRule();
+        assertThat(rule.check(sources.get(0))).singleElement().satisfies(finding ->
+                assertThat(finding.message()).contains("1.0", "maxAttempts", "limit").doesNotContain("1234.1"));
+        assertThat(rule.check(sources.get(1))).isEmpty();
+        assertThat(rule.check(sources.get(2))).isEmpty();
+        assertThat(rule.check(sources.get(3))).isEmpty();
+        assertThat(rule.check(sources.get(4))).singleElement().satisfies(finding ->
+                assertThat(finding.message()).contains("limit").doesNotContain("value"));
+        assertThat(rule.check(sources.get(5))).isEmpty();
+    }
+
+    @Test
+    public void statelessSessionBehaviorFollowsTheManifestInEachModule() throws IOException {
+        String api = "public interface StatelessSession { Object get(Class<?> type, Object id); void update(Object row); }";
+        String client = """
+                import org.hibernate.StatelessSession;
+                class Use {
+                    public void fetch(StatelessSession session, long[] keys) {
+                        for (long key : keys) { session.get(String.class, key); }
+                    }
+                    public void save(StatelessSession session, Object[] input) {
+                        for (Object row : input) { session.update(row); }
+                    }
+                }
+                """;
+        for (String version : List.of("6.6", "7.0")) {
+            apiLibrary(version, "org.hibernate", "StatelessSession", api);
+            retryClient(version.startsWith("6") ? "legacy" : "modern", version, client);
+        }
+        Files.writeString(root.resolve("application.properties"), "spring.jpa.properties.hibernate.jdbc.batch_size=32");
+        ScanContext context = new ScanContext(root, read(new FileSystemSourceLoader()),
+                new FileSystemConfigLoader().load(root), List.of());
+        RepositoryCallInLoopRule rule = new RepositoryCallInLoopRule(21);
+        assertThat(rule.checkContext(context)).hasSize(4)
+                .anySatisfy(issue -> assertThat(issue.message()).contains("Hibernate 6", "нет кэша второго уровня"))
+                .anySatisfy(issue -> assertThat(issue.message()).contains("Hibernate 7", "долю промахов"))
+                .anySatisfy(issue -> assertThat(issue.message()).contains("Hibernate 7", "batch_size не действует"));
     }
 
     public void consumer(Path module) throws IOException {
@@ -772,5 +984,93 @@ public class ModuleClasspathPrecisionTest {
         Files.writeString(file, "@unknown data");
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> BuildClasspath.read(root, file))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    public void staticImportsAndInheritedMethodsResolveWithinTheSelectedClasspath() throws IOException {
+        apiLibrary("1", "ext", "Api", """
+                public class Api {
+                    public static String choose(int key) { return ""; }
+                    public static Long choose(String key) { return 7L; }
+                }
+                """);
+        apiLibrary("2", "ext", "Api", "public class Api { public static Integer choose(int key) { return 2; } }");
+        Path sources = Files.createDirectories(module("a", dependency("lib", "1"), "").resolve("src/main/java/demo"));
+        String imports = "package demo; import static ext.Api.choose; ";
+        Files.writeString(sources.resolve("First.java"), imports + "class First { Object a() { return choose(1); } }");
+        Files.writeString(sources.resolve("Next.java"), imports
+                + "class Next { Object a() { return choose(2); } Object b() { return choose(\"2\"); } }");
+        Files.writeString(sources.resolve("Other.java"), imports + """
+                class Other {
+                    public boolean choose(int key) { return true; }
+                    public boolean test() { return choose(1); }
+                }
+                """);
+        Files.writeString(sources.resolve("Special.java"), imports
+                + "class Special extends Other { boolean testAgain() { return choose(1); } }");
+        Files.writeString(sources.resolve("Wild.java"), "package demo; import static ext.Api.*; "
+                + "class Wild { Object a() { return choose(3); } }");
+        retryClient("b", "2", "import static ext.Api.choose; class Use { Object a() { return choose(1); } }");
+        List<SourceFile> files = read(new FileSystemSourceLoader());
+        assertThat(files).hasSize(6);
+        MethodCallExpr first = call(files.get(0));
+        MethodCallExpr next = call(files.get(1));
+        CallOverloads table = CallOverloads.forOwner(first, true);
+        assertThat(table).isNotNull().isNotSameAs(CallOverloads.forOwner(next, true));
+        assertThat(Types.bytecodeMethod(next).orElseThrow().getReturnType().describe()).isEqualTo("java.lang.String");
+        assertThat(Types.bytecodeMethod(first).orElseThrow().getReturnType().describe()).isEqualTo("java.lang.String");
+        MethodCallExpr otherType = files.get(1).nodesOf(MethodCallExpr.class).getLast();
+        assertThat(Types.bytecodeMethod(otherType).orElseThrow().getReturnType().describe()).isEqualTo("java.lang.Long");
+        for (int i = 2; i < files.size(); i++) {
+            assertThat(CallOverloads.forOwner(call(files.get(i)), true)).isNotSameAs(table);
+        }
+        assertThat(Types.bytecodeMethod(call(files.get(2))).orElseThrow().getReturnType().describe()).isEqualTo("boolean");
+        assertThat(Types.bytecodeMethod(call(files.get(3))).orElseThrow().getReturnType().describe()).isEqualTo("boolean");
+        assertThat(Types.bytecodeMethod(call(files.getLast())).orElseThrow().getReturnType().describe())
+                .isEqualTo("java.lang.Integer");
+        MethodCallExpr cloned = files.getFirst().unit().clone().findFirst(MethodCallExpr.class).orElseThrow();
+        assertThat(CallOverloads.forOwner(cloned, true)).isNotSameAs(table);
+    }
+
+    @Test
+    public void libraryFactoriesRetainOverloadAndArgumentTypesInEachCaller() throws IOException {
+        apiLibrary("1", "ext", "Api", """
+                public class Api {
+                    public static Api open(Class<?> type) { return new Api(); }
+                    public static Api open(String name) { return new Api(); }
+                    public String label(int index) { return "item"; }
+                    public long label(Class<?> type) { return 1L; }
+                }
+                """);
+        String pattern = """
+                package %s;
+                import static ext.Api.open;
+                class %s {
+                    public void run(Class<?> type, Object name) {
+                        open(type).label(1);
+                        open(String.class).label(2);
+                        open((String) name).label(String.class);
+                    }
+                }
+                """;
+        Path sources = Files.createDirectories(module("client", dependency("lib", "1"), "").resolve("src/main/java"));
+        for (String name : List.of("Alice", "Bob", "Carol")) {
+            String group = name.equals("Carol") ? "separate" : "demo";
+            Path location = Files.createDirectories(sources.resolve(group));
+            Files.writeString(location.resolve(name + ".java"), pattern.formatted(group, name));
+        }
+        List<SourceFile> files = read(new FileSystemSourceLoader());
+        assertThat(files).hasSize(3);
+        List<MethodCallExpr> labels = files.stream().flatMap(file -> file.nodesOf(MethodCallExpr.class).stream())
+                .filter(site -> site.getNameAsString().equals("label")).toList();
+        assertThat(labels.stream().map(Types::bytecodeMethod).map(target -> target.orElseThrow().getReturnType().describe()))
+                .containsExactly("java.lang.String", "java.lang.String", "long", "java.lang.String", "java.lang.String",
+                        "long", "java.lang.String", "java.lang.String", "long");
+        List<MethodCallExpr> factories = labels.stream().map(label -> label.getScope().orElseThrow().asMethodCallExpr())
+                .toList();
+        assertThat(factories.stream().map(Types::bytecodeMethod).map(target -> target.orElseThrow().getSignature()))
+                .containsExactly("open(java.lang.Class<?>)", "open(java.lang.Class<?>)", "open(java.lang.String)",
+                        "open(java.lang.Class<?>)", "open(java.lang.Class<?>)", "open(java.lang.String)",
+                        "open(java.lang.Class<?>)", "open(java.lang.Class<?>)", "open(java.lang.String)");
     }
 }

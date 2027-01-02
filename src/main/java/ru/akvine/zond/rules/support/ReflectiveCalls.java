@@ -41,6 +41,12 @@ public final class ReflectiveCalls {
                 resolve(call, call.getScope().orElseThrow(), 0, false);
             } else if (HANDLES.contains(operation) && call.getArguments().size() >= 3) {
                 resolve(call, call.getArgument(0), 1, true);
+            } else if (ProgrammaticCallbacks.registers(operation)) {
+                List<MethodDeclaration> methods = ProgrammaticCallbacks.targets(call);
+                if (!methods.isEmpty()) {
+                    targets.put(call, methods);
+                    markBound(call.getArgument(0));
+                }
             }
         }
     }
@@ -75,6 +81,10 @@ public final class ReflectiveCalls {
                 .filter(candidate -> !handle || candidate.isStatic() == operation.equals("findStatic"))
                 .filter(candidate -> signature == null || signature.matches(candidate)).toList();
         targets.put(call, matching.isEmpty() ? List.copyOf(candidates) : matching);
+        markBound(name);
+    }
+
+    public void markBound(Expression name) {
         Expression original = ConstantOperations.stableSource(name);
         if (original instanceof StringLiteralExpr) {
             bound.add(original);

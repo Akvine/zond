@@ -101,7 +101,7 @@ public final class IterationBounds {
         return bound != UNKNOWN && bound <= limit;
     }
 
-    private static long counterBound(ForStmt loop) {
+    public static long counterBound(ForStmt loop) {
         if (loop.getInitialization().size() != 1 || loop.getUpdate().size() != 1
                 || !(loop.getInitialization().get(0) instanceof VariableDeclarationExpr declaration)
                 || declaration.getVariables().size() != 1
@@ -125,6 +125,15 @@ public final class IterationBounds {
                         && field.getNameAsString().equals("length")
                 ? upperBound(field.getScope(), MAX_STEPS)
                 : nonNegative(test.getRight());
+        if (ascending && end < 0 && test.getRight() instanceof MethodCallExpr size && size.getArguments().isEmpty()
+                && size.getNameAsString().equals("size") && size.getScope().isPresent()) {
+            Expression collection = size.getScope().get();
+            Node input = LocalTypes.aliasRoot(collection).orElse(null);
+            if (input != null && !ConstantValues.isReassigned(input) && LinearSources.isCollection(collection)
+                    && loop.getBody().findFirst(MethodCallExpr.class, call -> GuardedSize.grows(call, input)).isEmpty()) {
+                end = upperBound(collection, MAX_STEPS);
+            }
+        }
         if (start == UNKNOWN || end == UNKNOWN) {
             return UNKNOWN;
         }
@@ -144,10 +153,11 @@ public final class IterationBounds {
     }
 
     public static boolean singleInvocation(MethodCallExpr operation) {
-        return invocationSource(operation).filter(IterationBounds::atMostOne).isPresent();
+        return invocationSource(operation).filter(IterationBounds::atMostOne).isPresent()
+                || PublisherCardinality.atMostOnce(operation);
     }
 
-    private static Optional<Expression> invocationSource(MethodCallExpr operation) {
+    public static Optional<Expression> invocationSource(MethodCallExpr operation) {
         // Функцию фабрики коллектора вызывает collect на внешнем потоке.
         if (COLLECTORS.contains(operation.getNameAsString())) {
             if (!(operation.getParentNode().orElse(null) instanceof MethodCallExpr terminal)
@@ -199,8 +209,29 @@ public final class IterationBounds {
         Expression receiver = Nodes.unwrap(call.getScope().get());
         String method = call.getNameAsString();
         int arguments = call.getArguments().size();
+        if (arguments == 0 && method.equals("getContent")) {
+            Expression page = LocalTypes.initialExpression(receiver);
+            return page instanceof MethodCallExpr query ? PageCardinality.rows(query) : UNKNOWN;
+        }
+        if (arguments > 0 && (method.startsWith("find") || method.startsWith("read")
+                || method.startsWith("get") || method.startsWith("query"))) {
+            long rows = PageCardinality.rows(call);
+            if (rows > 0) {
+                return rows;
+            }
+        }
+        if (method.equals("copyOf") && arguments == 1 && (LibrarySymbols.on(call, "java.util.List")
+                || LibrarySymbols.on(call, "java.util.Set") || LibrarySymbols.on(call, "java.util.Map"))) {
+            return upperBound(call.getArgument(0), remaining - 1);
+        }
+        if (method.equals("concat") && arguments == 2 && LibrarySymbols.on(call, "java.util.stream.Stream")) {
+            int budget = Math.min(remaining - 1, 8);
+            long left = upperBound(call.getArgument(0), budget);
+            long right = upperBound(call.getArgument(1), budget);
+            return left >= 0 && right >= 0 && left <= Long.MAX_VALUE - right ? left + right : UNKNOWN;
+        }
         if (method.equals("limit") && arguments == 1 && isStream(receiver)) {
-            long limit = nonNegative(call.getArgument(0));
+            long limit = PageCardinality.ceiling(call.getArgument(0));
             if (limit == 0 || limit == 1) {
                 return limit;
             }
@@ -214,7 +245,7 @@ public final class IterationBounds {
         }
         if (method.equals("subList") && arguments == 2 && LinearSources.isList(receiver)) {
             long left = nonNegative(call.getArgument(0));
-            long right = nonNegative(call.getArgument(1));
+            long right = PageCardinality.ceiling(call.getArgument(1));
             if (left >= 0 && right >= left) {
                 return right - left;
             }

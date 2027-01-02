@@ -10,7 +10,9 @@ import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.rules.performance.MembershipSources.Origin;
 import ru.akvine.zond.rules.performance.MembershipSources.Repeated;
+import ru.akvine.zond.rules.support.ArgumentFacts;
 import ru.akvine.zond.rules.support.CallGraph;
+import ru.akvine.zond.rules.support.ReturnedCallbacks;
 import ru.akvine.zond.rules.support.ConstantValues;
 import ru.akvine.zond.rules.support.IndirectCalls;
 import ru.akvine.zond.rules.support.LazyPipeline;
@@ -125,6 +127,49 @@ public final class MembershipCallers {
             }
         }
         return null;
+    }
+
+    /** Привязка параметра происходит при создании функции. Число вызовов даёт место её применения. */
+    public List<Repeated> returned(Expression function, MethodDeclaration method, Origin origin) {
+        Binding captured = new Binding(origin);
+        if (!captured.transferable(method) || TestClasses.isInside(method)
+                || ConstantValues.isUnreachable(function, method)) {
+            return List.of();
+        }
+        if (graph == null) {
+            graph = CallGraph.invocations(sources);
+        }
+        List<Repeated> results = new ArrayList<>();
+        Set<MethodCallExpr> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        Deque<Step> work = new ArrayDeque<>();
+        work.add(new Step(method, captured, null, null, 0));
+        while (!work.isEmpty() && visited.size() < MAX_STATES) {
+            Step step = work.removeFirst();
+            for (CallGraph.Invocation invocation : graph.uniqueCallsTo(step.method())) {
+                MethodCallExpr call = invocation.site();
+                if (visited.size() >= MAX_STATES || !visited.add(call) || TestClasses.isInside(call)
+                        || ConstantValues.isUnreachable(call, null) || LazyPipeline.insideDormantCallback(call)) {
+                    continue;
+                }
+                Binding actual = bind(step, call);
+                if (actual == null || !new ArgumentFacts().invoke(call, step.method()).reachable(
+                        step.call() == null ? function : step.call(), step.method())) {
+                    continue;
+                }
+                Node loop = iterations.callback(call, actual.anchor());
+                if (loop != null && actual.origin().shared(call, loop)) {
+                    Repeated match = context.inLoop(actual.origin(), loop, step.path(call));
+                    if (match != null) {
+                        results.add(match);
+                    }
+                }
+                if (step.depth() + 1 < MAX_DEPTH && invocation.caller() instanceof MethodDeclaration caller
+                        && actual.transferable(caller) && ReturnedCallbacks.returnedBy(call, caller)) {
+                    work.addLast(new Step(caller, actual, step, call, step.depth() + 1));
+                }
+            }
+        }
+        return results;
     }
 
     public Repeated reference(Step step, Predicate<Repeated> accepts) {

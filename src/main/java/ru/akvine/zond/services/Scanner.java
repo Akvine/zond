@@ -16,7 +16,6 @@ import ru.akvine.zond.loaders.TextFileLoader;
 import ru.akvine.zond.models.AnalysisRun;
 import ru.akvine.zond.models.ConfigFile;
 import ru.akvine.zond.models.LoadResult;
-import ru.akvine.zond.models.MethodStore;
 import ru.akvine.zond.models.ScanContext;
 import ru.akvine.zond.models.ScanInsights;
 import ru.akvine.zond.models.ScanOptions;
@@ -89,6 +88,16 @@ public class Scanner {
     }
 
     public ScanResult scanWithCache(Path root, ScanOptions options, Path cache, Consumer<ScanContext> prepare) {
+        return scanWithCache(root, options, cache, prepare, false);
+    }
+
+    /** Проверка для сравнения Git не перезаписывает пользовательский baseline или отчёт предыдущей проверкой. */
+    public ScanResult forComparison(Path root, ScanOptions options, Consumer<ScanContext> prepare) {
+        return scanWithCache(root, options, null, prepare, true);
+    }
+
+    public ScanResult scanWithCache(Path root, ScanOptions options, Path cache, Consumer<ScanContext> prepare,
+                                    boolean comparison) {
         return ParserSession.run(() -> {
             ConfidenceCalibration calibration = ConfidenceCalibration.load(labels);
             LoadResult loaded = sourceLoader.load(
@@ -98,17 +107,10 @@ public class Scanner {
             RulePlan plan = RulePlan.select(rules, ruleSettings, options);
             ScanContext context = loadContext(root, loaded, options, plan);
             prepare.accept(context);
-            ScanContext local = context.forLocalRules(options);
-            MethodStore store = new MethodStore(root, cache, memoryMb);
-            AnalysisRun analysis = new AnalysisRun(loaded.sources(), store, memoryMb, insights);
-            analysis.coverage().inputs(loaded, options.missingDependencies());
-            analysis.coverage().libraries(options.modules());
-
-            progressListener.onScanStarted(plan.active(), options);
-            RulePlan.Result result = plan.run(context, local,
-                    new RuleExecutor(progressListener, !quality.isBlank()),
-                    new FindingAssessment(analysis.coverage(), calibration));
-            store.save();
+            ProfileScans.Result profiles = new ProfileScans(plan, progressListener, calibration, memoryMb, insights,
+                    !quality.isBlank()).run(context, loaded, cache);
+            AnalysisRun analysis = profiles.primary();
+            RulePlan.Result result = profiles.report();
 
             FindingFilters.Result report = result.findings();
             ScanInsights details = FindingsReview.build(
@@ -116,12 +118,15 @@ public class Scanner {
                     report.violations(),
                     analysis,
                     insights,
-                    baseline,
-                    saveBaseline,
+                    comparison ? "" : baseline,
+                    comparison ? "" : saveBaseline,
                     plan.active(),
                     options,
                     loaded.failedFiles().isEmpty() && !analysis.partial(),
                     ruleSettings.analysisKey() + "|" + targetJava + calibration.signature());
+            if (insights && !profiles.summary().isEmpty()) {
+                details = details.withSummary(profiles.summary());
+            }
             if (insights && !calibration.metrics().isEmpty()) {
                 details = details.withSummary(calibration.summary());
             }
@@ -139,13 +144,20 @@ public class Scanner {
                     report.lowConfidenceCount(),
                     result.timings(),
                     result.checkNanos(),
-                    changedCount(options, loaded, local),
+                    changedCount(options, loaded, context.forLocalRules(options)),
                     details);
-            if (!quality.isBlank()) {
+            if (!comparison && !quality.isBlank()) {
                 RuleQualityReport.write(Path.of(quality), scan, calibration.metrics());
             }
             return scan;
         });
+    }
+
+    public ScanResult publishComparison(ScanResult scan) {
+        if (!quality.isBlank()) {
+            RuleQualityReport.write(Path.of(quality), scan, ConfidenceCalibration.load(labels).metrics());
+        }
+        return scan;
     }
 
     public ScanContext loadContext(Path root, LoadResult loaded, ScanOptions options) {

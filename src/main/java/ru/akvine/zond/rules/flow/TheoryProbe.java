@@ -10,6 +10,7 @@ import com.github.javaparser.ast.expr.*;
 import com.github.javaparser.ast.stmt.*;
 import com.microsoft.z3.*;
 import java.util.*;
+import ru.akvine.zond.rules.flow.ArrayTheory.Memory;
 import ru.akvine.zond.rules.support.Nodes;
 
 /**
@@ -25,6 +26,8 @@ final class TheoryProbe {
     private final Map<String, FPExpr> floats = new HashMap<>();
     private final Map<String, SeqExpr<CharSort>> strings = new HashMap<>();
     private final Map<SeqExpr<CharSort>, BitVecExpr> lengths = new HashMap<>();
+    private final Map<SeqExpr<CharSort>, BitVecExpr> textInputs = new HashMap<>();
+    private boolean contentsRequired;
     private final Map<String, Memory> arrays = new HashMap<>();
     private final Map<String, CollectionState> containers = new HashMap<>();
 
@@ -50,15 +53,7 @@ final class TheoryProbe {
     private final BitVecSort word;
     private int budget = 100;
 
-    private static final class Memory {
-        ArrayExpr<BitVecSort, BitVecSort> data;
-        BitVecExpr size;
-
-        public Memory(ArrayExpr<BitVecSort, BitVecSort> data, BitVecExpr size) {
-            this.data = data;
-            this.size = size;
-        }
-    }
+    private ArrayTheory arrayTheory;
 
     private static final class Unsupported extends RuntimeException {
         public Unsupported() {
@@ -112,6 +107,13 @@ final class TheoryProbe {
             Collections.reverse(steps);
             steps.forEach(Runnable::run);
             BoolExpr goal = violation(place, floating);
+            if (contentsRequired) {
+                for (Map.Entry<SeqExpr<CharSort>, BitVecExpr> input : textInputs.entrySet()) {
+                    IntExpr actual = z.mkLength(input.getKey());
+                    path.add(z.mkLe(actual, z.mkInt(Integer.MAX_VALUE)));
+                    path.add(z.mkEq(input.getValue(), z.mkInt2BV(32, actual)));
+                }
+            }
             solver.add(path.toArray(BoolExpr[]::new));
             Status yes = check(goal);
             return yes == Status.UNKNOWN ? Verdict.UNKNOWN : Z3Backend.verdict(yes, check(z.mkNot(goal)));
@@ -134,16 +136,17 @@ final class TheoryProbe {
                 case "String", "java.lang.String" -> {
                     SeqExpr<CharSort> text = (SeqExpr<CharSort>) z.mkConst(name, z.mkStringSort());
                     strings.put(name, text);
-                    path.add(z.mkLe(z.mkLength(text), z.mkInt(Integer.MAX_VALUE)));
+                    // Если важна только длина, любое неотрицательное int достижимо в модели строки.
+                    BitVecExpr size = z.mkBVConst(name + ".length", 32);
+                    path.add(z.mkBVSGE(size, bv(0)));
+                    lengths.put(text, size);
+                    textInputs.put(text, size);
                 }
                 case "int[]" -> {
-                    // Два массива в срезе могут быть одним объектом. Не предполагаем их независимость.
-                    if (!arrays.isEmpty()) {
-                        throw new Unsupported();
+                    if (arrayTheory().full()) {
+                        throw limitExceeded();
                     }
-                    BitVecExpr length = z.mkBVConst(name + ".length", 32);
-                    path.add(z.mkBVSGE(length, bv(0)));
-                    arrays.put(name, new Memory(z.mkArrayConst(name, word, word), length));
+                    arrays.put(name, arrayTheory().input(name, path));
                 }
             }
         }
@@ -151,12 +154,12 @@ final class TheoryProbe {
 
     private BoolExpr violation(Expression place, boolean floating) {
         if (place instanceof ArrayAccessExpr cell) {
-            TheoryProbe.Memory memory = array(cell.getName());
+            Memory memory = array(cell.getName());
             return z.mkNot(z.mkBVULT(integer(cell.getIndex()), memory.size));
         }
         if (place instanceof MethodCallExpr call) {
             SeqExpr<CharSort> text = string(call.getScope().orElseThrow(Unsupported::new));
-            BitVecExpr length = z.mkInt2BV(32, z.mkLength(text));
+            BitVecExpr length = length(text);
             BitVecExpr start = integer(call.getArgument(0));
             String operation = call.getNameAsString();
             if (operation.equals("charAt") || operation.equals("codePointAt")) {
@@ -218,6 +221,10 @@ final class TheoryProbe {
         incomplete = true;
         constructionLimit = true;
         return new Unsupported();
+    }
+
+    public boolean lengthOnly() {
+        return !textInputs.isEmpty() && !contentsRequired;
     }
 
     public boolean queried() {
@@ -387,9 +394,9 @@ final class TheoryProbe {
                             BitVecExpr size = integer(
                                     creation.getLevels().get(0).getDimension().orElseThrow());
                             path.add(z.mkBVSGE(size, bv(0)));
-                            arrays.put(name, new Memory(z.mkConstArray(word, bv(0)), size));
+                            arrays.put(name, arrayTheory().allocate(size));
                         } else {
-                            arrays.put(name, array(expr));
+                            arrays.put(name, reference(expr));
                         }
                     }
                     case "float", "double" -> {
@@ -425,7 +432,9 @@ final class TheoryProbe {
             if (a.getTarget() instanceof ArrayAccessExpr cell) {
                 Memory memory = array(cell.getName());
                 BitVecExpr index = index(cell, memory);
-                memory.data = z.mkStore(memory.data, index, integer(a.getValue()));
+                arrayTheory().store(memory, index, integer(a.getValue()));
+            } else if (a.getTarget() instanceof NameExpr target && arrays.containsKey(target.getNameAsString())) {
+                arrays.put(target.getNameAsString(), reference(a.getValue()));
             } else if (a.getTarget() instanceof NameExpr target
                     && (ints.containsKey(target.getNameAsString()) || uninitialized.contains(target.getNameAsString()))) {
                 String name = target.getNameAsString();
@@ -450,7 +459,11 @@ final class TheoryProbe {
     }
 
     private Expr<?> key(CollectionState data, Expression expr) {
-        return data.stringKey ? string(expr) : integer(expr);
+        if (data.stringKey) {
+            contentsRequired = true;
+            return string(expr);
+        }
+        return integer(expr);
     }
 
     private BoolExpr contains(CollectionState data, Expr<?> key) {
@@ -479,8 +492,24 @@ final class TheoryProbe {
         return result;
     }
 
-    private Memory array(Expression expr) {
-        Memory result = arrays.get(expr.toString());
+    public ArrayTheory arrayTheory() {
+        if (arrayTheory == null) {
+            arrayTheory = new ArrayTheory(z, word);
+        }
+        return arrayTheory;
+    }
+
+    public Memory array(Expression expr) {
+        Memory memory = reference(expr);
+        if (!memory.local) {
+            path.add(z.mkNot(z.mkEq(memory.identity, bv(0))));
+        }
+        return memory;
+    }
+
+    public Memory reference(Expression expr) {
+        Expression value = Nodes.unwrap(expr);
+        Memory result = value instanceof NameExpr name ? arrays.get(name.getNameAsString()) : null;
         if (result == null) {
             throw new Unsupported();
         }
@@ -523,8 +552,9 @@ final class TheoryProbe {
                 && c.getNameAsString().equals("indexOf")
                 && c.getArguments().size() == 1) {
             SeqExpr<CharSort> text = string(c.getScope().orElseThrow(Unsupported::new));
+            contentsRequired = true;
             SeqExpr<CharSort> needle = string(c.getArgument(0));
-            if (path.contains(z.mkPrefixOf(needle, text))) {
+            if (requiresPrefix(text, needle)) {
                 return bv(0);
             }
             return z.mkInt2BV(32, z.mkIndexOf(text, needle, z.mkInt(0)));
@@ -547,6 +577,25 @@ final class TheoryProbe {
         throw new Unsupported();
     }
 
+    /** Только конъюнкты на текущем пути обязательны. Для || и отрицаний решение остаётся у SMT. */
+    private boolean requiresPrefix(SeqExpr<CharSort> text, SeqExpr<CharSort> needle) {
+        BoolExpr prefix = z.mkPrefixOf(needle, text);
+        BoolExpr equal = z.mkEq(text, needle);
+        BoolExpr reversed = z.mkEq(needle, text);
+        Deque<Expr<?>> required = new ArrayDeque<>(path);
+        int limit = 512;
+        while (!required.isEmpty() && limit-- > 0) {
+            Expr<?> condition = required.removeFirst();
+            if (condition.equals(prefix) || condition.equals(equal) || condition.equals(reversed)) {
+                return true;
+            }
+            if (condition.isAnd()) {
+                Collections.addAll(required, condition.getArgs());
+            }
+        }
+        return false;
+    }
+
     private SeqExpr<CharSort> string(Expression raw) {
         consumeStep();
         Expression expr = Nodes.unwrap(raw);
@@ -563,6 +612,7 @@ final class TheoryProbe {
             }
             if (c.getNameAsString().equals("substring")
                     && (c.getArguments().size() == 1 || c.getArguments().size() == 2)) {
+                contentsRequired = true;
                 IntExpr start = z.mkBV2Int(integer(c.getArgument(0)), true);
                 IntExpr end =
                         c.getArguments().size() == 2 ? z.mkBV2Int(integer(c.getArgument(1)), true) : z.mkLength(text);
@@ -581,6 +631,7 @@ final class TheoryProbe {
     }
 
     private SeqExpr<CharSort> concat(SeqExpr<CharSort> a, SeqExpr<CharSort> b) {
+        contentsRequired = true;
         SeqExpr<CharSort> result = z.mkConcat(a, b);
         lengths.put(result, z.mkBVAdd(length(a), length(b)));
         path.add(z.mkLe(z.mkLength(result), z.mkInt(Integer.MAX_VALUE)));
@@ -663,10 +714,11 @@ final class TheoryProbe {
                 return contains(collection(c), key(collection(c), c.getArgument(0)));
             }
             if (method.equals("matches") && c.getArguments().size() == 1) {
+                contentsRequired = true;
                 return matches(string(scope), c.getArgument(0));
             }
             if (method.equals("isEmpty") && c.getArguments().isEmpty()) {
-                return z.mkEq(string(scope), z.mkString(""));
+                return z.mkEq(length(string(scope)), bv(0));
             }
             if (c.getArguments().size() != 1) {
                 throw new Unsupported();
@@ -680,13 +732,14 @@ final class TheoryProbe {
                     default -> throw new Unsupported();
                 };
             }
+            contentsRequired = true;
             SeqExpr<CharSort> owner = string(scope);
             SeqExpr<CharSort> arg = string(c.getArgument(0));
             return switch (method) {
-                case "equals" -> z.mkEq(owner, arg);
-                case "startsWith" -> z.mkPrefixOf(arg, owner);
-                case "endsWith" -> z.mkSuffixOf(arg, owner);
-                case "contains" -> z.mkContains(owner, arg);
+                case "equals" -> z.mkAnd(z.mkEq(owner, arg), z.mkEq(length(owner), length(arg)));
+                case "startsWith" -> z.mkAnd(z.mkPrefixOf(arg, owner), z.mkBVUGE(length(owner), length(arg)));
+                case "endsWith" -> z.mkAnd(z.mkSuffixOf(arg, owner), z.mkBVUGE(length(owner), length(arg)));
+                case "contains" -> z.mkAnd(z.mkContains(owner, arg), z.mkBVUGE(length(owner), length(arg)));
                 default -> throw new Unsupported();
             };
         }
@@ -702,6 +755,18 @@ final class TheoryProbe {
                 path.set(i, z.mkImplies(and ? left : z.mkNot(left), path.get(i)));
             }
             return and ? z.mkAnd(left, right) : z.mkOr(left, right);
+        }
+        if (!arrays.isEmpty() && (b.getOperator() == BinaryExpr.Operator.EQUALS
+                || b.getOperator() == BinaryExpr.Operator.NOT_EQUALS)) {
+            Expression left = Nodes.unwrap(b.getLeft());
+            Expression right = Nodes.unwrap(b.getRight());
+            if (left instanceof NameExpr a && arrays.containsKey(a.getNameAsString())
+                    || right instanceof NameExpr c && arrays.containsKey(c.getNameAsString())) {
+                BitVecExpr first = left.isNullLiteralExpr() ? bv(0) : reference(left).identity;
+                BitVecExpr second = right.isNullLiteralExpr() ? bv(0) : reference(right).identity;
+                BoolExpr same = z.mkEq(first, second);
+                return b.getOperator() == BinaryExpr.Operator.EQUALS ? same : z.mkNot(same);
+            }
         }
         if (b.findFirst(ArrayAccessExpr.class).isPresent()) {
             throw new Unsupported();

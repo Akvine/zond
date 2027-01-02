@@ -73,4 +73,19 @@ public class RelatedKeysPrecisionTest {
                 .write("db/migration/V1__init.sql", ddl)
                 .check(new CheckThenInsertWithoutUniqueRule());
     }
+
+
+    @Test
+    public void missingDdlDoesNotDisproveOneToOneEnforcement(@TempDir Path directory) {
+        assertThat(scan(directory.resolve("missing"), "create table other_table(id bigint);", SERVICE))
+                .singleElement().satisfies(issue -> {
+                    assertThat(issue.message()).contains("@OneToOne", "partner_id").contains("схем");
+                    assertThat(issue.confidence()).isEqualTo(Confidence.SUSPICION);
+                });
+        String withoutUnique = SCHEMA.replace("unique index", "index");
+        assertThat(scan(directory.resolve("known"), withoutUnique, SERVICE)).singleElement().satisfies(issue -> {
+            assertThat(issue.message()).contains("миграциях").contains("partner_id");
+            assertThat(issue.confidence()).isEqualTo(Confidence.PROBABLE);
+        });
+    }
 }

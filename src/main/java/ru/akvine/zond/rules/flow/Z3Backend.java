@@ -28,7 +28,7 @@ final class Z3Backend implements SmtBackend {
     private int refinements;
     private int timeout;
     private boolean incomplete;
-    private boolean needsMoreTime;
+    private boolean interrupted;
     private int coreSize;
 
     public int coreSize() {
@@ -54,13 +54,12 @@ final class Z3Backend implements SmtBackend {
         return incomplete;
     }
 
-    public void budget(int cost, int used, int max) {
-        int cap = options.timeoutMs();
-        int fraction = needsMoreTime || cost >= 60 || used == 0 ? 100 : cost >= 20 ? 85 : 65;
-        if (!needsMoreTime && used > max * 3L / 4 && cost < 20) {
-            fraction = 50;
-        }
-        timeout = (int) Math.min(cap, Math.max(15L, (long) cap * fraction / 100));
+    public boolean interrupted() {
+        return interrupted;
+    }
+
+    public void timeout(int allowance) {
+        timeout = Math.min(options.timeoutMs(), Math.max(1, allowance));
     }
 
     public int refinements() {
@@ -88,6 +87,7 @@ final class Z3Backend implements SmtBackend {
     @Override
     public Proof classify(Query query) {
         incomplete = false;
+        interrupted = false;
         coreSize = 0;
         Encoding encoding = new Encoding();
         List<BoolExpr> common = new ArrayList<>();
@@ -224,15 +224,21 @@ final class Z3Backend implements SmtBackend {
         }
 
         public Answer check(Solver solver, BoolExpr goal) {
-            Params params = ctx.mkParams();
-            params.add("timeout", timeout);
-            solver.setParameters(params);
+            long start = System.nanoTime();
             solver.push();
             try {
                 solver.add(new BoolExpr[] {goal});
                 ArrayList<BoolExpr> pending = new ArrayList<>(deferred);
                 ArrayList<BoolExpr> required = new ArrayList<>(active);
                 for (int pass = 0; pass <= 3; pass++) {
+                    long elapsed = (System.nanoTime() - start) / 1_000_000L;
+                    if (elapsed >= timeout) {
+                        interrupted = true;
+                        return unverified();
+                    }
+                    Params parameters = ctx.mkParams();
+                    parameters.add("timeout", timeout - (int) elapsed);
+                    solver.setParameters(parameters);
                     Status status = checkAssumptions.apply(solver, required.toArray(BoolExpr[]::new));
                     if (status == Status.UNSATISFIABLE && !required.isEmpty()) {
                         // Ядро ранжирует условия будущих запросов. Оно зависит от доменов и цели.
@@ -257,7 +263,7 @@ final class Z3Backend implements SmtBackend {
                     }
                     if (status == Status.UNKNOWN) {
                         incomplete = true;
-                        needsMoreTime = true;
+                        interrupted = true;
                     }
                     if (status != Status.SATISFIABLE) {
                         return new Answer(status, Map.of());

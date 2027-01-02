@@ -114,6 +114,13 @@ public final class CallbackLoops {
                     + " значение может остаться незаполненным до следующей итерации. Проверьте этот случай.";
         }
         Expression function = enclosingFunction(site);
+        if (function != null && function.getParentNode().orElse(null) instanceof MethodCallExpr call) {
+            long inputs = PublisherCardinality.inputs(call);
+            if (inputs >= 0) {
+                return ". На одну подписку Flux в этот обработчик поступает до " + inputs
+                        + " элементов. При повторной подписке запросы могут выполниться снова.";
+            }
+        }
         if (function == null || !special(function)) {
             return fallback;
         }

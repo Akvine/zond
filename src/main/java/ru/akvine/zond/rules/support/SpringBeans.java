@@ -23,6 +23,7 @@ import java.util.Optional;
 import java.util.Set;
 import lombok.experimental.UtilityClass;
 import ru.akvine.zond.loaders.ProjectDeclarations;
+import ru.akvine.zond.models.SourceIndexes;
 
 @UtilityClass
 public class SpringBeans {
@@ -143,6 +144,11 @@ public class SpringBeans {
     /** Индекс фабрик строится один раз на граф. Не подменяем произвольный return конкретным классом. */
     public static final class Factories {
         private final Map<String, List<MethodDeclaration>> byType = new HashMap<>();
+        private final SourceIndexes.Slot<NamedBeans> names = new SourceIndexes.Slot<>();
+
+        public NamedBeans named(ProjectClasses classes) {
+            return names.get("NamedBeans", () -> new NamedBeans(classes));
+        }
 
         public Factories(ProjectClasses classes) {
             for (ClassOrInterfaceDeclaration owner : classes.all()) {
@@ -162,7 +168,11 @@ public class SpringBeans {
             return byType.containsKey(type);
         }
 
-        private Optional<ClassOrInterfaceDeclaration> product(MethodDeclaration factory, ProjectClasses classes) {
+        public List<MethodDeclaration> producing(String name) {
+            return byType.getOrDefault(name, List.of());
+        }
+
+        public Optional<ClassOrInterfaceDeclaration> product(MethodDeclaration factory, ProjectClasses classes) {
             List<ReturnStmt> returns = factory.findAll(
                     ReturnStmt.class, r -> Nodes.enclosingCallable(r).orElse(null) == factory);
             if (returns.size() != 1) {
@@ -176,6 +186,11 @@ public class SpringBeans {
                     .filter(c -> c.getAnonymousClassBody().isEmpty())
                     .flatMap(c -> classes.resolve(c.getType()));
         }
+    }
+
+    public String componentName(ClassOrInterfaceDeclaration bean, ProjectClasses classes) {
+        return annotationName(bean, STEREOTYPES, classes)
+                .orElseGet(() -> java.beans.Introspector.decapitalize(bean.getNameAsString()));
     }
 
     public record Candidate(
@@ -245,6 +260,27 @@ public class SpringBeans {
         return Optional.of(new InjectionPoint(v, field, injection));
     }
 
+    /** Пустой результат выбора не превращает исключённые профилем реализации в возможных получателей. */
+    public List<MethodDeclaration> available(Expression receiver, List<MethodDeclaration> targets,
+                                              ProjectClasses classes, Factories factories) {
+        SpringConditions conditions = SpringConditions.forNode(receiver);
+        if (!conditions.explicitProfiles() || targets.isEmpty()) {
+            return targets;
+        }
+        InjectionPoint point = injectionPoint(receiver).orElse(null);
+        if (point == null || factories.declares(LocalTypes.typeName(point.variable().getType()))) {
+            return targets;
+        }
+        return targets.stream().filter(target -> {
+            if (!(target.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration bean)
+                    || !isBean(bean) || factories.declares(bean.getNameAsString())
+                    || !classes.hierarchy().children(bean).isEmpty()) {
+                return true;
+            }
+            return conditions.match(bean) != SpringConditions.Match.NO;
+        }).toList();
+    }
+
     public Optional<MethodDeclaration> select(
             Expression receiver, List<MethodDeclaration> targets, ProjectClasses classes, Factories factories) {
         InjectionPoint point = injectionPoint(receiver).orElse(null);
@@ -265,8 +301,7 @@ public class SpringBeans {
             }
             types.add(bean.getNameAsString());
             if (isBean(bean)) {
-                String name = annotationName(bean, STEREOTYPES, classes)
-                        .orElseGet(() -> java.beans.Introspector.decapitalize(bean.getNameAsString()));
+                String name = componentName(bean, classes);
                 candidates.add(new Candidate(target, Set.of(name), bean, conditions.match(bean)));
             }
         }

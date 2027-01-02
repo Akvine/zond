@@ -22,6 +22,7 @@ public final class OperationReachability {
     private final Node entry;
     private boolean rejected;
     private int added;
+    private ReceiverBinding.Selection dispatch;
 
     public OperationReachability(Node entry) {
         this(entry, (step, node) -> true);
@@ -30,6 +31,32 @@ public final class OperationReachability {
     public OperationReachability(Node entry, BiPredicate<Step, Node> allowed) {
         this.entry = entry;
         this.allowed = allowed;
+    }
+
+    public static OperationReachability network(Node entry) {
+        return new OperationReachability(entry, (step, node) -> UrlOrigins.reachable(entry, step, node));
+    }
+
+    public boolean uncertainResource(Step last, Node operation) {
+        return UrlOrigins.uncertainResource(entry, last, operation);
+    }
+
+    public boolean permits(CallGraph graph, Step previous, CallGraph.Call edge) {
+        if (!ContainerDispatch.permits(graph, entry, previous, edge)) {
+            return false;
+        }
+        if (graph.targetsOf(edge.site()).size() < 2) {
+            return true;
+        }
+        if (dispatch == null || dispatch.caller() != previous || dispatch.site() != edge.site()) {
+            dispatch = ReceiverBinding.select(graph, entry, previous, edge.site());
+        }
+        if (!dispatch.permits(edge.target())) {
+            // В другом вызове этого помощника аргумент может иметь другой класс.
+            rejected = true;
+            return false;
+        }
+        return true;
     }
 
     /** Если первый путь выключен флагом, тот же помощник может вызываться с другими аргументами. */

@@ -24,7 +24,10 @@ public final class ReadSummaries {
     private final ReadChanges changes;
     private final Map<MethodDeclaration, Map<Integer, List<ReadUse>>> reads = new IdentityHashMap<>();
 
-    public ReadSummaries(CallGraph graph, ProjectClasses classes, ReadChanges changes) {
+    private final ReadCache cache;
+
+    public ReadSummaries(CallGraph graph, ProjectClasses classes, ReadChanges changes, ReadCache cache) {
+        this.cache = cache;
         this.changes = changes;
         this.graph = graph;
         this.classes = classes;
@@ -86,7 +89,7 @@ public final class ReadSummaries {
     }
 
     public List<ReadUse> usesAt(MethodCallExpr site, MethodDeclaration summary, int depth) {
-        ReadSource source = ReadSource.direct(site, graph, classes).orElse(null);
+        ReadSource source = ReadSource.direct(site, graph, classes, cache).orElse(null);
         List<ReadUse> direct = source == null ? List.of()
                 : ReadUse.reads(site, source, summary, repositories);
         // Внутри DAO запрос к соседнему методу может быть только частью работы. В сводке сохраняем и сам SQL.
@@ -105,7 +108,8 @@ public final class ReadSummaries {
         if (target == null || target.getParameters().size() != site.getArguments().size()) {
             return direct;
         }
-        if (ReadSource.cached(site, target) || ReadSource.restricted(target)) {
+        ReadCache.Mode mode = cache.mode(site, target);
+        if (mode == ReadCache.Mode.REUSABLE || ReadSource.restricted(target)) {
             return List.of();
         }
         List<ReadUse> nested = readsOf(target, depth - 1);
@@ -118,7 +122,8 @@ public final class ReadSummaries {
         }
         ReadConditions outer = ReadConditions.at(site, ReadUse.naming(summary));
         for (ReadUse use : nested) {
-            use.bind(site, target, summary, outer)
+            ReadUse active = mode == ReadCache.Mode.CONDITIONAL ? use.withConditionalCache() : use;
+            active.bind(site, target, summary, outer)
                     .ifPresent(bound -> found.merge(bound.key(), bound, ReadUse::alternative));
         }
         return List.copyOf(found.values());

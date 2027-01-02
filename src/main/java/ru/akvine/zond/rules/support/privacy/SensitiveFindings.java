@@ -176,6 +176,9 @@ public final class SensitiveFindings {
         boolean[] found = {false};
         Consumer<InlineCredentials.Match> record = match -> {
             redactions.remember(text.substring(match.start(), match.end()));
+            if (InlineCredentials.clippedExample(text, match)) {
+                return;
+            }
             if (!found[0]) {
                 Confidence confidence = switch (match.type()) {
                     case PRIVATE_KEY, USER_INFO, PARAMETER -> Confidence.CONFIRMED;

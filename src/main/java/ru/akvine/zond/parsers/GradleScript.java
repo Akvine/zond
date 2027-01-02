@@ -28,13 +28,25 @@ public final class GradleScript {
         }
     }
 
+    /** Заголовки блоков от внешнего к внутреннему для распределения объявлений между подпроектами. */
+    public record Scoped(Statement statement, List<String> blocks) {
+    }
+
+    public static List<Scoped> scoped(String script) {
+        List<Scoped> output = new ArrayList<>();
+        Reader reader = new Reader(header -> true, output);
+        script.lines().forEachOrdered(reader::accept);
+        reader.finish();
+        return List.copyOf(output);
+    }
+
     public static List<Statement> read(Iterable<String> lines) {
         return read(lines, header -> true);
     }
 
     /** Фильтр применяется при входе в блок. Исключается всё его содержимое, включая вложенные блоки. */
     public static List<Statement> read(Iterable<String> lines, Predicate<String> enterBlock) {
-        Reader reader = new Reader(enterBlock);
+        Reader reader = new Reader(enterBlock, null);
         for (String line : lines) {
             reader.accept(line);
         }
@@ -68,8 +80,11 @@ public final class GradleScript {
 
     /** Состояние ограничено одним файлом. Скобки и комментарии внутри литерала не меняют глубину блока. */
     public static final class Reader {
+        private static final int MAX_SCOPE_DEPTH = 64;
         private final List<Statement> result = new ArrayList<>();
         private final Predicate<String> enterBlock;
+        private final List<Scoped> scoped;
+        private final Deque<String> headers = new ArrayDeque<>();
         private int skipped;
         private final Deque<Boolean> constraints = new ArrayDeque<>();
         private final StringBuilder statement = new StringBuilder();
@@ -79,8 +94,9 @@ public final class GradleScript {
         private boolean comment;
         private String triple;
 
-        private Reader(Predicate<String> enterBlock) {
+        private Reader(Predicate<String> enterBlock, List<Scoped> scoped) {
             this.enterBlock = enterBlock;
+            this.scoped = scoped;
         }
 
         private void accept(String source) {
@@ -110,6 +126,9 @@ public final class GradleScript {
                     boolean managed = managed() || "constraints".equals(header);
                     finish();
                     constraints.push(managed);
+                    if (scoped != null) {
+                        headers.addLast(header);
+                    }
                     if (skipped > 0 || !enterBlock.test(header)) {
                         skipped++;
                     }
@@ -117,6 +136,9 @@ public final class GradleScript {
                     finish();
                     if (current == '}' && !constraints.isEmpty()) {
                         constraints.pop();
+                        if (scoped != null) {
+                            headers.removeLast();
+                        }
                         if (skipped > 0) {
                             skipped--;
                         }
@@ -201,7 +223,12 @@ public final class GradleScript {
             if (add.find()) {
                 text = add.group(1) + " " + text.substring(add.end());
             }
-            result.add(new Statement(start, text, managed()));
+            Statement parsed = new Statement(start, text, managed());
+            if (scoped == null) {
+                result.add(parsed);
+            } else if (headers.size() <= MAX_SCOPE_DEPTH) {
+                scoped.add(new Scoped(parsed, List.copyOf(headers)));
+            }
         }
     }
 }

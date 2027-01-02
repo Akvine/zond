@@ -120,11 +120,20 @@ public final class IterationMemo {
             return false;
         }
         for (NameExpr use : block.findAll(NameExpr.class)) {
-            if (use != scope && LocalTypes.aliasRoot(use).orElse(null) == map && !preserves(use)) {
+            if (use != scope && LocalTypes.aliasRoot(use).orElse(null) == map && !preserves(use)
+                    && !(afterLoop(use, loop) && !Loops.isRepeated(loop))) {
                 return false;
             }
         }
         return true;
+    }
+
+    public static boolean afterLoop(NameExpr use, Node loop) {
+        if (!(loop.getParentNode().orElse(null) instanceof BlockStmt block)) {
+            return false;
+        }
+        return Nodes.isInside(use, block) && loop.getEnd().isPresent() && use.getBegin().isPresent()
+                && loop.getEnd().get().isBefore(use.getBegin().get());
     }
 
     /** Проверяем и выход карты наружу до цикла, и изменения через второе имя. */

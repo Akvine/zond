@@ -20,6 +20,7 @@ import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Annotations;
 import ru.akvine.zond.rules.support.CodeContexts;
 import ru.akvine.zond.rules.support.ExecutionSources;
+import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.MethodCalls;
 import ru.akvine.zond.rules.support.MethodSignatures;
@@ -133,8 +134,8 @@ public class GenericExceptionRule extends AbstractRule {
             if (isOutside(call, method) || Nodes.isInNestedScope(call, method)) {
                 continue;
             }
-            Set<String> thrown = Types.thrownBy(call).orElseGet(() -> thrownByOwnMethod(call, method));
-            if (thrown.stream().anyMatch(GENERIC_DECLARED::contains) && escapes(call, method)) {
+            Set<String> thrown = Types.thrownBy(call).orElseGet(() -> declaredExceptions(call, method));
+            if (thrown.stream().anyMatch(GENERIC_DECLARED::contains) && escapes(call, method, thrown)) {
                 return true;
             }
         }
@@ -146,8 +147,19 @@ public class GenericExceptionRule extends AbstractRule {
         return false;
     }
 
-    private boolean escapes(MethodCallExpr call, MethodDeclaration method) {
-        Optional<CatchClause> handler = CodeContexts.catchingClause(call, GENERIC_DECLARED);
+    private Set<String> declaredExceptions(MethodCallExpr call, MethodDeclaration method) {
+        if (call.getNameAsString().equals("proceed") && call.getArguments().size() <= 1
+                && call.getScope().filter(receiver ->
+                LibraryTypes.isType(receiver, "org.aspectj.lang.ProceedingJoinPoint")).isPresent()) {
+            return Set.of("Throwable");
+        }
+        return thrownByOwnMethod(call, method);
+    }
+
+    private boolean escapes(MethodCallExpr call, MethodDeclaration method, Set<String> exceptions) {
+        // catch (Exception) не перехватывает все значения объявленного Throwable.
+        Set<String> handlers = exceptions.contains("Throwable") ? Set.of("Throwable") : GENERIC_DECLARED;
+        Optional<CatchClause> handler = CodeContexts.catchingClause(call, handlers);
         if (handler.isEmpty()) {
             return true;
         }
@@ -157,7 +169,7 @@ public class GenericExceptionRule extends AbstractRule {
         }
         return clause.getBody().findAll(ThrowStmt.class).stream()
                 .filter(thrown -> !Nodes.isInNestedScope(thrown, method)
-                        && !CodeContexts.isCaught(thrown, GENERIC_DECLARED))
+                        && !CodeContexts.isCaught(thrown, handlers))
                 .map(ThrowStmt::getExpression).map(Nodes::unwrap)
                 .anyMatch(value -> value.isNameExpr() && value.asNameExpr().getNameAsString()
                         .equals(clause.getParameter().getNameAsString()));

@@ -16,6 +16,7 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.LocalTypes;
+import ru.akvine.zond.rules.support.TestDoubles;
 import ru.akvine.zond.rules.support.Loggers;
 import ru.akvine.zond.rules.support.concurrent.PoolActivity;
 
@@ -66,7 +67,8 @@ public class IgnoredSubmitResultRule extends AbstractRule {
                     && !call.getArguments().isEmpty()
                     && call.getArguments().size() <= SUBMIT_MAX_ARGUMENTS;
 
-            if (isSubmit && call.getScope().filter(this::isExecutor).isPresent() && !PoolActivity.unreachableSubmission(call)
+            if (isSubmit && !TestDoubles.intercepted(call) && call.getScope().filter(this::isExecutor).isPresent()
+                    && !PoolActivity.unreachableSubmission(call)
                     && !catchesOwnErrors(call.getArgument(0))) {
                 violations.add(violation(sourceFile, call,
                         "Future из '" + call.getScope().get() + ".submit(...)' не используется: исключение"

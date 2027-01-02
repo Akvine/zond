@@ -188,4 +188,52 @@ class JmixRulesTest {
         assertThat(project.lines(new JmixReferenceWithoutFetchPlanRule())).containsExactly(
                 "Report.java:18", "Report.java:23", "Report.java:7");
     }
+
+
+    @Test
+    public void oneSaveContextPerElementIsNotABatch() {
+        String code = """
+                class Importer {
+                    private DataManager dataManager;
+                    public void each(List<Order> orders, List<List<Order>> pages) {
+                        for (Order order : orders) {
+                            dataManager.save(new SaveContext().saving(order));
+                        }
+                        for (Order context : orders) {
+                            dataManager.save(context);
+                        }
+                        for (List<Order> page : pages) {
+                            dataManager.save(new SaveContext().saving(page));
+                        }
+                        for (Order order : List.of(new Order())) {
+                            dataManager.remove(order);
+                        }
+                    }
+                }
+                """;
+        assertThat(RuleTests.lines(new JmixSaveInLoopRule(), code)).containsExactly(5, 8);
+    }
+
+    @Test
+    public void distinguishesARepeatedWriteFromAnIndependentTransaction() {
+        String code = """
+                class Importer {
+                    private DataManager dataManager;
+                    @Transactional
+                    public void each(List<Order> orders) {
+                        for (Order order : orders) {
+                            dataManager.save(order);
+                        }
+                    }
+                }
+                """;
+        JmixSaveInLoopRule rule = new JmixSaveInLoopRule();
+        assertThat(RuleTests.check(rule, code)).singleElement().satisfies(issue ->
+                assertThat(issue.message()).contains("общей транзакции").doesNotContain("каждый вызов - отдельная"));
+        String cleanup = code.replace("@Transactional", "@Test public void execute() {} @AfterEach");
+        assertThat(RuleTests.check(rule, cleanup)).singleElement().satisfies(issue -> {
+            assertThat(issue.message()).contains("тест");
+            assertThat(issue.confidence()).isEqualTo(ru.akvine.zond.enums.Confidence.SUSPICION);
+        });
+    }
 }

@@ -76,23 +76,23 @@ public final class RetriedCalls {
             boolean protectedOperation = RetryRequests.idempotent(method);
             ResponsePath.explore(method, method, path -> {
                 remaining = MAX_METHODS;
-                visit(method, policy, method, path, protectedOperation, 0);
+                visit(method, policy, method, path, protectedOperation, RetryTrace.ROOT);
             });
         }
 
         private void visit(MethodDeclaration root, RetryPolicy policy, MethodDeclaration method,
-                           ResponsePath path, boolean guarded, int depth) {
-            if (depth >= MAX_DEPTH || remaining-- <= 0) {
+                           ResponsePath path, boolean guarded, RetryTrace trace) {
+            if (trace.callers().size() >= MAX_DEPTH || remaining-- <= 0) {
                 return;
             }
             RetryRequests requests = new RetryRequests(path);
             for (MethodCallExpr call : actions.computeIfAbsent(method, this::calls)) {
-                if (!path.reachable(call, method) || RetryCompletion.handled(call)) {
+                if (!path.reachable(call, method)) {
                     continue;
                 }
                 Key key = requests.sending(call, policy.family() == RetryPolicy.Family.SPRING_FRAMEWORK);
                 if (key != null) {
-                    if (!guarded) {
+                    if (!guarded && trace.reaches(call, policy, "RestClientException")) {
                         reportWrite(root, policy, call, key);
                     }
                     continue;
@@ -103,20 +103,22 @@ public final class RetriedCalls {
                 }
                 Key declared = requests.declarative(call, target);
                 if (declared != null) {
-                    if (!guarded) {
+                    if (!guarded && trace.reaches(call, policy, "")) {
                         reportWrite(root, policy, call, declared);
                     }
                     continue;
                 }
                 RetryPolicy nested = policies.computeIfAbsent(target, RetryPolicy::of);
                 if (nested.repeats() && TransactionScopes.throughProxy(call, target)) {
-                    reportNested(root, policy, target, nested, call);
+                    if (trace.repeats(call, policy, target, nested)) {
+                        reportNested(root, policy, target, nested, call);
+                    }
                     continue;
                 }
                 if (target.getBody().isPresent() && remaining > 0) {
                     ResponsePath child = path.enter(call, target);
                     if (child != null) {
-                        visit(root, policy, target, child, guarded || RetryRequests.idempotent(target), depth + 1);
+                        visit(root, policy, target, child, guarded || RetryRequests.idempotent(target), trace.enter(call));
                     }
                 }
             }

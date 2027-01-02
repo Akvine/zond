@@ -17,6 +17,7 @@ import ru.akvine.zond.rules.support.TestClasses;
 import ru.akvine.zond.rules.support.TransactionCallbacks;
 import ru.akvine.zond.rules.support.TransactionScopes;
 import ru.akvine.zond.rules.support.OperationIndex;
+import ru.akvine.zond.rules.support.OperationReachability;
 import ru.akvine.zond.rules.support.SpringContexts;
 import ru.akvine.zond.rules.support.SpringContexts.Scope;
 
@@ -38,7 +39,11 @@ public abstract class AbstractTransactionalBlockingCallRule extends AbstractRule
     /**
      * @return описание операции (например, restTemplate.postForObject), если узел - блокирующий вызов
      */
-    protected abstract Optional<String> describeBlockingCall(Node node, OperationIndex operations);
+    protected abstract Optional<String> describeBlockingCall(Node node, Node entry, CallGraph graph);
+
+    protected OperationReachability paths(Node entry) {
+        return new OperationReachability(entry);
+    }
 
     /**
      * @return текст нарушения для операции, найденной в транзакционном методе
@@ -84,13 +89,14 @@ public abstract class AbstractTransactionalBlockingCallRule extends AbstractRule
             if (scope == Scope.NONE || operations.simulated(node)) {
                 continue;
             }
-            Optional<String> call = describeBlockingCall(node, operations);
+            Optional<String> call = describeBlockingCall(node, node, graph);
             if (call.isPresent() && reported.add(Nodes.outerCall(node))) {
                 violations.add(finding(sourceFile, method, node, scope, call.get(), null)
                         .withEvidence(FindingEvidence.at(node, FindingEvidence.Kind.INDIVIDUAL, List.of())));
             } else if (node instanceof MethodCallExpr invocation && call.isEmpty()) {
                 CallChains.callbackOperation(graph, invocation, value(MAX_CALL_DEPTH), edge -> skip(edge, graph),
-                                site -> operations.simulated(site) ? Optional.empty() : describeBlockingCall(site, operations))
+                                site -> operations.simulated(site) ? Optional.empty()
+                                        : describeBlockingCall(site, invocation, graph), this::paths)
                         .filter(found -> reported.add(Nodes.outerCall(invocation)))
                         .ifPresent(found -> violations.add(finding(sourceFile, method, node, scope,
                                 found.operation() + " (обработчик из " + found.chain() + ")", Confidence.PROBABLE)
@@ -103,8 +109,9 @@ public abstract class AbstractTransactionalBlockingCallRule extends AbstractRule
             if (scope == Scope.NONE || call.target() == method || skip(call, graph)) {
                 continue;
             }
-            CallChains.operation(graph, call.target(), value(MAX_CALL_DEPTH), edge -> skip(edge, graph),
-                            node -> operations.simulated(node) ? Optional.empty() : describeBlockingCall(node, operations),
+            CallChains.operationFrom(graph, paths(call.site()), call.target(), value(MAX_CALL_DEPTH),
+                            edge -> skip(edge, graph),
+                            node -> operations.simulated(node) ? Optional.empty() : describeBlockingCall(node, call.site(), graph),
                             CodeContexts::isDeferred)
                     .filter(found -> reported.add(Nodes.outerCall(call.site())))
                     .ifPresent(found -> violations.add(finding(sourceFile, method, call.site(), scope,

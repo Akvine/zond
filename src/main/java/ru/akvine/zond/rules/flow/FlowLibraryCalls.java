@@ -108,17 +108,11 @@ public final class FlowLibraryCalls {
             return Result.returned(mathCall(method, arguments));
         }
         if (FlowLibrary.assertsNotNull(method) && isStaticStyle(call, state) && !arguments.isEmpty()) {
-            Expression first = call.getArgument(0);
-            String variable = key(first, state);
-            if (variable != null) {
-                state.refine(
-                        variable,
-                        arguments
-                                .get(0)
-                                .withNullness(
-                                        FlowValue.Nullness.NOT_NULL, "значение проверено вызовом " + method, call));
+            int position = NullAssertions.checkedPosition(call);
+            if (position >= 0) {
+                NullAssertions.checkedArgument(call, position, arguments, state);
+                return Result.returned(FlowValue.notNull("значение проверено вызовом " + method, call));
             }
-            return Result.returned(FlowValue.notNull("значение проверено вызовом " + method, call));
         }
         if (FlowLibrary.neverReturns(method) && isStaticStyle(call, state)) {
             return Result.action(Action.NEVER_RETURNS);

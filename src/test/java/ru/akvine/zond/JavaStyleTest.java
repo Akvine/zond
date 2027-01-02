@@ -34,7 +34,7 @@ public class JavaStyleTest {
                 .setAttributeComments(false)
                 .setStoreTokens(false));
         List<String> problems = new ArrayList<>();
-        for (String root : List.of("src/main/java", "src/test/java")) {
+        for (String root : List.of("src/main/java", "src/test/java", "src/indexer/java")) {
             try (Stream<Path> paths = Files.walk(Path.of(root))) {
                 for (Path file : paths.filter(path -> path.toString().endsWith(".java")).toList()) {
                     CompilationUnit unit = parser.parse(file).getResult()

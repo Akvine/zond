@@ -14,7 +14,9 @@ import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.stmt.TryStmt;
 import ru.akvine.zond.rules.support.CollectionProperty;
 import ru.akvine.zond.rules.support.InvocationFrame;
+import ru.akvine.zond.rules.support.IterationBounds;
 import ru.akvine.zond.rules.support.IterationMemo;
+import ru.akvine.zond.rules.support.KeyCardinality;
 import ru.akvine.zond.rules.support.IterationUse;
 import ru.akvine.zond.rules.support.LibrarySymbols;
 import ru.akvine.zond.rules.support.LibraryTypes;
@@ -45,6 +47,7 @@ public final class MemoizedTraversal {
         if (loop == null || Loops.isRepeated(loop) || call.findAncestor(TryStmt.class)
                 .filter(attempt -> Nodes.isInside(attempt, loop)).isPresent()
                 || !BatchKey.bounded(call.getArgument(0), loop, 0)
+                && !IterationBounds.isSmallBound(KeyCardinality.maximum(call.getArgument(0), loop))
                 || !IterationMemo.retainsValue(call, loop) && !privateCache(call)) {
             return false;
         }

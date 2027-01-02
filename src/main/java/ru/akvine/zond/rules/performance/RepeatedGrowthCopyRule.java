@@ -60,9 +60,9 @@ public class RepeatedGrowthCopyRule extends AbstractRule {
             Expression target = assignment.getTarget();
             if ((value.isMethodCallExpr() || value.isNameExpr() || value.isArrayCreationExpr())
                     && Loops.enclosingIteration(assignment).isPresent()) {
-                ArrayExpansion.Step growth = ArrayExpansion.of(assignment);
-                if (growth != ArrayExpansion.Step.NONE) {
-                    violations.add(arrayFinding(sourceFile, assignment, growth));
+                ArrayExpansion.Assessment assessment = ArrayExpansion.assess(assignment);
+                if (assessment.step() != ArrayExpansion.Step.NONE) {
+                    violations.add(arrayFinding(sourceFile, assignment, assessment));
                 }
             }
             if (value instanceof ObjectCreationExpr copy && isCollectionCopy(copy)
@@ -76,8 +76,18 @@ public class RepeatedGrowthCopyRule extends AbstractRule {
         return violations;
     }
 
-    public Violation arrayFinding(SourceFile source, AssignExpr write, ArrayExpansion.Step growth) {
+    public Violation arrayFinding(SourceFile source, AssignExpr write, ArrayExpansion.Assessment assessment) {
         Expression value = Nodes.unwrap(write.getValue());
+        ArrayExpansion.Step growth = assessment.step();
+        if (assessment.growth() == CountdownGrowth.INT_OVERFLOW || assessment.growth() == CountdownGrowth.LONG_OVERFLOW) {
+            String minimum = assessment.growth() == CountdownGrowth.INT_OVERFLOW ? "Integer.MIN_VALUE" : "Long.MIN_VALUE";
+            return violation(source, value instanceof MethodCallExpr call ? call.getName() : write,
+                    "Повторное копирование массива '" + Nodes.text(write.getTarget()) + "' возможно только при "
+                            + "переполнении начального значения обратного счётчика. Вычитание единицы из " + minimum
+                            + " даёт максимальное положительное значение. При одинаковых положительных шагах "
+                            + "суммарная стоимость копирования достигает O(N²). Проверьте размер перед вычитанием.")
+                    .withConfidence(Confidence.SUSPICION);
+        }
         String condition = growth == ArrayExpansion.Step.PARAMETER
                 ? "При положительном постоянном шаге" : "При добавлении равных порций";
         Violation finding = violation(source, value instanceof MethodCallExpr call ? call.getName() : write,

@@ -21,6 +21,11 @@ public final class FormattedValues {
     private FormattedValues() {
     }
 
+    /** Подстановки могут быть пустыми. Литералы между ними остаются в каждом результате. */
+    public static boolean hasLiteralText(String pattern) {
+        return !DIRECTIVE.matcher(pattern).replaceAll("").isBlank();
+    }
+
     public static Optional<List<Field>> string(MethodCallExpr method) {
         return string(method, MessageArguments.LOCAL);
     }

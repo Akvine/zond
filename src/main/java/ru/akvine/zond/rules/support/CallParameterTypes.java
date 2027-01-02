@@ -26,7 +26,7 @@ public final class CallParameterTypes {
             if (args.isEmpty()) {
                 return "";
             }
-            String first = argument(args.get(0));
+            String first = argument(args.get(0), args.size() == 1 && call.getScope().isEmpty());
             if (first == null || args.size() == 1) {
                 return first;
             }
@@ -38,6 +38,11 @@ public final class CallParameterTypes {
     }
 
     public static String argument(Expression input) {
+        return argument(input, false);
+    }
+
+    // В одиночном аргументе нет зависимостей между захватами ? у разных параметров.
+    private static String argument(Expression input, boolean singleImport) {
         Expression value = Nodes.unwrap(input);
         if (value.isStringLiteralExpr() || value.isTextBlockLiteralExpr()) {
             return "java.lang.String";
@@ -55,16 +60,25 @@ public final class CallParameterTypes {
             return "boolean";
         }
         if (value instanceof MethodCallExpr call) {
-            return concrete(StaticOverloads.result(call), 0);
+            // Выбор generic-перегрузки у JavaParser и уточнённый тип могут расходиться.
+            // Не переносим подстановку такого вложенного вызова в другие выражения.
+            return DeclaredResults.known(call) == null ? concrete(StaticOverloads.result(call), 0, singleImport) : null;
         }
-        if (value.isNameExpr() || value.isFieldAccessExpr()
-                || value.isArrayAccessExpr()) {
-            return concrete(value.calculateResolvedType(), 0);
+        if (value.isNameExpr() || value.isFieldAccessExpr() || value.isArrayAccessExpr() || fixedType(value)) {
+            return concrete(value.calculateResolvedType(), 0, singleImport);
         }
         return null;
     }
 
-    /** Только у получателя допускаем единственный уровень неограниченного ?. Аргументы остаются конкретными. */
+    public static boolean fixedType(Expression value) {
+        if (value.isObjectCreationExpr()) {
+            return value.asObjectCreationExpr().getAnonymousClassBody().isEmpty()
+                    && !value.asObjectCreationExpr().getType().isUsingDiamondOperator();
+        }
+        return value.isClassExpr() || value.isCastExpr() || value.isDoubleLiteralExpr();
+    }
+
+    /** У получателя допускаем один уровень wildcard с известной границей. */
     public static String receiver(Expression value) {
         if (value instanceof MethodCallExpr call) {
             return concrete(StaticOverloads.result(call), 0, true);
@@ -76,7 +90,7 @@ public final class CallParameterTypes {
         return concrete(value, depth, false);
     }
 
-    public static String concrete(ResolvedType value, int depth, boolean receiver) {
+    public static String concrete(ResolvedType value, int depth, boolean allowWildcard) {
         if (depth >= MAX_DEPTH) {
             return null;
         }
@@ -110,8 +124,17 @@ public final class CallParameterTypes {
         }
         StringBuilder key = new StringBuilder(name).append('<');
         for (ResolvedType parameter : arguments) {
-            String item = receiver && ResolvedWildcard.UNBOUNDED.equals(parameter)
-                    ? "?" : concrete(parameter, depth + 1);
+            String item;
+            if (allowWildcard && parameter instanceof ResolvedWildcard wildcard) {
+                if (!wildcard.isBounded()) {
+                    item = "?";
+                } else {
+                    String bound = concrete(wildcard.getBoundedType(), depth + 1);
+                    item = bound == null ? null : (wildcard.isExtends() ? "?+" : "?-") + bound;
+                }
+            } else {
+                item = concrete(parameter, depth + 1);
+            }
             if (item == null || key.length() + item.length() > MAX_SIGNATURE) {
                 return null;
             }

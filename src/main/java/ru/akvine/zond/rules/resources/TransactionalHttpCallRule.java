@@ -6,7 +6,9 @@ import ru.akvine.zond.enums.ErrorLevel;
 import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.rules.AbstractTransactionalBlockingCallRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.support.OperationIndex;
+import ru.akvine.zond.rules.performance.NetworkResponse;
+import ru.akvine.zond.rules.support.OperationReachability;
+import ru.akvine.zond.rules.support.CallGraph;
 
 import java.util.Optional;
 
@@ -34,8 +36,13 @@ public class TransactionalHttpCallRule extends AbstractTransactionalBlockingCall
     }
 
     @Override
-    protected Optional<String> describeBlockingCall(Node node, OperationIndex operations) {
-        return operations.network(node);
+    protected Optional<String> describeBlockingCall(Node node, Node entry, CallGraph graph) {
+        return NetworkResponse.describe(node, graph, entry);
+    }
+
+    @Override
+    protected OperationReachability paths(Node entry) {
+        return OperationReachability.network(entry);
     }
 
     @Override

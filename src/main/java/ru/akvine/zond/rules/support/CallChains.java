@@ -32,7 +32,18 @@ public class CallChains {
      * @param exact     все вызовы внутри цепочки найдены по типам
      */
     public record Found(String operation, List<String> path, boolean exact,
-                        List<FindingEvidence.Origin> origins, boolean conditional) {
+                        List<FindingEvidence.Origin> origins, boolean conditional, boolean unboundInitializer,
+                        boolean uncertainResource) {
+        public Found(String operation, List<String> path, boolean exact,
+                     List<FindingEvidence.Origin> origins, boolean conditional, boolean unboundInitializer) {
+            this(operation, path, exact, origins, conditional, unboundInitializer, false);
+        }
+
+        public Found(String operation, List<String> path, boolean exact,
+                     List<FindingEvidence.Origin> origins, boolean conditional) {
+            this(operation, path, exact, origins, conditional, false);
+        }
+
         public Found(String operation, List<String> path, boolean exact) {
             this(operation, path, exact, List.of(), false);
         }
@@ -47,6 +58,9 @@ public class CallChains {
          * @param firstCallExact найден ли по типам вызов, с которого цепочка начинается
          */
         public Confidence confidence(boolean firstCallExact) {
+            if (unboundInitializer || uncertainResource) {
+                return Confidence.SUSPICION;
+            }
             return exact && firstCallExact ? Confidence.CONFIRMED : Confidence.PROBABLE;
         }
 
@@ -124,16 +138,24 @@ public class CallChains {
 
     public Optional<Found> callbackOperation(CallGraph graph, MethodCallExpr call, int depth,
                                               Predicate<CallGraph.Call> skip, Function<Node, Optional<String>> operation) {
+        return callbackOperation(graph, call, depth, skip, operation, OperationReachability::new);
+    }
+
+    public Optional<Found> callbackOperation(CallGraph graph, MethodCallExpr call, int depth,
+                                              Predicate<CallGraph.Call> skip, Function<Node, Optional<String>> operation,
+                                              Function<Node, OperationReachability> paths) {
         if (call.getArguments().size() == 1 && (call.getArgument(0).isMethodReferenceExpr()
                 || call.getArgument(0).isNameExpr() || call.getArgument(0).isCastExpr()
                 || call.getArgument(0).isEnclosedExpr()) && TransactionScopes.isCallback(call)) {
             Optional<TransactionCallbacks.Binding> callback = graph.templateCallbacks().at(call);
             if (callback.isPresent()) {
-                return operation(graph, callback.get().target(), depth, skip, operation, CodeContexts::isDeferred);
+                return operationFrom(graph, paths.apply(callback.get().reference()), callback.get().target(),
+                        depth, skip, operation, CodeContexts::isDeferred);
             }
         }
         return ReturnedCallbacks.invoked(call, graph).flatMap(invocation ->
-                operation(graph, invocation.factory(), depth, skip, operation, invocation::excludes));
+                operationFrom(graph, paths.apply(invocation.creation()), invocation.factory(), depth,
+                        skip, operation, invocation::excludes));
     }
 
     public record Step(MethodDeclaration method, Step previous, int depth, boolean exact, Node incoming) {
@@ -144,6 +166,19 @@ public class CallChains {
                     return true;
                 }
                 site = step.incoming();
+            }
+            return false;
+        }
+
+        /** Тип bean в коде контейнера может выбираться только при запуске. */
+        public boolean unboundInitializer(CallGraph graph) {
+            for (Step step = this; step.previous() != null; step = step.previous()) {
+                if (step.method().getNameAsString().equals("afterPropertiesSet")
+                        && step.previous().method().getNameAsString().equals("invokeInitMethods")
+                        && step.incoming() instanceof MethodCallExpr call
+                        && graph.targetsOf(call).size() > 1) {
+                    return true;
+                }
             }
             return false;
         }
@@ -195,17 +230,35 @@ public class CallChains {
                         && Nodes.enclosingCallable(node).orElse(null) == step.method()
                         && (paths == null || paths.accepts(step, node))) {
                     return Optional.of(new Found(found.get(), step.path(), step.exact(), step.origins(node),
-                            step.conditional(node)));
+                            step.conditional(node), step.unboundInitializer(graph),
+                            paths != null && paths.uncertainResource(step, node)));
                 }
             }
             if (step.depth() == depth) {
                 continue;
             }
+            if (paths != null) {
+                for (Node node : sites) {
+                    if (node instanceof MethodCallExpr lookup && BeanAcquisition.lookup(lookup)
+                            && !outside.test(lookup)) {
+                        BeanAcquisition.Binding binding = graph.acquisition(lookup).orElse(null);
+                        if (binding == null) {
+                            continue;
+                        }
+                        for (MethodDeclaration init : binding.repeated()) {
+                            if (visited.add(init)) {
+                                queue.addLast(new Step(init, step, step.depth() + 1, false, lookup));
+                            }
+                        }
+                    }
+                }
+            }
             for (CallGraph.Call call : graph.callsFrom(step.method())) {
                 boolean alternative = visited.contains(call.target());
                 if (alternative && (paths == null || !paths.acceptsAlternative(step, call))
                         || call.target().getBody().isEmpty()
-                        || outside.test(call.site()) || skip.test(call)) {
+                        || outside.test(call.site()) || skip.test(call)
+                        || paths != null && !paths.permits(graph, step, call)) {
                     continue;
                 }
                 Step next = new Step(call.target(), step, step.depth() + 1,

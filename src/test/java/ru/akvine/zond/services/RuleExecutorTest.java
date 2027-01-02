@@ -5,10 +5,14 @@ import org.junit.jupiter.api.Timeout;
 import ru.akvine.zond.models.RuleTiming;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.Rule;
+import ru.akvine.zond.rules.codesmell.UnusedClassRule;
+import ru.akvine.zond.rules.codesmell.UnusedMethodRule;
 import ru.akvine.zond.rules.logical.AlwaysNullDereferenceRule;
 import ru.akvine.zond.rules.logical.DivisionByZeroRule;
 import ru.akvine.zond.rules.logical.PossibleNullDereferenceRule;
 import ru.akvine.zond.rules.logical.TransactionOnPrivateMethodRule;
+import ru.akvine.zond.rules.security.AuthorizationHeaderLoggingRule;
+import ru.akvine.zond.rules.security.SensitiveDataLoggingRule;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -72,6 +76,19 @@ public class RuleExecutorTest {
         List<String> codes = rules.stream().map(Rule::code).toList();
         assertThat(result.violations()).extracting(Violation::ruleCode).containsExactlyElementsOf(codes);
         assertThat(result.timings()).extracting(RuleTiming::code).containsExactlyElementsOf(codes);
+    }
+
+    @Test
+    public void queuesFileChecksBeforeOtherGraphConsumersAndSharesExpensiveIndexes() {
+        List<Rule> selected = List.of(new UnusedClassRule(), new SensitiveDataLoggingRule(), second,
+                independent, new UnusedMethodRule(), first, new AuthorizationHeaderLoggingRule());
+        assertThat(RuleWorkPlan.schedule(selected)).containsExactly(
+                List.of(2, 5), List.of(3), List.of(0, 4), List.of(1, 6));
+        RuleExecutor executor = new RuleExecutor((number, total, rule) -> {});
+        RuleExecutor.Result result = executor.run(selected, 3, rule -> List.of());
+        assertThat(result.timings()).extracting(RuleTiming::code).containsExactlyElementsOf(
+                selected.stream().map(Rule::code).toList());
+        assertThat(RuleWorkPlan.schedule(List.of())).isEmpty();
     }
 
     @Test

@@ -119,6 +119,35 @@ public final class InlineCredentials {
         }
     }
 
+    /** В примере Markdown явно сокращён первый сегмент JWT. Маскирование выполняется и для таких значений. */
+    public static boolean clippedExample(String text, Match match) {
+        if (match.type() != Type.HEADER || !text.startsWith("eyJ", match.start())
+                || match.end() - match.start() < 11 || !text.startsWith("...", match.end() - 3)
+                || text.indexOf('.', match.start()) != match.end() - 3) {
+            return false;
+        }
+        // Рассматриваем ограниченный фрагмент, чтобы много заголовков в одном файле не требовали повторного
+        // прохода по всему документу. Между двумя отдельными блоками заголовок остаётся значимым.
+        int begin = Math.max(0, match.start() - 2048);
+        for (int index = match.start() - 3; index >= begin; index--) {
+            if (text.startsWith("```", index)) {
+                return text.regionMatches(true, index, "```http", 0, 7)
+                        && lineBreak(text, index + 7) && closingFence(text, match.end());
+            }
+        }
+        return false;
+    }
+
+    public static boolean lineBreak(String text, int start) {
+        return text.startsWith("\n", start) || text.startsWith("\r\n", start)
+                || text.startsWith("\\n", start) || text.startsWith("\\r\\n", start);
+    }
+
+    public static boolean closingFence(String text, int start) {
+        return text.startsWith("\n```", start) || text.startsWith("\r\n```", start)
+                || text.startsWith("\\n```", start) || text.startsWith("\\r\\n```", start);
+    }
+
     public static boolean material(String key, String value) {
         return !PLACEHOLDER.matcher(value).matches() && !value.startsWith("%s")
                 && !value.startsWith(":") && !value.startsWith("{")

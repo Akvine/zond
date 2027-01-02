@@ -35,6 +35,8 @@ import ru.akvine.zond.rules.logical.SqlBreakingChangeRule;
 import ru.akvine.zond.rules.logical.SqlDestructiveStatementRule;
 import ru.akvine.zond.rules.logical.TransactionOnPrivateMethodRule;
 import ru.akvine.zond.rules.logical.UnreservedProtoRemovalRule;
+import ru.akvine.zond.rules.codesmell.UnusedClassRule;
+import ru.akvine.zond.rules.performance.RepositoryCallInLoopRule;
 import ru.akvine.zond.services.Scanner;
 
 import java.io.IOException;
@@ -215,6 +217,76 @@ public class GitBranchScanTest {
         assertThat(probe.paths).hasSize(4);
         assertThat(probe.paths).allSatisfy(path -> assertThat(path).doesNotExist());
         assertThat(result.violations()).extracting(Violation::file).containsExactly(module.resolve("Edited.java"));
+    }
+
+    @Test
+    public void includeImpactedComparesTheSameCallerInBothCommitsWithoutSavingTheBase() throws IOException {
+        Path caller = module.resolve("Caller.java");
+        Path dao = module.resolve("Dao.java");
+        Files.writeString(caller, """
+                class Caller {
+                    Dao dao;
+                    void collect(int[] ids) { for (int id : ids) { dao.read(id); } }
+                }
+                """);
+        Files.writeString(dao, "class Dao { int read(int id) { return id; } }");
+        commit("Initial service");
+        git("checkout", "-qb", FEATURE);
+        Files.writeString(dao, """
+                class Dao {
+                    ItemRepository repository;
+                    int read(int id) { return repository.findById(id); }
+                }
+                interface ItemRepository { int findById(int key); }
+                """);
+        commit("Add query");
+        git("checkout", "-q", "main");
+        Files.writeString(caller, "class WorktreeOnly {}");
+        ScanExecutor executor = executor(new RepositoryCallInLoopRule(), new TransactionOnPrivateMethodRule());
+        Path snapshot = Files.writeString(temp.resolve("baseline.txt"), "keep");
+        Scanner scanner = (Scanner) org.springframework.test.util.ReflectionTestUtils.getField(executor, "scanner");
+        org.springframework.test.util.ReflectionTestUtils.setField(scanner, "saveBaseline", snapshot.toString());
+        SessionSettings settings = new SessionSettings();
+        settings.setBranch(FEATURE);
+        settings.setIncludeImpacted(true);
+        ScanResult result = executor.run(module, settings, false);
+        assertThat(result.changedFilesCount()).isOne();
+        assertThat(result.violations()).singleElement().satisfies(issue -> {
+            assertThat(issue.file()).isEqualTo(caller);
+            assertThat(issue.evidence().origins()).extracting(FindingEvidence.Origin::file).containsOnly(dao);
+            assertThat(issue.message()).contains("неизменённом файле");
+        });
+        assertThat(Files.readString(snapshot)).isEqualTo("keep");
+        assertThat(Files.readString(caller)).isEqualTo("class WorktreeOnly {}");
+        settings.setIncludeImpacted(false);
+        assertThat(executor.run(module, settings, false).violations()).isEmpty();
+    }
+
+    @Test
+    public void deletedOnlyChangeCanOrphanAnotherFileOnBranchOrWorkingTree() throws IOException {
+        Path helper = module.resolve("Helper.java");
+        Files.writeString(helper, "class Helper { int run() { return 1; } }");
+        Files.writeString(module.resolve("Removed.java"), """
+                class Removed {
+                    public static void main(String[] args) { new Helper().run(); }
+                }
+                """);
+        commit("One dependency");
+        git("checkout", "-qb", FEATURE);
+        Files.delete(module.resolve("Removed.java"));
+        SessionSettings settings = new SessionSettings();
+        settings.setChangedOnly(true);
+        settings.setIncludeImpacted(true);
+        ScanExecutor scan = executor(new UnusedClassRule());
+        ScanResult pending = scan.run(module, settings, false);
+        assertThat(pending.violations()).extracting(Violation::file).containsExactly(helper);
+        commit("Remove only consumer");
+        settings.setBranch(FEATURE);
+        ScanResult committed = scan.run(module, settings, false);
+        assertThat(committed.violations()).extracting(Violation::file).containsExactly(helper);
+        assertThat(committed.changedFilesCount()).isZero();
+        settings.setIncludeImpacted(false);
+        assertThat(scan.run(module, settings, false).violations()).isEmpty();
     }
 
     @Test

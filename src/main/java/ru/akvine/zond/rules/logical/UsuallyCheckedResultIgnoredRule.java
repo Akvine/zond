@@ -28,7 +28,7 @@ import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.SideEffects;
 import ru.akvine.zond.rules.support.TestClasses;
-import ru.akvine.zond.rules.support.Types;
+import ru.akvine.zond.rules.support.VoidResults;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -172,7 +172,7 @@ public class UsuallyCheckedResultIgnoredRule extends AbstractRule implements Pro
     }
 
     private boolean returnsVoid(MethodCallExpr call) {
-        if (Types.resolve(call).filter(type -> type.isVoid()).isPresent()) {
+        if (VoidResults.completionOnly(call)) {
             return true;
         }
         // Все перегрузки java.beans.PropertyChangeSupport.firePropertyChange возвращают void.

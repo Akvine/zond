@@ -75,7 +75,8 @@ public class MapperPerCallRule extends AbstractRule implements ProjectRule {
             return;
         }
         String place = switch (use.frequency()) {
-            case ELEMENT -> "При обходе данных повторно создаётся ";
+            case ELEMENT -> use.exact() ? "При обходе данных повторно создаётся "
+                    : "При обходе данных возможны повторные вызовы фабрики для ";
             case SCOPED -> "При создании каждого экземпляра бина заново инициализируется ";
             case TASK -> "При запуске задачи заново инициализируется ";
             case METHOD -> "При каждом выполнении этого участка метода создаётся ";

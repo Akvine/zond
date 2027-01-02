@@ -91,7 +91,7 @@ public final class DiagnosticMethods {
         if (name.equals("requireNonNull") && !method.getArguments().isEmpty()) {
             return MethodCalls.isStaticCallOn(method, "java.util.Objects");
         }
-        return format == RenderFormat.JACKSON && method.getArguments().size() == 1
+        return format.jackson() && method.getArguments().size() == 1
                 && (name.equals("of") || name.equals("ofNullable"))
                 && MethodCalls.isStaticCallOn(method, "java.util.Optional");
     }
@@ -110,10 +110,7 @@ public final class DiagnosticMethods {
         if (name.equals("toJson") && type.equals("Gson")) {
             return Optional.of(RenderFormat.GSON);
         }
-        if (type.equals("ObjectMapper") || type.equals("JsonMapper") || type.equals("ObjectWriter")) {
-            return Optional.of(RenderFormat.JACKSON);
-        }
-        return Optional.empty();
+        return name.equals("toJson") ? Optional.empty() : JacksonViews.writer(scope);
     }
 
     public static Optional<TypeDeclaration<?>> owner(Expression scope) {

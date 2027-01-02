@@ -169,6 +169,8 @@ public abstract class JmixScreenFixture {
                 public interface Field<T> extends HasValue<T> {
                     void setRequired(boolean state);
                     void setEnabled(boolean state);
+                    void setEditable(boolean state);
+                    void addValueChangeListener(java.util.function.Consumer<HasValue.ValueChangeEvent<T>> listener);
                     void setNullOptionVisible(boolean state);
                 }
                 """));

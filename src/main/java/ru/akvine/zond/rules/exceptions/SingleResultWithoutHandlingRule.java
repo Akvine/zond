@@ -50,7 +50,7 @@ public class SingleResultWithoutHandlingRule extends AbstractRule implements Pro
                 .map(call -> violation(sourceFile, call, "'" + call.getNameAsString()
                         + "(...)' при отсутствии строки выбросит " + exception(call)
                         + ". Если отсутствие данных допустимо, обработайте его явно."
-                        + " Обёртка Optional.ofNullable не перехватывает исключение.")))
+                        + optionalAdvice(call))))
                 .toList();
     }
 
@@ -70,6 +70,16 @@ public class SingleResultWithoutHandlingRule extends AbstractRule implements Pro
                 || QUERY_FOR_OBJECT.equals(method) && !call.getArguments().isEmpty();
     }
 
+    private String optionalAdvice(MethodCallExpr call) {
+        if (call.getParentNode().orElse(null) instanceof MethodCallExpr wrapper
+                && wrapper.getNameAsString().equals("ofNullable") && wrapper.getArguments().size() == 1
+                && wrapper.getArgument(0) == call && wrapper.getScope().filter(scope ->
+                scope.toString().equals("Optional") || scope.toString().equals("java.util.Optional")).isPresent()) {
+            return " Обёртка Optional.ofNullable не перехватывает исключение.";
+        }
+        return "";
+    }
+
     private String exception(MethodCallExpr call) {
         return GET_SINGLE_RESULT.equals(call.getNameAsString()) ? "NoResultException" : "EmptyResultDataAccessException";
     }
@@ -82,8 +92,8 @@ public class SingleResultWithoutHandlingRule extends AbstractRule implements Pro
                 return false;
             }
             if (current instanceof BodyDeclaration<?>) {
-                return current instanceof MethodDeclaration method && method.getThrownExceptions().stream()
-                        .map(LocalTypes::typeName).anyMatch(exception(call)::equals);
+                return current instanceof MethodDeclaration method && (method.getThrownExceptions().stream()
+                        .map(LocalTypes::typeName).anyMatch(exception(call)::equals) || SingleRowDelegates.forwards(call, method));
             }
             if (current instanceof TryStmt statement && statement.getTryBlock() == child
                     && statement.getCatchClauses().stream()

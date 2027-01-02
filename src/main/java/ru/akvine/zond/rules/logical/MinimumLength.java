@@ -25,6 +25,7 @@ import ru.akvine.zond.rules.support.LocalTypes;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.RegexFacts;
 import ru.akvine.zond.rules.support.ShiftBounds;
+import ru.akvine.zond.rules.support.SizeAssertions;
 import ru.akvine.zond.rules.support.text.TextPredicates;
 import ru.akvine.zond.rules.support.text.TextSearch;
 import ru.akvine.zond.rules.support.text.TextValues;
@@ -140,6 +141,9 @@ public record MinimumLength(Expression value, long needed, boolean array) {
     }
 
     public boolean checkedBounds(MethodCallExpr check) {
+        if (array && SizeAssertions.atLeast(check, needed, this::sameValue, this::length)) {
+            return true;
+        }
         String method = check.getNameAsString();
         int count = check.getArguments().size();
         if (!(count == 2 && method.equals("checkIndex") || count == 3 && method.equals("checkFromToIndex"))

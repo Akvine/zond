@@ -145,4 +145,62 @@ public class ArrayExpansionPrecisionTest {
         assertThat(scan(partial.replace("items[j]=j", "items[j]=3") +
                 "for(int item:items){if(item==3){COPY}}")).hasSize(1);
     }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "if (n < 0) { return data; } for (int i = n - 1; i >= 0; i--) { if (data.length >= n) { COPY } }",
+            "if (Integer.MIN_VALUE == n) { return data; } int i = n - 1; while (i >= 0) { if (n <= data.length) { COPY } --i; }",
+            "for (int i = n - 1; i >= 0; i--) { if (n > 0 && data.length >= n) { COPY } }",
+            "if (n >= 0) { for (int i = n - 1; i >= 0; i--) { if (data.length > n) { COPY } } }",
+            "for (int i = n; i > 0; i--) { if (data.length >= n) { COPY } }",
+            "int i = n; while (i >= 0) { if (n < data.length) { COPY } --i; }",
+            "for (long i = n - 1L; i >= 0; i--) { if (data.length >= n) { COPY } }",
+            "for (int i = source.length - 1; i >= 0; i--) { if (data.length >= source.length) { COPY } }",
+            "int count = source.length; for (int i = count - 1; i >= 0; i--) { if (count <= data.length) { COPY } }"
+    })
+    public void anEmptyAccumulatorCannotCatchUpToTheSizeOfASafeCountdown(String body) {
+        assertThat(scan(body)).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "for (int i=n-1; i>=0; i--) { if (data.length>=n) { COPY } }",
+            "for (long i=n-1; i>=0; i--) { if (data.length>=n) { COPY } }",
+            "int i=n-1; while (i>=0) { if (n<=data.length) { COPY } i--; }",
+            "if (chunk<0) { return data; } for(int i=n-1; i>=0; i--) { if (data.length>=n) { COPY } }"
+    })
+    public void theWidthOfTheSubtractionDeterminesTheExceptionalInput(String loop) {
+        assertThat(scan(loop)).singleElement().satisfies(finding -> {
+            assertThat(finding.confidence()).isEqualTo(Confidence.SUSPICION);
+            assertThat(finding.message()).contains("Integer.MIN_VALUE", "переполн", "O(N²)");
+        });
+    }
+
+    @Test
+    public void aLongCountdownCanAlsoWrapButSafeInputsRemainExcluded() {
+        String source = PROGRAM.replace("int n,", "long n,").formatted("""
+                for (long i = n - 1; i >= 0; i--) {
+                    if (data.length >= n) { data = Arrays.copyOf(data, data.length + 1); }
+                }
+                """);
+        assertThat(RuleTests.check(RULE, source)).singleElement()
+                .satisfies(finding -> assertThat(finding.message()).contains("Long.MIN_VALUE"));
+        assertThat(RuleTests.lines(RULE, source.replace("for (long", "if (n == Long.MIN_VALUE) { return data; } for (long")))
+                .isEmpty();
+        long limit = Long.MIN_VALUE;
+        assertThat(limit - 1).isEqualTo(Long.MAX_VALUE);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "if (n<0) { return data; } for (int i=n-1; i>=0; i--) { if (data.length<n) { COPY } }",
+            "if (n<0) { return data; } for (int i=chunk-1; i>=0; i--) { if (data.length>=n) { COPY } }",
+            "int i=n-1; i=chunk; while (i>=0) { if (data.length>=n) { COPY } --i; }",
+            "for (int i=n-1; i>=0; i--) { if (data.length>=n) { COPY } n--; }",
+            "data = source; for (int i=n-1; i>=0; i--) { if (data.length>=n) { COPY } }"
+    })
+    public void aDifferentOrMutableBoundaryStillAllowsRegularGrowth(String body) {
+        assertThat(scan(body)).singleElement().satisfies(finding ->
+                assertThat(finding.message()).contains("O(N²)").doesNotContain("MIN_VALUE"));
+    }
 }

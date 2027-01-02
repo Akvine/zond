@@ -90,6 +90,7 @@ public final class RuleExamples {
                 StreamSelectionExamples.cases(),
                 PagingExamples.cases(),
                 TimeCostExamples.cases(),
+                DataCostExamples.cases(),
                 ValidationGroupExamples.cases())
                 .flatMap(List::stream)
                 .sorted(Comparator.comparingInt(RuleExample::number))

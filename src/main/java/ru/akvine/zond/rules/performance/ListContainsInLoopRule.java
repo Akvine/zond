@@ -1,7 +1,9 @@
 package ru.akvine.zond.rules.performance;
 
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
+import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.MethodReferenceExpr;
@@ -12,6 +14,9 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.CheckThenAdd;
+import ru.akvine.zond.rules.support.DataCallbacks;
+import ru.akvine.zond.rules.support.Nodes;
+import ru.akvine.zond.rules.support.ReturnedCallbacks;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -34,7 +39,7 @@ public class ListContainsInLoopRule extends RepeatedSearchRule {
         MembershipSources inputs = inputs(sources);
         for (SourceFile source : sources) {
             for (MethodCallExpr call : source.nodesOf(MethodCallExpr.class)) {
-                if (!search(call.getNameAsString())) {
+                if (!search(call.getNameAsString()) || captured(call, source, inputs, findings)) {
                     continue;
                 }
                 MembershipSources.Repeated match = inputs.repeated(call);
@@ -43,7 +48,7 @@ public class ListContainsInLoopRule extends RepeatedSearchRule {
                 }
             }
             for (MethodReferenceExpr reference : source.nodesOf(MethodReferenceExpr.class)) {
-                if (!search(reference.getIdentifier())) {
+                if (!search(reference.getIdentifier()) || captured(reference, source, inputs, findings)) {
                     continue;
                 }
                 MembershipSources.Repeated match = inputs.repeated(reference);
@@ -53,6 +58,19 @@ public class ListContainsInLoopRule extends RepeatedSearchRule {
             }
         }
         return findings;
+    }
+
+    public boolean captured(Expression site, SourceFile source, MembershipSources inputs, List<Violation> findings) {
+        Expression function = DataCallbacks.function(site);
+        if (function == null || !(Nodes.enclosingCallable(site).orElse(null) instanceof MethodDeclaration method)
+                || !ReturnedCallbacks.returnedBy(function, method)) {
+            return false;
+        }
+        for (MembershipSources.Repeated match : inputs.returned(function, method, site)) {
+            Expression factory = match.path().getFirst();
+            findings.add(finding(inputs.sourceOf(factory, source), factory, match, inputs));
+        }
+        return true;
     }
 
     public static boolean search(String method) {
@@ -66,9 +84,11 @@ public class ListContainsInLoopRule extends RepeatedSearchRule {
         String cost = match.origin().mapValues()
                 ? "Поиск по значениям " + name + " может перебирать всю карту для каждого элемента."
                 : searchLabel(site, name) + " может перебирать всю коллекцию для каждого элемента.";
-        Violation risk = violation(source, site, cost + " В худшем случае это O(N×M). Для стабильных данных"
+        TraversalCost estimate = TraversalCost.of(match);
+        Violation risk = violation(source, site, cost + " " + estimate.estimate() + " Для стабильных данных"
                 + " подготовьте множество перед обходом, если оно сохраняет нужные правила сравнения.");
-        return MembershipTrace.explain(risk, inputs, match, explainPaths());
+        Violation report = MembershipTrace.explain(risk, inputs, match, explainPaths());
+        return report.withEvidence(report.evidence().withExplanation(estimate.reason()));
     }
 
     public static String searchLabel(Node site, String name) {

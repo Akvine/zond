@@ -10,10 +10,13 @@ import tools.jackson.core.json.JsonFactory;
 
 import java.io.Reader;
 import java.util.ArrayDeque;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 public final class StructuredPrivateData {
     private static final JsonFactory JSON = new JsonFactory();
@@ -21,6 +24,9 @@ public final class StructuredPrivateData {
     private static final Set<String> SPEC_FIELDS = Set.of("type", "description", "format", "required", "properties");
     private static final List<String> NAMES = List.of("name", "key", "property");
     private static final Set<String> VALUES = Set.of("value", "defaultValue");
+    private static final Set<String> VIEW_NAMESPACES = Set.of(
+            "http://jmix.io/schema/flowui/view", "https://jmix.io/schema/flowui/view");
+    private static final Pattern MESSAGE_REFERENCE = Pattern.compile("msg://[a-zA-Z0-9_][a-zA-Z0-9_./$-]*");
     private final SensitiveFindings findings;
 
     public StructuredPrivateData(SensitiveFindings findings) {
@@ -138,10 +144,21 @@ public final class StructuredPrivateData {
             return false;
         }
         ArrayDeque<XmlElement> queue = new ArrayDeque<>();
-        queue.add(root.get());
+        XmlElement document = root.orElseThrow();
+        queue.add(document);
+        boolean view = (document.name().equals("view") || document.name().equals("fragment"))
+                && VIEW_NAMESPACES.contains(document.attribute("xmlns"));
+        Set<XmlElement> labels = view ? Collections.newSetFromMap(new IdentityHashMap<>()) : Set.of();
         while (!queue.isEmpty()) {
             XmlElement element = queue.removeFirst();
             String name = element.name();
+            if (view && name.equals("loginForm")) {
+                for (XmlElement child : element.children()) {
+                    if (child.name().equals("form") || child.name().equals("errorMessage")) {
+                        labels.add(child);
+                    }
+                }
+            }
             String property = element.attributes().getOrDefault("name", element.attributes().getOrDefault("key", name));
             if (!element.children().isEmpty()) {
                 String label = element.attribute("name");
@@ -162,7 +179,10 @@ public final class StructuredPrivateData {
             }
             for (Map.Entry<String, String> attribute : element.attributes().entrySet()) {
                 String key = attribute.getKey().equals("value") ? property : attribute.getKey();
-                findings.value(element.line(), key, attribute.getValue(), settings, contact);
+                // Ссылка на подпись поля пароля в форме входа. Содержимое всё равно проверяется.
+                boolean caption = view && attribute.getKey().equals("password") && labels.contains(element)
+                        && MESSAGE_REFERENCE.matcher(attribute.getValue()).matches();
+                findings.value(element.line(), key, attribute.getValue(), settings && !caption, contact);
             }
             queue.addAll(element.children());
         }

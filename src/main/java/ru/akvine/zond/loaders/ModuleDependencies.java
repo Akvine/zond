@@ -20,7 +20,7 @@ import java.util.regex.Pattern;
 public final class ModuleDependencies {
     private static final Pattern NUMERIC_VERSION = Pattern.compile("[0-9]+(?:\\.[0-9]+)*");
     private static final int MAX_DEPTH = 15;
-    private static final Set<String> NOT_TRANSITIVE = Set.of("test", "provided", "system");
+    private static final Set<String> NOT_TRANSITIVE = Set.of("test", "provided", "system", "implementation");
 
     public record Pending(Dependency dependency, Model owner, int depth, Set<String> excluded, boolean estimated) {}
     public record Choice(String version, boolean estimated) {}
@@ -31,6 +31,7 @@ public final class ModuleDependencies {
     private final Map<String, String> locked;
     private final Model consumer;
     private final Set<String> missing;
+    private final Set<String> missingInScope = new LinkedHashSet<>();
     private final Map<String, Choice> directVersions;
     private final Map<String, Choice> choices = new HashMap<>();
     private final Map<String, List<Set<String>>> visited = new HashMap<>();
@@ -96,7 +97,8 @@ public final class ModuleDependencies {
         while (!queue.isEmpty()) {
             resolve(queue.removeFirst());
         }
-        return new ModuleClasspath.Scope(List.copyOf(jars), List.copyOf(sources), estimated);
+        missing.addAll(missingInScope);
+        return new ModuleClasspath.Scope(List.copyOf(jars), List.copyOf(sources), estimated, false, missingInScope);
     }
 
     public void enqueue(Model owner, int depth, Set<String> excluded, boolean approximate) {
@@ -138,7 +140,7 @@ public final class ModuleDependencies {
         boolean binary = dependency.type().equals("jar");
         if (!binary && !dependency.type().equals("pom")) {
             if (pending.depth() == 0) {
-                missing.add(dependency.display(dependency.version()));
+                missingInScope.add(dependency.display(dependency.version()));
             }
             return;
         }
@@ -164,7 +166,7 @@ public final class ModuleDependencies {
         }
         boolean pomOnly = dependency.classifier().isEmpty() && model.map(Model::packaging).filter("pom"::equals).isPresent();
         if (pending.depth() == 0 && jar.isEmpty() && (pom.isEmpty() || binary && !pomOnly)) {
-            missing.add(dependency.display(version));
+            missingInScope.add(dependency.display(version));
         }
         if (pending.depth() < MAX_DEPTH && model.isPresent()) {
             enqueue(model.get(), pending.depth() + 1, pending.excluded(), choice.estimated());

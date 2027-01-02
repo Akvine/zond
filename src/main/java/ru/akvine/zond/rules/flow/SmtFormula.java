@@ -5,6 +5,7 @@ import static com.github.javaparser.ast.expr.BinaryExpr.Operator.*;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.Parameter;
+import com.github.javaparser.ast.body.RecordDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.*;
@@ -187,6 +188,12 @@ final class SmtFormula {
                 return null;
             }
             return "this." + variable.getNameAsString();
+        }
+        if (declaration instanceof Parameter component
+                && component.getParentNode().orElse(null) instanceof RecordDeclaration record) {
+            return (component.isVarArgs() || component.getType().isArrayType())
+                    && Nodes.enclosingCallable(array).flatMap(Node::getParentNode).orElse(null) == record
+                    ? "this." + component.getNameAsString() : null;
         }
         if (declaration == null || !(array instanceof NameExpr name)) {
             return null;

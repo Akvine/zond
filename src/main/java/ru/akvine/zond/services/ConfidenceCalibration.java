@@ -14,6 +14,9 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.regex.Pattern;
 import ru.akvine.zond.enums.Confidence;
+import ru.akvine.zond.models.FindingContext;
+import ru.akvine.zond.models.FindingContext.Completeness;
+import ru.akvine.zond.models.FindingContext.Framework;
 import ru.akvine.zond.models.FindingEvidence;
 import ru.akvine.zond.models.MethodStore;
 import ru.akvine.zond.models.Violation;
@@ -25,7 +28,34 @@ public final class ConfidenceCalibration {
     public static final ConfidenceCalibration EMPTY = new ConfidenceCalibration(Map.of(), Map.of());
 
     public enum Label { TP, FP, FN, TN }
-    public record Bucket(String rule, Confidence initial) {}
+    public record Bucket(String rule, Confidence initial, FindingEvidence.Kind context, Framework framework,
+                         Completeness completeness) {
+        public Bucket(String rule, Confidence initial, FindingEvidence.Kind context) {
+            this(rule, initial, context, null, null);
+        }
+
+        public Bucket(String rule, Confidence initial) {
+            this(rule, initial, null);
+        }
+
+        public String description() {
+            StringBuilder description = new StringBuilder();
+            if (context != null) {
+                description.append(" с основанием ").append(context);
+            }
+            if (framework != null) {
+                description.append(", среда ").append(framework);
+            }
+            if (completeness != null) {
+                description.append(", полнота ").append(completeness);
+            }
+            return description.toString();
+        }
+
+        public boolean reviewed(Metrics metrics) {
+            return metrics != null && metrics.tp() + metrics.fp() >= MIN_REVIEWS;
+        }
+    }
     public record Metrics(int tp, int fp, int fn, int tn) {
         public static final Metrics ZERO = new Metrics(0, 0, 0, 0);
 
@@ -84,14 +114,23 @@ public final class ConfidenceCalibration {
                     continue;
                 }
                 String[] row = line.split("\\t", -1);
-                if (row.length != 4 || row[0].isBlank() || !CODE.matcher(row[1]).matches()
+                if ((row.length < 4 || row.length > 7) || row[0].isBlank() || !CODE.matcher(row[1]).matches()
                         || !reviewed.add(row[1] + "\t" + row[0])) {
                     throw new IllegalArgumentException("Некорректная или повторная метка в " + path + ", строка " + number);
                 }
                 try {
                     Label label = Label.valueOf(row[3]);
+                    FindingEvidence.Kind context = row.length >= 5 ? FindingEvidence.Kind.valueOf(row[4]) : null;
+                    Framework framework = row.length >= 6 ? Framework.valueOf(row[5]) : null;
+                    Completeness coverage = row.length == 7 ? Completeness.valueOf(row[6]) : null;
+                    if (context == FindingEvidence.Kind.CALIBRATED) {
+                        throw new IllegalArgumentException("Для проверки укажите основание до калибровки");
+                    }
+                    if (context == FindingEvidence.Kind.PARTIAL && coverage != null && coverage != Completeness.LIMITED) {
+                        throw new IllegalArgumentException("Для неполного пути ожидается LIMITED");
+                    }
                     if (label == Label.TP || label == Label.FP) {
-                        Bucket bucket = new Bucket(row[1], Confidence.valueOf(row[2]));
+                        Bucket bucket = new Bucket(row[1], Confidence.valueOf(row[2]), context, framework, coverage);
                         buckets.put(bucket, buckets.getOrDefault(bucket, Metrics.ZERO).plus(label));
                     } else if (!row[2].equals("-")) {
                         throw new IllegalArgumentException("Для FN и TN ожидается '-'");
@@ -113,7 +152,7 @@ public final class ConfidenceCalibration {
 
     public Confidence target(Bucket bucket, Metrics scores) {
         Confidence initial = bucket.initial();
-        if (scores.tp() + scores.fp() < MIN_REVIEWS || initial == Confidence.SUSPICION) {
+        if (!bucket.reviewed(scores) || initial == Confidence.SUSPICION) {
             return initial;
         }
         double goal = initial == Confidence.CONFIRMED ? 0.99 : 0.95;
@@ -123,29 +162,63 @@ public final class ConfidenceCalibration {
         return initial == Confidence.CONFIRMED ? Confidence.PROBABLE : Confidence.SUSPICION;
     }
 
+    /** Проверенная узкая группа важнее общей статистики. Метки разных групп не суммируются. */
+    public Bucket select(Violation finding) {
+        String rule = finding.ruleCode();
+        Confidence initial = finding.confidenceOrDefault();
+        FindingEvidence proof = finding.evidence();
+        FindingContext context = proof.context();
+        Bucket exact = new Bucket(rule, initial, proof.basis(), context.framework(), context.completeness());
+        if (exact.reviewed(buckets.get(exact))) {
+            return exact;
+        }
+        // Общая разметка PARTIAL применима к разным основаниям одного ограниченного анализа.
+        if (proof.kind() == FindingEvidence.Kind.PARTIAL && proof.basis() != proof.kind()) {
+            Bucket partial = new Bucket(rule, initial, proof.kind(), context.framework(), context.completeness());
+            if (partial.reviewed(buckets.get(partial))) {
+                return partial;
+            }
+        }
+        Bucket framework = new Bucket(rule, initial, proof.kind(), context.framework(), null);
+        if (framework.reviewed(buckets.get(framework))) {
+            return framework;
+        }
+        Bucket evidence = new Bucket(rule, initial, proof.kind());
+        return evidence.reviewed(buckets.get(evidence)) ? evidence : new Bucket(rule, initial);
+    }
+
     public Violation apply(Violation finding) {
-        if (buckets.isEmpty()) {
+        if (buckets.isEmpty() || finding.evidence().kind() == FindingEvidence.Kind.CALIBRATED) {
             return finding;
         }
-        Bucket bucket = new Bucket(finding.ruleCode(), finding.confidenceOrDefault());
+        Bucket bucket = select(finding);
         Metrics scores = buckets.get(bucket);
         if (scores == null || target(bucket, scores) == bucket.initial()) {
             return finding;
         }
-        String reason = "Калибровка " + bucket.initial() + " по проверенным находкам правила. Верных "
+        String context = bucket.description();
+        String reason = "Калибровка " + bucket.initial() + " по проверенным находкам правила" + context + ". Верных "
                 + scores.tp() + ", ложных " + scores.fp() + ".";
         return finding.withConfidence(target(bucket, scores))
-                .withEvidence(finding.evidence().withReason(FindingEvidence.Kind.CALIBRATED, reason));
+                .withEvidence(finding.evidence().withReason(FindingEvidence.Kind.CALIBRATED, reason)
+                        .withContext(finding.evidence().context().calibrated(bucket.initial())));
     }
 
     public String signature() {
         if (buckets.isEmpty()) {
             return "";
         }
+        boolean changes = buckets.entrySet().stream()
+                .anyMatch(entry -> target(entry.getKey(), entry.getValue()) != entry.getKey().initial());
+        if (!changes) {
+            return "";
+        }
         List<String> policy = new ArrayList<>();
         buckets.forEach((key, scores) -> {
-            if (target(key, scores) != key.initial()) {
-                policy.add(key.rule() + "/" + key.initial() + "/" + target(key, scores));
+            // Даже группа без понижения может заменить более широкое правило с понижением.
+            if (key.reviewed(scores)) {
+                policy.add(key.rule() + "/" + key.initial() + "/" + key.context() + "/" + key.framework()
+                        + "/" + key.completeness() + "/" + target(key, scores) + "/" + scores.tp() + "/" + scores.fp());
             }
         });
         return policy.isEmpty() ? "" : "|" + MethodStore.hash(policy.stream().sorted().toList().toString());

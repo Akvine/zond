@@ -14,6 +14,7 @@ import ru.akvine.zond.enums.ErrorType;
 import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractRule;
+import ru.akvine.zond.rules.ProjectRule;
 import ru.akvine.zond.rules.RuleCodes;
 import ru.akvine.zond.rules.support.Guards;
 import ru.akvine.zond.rules.support.InclusiveArrayBound;
@@ -22,11 +23,12 @@ import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.NonEmptyLists;
 import ru.akvine.zond.rules.support.TestClasses;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 
 @Component
-public class DivisionBySizeRule extends AbstractRule {
+public class DivisionBySizeRule extends AbstractRule implements ProjectRule {
     private static final Set<String> SIZE_METHODS = Set.of("size", "length", "count");
     @Override
     public String code() {
@@ -39,14 +41,19 @@ public class DivisionBySizeRule extends AbstractRule {
     }
 
     @Override
-    public List<Violation> check(SourceFile sourceFile) {
-        return sourceFile.nodesOf(BinaryExpr.class).stream()
-                .filter(division -> division.getOperator() == BinaryExpr.Operator.DIVIDE
+    public List<Violation> checkProject(List<SourceFile> sourceFiles) {
+        NonEmptyInputs inputs = new NonEmptyInputs(sourceFiles);
+        List<Violation> violations = new ArrayList<>();
+        for (SourceFile source : sourceFiles) {
+            for (BinaryExpr division : source.nodesOf(BinaryExpr.class)) {
+                if ((division.getOperator() == BinaryExpr.Operator.DIVIDE
                         || division.getOperator() == BinaryExpr.Operator.REMAINDER)
-                .filter(division -> !TestClasses.isInside(division))
-                .filter(this::dividesByUncheckedSize)
-                .map(division -> describe(sourceFile, division))
-                .toList();
+                        && !TestClasses.isInside(division) && dividesByUncheckedSize(division, inputs)) {
+                    violations.add(describe(source, division));
+                }
+            }
+        }
+        return violations;
     }
 
     @Override
@@ -81,7 +88,7 @@ public class DivisionBySizeRule extends AbstractRule {
                 && call.getScope().flatMap(LocalTypes::typeOf).filter("TaskLifeCycle"::equals).isPresent()).isPresent();
     }
 
-    private boolean dividesByUncheckedSize(BinaryExpr division) {
+    private boolean dividesByUncheckedSize(BinaryExpr division, NonEmptyInputs inputs) {
         Expression divisor = Nodes.unwrap(division.getRight());
         Expression initial = LocalTypes.stableLocal(divisor).flatMap(variable -> variable.getInitializer())
                 .map(Nodes::unwrap).orElse(divisor);
@@ -106,7 +113,8 @@ public class DivisionBySizeRule extends AbstractRule {
         if (!(collection instanceof NameExpr name) || !InclusiveArrayBound.stable(origin)) {
             return true;
         }
-        return !Guards.isProven(call, (test, truth) -> nonEmpty(test, truth, name, call), ignored -> false);
+        return !Guards.isProven(call, (test, truth) -> nonEmpty(test, truth, name, call), ignored -> false)
+                && !(call.getNameAsString().equals("size") && inputs.proven(collection, call));
     }
 
     private boolean nonEmpty(Expression test, boolean truth, NameExpr collection, MethodCallExpr size) {

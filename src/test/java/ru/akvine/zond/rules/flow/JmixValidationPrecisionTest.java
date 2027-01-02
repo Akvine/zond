@@ -49,10 +49,10 @@ public class JmixValidationPrecisionTest extends JmixScreenFixture {
     public void checksChoiceDefaultNullOptionAndClearing(@TempDir Path directory) throws IOException {
         String xml = """
                 <layout>
-                    <comboBox id="choice" nullOptionVisible="false"/>
+                    <comboBox id="choice" nullOptionVisible="false" required="true"/>
                     <comboBox id="clearable"/>
-                    <comboBox id="changed" nullOptionVisible="false"/>
-                    <comboBox id="noDefault" nullOptionVisible="false"/>
+                    <comboBox id="changed" nullOptionVisible="false" required="true"/>
+                    <comboBox id="noDefault" nullOptionVisible="false" required="true"/>
                     <textField id="limit"/>
                     <textField id="other"/>
                 </layout>
@@ -118,7 +118,9 @@ public class JmixValidationPrecisionTest extends JmixScreenFixture {
     public void verifiesThatTheLoaderSuppliesTheFallback(@TempDir Path directory) throws IOException {
         String xml = """
                 <data><collection id="items"><loader id="loader"/></collection></data>
-                <layout><entityComboBox id="choice" optionsContainer="items" nullOptionVisible="false"/></layout>
+                <layout>
+                    <entityComboBox id="choice" optionsContainer="items" nullOptionVisible="false" required="true"/>
+                </layout>
                 """;
         String code = """
                 @Autowired private CollectionContainer<String> items;
@@ -153,6 +155,8 @@ public class JmixValidationPrecisionTest extends JmixScreenFixture {
                 """;
         FlowAnalysis.Kind kind = FlowAnalysis.Kind.POSSIBLE_NULL_DEREFERENCE;
         assertThat(screen(directory, xml, code, kind)).isEmpty();
+        String optional = xml.replace(" required=\"true\"", "");
+        assertThat(screen(directory, optional, code, kind)).containsExactly("save");
         assertThat(screen(directory, xml, code.replace("orElse(fallback)", "orElse(null)"), kind))
                 .containsExactly("save");
         assertThat(screen(directory, xml.replace("id=\"loader\"", "id=\"unrelated\""), code, kind))

@@ -39,7 +39,6 @@ import ru.akvine.zond.rules.support.TestClasses;
 
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.IntSummaryStatistics;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -81,8 +80,6 @@ public class MagicNumberRule extends AbstractRule {
             "ByteBuf", "ByteBuffer", "ChannelBuffer", "BitBuffer", "DataInput", "DataInputStream", "DataOutput",
             "DataOutputStream", "ByteArrayDataInput", "ByteArrayDataOutput");
     private static final int MIN_TABLE_SIZE = 3;
-    private static final int MIN_VARIANTS = 3;
-    private static final Pattern SMALL_NUMBER = Pattern.compile("\\d{1,4}");
     private static final String GROUP = "group";
     private static final Set<String> GROUP_BOUNDS = Set.of("start", "end");
     private static final Set<String> MATCH_TYPES = Set.of("Matcher", "MatchResult");
@@ -146,10 +143,11 @@ public class MagicNumberRule extends AbstractRule {
 
         Map<Integer, Integer> counts = new HashMap<>();
         NamedInitializers initializers = new NamedInitializers();
+        SwitchNumbers switches = new SwitchNumbers();
         List<LiteralStringValueExpr> candidates = new ArrayList<>();
         for (LiteralStringValueExpr literal : literals) {
             if (!isAllowed(literal.getValue()) && !isNamed(literal, initializers)
-                    && !isInIgnoredContext(sourceFile, literal)) {
+                    && !switches.isPosition(literal) && !isInIgnoredContext(sourceFile, literal)) {
                 candidates.add(literal);
                 literal.getBegin().ifPresent(position -> counts.merge(position.line, 1, Integer::sum));
             }
@@ -302,7 +300,7 @@ public class MagicNumberRule extends AbstractRule {
     // Число называет место, а не величину: номер бита, смещение поля, основание, сдвиг, группа шаблона, вариант
     private boolean isPosition(Node literal) {
         return isBitPosition(literal) || isFieldLayout(literal) || isRadix(literal) || isShiftDistance(literal)
-                || isGroupNumber(literal) || isVariantNumber(literal) || isOrdinal(literal) || isDecimalBase(literal);
+                || isGroupNumber(literal) || isOrdinal(literal) || isDecimalBase(literal);
     }
 
     /**
@@ -349,34 +347,6 @@ public class MagicNumberRule extends AbstractRule {
                 && LocalTypes.typeOf(call.getScope().get()).filter(MATCH_TYPES::contains).isPresent();
     }
 
-    /**
-     * switch (choice) { case 1 -> scan(); case 2 -> report(); case 3 -> settings(); }: метки идут подряд от нуля
-     * или единицы - это номера вариантов (пункты меню, шаги), и что значит каждый, сказано в его ветке
-     */
-    private boolean isVariantNumber(Node literal) {
-        if (!(literal.getParentNode().orElse(null) instanceof SwitchEntry entry)) {
-            return false;
-        }
-        List<Expression> labels = entry.getParentNode().stream()
-                .flatMap(owner -> owner.getChildNodes().stream())
-                .filter(child -> child instanceof SwitchEntry)
-                .flatMap(child -> ((SwitchEntry) child).getLabels().stream())
-                .toList();
-        if (labels.size() < MIN_VARIANTS || !labels.stream().allMatch(this::isSmallNumber)) {
-            return false;
-        }
-        // Метки в одном switch не повторяются: подряд - значит, от первой до последней нет пропусков
-        IntSummaryStatistics range = labels.stream()
-                .mapToInt(label -> Integer.parseInt(label.asIntegerLiteralExpr().getValue()))
-                .summaryStatistics();
-        return range.getMin() <= 1 && range.getMax() - range.getMin() == labels.size() - 1;
-    }
-
-    private boolean isSmallNumber(Expression label) {
-        return label.isIntegerLiteralExpr() && SMALL_NUMBER.matcher(label.asIntegerLiteralExpr().getValue()).matches();
-    }
-
-    // Integer.parseInt(hex, 16), Character.digit(c, 16), new BigInteger(text, 2): основание системы счисления
     private boolean isRadix(Node literal) {
         if (!(literal instanceof IntegerLiteralExpr number) || !RADIXES.contains(number.getValue())) {
             return false;

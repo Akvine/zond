@@ -143,12 +143,14 @@ public class CheckThenInsertWithoutUniqueRule extends AbstractContextRule {
             MethodCallExpr check, MethodCallExpr save) {
         DerivedQueries.PropertyIndex fields = entities.forEntity(entity);
         List<String> columns = new ArrayList<>();
+        boolean oneToOne = false;
         for (String property : properties) {
             Optional<EntityMapping.MappedField> field = fields.fieldOf(property);
             // Свойство не нашлось среди полей с колонками (вложенное, унаследованное): судить не о чем
             if (field.isEmpty() || Annotations.hasAny(field.get().field(), KEY_ANNOTATIONS) || isDeclaredUnique(field.get())) {
                 return Optional.empty();
             }
+            oneToOne |= Annotations.has(field.get().field(), "OneToOne");
             columns.add(field.get().column());
         }
         if (JpaUniqueConstraints.covers(entity, columns)) {
@@ -159,6 +161,12 @@ public class CheckThenInsertWithoutUniqueRule extends AbstractContextRule {
         Optional<DbSchema.Table> table = EntityMapping.tableName(entity, entities.classes()).flatMap(schema.visibleFrom(entity)::find)
                 .filter(found -> !found.isOpaque());
         if (table.isEmpty()) {
+            if (oneToOne) {
+                return Optional.of(new Problem(
+                        "Связь @OneToOne предполагает уникальность, но доступная схема не позволяет проверить"
+                                + " ограничение для " + where + " в таблице сущности '" + entity.getNameAsString() + "'",
+                        Confidence.SUSPICION));
+            }
             return Optional.of(new Problem(
                     "Уникального ограничения на " + where + " у сущности '" + entity.getNameAsString()
                             + "' не объявлено, а миграций для ее таблицы в проекте нет", Confidence.SUSPICION));

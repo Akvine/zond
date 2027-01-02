@@ -10,12 +10,11 @@ import java.util.regex.Pattern;
  */
 public final class TestPaths {
     private static final Set<String> TEST_DIRECTORIES = Set.of(
-            "test", "tests", "javatests", "it", "e2e", "integrationTest", "integration-test", "integration-tests",
-            "testFixtures");
+            "test", "tests", "javatests", "integrationTest", "integration-test", "integration-tests", "testFixtures");
+    private static final Set<String> CODE_ROOTS = Set.of("java", "kotlin", "scala", "groovy");
 
-    // Каталоги CI: образы и docker-compose в .github/workflows/cluster-test поднимают окружение для прогона
-    // тестов в конвейере. Сами файлы конвейера проверяют правила CI - они смотрят на тип файла, а не на путь
-    private static final Set<String> CI_DIRECTORIES = Set.of(".github", ".gitlab", ".circleci");
+    // CI и каталоги окружений важны для настроек. Файл конвейера и пакет с именем it можно проверять как обычно.
+    private static final Set<String> TEST_ENVIRONMENTS = Set.of("it", "e2e", ".github", ".gitlab", ".circleci");
 
     // Наборы исходников Gradle рядом с src/test: src/internalClusterTest, src/javaRestTest, src/heapPressureTest
     private static final Pattern TEST_SOURCE_SET = Pattern.compile("[a-z][A-Za-z0-9]*(Test|Tests|TestFixtures)");
@@ -28,13 +27,37 @@ public final class TestPaths {
     }
 
     public static boolean isTest(Path path) {
+        return matches(path, 0, true);
+    }
+
+    /** Родительские каталоги выбранного проекта не определяют, относится ли его файл к тестам. */
+    public static boolean isTestSource(Path root, Path file) {
+        Path absoluteRoot = root.toAbsolutePath().normalize();
+        Path absoluteFile = file.toAbsolutePath().normalize();
+        if (!absoluteFile.startsWith(absoluteRoot)) {
+            return matches(file, 0, false);
+        }
+        return matches(absoluteFile, absoluteRoot.getNameCount(), false);
+    }
+
+    private static boolean matches(Path path, int start, boolean includeEnvironments) {
         String previous = "";
+        String parent = "";
+        int position = 0;
         for (Path part : path) {
             String name = part.toString();
-            if (TEST_DIRECTORIES.contains(name) || CI_DIRECTORIES.contains(name) || isTestSourceSet(previous, name)) {
+            // Внутри src/main/java компоненты пути уже задают пакет, например org.framework.test.
+            // Распознаём корень и при сканировании непосредственно из каталога исходников.
+            if (SOURCE_DIRECTORY.equals(parent) && "main".equals(previous) && CODE_ROOTS.contains(name)) {
+                return false;
+            }
+            if (position >= start && (TEST_DIRECTORIES.contains(name) || isTestSourceSet(previous, name)
+                    || includeEnvironments && TEST_ENVIRONMENTS.contains(name))) {
                 return true;
             }
+            parent = previous;
             previous = name;
+            position++;
         }
         return false;
     }

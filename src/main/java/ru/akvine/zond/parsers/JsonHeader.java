@@ -59,6 +59,9 @@ public final class JsonHeader {
             if (name.equals("openapi") && OpenApiFormat.supported(parser.getString())) {
                 return Optional.of(TextFileType.OPENAPI);
             }
+            if (name.equals("zondQueryPlans") && parser.getString().equals("postgresql/1")) {
+                return Optional.of(TextFileType.QUERY_PLAN);
+            }
             if (name.equals("apiVersion")) {
                 api = API.matcher(parser.getString()).matches();
             }

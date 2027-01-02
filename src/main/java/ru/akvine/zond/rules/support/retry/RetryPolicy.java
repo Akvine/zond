@@ -6,6 +6,7 @@ import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.Expression;
 import ru.akvine.zond.rules.support.AnnotationOrigin;
 import ru.akvine.zond.rules.support.Annotations;
+import ru.akvine.zond.rules.support.LibraryAnnotations;
 import ru.akvine.zond.rules.support.LibrarySymbols;
 import ru.akvine.zond.rules.support.LibraryTypes;
 import ru.akvine.zond.rules.support.Queries;
@@ -76,7 +77,7 @@ public record RetryPolicy(Family family, AnnotationExpr annotation, long attempt
             return new RetryPolicy(Family.SPRING_RETRY, annotation, -1, -1);
         }
         String count = RetryValues.first(annotation, "maxAttemptsExpression", "maxAttempts");
-        long attempts = RetryValues.count(count, 3);
+        long attempts = RetryValues.count(count, LibraryAnnotations.defaultNumber(annotation, "maxAttempts", 3));
         Expression policy = Queries.member(annotation, "backoff").orElse(null);
         long pause = policy == null ? 1000 : policy instanceof AnnotationExpr nested ? backoff(nested) : -1;
         return new RetryPolicy(Family.SPRING_RETRY, annotation, attempts, pause);
@@ -90,11 +91,12 @@ public record RetryPolicy(Family family, AnnotationExpr annotation, long attempt
             return -1;
         }
         String amount = RetryValues.first(backoff, "delayExpression", "delay", "value");
-        return RetryValues.count(amount, 1000);
+        return RetryValues.count(amount, LibraryAnnotations.defaultNumber(backoff, "delay", 1000));
     }
 
     private static RetryPolicy framework(AnnotationExpr annotation) {
-        long retries = RetryValues.count(RetryValues.first(annotation, "maxRetriesString", "maxRetries"), 3);
+        long retries = RetryValues.count(RetryValues.first(annotation, "maxRetriesString", "maxRetries"),
+                LibraryAnnotations.defaultNumber(annotation, "maxRetries", 3));
         long attempts = retries >= 0 && retries < Long.MAX_VALUE ? retries + 1 : -1;
         String jitter = RetryValues.first(annotation, "jitterString", "jitter");
         String multiplier = RetryValues.first(annotation, "multiplierString", "multiplier");
@@ -105,7 +107,7 @@ public record RetryPolicy(Family family, AnnotationExpr annotation, long attempt
 
     private static long frameworkDelay(AnnotationExpr annotation) {
         String value = RetryValues.first(annotation, "delayString", "delay");
-        long delay = RetryValues.count(value, 1000);
+        long delay = RetryValues.count(value, LibraryAnnotations.defaultNumber(annotation, "delay", 1000));
         if (delay < 0) {
             return RetryValues.millis(value, -1);
         }
@@ -135,7 +137,8 @@ public record RetryPolicy(Family family, AnnotationExpr annotation, long attempt
     }
 
     public boolean repeats() {
-        return attempts > 1;
+        return attempts > 1 && (annotation == null || annotation.isMarkerAnnotationExpr()
+                || RetryFailures.of(this).canRepeat());
     }
 
     public long totalWaitMillis() {

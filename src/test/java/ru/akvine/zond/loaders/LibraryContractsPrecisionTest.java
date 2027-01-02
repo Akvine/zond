@@ -4,6 +4,8 @@ import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration;
 import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration;
+import com.github.javaparser.resolution.types.ResolvedPrimitiveType;
+import com.github.javaparser.resolution.types.ResolvedReferenceType;
 import com.github.javaparser.resolution.types.ResolvedType;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -13,8 +15,11 @@ import ru.akvine.zond.models.SourceFile;
 import ru.akvine.zond.rules.flow.BytecodeContracts;
 import ru.akvine.zond.rules.flow.FlowAnalysis;
 import ru.akvine.zond.rules.flow.JdbcResultContracts;
+import ru.akvine.zond.rules.logical.PossibleNullDereferenceRule;
 import ru.akvine.zond.rules.logical.EqualsOnPossibleNullRule;
 import ru.akvine.zond.rules.support.CallOverloads;
+import ru.akvine.zond.rules.support.ClassLiteralCollections;
+import ru.akvine.zond.rules.support.ExactOverloads;
 import ru.akvine.zond.rules.support.Nodes;
 import ru.akvine.zond.rules.support.Types;
 
@@ -89,14 +94,23 @@ public class LibraryContractsPrecisionTest {
                 package org.jetbrains.annotations;
                 public @interface Contract { String value() default ""; boolean pure() default false; }
                 """).toString());
+        options.add(source(directory, "org/springframework/lang/Contract.java", """
+                package org.springframework.lang;
+                public @interface Contract { String value(); }
+                """).toString());
         options.add(source(directory, "package-info.java", """
                 @org.jspecify.annotations.NullMarked package ext;
+                """).toString());
+        options.add(source(directory, "Edition.java", """
+                package ext;
+                public record Edition(String title) {}
                 """).toString());
         options.add(source(directory, "Api.java", """
                 package ext;
                 import org.jspecify.annotations.*;
                 import org.jetbrains.annotations.Contract;
                 public class Api {
+                    public int local(int input) { return input; }
                     @Deprecated public static void choose(String input) {}
                     public static void choose(int input) {}
                     public static void choose(Integer input) {}
@@ -111,9 +125,36 @@ public class LibraryContractsPrecisionTest {
                     public static void check(String a, String b) {}
                     @NullUnmarked @Contract("null, null -> fail")
                     public static void pair(String a, String b) {}
+                    @NullUnmarked @Contract("_, null -> fail")
+                    public static void verify(String name, @Nullable Object actual) { java.util.Objects.requireNonNull(actual); }
+                    @NullUnmarked @org.springframework.lang.Contract("_, null -> fail")
+                    public static void assertValue(String name, @Nullable Object actual) { verify(name, actual); }
+                    @NullUnmarked @Contract("null -> fail")
+                    public static void oneOrMore(String... values) { java.util.Objects.requireNonNull(values); }
                     public static String update(int[] data) { data[0] = 2; return "ok"; }
                     @Contract(pure = true) public static String read(int[] data) { return "" + data[0]; }
                     public static class Nested { @Deprecated public static String old() { return "old"; } }
+                }
+                """).toString());
+        options.add(source(directory, "Parent.java", """
+                package ext;
+                public class Parent {
+                    public static boolean wrap(Runnable task) { return true; }
+                }
+                """).toString());
+        options.add(source(directory, "Factory.java", """
+                package ext;
+                public class Factory extends Parent {
+                    public static <T> java.util.List<T> wrap(Iterable<T> inputs) { return null; }
+                    public static <T extends Number> T wrap(T value) { return value; }
+                    public static CharSequence wrap(CharSequence input) { return input; }
+                    @Deprecated public static String wrap(String input) { return input; }
+                    public static byte[] wrap(byte[] data) { return data; }
+                    public static int wrap(int... inputs) { return inputs.length; }
+                    public static long wrap(long value, int multiplier) { return value * multiplier; }
+                    public static Class<?> wrap(Class<?> t) { return t; }
+                    public static Api.Nested wrap(Api.Nested nested) { return nested; }
+                    public static java.util.Map.Entry<?,?> wrap(java.util.Map.Entry<?,?> pair) { return pair; }
                 }
                 """).toString());
         options.add(source(directory, "More.java", """
@@ -182,6 +223,16 @@ public class LibraryContractsPrecisionTest {
                     public Iterable<T> items();
                     public void store(T value);
                 }
+                """).toString());
+        options.add(source(directory, "Holder.java", """
+                package ext;
+                public class Holder<T> {
+                    public T current() { return null; }
+                }
+                """).toString());
+        options.add(source(directory, "Codes.java", """
+                package ext;
+                public class Codes extends Holder<Long> {}
                 """).toString());
         options.add(source(directory, "BookCatalog.java", """
                 package ext;
@@ -629,5 +680,307 @@ public class LibraryContractsPrecisionTest {
         assertThat(CallOverloads.imported(calls.getFirst())).isNotNull()
                 .isSameAs(CallOverloads.imported(calls.get(1)));
         assertThat(CallOverloads.imported(calls.getLast())).isNull();
+    }
+
+    @Test
+    public void repeatedLibraryLookupsRetainMethodAndStaticContext() {
+        ProjectTypeSolver solver = new ProjectTypeSolver(List.of(library));
+        LibraryClass declaration = (LibraryClass) solver.solver().solveType("ext.Api");
+        List<ResolvedType> integer = List.of(ResolvedPrimitiveType.INT);
+        ResolvedMethodDeclaration selected = declaration.solveMethod("choose", integer, true)
+                .getCorrespondingDeclaration();
+        assertThat(selected.getSignature()).isEqualTo("choose(int)");
+        assertThat(declaration.solveMethod("choose", integer, true).getCorrespondingDeclaration()).isSameAs(selected);
+        assertThat(declaration.solveMethod("choose", List.of(ResolvedPrimitiveType.LONG), true)
+                .getCorrespondingDeclaration().getSignature()).isEqualTo("choose(long)");
+        assertThat(declaration.solveMethod("local", integer, false).isSolved()).isTrue();
+        assertThat(declaration.solveMethod("local", integer, true).isSolved()).isFalse();
+        assertThat(declaration.solveMethod("missing", integer, false).isSolved()).isFalse();
+        assertThat(solver.solver().solveType("ext.Edition")).isNotInstanceOf(LibraryClass.class);
+        assertThat(solver.solver().solveType("ext.Catalog")).isInstanceOf(LibraryInterface.class);
+        assertThat(solver.solver().solveType("org.jspecify.annotations.Nullable")).isNotInstanceOf(LibraryInterface.class);
+    }
+
+    @Test
+    public void cacheSeparatesBoundsAndBypassesCapturesAndTypeVariables(@TempDir Path directory) throws IOException {
+        source(directory, "Caller.java", """
+                import java.util.List;
+                class Caller<T> {
+                    public void call(List<? super String> lower, List<? extends String> upper, List<T> unknown,
+                                     List<?> all, List<List<?>> nested, List<String> exact) {}
+                }
+                """);
+        SourceFile caller = new FileSystemSourceLoader().load(directory, path -> true, List.of(library))
+                .sources().getFirst();
+        List<ResolvedType> parameters = caller.nodesOf(MethodDeclaration.class).getFirst().getParameters()
+                .stream().map(parameter -> parameter.getType().resolve()).toList();
+
+        LibraryClass.Signature lower = LibraryClass.Signature.of("accept", List.of(parameters.get(0)), true);
+        LibraryClass.Signature upper = LibraryClass.Signature.of("accept", List.of(parameters.get(1)), true);
+        LibraryClass.Signature all = LibraryClass.Signature.of("accept", List.of(parameters.get(3)), true);
+        LibraryClass.Signature exact = LibraryClass.Signature.of("accept", List.of(parameters.get(5)), true);
+        assertThat(List.of(lower, upper, all, exact)).doesNotHaveDuplicates();
+        assertThat(LibraryClass.Signature.of("accept", List.of(parameters.get(2)), true)).isNull();
+        assertThat(LibraryClass.Signature.of("accept", List.of(parameters.get(4)), true)).isNull();
+        assertThat(LibraryClass.Signature.of("accept", parameters.subList(0, 2), true)).isNull();
+        assertThat(LibraryClass.Signature.of("accept", List.of(ResolvedPrimitiveType.INT, ResolvedPrimitiveType.INT,
+                ResolvedPrimitiveType.INT), true)).isNull();
+        assertThat(LibraryClass.Signature.of("accept", List.of(parameters.get(5)), false)).isNotEqualTo(exact);
+    }
+
+    @Test
+    public void overloadedFactoriesRetainInheritedNestedGenericAndVariableArityChoices(@TempDir Path directory)
+            throws IOException {
+        source(directory, "UseFactory.java", """
+                import static ext.Factory.wrap;
+                class UseFactory {
+                    public void build(String text, StringBuilder other, Number count, Runnable work,
+                                      ext.Api.Nested nested, byte[] payload, java.util.Map.Entry<String, Long> entry) {
+                        wrap(text);
+                        wrap(other);
+                        wrap(count);
+                        wrap(work);
+                        wrap(nested);
+                        wrap(payload);
+                        wrap(2, 3, 5);
+                        wrap(100L, 2);
+                        wrap(entry);
+                    }
+                }
+                """);
+        SourceFile caller = new FileSystemSourceLoader().load(directory, path -> true, List.of(library))
+                .sources().getFirst();
+        List<MethodCallExpr> calls = caller.nodesOf(MethodCallExpr.class);
+        List<ResolvedMethodDeclaration> selected = calls.stream().map(Types::bytecodeMethod)
+                .map(target -> target.orElseThrow()).toList();
+        assertThat(selected.getFirst()).isInstanceOf(LibraryMethods.Method.class);
+        assertThat(selected).extracting(ResolvedMethodDeclaration::toDescriptor).containsExactly(
+                "(Ljava/lang/String;)Ljava/lang/String;", "(Ljava/lang/CharSequence;)Ljava/lang/CharSequence;",
+                "(Ljava/lang/Number;)Ljava/lang/Number;", "(Ljava/lang/Runnable;)Z",
+                "(Lext/Api$Nested;)Lext/Api$Nested;", "([B)[B", "([I)I", "(JI)J",
+                "(Ljava/util/Map$Entry;)Ljava/util/Map$Entry;");
+        BytecodeContracts contracts = caller.unit().getData(BytecodeContracts.KEY);
+        assertThat(calls).extracting(site -> contracts.annotations(site).deprecated())
+                .containsExactly(true, false, false, false, false, false, false, false, false);
+    }
+
+    @Test
+    public void overloadMetadataCannotRetainBindingsFromEarlierCalls(@TempDir Path directory) throws IOException {
+        source(directory, "Select.java", """
+                import java.util.List;
+                import ext.Factory;
+                class Select {
+                    public void build(Iterable<Integer> ids, Iterable<String> labels, Integer small, Long large) {
+                        List<Integer> left = Factory.wrap(ids);
+                        List<String> right = Factory.wrap(labels);
+                        Integer first = Factory.wrap(small);
+                        Long second = Factory.wrap(large);
+                    }
+                }
+                """);
+        SourceFile caller = new FileSystemSourceLoader().load(directory, path -> true, List.of(library))
+                .sources().getFirst();
+        List<MethodCallExpr> calls = caller.nodesOf(MethodCallExpr.class);
+        assertThat(calls).extracting(site -> Types.resolve(site).map(ResolvedType::describe).orElse("?"))
+                .containsExactly("java.util.List<java.lang.Integer>", "java.util.List<java.lang.String>",
+                        "java.lang.Integer", "java.lang.Long");
+    }
+
+    public SourceFile guarded(Path directory, String guard) throws IOException {
+        return guarded(directory, guard, "String");
+    }
+
+    public SourceFile guarded(Path directory, String guard, String type) throws IOException {
+        source(directory, "Caller.java", """
+                import ext.Api;
+                import org.jspecify.annotations.Nullable;
+                public class Caller {
+                    public int run(@Nullable %s value) {
+                        %s;
+                        return value.hashCode();
+                    }
+                }
+                """.formatted(type, guard));
+        return new FileSystemSourceLoader().load(directory, path -> true, List.of(library)).sources().getFirst();
+    }
+
+    @Test
+    public void nullChecksInBinaryContractsAreSeparateFromNullArgumentRequirements(@TempDir Path directory)
+            throws IOException {
+        for (String guard : List.of("verify", "assertValue")) {
+            BytecodeContracts.Annotations contract = metadata(directory, "Api." + guard + "(\"input\", null)");
+            assertThat(contract.checked()).containsExactly(1);
+            assertThat(contract.nonNull()).isEmpty();
+            SourceFile source = guarded(directory, "Api." + guard + "(\"input\", value)");
+            assertThat(new PossibleNullDereferenceRule().check(source)).isEmpty();
+        }
+        assertThat(metadata(directory, "Api.pair(null, null)").checked()).isEmpty();
+        SourceFile source = guarded(directory, "Api.pair(\"input\", value)");
+        assertThat(new PossibleNullDereferenceRule().check(source)).hasSize(1);
+    }
+
+    @Test
+    public void nullCheckOfAVarargsArrayDoesNotCheckTheFirstElement(@TempDir Path directory) throws IOException {
+        SourceFile source = guarded(directory, "Api.oneOrMore(value)");
+        assertThat(new PossibleNullDereferenceRule().check(source)).hasSize(1);
+        SourceFile array = guarded(directory, "Api.oneOrMore(value)", "String[]");
+        assertThat(new PossibleNullDereferenceRule().check(array)).isEmpty();
+    }
+
+    @Test
+    public void directAncestorsBelongToTheirModuleAndCannotBeReorderedByAnotherCaller() {
+        ProjectTypeSolver first = new ProjectTypeSolver(List.of(library));
+        ProjectTypeSolver second = new ProjectTypeSolver(List.of(library));
+        for (String name : List.of("ext.Codes", "ext.BookCatalog")) {
+            List<String> expected = name.equals("ext.Codes") ? List.of("ext.Holder<java.lang.Long>")
+                    : List.of("java.lang.Object", "ext.Catalog<java.lang.String>");
+            ResolvedReferenceTypeDeclaration owner = first.solver().solveType(name);
+            List<ResolvedReferenceType> initial = owner.getAncestors(false);
+            assertThat(initial).extracting(ResolvedType::describe).containsExactlyElementsOf(expected);
+            ResolvedReferenceType parent = initial.getLast();
+            initial.clear();
+            assertThat(owner.getAncestors(false).getLast()).isSameAs(parent);
+            assertThat(owner.getAncestors(true)).extracting(ResolvedType::describe).containsExactlyElementsOf(expected);
+            assertThat(second.solver().solveType(name).getAncestors(false).getLast()).isNotSameAs(parent);
+        }
+    }
+
+    @Test
+    public void assignmentTargetDeterminesTheElementTypeOfAClassLiteralCollection(@TempDir Path directory)
+            throws IOException {
+        Path input = source(directory, "Kinds.java", """
+                import java.util.*;
+                public class Kinds {
+                    private final Set<Class<?>> all = Set.of(Date.class, Calendar.class, Long.class);
+                    public List<Class<?>> known() { return List.of(Integer.class, String.class, Runnable.class); }
+                    public Set<Class<String>> strings() { return Set.of(String.class); }
+                    public Set<Class<?>> explicit() { return Set.<Class<?>>of(String.class); }
+                    public List<Class<?>> array() { return Arrays.asList(String.class, Integer.class); }
+                }
+                """);
+        assertThat(ToolProvider.getSystemJavaCompiler().run(null, null, null, "-proc:none", input.toString())).isZero();
+        List<String> expected = List.of("java.util.Set<java.lang.Class<?>>", "java.util.List<java.lang.Class<?>>",
+                "java.util.Set<java.lang.Class<java.lang.String>>", "java.util.Set<java.lang.Class<?>>",
+                "java.util.List<java.lang.Class<?>>");
+        for (boolean reverse : List.of(false, true)) {
+            SourceFile source = new FileSystemSourceLoader().load(directory, path -> true, List.of(library))
+                    .sources().getFirst();
+            List<MethodCallExpr> calls = source.nodesOf(MethodCallExpr.class);
+            if (reverse) {
+                calls.reversed().forEach(Types::bytecodeMethod);
+            }
+            assertThat(calls).extracting(site -> Types.resolve(site).map(ResolvedType::describe).orElse("?"))
+                    .containsExactlyElementsOf(expected);
+        }
+    }
+
+    @Test
+    public void aMissingAncestorDoesNotHideThePrimitiveResultUsedForStaticOverloadSelection(@TempDir Path directory)
+            throws IOException {
+        String body = """
+                import static ext.Api.choose;
+                class Entry extends MissingParent {}
+                class Client {
+                    private int count(Object item) { return 1; }
+                    private long total(Object item) { return 2L; }
+                    public void check(Entry item) {
+                        choose(count(item));
+                        choose(total(item));
+                    }
+                }
+                """;
+        source(directory, "Client.java", body);
+        for (boolean argumentsFirst : List.of(false, true)) {
+            SourceFile source = new FileSystemSourceLoader().load(directory, path -> true, List.of(library))
+                    .sources().getFirst();
+            List<MethodCallExpr> calls = source.nodesOf(MethodCallExpr.class);
+            if (argumentsFirst) {
+                calls.stream().filter(call -> !call.getNameAsString().equals("choose")).forEach(Types::resolve);
+            }
+            List<MethodCallExpr> imported = calls.stream().filter(call -> call.getNameAsString().equals("choose")).toList();
+            assertThat(imported).extracting(call -> Types.bytecodeMethod(call).orElseThrow().getSignature())
+                    .containsExactly("choose(int)", "choose(long)");
+            assertThat(imported).extracting(call -> ExactOverloads.recover(call).orElseThrow().getSignature())
+                    .containsExactly("choose(int)", "choose(long)");
+        }
+        source(directory, "Client.java", body.replace("class Client {", "class Client { public void choose(int i) {}"));
+        SourceFile shadowed = new FileSystemSourceLoader().load(directory, path -> true, List.of(library))
+                .sources().getFirst();
+        assertThat(shadowed.nodesOf(MethodCallExpr.class)).filteredOn(call -> call.getNameAsString().equals("choose"))
+                .allSatisfy(call -> assertThat(ExactOverloads.recover(call)).isEmpty());
+        source(directory, "Client.java", "import static another.Api.choose;\n" + body);
+        SourceFile ambiguous = new FileSystemSourceLoader().load(directory, path -> true, List.of(library))
+                .sources().getFirst();
+        assertThat(ambiguous.nodesOf(MethodCallExpr.class)).filteredOn(call -> call.getNameAsString().equals("choose"))
+                .allSatisfy(call -> assertThat(ExactOverloads.recover(call)).isEmpty());
+    }
+
+    @Test
+    public void classLiteralsUseTheUniqueApplicableIterableParameterButNotAnAmbiguousTarget(@TempDir Path directory)
+            throws IOException {
+        String input = """
+                import java.util.*;
+                interface Tag {}
+                class Builder {
+                    public Builder with(Iterable<Class<?>> types) { return this; }
+                    public Builder with(Class<?>[] types) { return this; }
+                }
+                class Use {
+                    public void call() {
+                        new Builder().with(List.of(String.class, Tag.class, Integer.class));
+                    }
+                }
+                """;
+        Path java = source(directory, "Use.java", input);
+        assertThat(ToolProvider.getSystemJavaCompiler().run(null, null, null, "-proc:none", java.toString())).isZero();
+        for (boolean reverse : List.of(false, true)) {
+            SourceFile source = new FileSystemSourceLoader().load(directory, path -> true, List.of(library))
+                    .sources().getFirst();
+            List<MethodCallExpr> calls = source.nodesOf(MethodCallExpr.class);
+            if (reverse) {
+                calls.reversed().forEach(Types::resolve);
+            }
+            MethodCallExpr use = calls.getFirst();
+            assertThat(Types.bytecodeMethod(use).orElseThrow().getSignature())
+                    .isEqualTo("with(java.lang.Iterable<java.lang.Class<?>>)");
+            assertThat(Types.resolve(use).orElseThrow().describe()).isEqualTo("Builder");
+            assertThat(Types.resolve(calls.getLast()).orElseThrow().describe())
+                    .isEqualTo("java.util.List<java.lang.Class<?>>");
+        }
+        source(directory, "Use.java", input.replace("Class<?>[] types", "Collection<Class<?>> types"));
+        SourceFile competing = new FileSystemSourceLoader().load(directory, path -> true, List.of(library))
+                .sources().getFirst();
+        List<MethodCallExpr> calls = competing.nodesOf(MethodCallExpr.class);
+        assertThat(ExactOverloads.recover(calls.getFirst())).isEmpty();
+        assertThat(ClassLiteralCollections.target(calls.getLast())).isEmpty();
+    }
+
+    @Test
+    public void memberAfterACollectionFactoryResolvesInEitherTraversalOrder(@TempDir Path directory)
+            throws IOException {
+        source(directory, "Commands.java", """
+                import java.util.*;
+                interface Tag {}
+                class Commands {
+                    public Commands accept(Iterable<Class<?>> types) { return this; }
+                    public Commands accept(Class<?>[] types) { return this; }
+                    public String build() { return ""; }
+                    public String generate() {
+                        return new Commands().accept(List.of(Integer.class, String.class, Tag.class)).build();
+                    }
+                }
+                """);
+        for (boolean argumentsFirst : List.of(false, true)) {
+            SourceFile source = new FileSystemSourceLoader().load(directory, path -> true, List.of(library))
+                    .sources().getFirst();
+            List<MethodCallExpr> calls = source.nodesOf(MethodCallExpr.class);
+            if (argumentsFirst) {
+                calls.reversed().forEach(Types::bytecodeMethod);
+            }
+            assertThat(Types.bytecodeMethod(calls.getFirst()).orElseThrow().getQualifiedSignature())
+                    .isEqualTo("Commands.build()");
+            assertThat(ExactOverloads.recover(calls.getFirst()).orElseThrow().getQualifiedSignature())
+                    .isEqualTo("Commands.build()");
+        }
     }
 }

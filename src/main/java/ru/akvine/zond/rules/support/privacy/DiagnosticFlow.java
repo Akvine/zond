@@ -5,6 +5,7 @@ import com.github.javaparser.ast.body.ConstructorDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
+import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.ArrayInitializerExpr;
 import com.github.javaparser.ast.expr.AssignExpr;
@@ -39,7 +40,7 @@ import ru.akvine.zond.rules.support.privacy.PrivateValue.Origin;
 import ru.akvine.zond.rules.support.text.TextSnapshot;
 import ru.akvine.zond.enums.Confidence;
 
-import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -62,6 +63,7 @@ public final class DiagnosticFlow {
     private final ObjectRendering rendering;
     private final DiagnosticPaths paths;
     private final LocalMutations mutations = new LocalMutations();
+    private final BufferWrites buffers = new BufferWrites();
     private final ContainerValues containers;
     private final DiagnosticBindings bindings;
     private final OptionalPresence presence = new OptionalPresence();
@@ -95,8 +97,29 @@ public final class DiagnosticFlow {
         }
     }
 
-    public enum RenderFormat {
+    public enum Codec {
         TEXT, JACKSON, GSON
+    }
+
+    /** Для двух одноимённых классов разных модулей результат сериализации может различаться. */
+    public record RenderFormat(Codec codec, TypeDeclaration<?> view) {
+        public static final RenderFormat TEXT = new RenderFormat(Codec.TEXT, null);
+        public static final RenderFormat JACKSON = new RenderFormat(Codec.JACKSON, null);
+        public static final RenderFormat GSON = new RenderFormat(Codec.GSON, null);
+
+        public boolean jackson() {
+            return codec == Codec.JACKSON;
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof RenderFormat format && codec == format.codec && view == format.view;
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * codec.hashCode() + System.identityHashCode(view);
+        }
     }
 
     public boolean projects(MethodDeclaration method, RenderMember member) {
@@ -172,7 +195,7 @@ public final class DiagnosticFlow {
                 return values;
             }
             if (renderings == null) {
-                renderings = new EnumMap<>(RenderFormat.class);
+                renderings = new HashMap<>();
             }
             return renderings.computeIfAbsent(format, ignored -> new IdentityHashMap<>());
         }
@@ -297,7 +320,11 @@ public final class DiagnosticFlow {
             if (sequence.isPresent()) {
                 return sequence;
             }
-            if (format == RenderFormat.JACKSON) {
+            Expression splitInput = LexicalParts.input(method);
+            if (splitInput != null) {
+                return Optional.of(evaluate(splitInput, frame, depth, format).indirect(false));
+            }
+            if (format.jackson()) {
                 EncodingTransfers encoded = EncodingTransfers.of(method);
                 if (encoded.kind() == EncodingTransfers.Kind.BYTE_BUFFER) {
                     return Optional.of(evaluate(encoded.input(), frame, depth).indirect(false));
@@ -355,6 +382,10 @@ public final class DiagnosticFlow {
                 if (binary.getOperator() != BinaryExpr.Operator.PLUS) {
                     return SAFE;
                 }
+                Optional<PrivateValue> masked = EmailRedaction.result(binary, part -> evaluate(part, frame, depth));
+                if (masked.isPresent()) {
+                    return masked.get();
+                }
                 String label = frame.messages.template(binary.getLeft()).orElse("");
                 return evaluate(binary.getLeft(), frame, depth)
                         .or(fields(List.of(new Field(label, binary.getRight())), frame, depth));
@@ -373,7 +404,7 @@ public final class DiagnosticFlow {
             }
             if (value instanceof ObjectCreationExpr object
                     && DiagnosticMethods.constructor(object.getType().getNameAsString())) {
-                return aggregate(object.getArguments(), frame, depth);
+                return TextDisclosure.emptyString(object) ? SAFE : aggregate(object.getArguments(), frame, depth);
             }
             if (value instanceof ObjectCreationExpr && probe == null) {
                 if (ContainerValues.kind(value) != null) {
@@ -469,6 +500,12 @@ public final class DiagnosticFlow {
                     return property.get();
                 }
             }
+            Node binding = declaration;
+            Optional<PrivateValue> written = buffers.current(value, binding, frame.facts,
+                    () -> definition(value, binding, frame, depth), input -> evaluate(input, frame, depth));
+            if (written.isPresent()) {
+                return written.get();
+            }
             if (declaration instanceof VariableDeclarator && value.isNameExpr()) {
                 Optional<PrivateValue> contents = container(value, value, frame, depth);
                 if (contents.isPresent()) {
@@ -532,7 +569,7 @@ public final class DiagnosticFlow {
                 return paths.through(binding, write, "Источник указан аннотацией");
             }
             PrivateValue model = rendering.describe(reference, RenderFormat.TEXT);
-            return model.disclosed() || model.safe() ? model
+            return model.disclosed() || model.safe() || LexicalParts.lexicalName(write) ? model
                     : paths.through(DiagnosticLabels.byName(reference), write, "Объявлено чувствительное значение");
         }
 
@@ -601,6 +638,9 @@ public final class DiagnosticFlow {
             }
             Expression copied = ArraySources.copiedFrom(method);
             if (copied != null) {
+                if (TextDisclosure.emptyCopy(method)) {
+                    return SAFE;
+                }
                 FactoryInputs array = frame.messages.snapshot(method);
                 return array == null ? evaluate(copied, frame, depth).indirect(true)
                         : aggregate(array.values(), frame, depth);
@@ -651,6 +691,10 @@ public final class DiagnosticFlow {
             if (probe != null && probe.matches(method)) {
                 return PrivateValue.credential(Origin.MODEL, Confidence.PROBABLE);
             }
+            Expression splitInput = LexicalParts.input(method);
+            if (splitInput != null) {
+                return evaluate(splitInput, frame, depth).indirect(false);
+            }
             EncodingTransfers encoded = EncodingTransfers.of(method);
             if (encoded.kind() == EncodingTransfers.Kind.VALUE) {
                 return evaluate(encoded.input(), frame, depth).indirect(false);
@@ -664,6 +708,10 @@ public final class DiagnosticFlow {
             Optional<FallbackSelection> fallback = FallbackSelection.of(method, presence);
             if (fallback.isPresent()) {
                 return alternatives(fallback.get().choices(), frame, depth);
+            }
+            Optional<PrivateValue> part = TextDisclosure.result(method, value -> evaluate(value, frame, depth));
+            if (part.isPresent()) {
+                return part.get();
             }
             Optional<PrivateValue> replacement = TextReplacement.result(method, value -> evaluate(value, frame, depth));
             if (replacement.isPresent()) {

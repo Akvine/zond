@@ -23,7 +23,17 @@ public final class SqlLexer {
         return scan(sql, false).complete();
     }
 
+    /** Проверяет все подстановки. Комментарии и кавычки идентификаторов не образуют строку данных. */
+    public static boolean onlyInsideStrings(String sql, String marker) {
+        return !marker.isEmpty() && scan(sql, true, marker).complete();
+    }
+
     public static Result scan(String sql, boolean keepIdentifiers) {
+        return scan(sql, keepIdentifiers, null);
+    }
+
+    private static Result scan(String sql, boolean keepIdentifiers, String marker) {
+        int position = marker == null ? -1 : sql.indexOf(marker);
         char[] result = null;
         int offset = 0;
         while (offset < sql.length()) {
@@ -62,6 +72,12 @@ public final class SqlLexer {
             }
 
             boolean closed = offset >= 0;
+            while (position >= 0 && position < offset) {
+                if (current != '\'' || position <= start || position + marker.length() >= offset) {
+                    return new Result(sql, false);
+                }
+                position = sql.indexOf(marker, position + marker.length());
+            }
             if (!identifier || !keepIdentifiers || !closed) {
                 if (result == null) {
                     result = sql.toCharArray();
@@ -80,7 +96,7 @@ public final class SqlLexer {
                 return new Result(new String(result), false);
             }
         }
-        return new Result(result == null ? sql : new String(result), true);
+        return new Result(result == null ? sql : new String(result), position < 0);
     }
 
     public static boolean lineBreak(char c) {

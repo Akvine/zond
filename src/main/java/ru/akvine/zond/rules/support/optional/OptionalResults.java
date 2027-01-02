@@ -164,6 +164,9 @@ public final class OptionalResults {
     public Result method(MethodCallExpr call, CallFrame frame, int depth) {
         String name = call.getNameAsString();
         if (call.getArguments().isEmpty()) {
+            if (JupiterResult.hasReason(call, frame)) {
+                return Result.PRESENT;
+            }
             if (name.equals("empty") && factory(call)) {
                 return Result.EMPTY;
             }

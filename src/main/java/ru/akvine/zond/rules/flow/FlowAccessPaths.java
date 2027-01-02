@@ -147,6 +147,9 @@ public final class FlowAccessPaths {
                 return array + ".length";
             }
         }
+        if (value instanceof MethodCallExpr call) {
+            return IntegralProjection.symbol(call, state);
+        }
         return key(value, state);
     }
 

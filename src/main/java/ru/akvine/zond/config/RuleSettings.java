@@ -1,5 +1,7 @@
 package ru.akvine.zond.config;
 
+import ru.akvine.zond.rules.support.SpringEnvironments;
+
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.core.env.EnumerablePropertySource;
@@ -52,6 +54,11 @@ public class RuleSettings {
     // Параметр -> значение, общее для всех правил
     private final Map<String, String> common = new LinkedHashMap<>();
     private boolean explainPaths;
+    private SpringEnvironments environments = SpringEnvironments.AUTOMATIC;
+
+    public SpringEnvironments environments() {
+        return environments;
+    }
     private final String configuredKey;
     private volatile String analysisKey;
 
@@ -61,6 +68,9 @@ public class RuleSettings {
         String key = analysisKey;
         if (key == null) {
             key = new TreeMap<>(common) + "|" + configuredKey;
+            if (!SpringEnvironments.AUTOMATIC.equals(environments)) {
+                key += "|" + environments;
+            }
             analysisKey = key;
         }
         return key;
@@ -70,6 +80,9 @@ public class RuleSettings {
     public RuleSettings(ConfigurableEnvironment environment) {
         this(read(environment));
         explainPaths = environment.getProperty("zond.report.explain-paths", Boolean.class, false);
+        environments = SpringEnvironments.parse(
+                environment.getProperty("zond.analysis.spring-profiles", ""),
+                environment.getProperty("zond.analysis.spring-profile-sets", ""));
         String depth = environment.getProperty(COMMON_PREFIX + MAX_CALL_DEPTH);
         if (depth != null && !depth.isBlank()) {
             common.put(MAX_CALL_DEPTH, depth.trim());

@@ -27,7 +27,10 @@ public class GitChangedFiles {
      * @param files измененные файлы: абсолютные пути без точек и повторов
      * @param base  с чем сравнивали: HEAD либо заданная ветка
      */
-    public record Changes(Set<Path> files, String base) {
+    public record Changes(Set<Path> files, String base, String revision) {
+        public Changes(Set<Path> files, String base) {
+            this(files, base, "");
+        }
     }
 
     /**
@@ -53,6 +56,10 @@ public class GitChangedFiles {
      * @throws IllegalArgumentException если git не знает такой ветки или коммита
      */
     public Optional<Changes> find(Path target, String since) {
+        return find(target, since, false);
+    }
+
+    public Optional<Changes> find(Path target, String since, boolean withDeletions) {
         Path directory = Files.isDirectory(target) ? target : target.toAbsolutePath().getParent();
         boolean insideRepository = run(directory, "rev-parse", "--is-inside-work-tree")
                 .filter(output -> Boolean.parseBoolean(output.trim()))
@@ -66,7 +73,8 @@ public class GitChangedFiles {
         Optional<String> base = baseCommit(directory, reference);
         if (base.isPresent()) {
             // Рабочая копия против точки отсчета: сюда попадает и закоммиченное после нее, и незакоммиченное
-            String changed = run(directory, "diff", "--name-only", "-z", "--relative", "--diff-filter=d", base.get())
+            String changed = run(directory, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only",
+                    "-z", "--relative", withDeletions ? "--diff-filter=AMDT" : "--diff-filter=d", base.get(), "--", ".")
                     .orElseThrow(() -> new IllegalStateException("git не смог сравнить рабочую копию с '" + reference + "'"));
             add(files, directory, changed);
         } else {
@@ -75,29 +83,33 @@ public class GitChangedFiles {
         }
         run(directory, "ls-files", "--others", "--exclude-standard", "-z")
                 .ifPresent(untracked -> add(files, directory, untracked));
-        return Optional.of(new Changes(files, reference));
+        return Optional.of(new Changes(files, reference, base.orElse("")));
     }
 
     /**
      * @return коммит, с которым сравнивать; пусто, если в репозитории еще нет коммитов
      */
     private Optional<String> baseCommit(Path directory, String reference) {
-        if (run(directory, "rev-parse", "--verify", "--quiet", HEAD + "^{commit}").isEmpty()) {
+        Optional<String> current = run(directory, "rev-parse", "--verify", "--quiet", HEAD + "^{commit}")
+                .map(String::trim);
+        if (current.isEmpty()) {
             return Optional.empty();
         }
         if (HEAD.equals(reference)) {
-            return Optional.of(HEAD);
+            return current;
         }
-        if (run(directory, "rev-parse", "--verify", "--quiet", reference + "^{commit}").isEmpty()) {
+        Optional<String> selected = run(directory, "rev-parse", "--verify", "--quiet", "--end-of-options",
+                reference + "^{commit}").map(String::trim);
+        if (selected.isEmpty()) {
             throw new IllegalArgumentException("В репозитории нет ветки, тега или коммита '" + reference
                     + "': проверьте имя (для ветки с сервера - origin/имя)");
         }
         // Сравниваем с местом, где текущая ветка отошла от заданной: то, что с тех пор изменили в заданной
         // ветке другие, изменением текущей не считается
-        return run(directory, "merge-base", reference, HEAD)
+        return run(directory, "merge-base", selected.get(), current.get())
                 .map(String::trim)
                 .filter(commit -> !commit.isEmpty())
-                .or(() -> Optional.of(reference));
+                .or(() -> selected);
     }
 
     private void add(Set<Path> files, Path directory, String names) {

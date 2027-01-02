@@ -9,8 +9,6 @@ import ru.akvine.zond.parsers.YamlNode;
 import ru.akvine.zond.parsers.YamlParser;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -67,7 +65,7 @@ public class FileSystemConfigLoader implements ConfigLoader {
     }
 
     public ConfigFile read(Path path) throws IOException {
-        List<String> lines = Files.readAllLines(path, StandardCharsets.UTF_8);
+        List<String> lines = ResourceLines.read(path);
         Set<Integer> profileLines = new HashSet<>();
         List<Integer> documentEnds = new ArrayList<>();
         List<DuplicateKey> duplicates = new ArrayList<>();

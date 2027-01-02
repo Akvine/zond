@@ -117,6 +117,7 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
     private final CallGraph callGraph;
     private final JdbcTemplateInjection jdbc;
     private final AllocationFlow allocations;
+    private final SupplierResults suppliers;
     private final IncrementalSummary persisted;
     private final ProjectClasses classes;
     private final Map<MethodDeclaration, FlowSummary> summaries = new IdentityHashMap<>();
@@ -207,6 +208,7 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
         this.callGraph = CallGraph.of(sources);
         this.jdbc = new JdbcTemplateInjection(sources);
         this.classes = ProjectClasses.of(sources);
+        this.suppliers = new SupplierResults(sources, classes);
         this.allocations = new AllocationFlow(callGraph, classes, this::constructorFields);
         for (SourceFile source : sources) {
             for (MethodDeclaration method : source.nodesOf(MethodDeclaration.class)) {
@@ -349,6 +351,11 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
         FlowSummary value = summary(actual);
         FlowValue annotation = annotatedReturn(actual);
         return Optional.of(annotation == null ? value : value.withReturned(annotation));
+    }
+
+    @Override
+    public FlowValue supplierResult(MethodCallExpr call) {
+        return suppliers.result(call);
     }
 
     @Override
@@ -692,7 +699,7 @@ public final class FlowAnalysis implements FlowInterpreter.Host {
     // либо в проекте нет другого метода с тем же именем и числом параметров. Метод, угаданный по имени среди
     // нескольких одноименных, мог оказаться чужим: threadPool.info(name).getMax() - не getMax() другого класса
     private boolean isFinalBehavior(MethodDeclaration method, MethodCallExpr call) {
-        if (method.isPrivate() || callGraph.isInjected(call)) {
+        if (method.isPrivate() || callGraph.isInjected(call) || callGraph.hasConcreteReceiver(call)) {
             return true;
         }
         String key = signature(method);

@@ -48,8 +48,7 @@ public final class ReportPrivacy {
         if (masked == null && message.equals(finding.message()) && explanation.equals(proof.explanation())) {
             return finding;
         }
-        FindingEvidence safe = new FindingEvidence(proof.kind(), proof.column(), proof.endLine(), proof.endColumn(),
-                explanation, proof.origins(), proof.preferredRule());
+        FindingEvidence safe = proof.withExplanation(explanation);
         return new Violation(finding.errorLevel(), finding.errorType(), finding.ruleCode(), finding.ruleName(),
                 finding.file(), finding.line(), message, finding.confidence(), masked == null ? path : masked, safe);
     }

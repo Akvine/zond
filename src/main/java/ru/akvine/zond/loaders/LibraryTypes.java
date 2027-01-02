@@ -116,6 +116,10 @@ public final class LibraryTypes implements TypeSolver {
             if (declaration.isInterface() && !declaration.isAnnotation()) {
                 return new LibraryInterface(declaration, module);
             }
+            if (!declaration.isInterface() && !declaration.isEnum() && !declaration.isAnnotation()
+                    && declaration.getAttribute("Record") == null) {
+                return new LibraryClass(declaration, module);
+            }
             return JavassistFactory.toTypeDeclaration(declaration, module);
         }
     }

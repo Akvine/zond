@@ -61,9 +61,21 @@ public final class ExternalCallbacks {
                 if (name.isBlank() || name.startsWith("(")) {
                     continue;
                 }
-                ProjectDeclarations.of(method).find(method.getType().asClassOrInterfaceType().getNameWithScope(), method)
-                        .flatMap(TypeDeclaration::getFullyQualifiedName)
-                        .ifPresent(owner -> register(owner, name, List.of()));
+                TypeDeclaration<?> product = ProgrammaticCallbacks.product(method);
+                if (product == null) {
+                    product = ProjectDeclarations.of(method)
+                            .find(method.getType().asClassOrInterfaceType().getNameWithScope(), method).orElse(null);
+                }
+                if (product == null) {
+                    continue;
+                }
+                for (MethodDeclaration callback : VisibleMethods.of(product, name)) {
+                    if (callback.getParameters().isEmpty() && callback.getParentNode().orElse(null)
+                            instanceof TypeDeclaration<?> owner) {
+                        owner.getFullyQualifiedName().ifPresent(key -> register(key, name, List.of()));
+                        ReflectiveCalls.of(file).markBound(expression);
+                    }
+                }
             }
         }
     }

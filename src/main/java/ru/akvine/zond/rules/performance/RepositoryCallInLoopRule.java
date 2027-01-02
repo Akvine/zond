@@ -86,6 +86,7 @@ public class RepositoryCallInLoopRule extends AbstractRule implements ProjectRul
         List<SourceFile> sourceFiles = context.sources();
         CallGraph graph = CallGraph.of(sourceFiles);
         Lifecycle lifecycle = Lifecycle.of(sourceFiles);
+        DatabaseCost cost = new DatabaseCost(context, graph);
         CallbackLoops callbacks = new CallbackLoops(targetJava);
         MapperCalls mappers = new MapperCalls(graph, new MapperStatements(context, graph.classes()), targetJava);
         int depth = value(MAX_CALL_DEPTH);
@@ -130,8 +131,10 @@ public class RepositoryCallInLoopRule extends AbstractRule implements ProjectRul
                         .filter(problem -> !lifecycle.isAtStartupOrShutdown(call) && !DatabaseIterations.fixedTestCases(call))
                         .filter(problem -> problem.chain().isPresent() || !DatabasePartitions.consumesBatch(call)
                                 && !DatabasePartitions.bindsChunk(call))
-                        .ifPresent(problem -> violations.add(operation.complete(
-                                report(sourceFile, call, problem, callbacks, operation.advice(BATCH_ADVICE)), explain)));
+                        .ifPresent(problem -> {
+                            Violation issue = report(sourceFile, call, problem, callbacks, operation.advice(BATCH_ADVICE));
+                            violations.add(cost.assess(operation.complete(issue, explain), call));
+                        });
             }
         }
         return violations;
@@ -141,7 +144,11 @@ public class RepositoryCallInLoopRule extends AbstractRule implements ProjectRul
                             String batchAdvice) {
         Confidence confidence = problem.confidence();
         String advice = callbacks.advice(call, batchAdvice);
-        if (callbacks.count(call).conditional()) {
+        if (problem.chain().filter(CallChains.Found::unboundInitializer).isPresent()) {
+            confidence = Confidence.SUSPICION;
+            advice = ". Контейнер может выбрать разные инициализаторы. Проверьте тип и область видимости бина."
+                    + " Повторное получение готового singleton не запускает его инициализацию.";
+        } else if (callbacks.count(call).conditional()) {
             confidence = Confidence.SUSPICION;
         } else if (DatabaseExecution.managedChange(call)) {
             confidence = Confidence.SUSPICION;

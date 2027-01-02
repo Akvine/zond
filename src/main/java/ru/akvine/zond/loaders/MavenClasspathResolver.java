@@ -173,7 +173,7 @@ public class MavenClasspathResolver {
             GradleBuildFiles.modules(descriptors).forEach((module, gradle) -> {
                 if (!projects.containsKey(module)) {
                     projects.put(module, gradleModel(module, gradle));
-                    locks.put(module, gradle.locks());
+                    locks.put(module, gradle.selectedVersions(this));
                 }
             });
             if (packaged != null) {
@@ -226,7 +226,7 @@ public class MavenClasspathResolver {
         return "gradle-project:" + path.toUri().toASCIIString();
     }
 
-    private Map<String, String> platformVersions(List<GradleBuildFiles.Coordinate> platforms) {
+    public Map<String, String> platformVersions(List<GradleBuildFiles.Coordinate> platforms) {
         if (platforms.isEmpty()) {
             return Map.of();
         }
@@ -246,18 +246,19 @@ public class MavenClasspathResolver {
     public Model gradleModel(Path module, GradleBuildFiles.Module gradle) {
         List<Dependency> dependencies = new ArrayList<>();
         for (GradleBuildFiles.Coordinate coordinate : gradle.libraries().dependencies()) {
-            dependencies.add(gradleDependency(coordinate, ""));
+            boolean exported = gradle.libraries().exported().contains(coordinate);
+            dependencies.add(gradleDependency(coordinate, GradleBuildFiles.scope(false, exported)));
         }
         for (GradleBuildFiles.Coordinate coordinate : gradle.tests().dependencies()) {
             dependencies.add(gradleDependency(coordinate, "test"));
         }
-        for (Path target : gradle.projects()) {
-            dependencies.add(new Dependency("gradle-project", target.toUri().toASCIIString(), "local",
-                    "", JAR_TYPE, false, Set.of()));
+        for (GradleBuildFiles.ProjectEdge edge : gradle.projects()) {
+            dependencies.add(new Dependency("gradle-project", edge.target().toUri().toASCIIString(), "local",
+                    edge.scope(), JAR_TYPE, false, Set.of()));
         }
         return new Model("gradle-project", module.toUri().toASCIIString(), "local", JAR_TYPE,
-                Map.of(), platformVersions(gradle.libraries().platforms()), dependencies,
-                platformVersions(gradle.tests().platforms()));
+                Map.of(), gradle.mainVersions().managed(this, gradle.libraries().platforms()), dependencies,
+                gradle.testVersions().managed(this, gradle.tests().platforms()));
     }
 
     private Dependency gradleDependency(GradleBuildFiles.Coordinate coordinate, String scope) {

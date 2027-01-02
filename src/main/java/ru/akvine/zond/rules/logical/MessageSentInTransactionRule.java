@@ -12,7 +12,7 @@ import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.AbstractTransactionalBlockingCallRule;
 import ru.akvine.zond.rules.ContextRule;
 import ru.akvine.zond.rules.RuleCodes;
-import ru.akvine.zond.rules.support.OperationIndex;
+import ru.akvine.zond.rules.support.CallGraph;
 import ru.akvine.zond.rules.support.Messaging;
 import ru.akvine.zond.rules.support.ProjectWords;
 import ru.akvine.zond.rules.support.TransactionalAnnotations;
@@ -84,7 +84,7 @@ public class MessageSentInTransactionRule extends AbstractTransactionalBlockingC
     }
 
     @Override
-    protected Optional<String> describeBlockingCall(Node node, OperationIndex operations) {
+    protected Optional<String> describeBlockingCall(Node node, Node entry, CallGraph graph) {
         if (!(node instanceof MethodCallExpr call) || runsAfterCommit(call)) {
             return Optional.empty();
         }

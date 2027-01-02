@@ -124,7 +124,9 @@ final class Containers {
             combined.addAll(other.values());
             return new Result(number(combined.size() == size ? 0 : 1), source.replacing(combined), true);
         }
-        if (source.keys().size() != size || other.keys().size() != other.values().size()) {
+        if (source.keys().size() != size || other.keys().size() != other.values().size()
+                || source.keys().stream().anyMatch(StableKeys::symbolic)
+                || other.keys().stream().anyMatch(StableKeys::symbolic)) {
             return null;
         }
         if (source.kind() == SET && operation.equals("containsAll")) {
@@ -211,6 +213,10 @@ final class Containers {
         }
         String key = key(call.getArgument(0), first);
         if (key == null) {
+            key = StableKeys.of(call.getArgument(0));
+        }
+        if (key == null || n != 0 && !source.keys().contains(key)
+                && (StableKeys.symbolic(key) || StableKeys.symbolic(source.keys().getFirst()))) {
             return null;
         }
         int idx = source.keys().indexOf(key);

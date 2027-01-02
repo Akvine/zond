@@ -1,5 +1,7 @@
 package ru.akvine.zond.loaders;
 
+import ru.akvine.zond.parsers.GradleScript;
+
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -21,11 +23,22 @@ public final class GradleLayout {
             "(?m)^\\h*rootProject\\.name\\h*=\\h*['\"]([\\w.-]+)['\"]");
     private static final Pattern GROUP = Pattern.compile("(?m)^\\h*group\\h*=\\h*['\"]([\\w.-]+)['\"]");
 
+    private static final Pattern DIRECTORY = Pattern.compile(
+            "(?m)^project\\s*\\(\\s*['\"]:?([\\w.:-]+)['\"]\\s*\\)\\.projectDir\\s*=\\s*"
+                    + "(?:file\\s*\\(|(?:new\\s+)?File\\s*\\(\\s*(?:rootDir|settingsDir)\\s*,|"
+                    + "(?:rootDir|settingsDir)\\.resolve\\s*\\()\\s*['\"]([\\w./ -]+)['\"]\\s*\\)");
+    private static final Pattern ACCESSOR_PART = Pattern.compile("[-_]([\\w])");
+
+    private final Map<Path, Map<String, Path>> projects = new HashMap<>();
+    private final Map<Path, Map<String, List<Path>>> accessors = new HashMap<>();
     private final Map<Path, Path> owners = new HashMap<>();
     private final Map<Path, List<Path>> included = new HashMap<>();
     private final Map<Path, String> names = new HashMap<>();
     private final Map<Path, Map<String, Path>> published = new HashMap<>();
     private final Map<Path, String> scripts = new LinkedHashMap<>();
+    private final Map<Path, GradleProjectBlocks> blocks = new HashMap<>();
+    private final Map<Path, List<GradleScript.Statement>> declarations = new HashMap<>();
+    private final Map<Path, GradleAppliedScripts> applied = new HashMap<>();
     private final Path directory;
 
     public GradleLayout(Path directory, List<Path> files) {
@@ -33,9 +46,15 @@ public final class GradleLayout {
         for (Path path : files) {
             String text = GradleBuildFiles.readText(path).orElse("");
             if (SETTINGS.contains(path.getFileName().toString())) {
-                settings(path.getParent(), text);
+                settings(path.getParent(), GradleScript.declarations(text));
             } else {
                 scripts.put(path.getParent(), text);
+            }
+        }
+        // У подпроекта с исходниками могут быть только общие настройки в корневом файле.
+        for (Path module : owners.keySet()) {
+            if (!scripts.containsKey(module) && Files.isDirectory(module.resolve("src"))) {
+                scripts.put(module, "");
             }
         }
         for (Path module : scripts.keySet()) {
@@ -58,6 +77,12 @@ public final class GradleLayout {
                 included.computeIfAbsent(root, ignored -> new ArrayList<>()).add(target);
             }
         }
+        Map<String, String> locations = new HashMap<>();
+        Matcher override = DIRECTORY.matcher(text);
+        while (override.find()) {
+            locations.put(override.group(1), override.group(2));
+        }
+        Map<String, Path> children = projects.computeIfAbsent(root, ignored -> new HashMap<>());
         Matcher include = INCLUDE.matcher(text);
         while (include.find()) {
             if (include.group(1).startsWith("Build")) {
@@ -65,10 +90,17 @@ public final class GradleLayout {
             }
             Matcher name = NAME.matcher(include.group(1));
             while (name.find()) {
-                Path target = root.resolve(name.group(1).replace(':', '/')).normalize();
-                if (!target.startsWith(root)) {
+                String id = name.group(1);
+                Path target = root.resolve(locations.getOrDefault(id, id.replace(':', '/'))).normalize();
+                if (!target.startsWith(directory) || Files.isSymbolicLink(target)) {
                     continue;
                 }
+                children.put(id, target);
+                String accessor = ACCESSOR_PART.matcher(id.replace(':', '.'))
+                        .replaceAll(part -> part.group(1).toUpperCase(java.util.Locale.ROOT));
+                accessors.computeIfAbsent(root, ignored -> new HashMap<>())
+                        .computeIfAbsent(accessor, ignored -> new ArrayList<>()).add(target);
+                names.putIfAbsent(target, id.substring(id.lastIndexOf(':') + 1));
                 owners.put(target, root);
                 if (text.contains("buildFileName") && text.contains(".name}.gradle")) {
                     Path script = target.resolve(target.getFileName() + ".gradle");
@@ -89,6 +121,29 @@ public final class GradleLayout {
         return scripts;
     }
 
+    public String nameOf(Path module) {
+        return names.getOrDefault(module, module.getFileName().toString());
+    }
+
+    /** Родительские блоки применимы только внутри сборки, в которой объявлен модуль. */
+    public List<GradleScript.Statement> declarations(Path module) {
+        return declarations.computeIfAbsent(module, this::readDeclarations);
+    }
+
+    public List<GradleScript.Statement> readDeclarations(Path module) {
+        List<GradleScript.Statement> items = new ArrayList<>();
+        Path owner = owners.get(module);
+        if (owner != null && !owner.equals(module)) {
+            items.addAll(blocks(owner).applicable(this, owner, module));
+        }
+        items.addAll(blocks(module).applicable(this, module, module));
+        return applied.computeIfAbsent(root(module), GradleAppliedScripts::new).expand(this, module, items);
+    }
+
+    public GradleProjectBlocks blocks(Path owner) {
+        return blocks.computeIfAbsent(owner, file -> new GradleProjectBlocks(scripts.getOrDefault(file, "")));
+    }
+
     public Path root(Path module) {
         return owners.getOrDefault(module, directory);
     }
@@ -100,6 +155,22 @@ public final class GradleLayout {
             return "";
         }
         return scripts.getOrDefault(build, "");
+    }
+
+    /** При совпадении имён accessors нельзя произвольно выбирать один из подпроектов. */
+    public Path accessor(Path module, String name) {
+        List<Path> targets = accessors.getOrDefault(root(module), Map.of()).getOrDefault(name, List.of());
+        return targets.size() == 1 ? targets.getFirst() : null;
+    }
+
+    public Path project(Path module, String name) {
+        Path build = root(module);
+        Map<String, Path> children = projects.get(build);
+        if (children != null) {
+            return children.get(name);
+        }
+        Path target = build.resolve(name.replace(':', '/')).normalize();
+        return target.startsWith(build) ? target : null;
     }
 
     public Path included(Path module, GradleBuildFiles.Coordinate dependency) {

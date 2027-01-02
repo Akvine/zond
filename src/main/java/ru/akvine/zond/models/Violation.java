@@ -52,8 +52,14 @@ public record Violation(
         return new Violation(errorLevel, errorType, ruleCode, ruleName, file, line, message, confidence, path, evidence);
     }
 
+    public String description() {
+        return evidence.relatedRules().isEmpty() ? message
+                : message + " Связанные правила · " + String.join(", ", evidence.relatedRules());
+    }
+
     public String reportMessage() {
-        return steps.isEmpty() ? message : message + " Путь ошибки · "
+        String text = description();
+        return steps.isEmpty() ? text : text + " Путь ошибки · "
                 + steps.stream().map(Step::describe).collect(Collectors.joining(" → "));
     }
 
@@ -65,6 +71,10 @@ public record Violation(
 
     public Violation withConfidence(Confidence value) {
         return new Violation(errorLevel, errorType, ruleCode, ruleName, file, line, message, value, steps, evidence);
+    }
+
+    public Violation withMessage(String text) {
+        return new Violation(errorLevel, errorType, ruleCode, ruleName, file, line, text, confidence, steps, evidence);
     }
 
     public Violation withLevel(ErrorLevel level) {

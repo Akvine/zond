@@ -3,6 +3,7 @@ package ru.akvine.zond.rules.flow;
 import static ru.akvine.zond.rules.flow.SmtBackend.*;
 import static ru.akvine.zond.rules.flow.SmtFormula.*;
 
+import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.CallableDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import java.util.HashMap;
@@ -22,7 +23,7 @@ final class SmtSession implements AutoCloseable {
     private final Map<Query, Proof> cache = new HashMap<>();
     private final Map<Expression, Verdict> integerProbes = new IdentityHashMap<>();
     private final Map<Expression, Verdict> floatingProbes = new IdentityHashMap<>();
-    private final Map<CallableDeclaration<?>, Integer> used = new IdentityHashMap<>();
+    private final Map<CallableDeclaration<?>, SmtBudget> budgets = new IdentityHashMap<>();
     private SmtBackend backend;
     private boolean disabled;
 
@@ -45,6 +46,10 @@ final class SmtSession implements AutoCloseable {
         return !disabled;
     }
 
+    public SmtBudget budget(CallableDeclaration<?> method) {
+        return budgets.computeIfAbsent(method, ignored -> new SmtBudget(options));
+    }
+
     public Verdict violation(CallableDeclaration<?> method, Expression expr, boolean floating) {
         // Проба заново строит путь от параметров метода без подстановок из места вызова.
         if (disabled) {
@@ -54,9 +59,9 @@ final class SmtSession implements AutoCloseable {
         if (probes.containsKey(expr)) {
             return probes.get(expr);
         }
-        int count = used.getOrDefault(method, 0);
-        if (count >= options.maxQueriesPerMethod()) {
-            AnalysisRun.limit(method, "Лимит запросов SMT");
+        SmtBudget budget = budget(method);
+        if (!budget.available()) {
+            AnalysisRun.limit(expr, budget.reason());
             return Verdict.UNKNOWN;
         }
         try {
@@ -64,24 +69,7 @@ final class SmtSession implements AutoCloseable {
                 backend = factory.get();
             }
             if (backend instanceof Z3Backend z3) {
-                z3.budget(floating ? 60 : 30, count, options.maxQueriesPerMethod());
-                TheoryProbe probe = z3.probe();
-                Verdict verdict = probe.violation(method, expr, floating);
-                if (probe.queried()) {
-                    used.put(method, count + 1);
-                    AnalysisRun.of(method).ifPresent(r -> r.count("Запросы SMT"));
-                }
-                if (probe.incomplete()) {
-                    AnalysisRun.limit(method, probe.constructionLimit()
-                            ? "Лимит построения формулы теории SMT" : "SMT не завершил проверку теории");
-                }
-                if (probe.refinements() > 0) {
-                    AnalysisRun.of(method).ifPresent(r -> r.count("Запросы с уточнением CEGAR"));
-                }
-                if (!probe.incomplete() && canCache()) {
-                    probes.put(expr, verdict);
-                }
-                return verdict;
+                return checkTheory(z3, method, expr, floating, budget, probes);
             }
         } catch (RuntimeException | LinkageError failure) {
             AnalysisRun.limit(method, "Не удалось выполнить проверку теории SMT");
@@ -95,7 +83,52 @@ final class SmtSession implements AutoCloseable {
         return Verdict.UNKNOWN;
     }
 
+    public Verdict checkTheory(Z3Backend z3, CallableDeclaration<?> method, Expression expr, boolean floating,
+                               SmtBudget budget, Map<Expression, Verdict> probes) {
+        boolean retry = false;
+        while (true) {
+            int allowance = budget.allowance(floating ? 60 : 30, retry, SmtBudget.Priority.RUNTIME_ERROR);
+            z3.timeout(allowance);
+            long start = System.nanoTime();
+            TheoryProbe probe = z3.probe();
+            Verdict verdict = probe.violation(method, expr, floating);
+            if (probe.queried()) {
+                budget.completed(System.nanoTime() - start, probe.incomplete(), allowance);
+                counted(method, retry);
+            }
+            if (probe.refinements() > 0) {
+                AnalysisRun.of(method).ifPresent(r -> r.count("Запросы с уточнением CEGAR"));
+            }
+            if (probe.incomplete()) {
+                if (!retry && probe.queried() && !probe.constructionLimit() && budget.retry(allowance)) {
+                    retry = true;
+                    continue;
+                }
+                AnalysisRun.limit(expr, probe.constructionLimit()
+                        ? "Лимит построения формулы теории SMT" : "SMT не завершил проверку теории");
+                return Verdict.UNKNOWN;
+            }
+            if (canCache()) {
+                probes.put(expr, verdict);
+            }
+            return verdict;
+        }
+    }
+
+    public void counted(CallableDeclaration<?> method, boolean retry) {
+        AnalysisRun.of(method).ifPresent(run -> {
+            run.count("Запросы SMT");
+            if (retry) {
+                run.count("Повторные запросы SMT с увеличенным тайм-аутом");
+            }
+        });
+    }
+
     public Proof prove(CallableDeclaration<?> method, FlowState state, Fact goal) {
+        return prove(method, state, goal, method, SmtBudget.Priority.PATH);
+    }
+
+    public Proof prove(CallableDeclaration<?> method, FlowState state, Fact goal, Node site, SmtBudget.Priority priority) {
         if (disabled || goal == null) {
             return Proof.UNKNOWN;
         }
@@ -116,7 +149,7 @@ final class SmtSession implements AutoCloseable {
         int cost = goal.cost();
         for (Fact fact : path) {
             if ((cost += fact.cost()) > 256) {
-                AnalysisRun.limit(method, "Размер формулы SMT");
+                AnalysisRun.limit(site, "Размер формулы SMT");
                 return Proof.UNKNOWN;
             }
             for (Input input : fact.inputs()) {
@@ -126,7 +159,7 @@ final class SmtSession implements AutoCloseable {
             }
         }
         if (domains.size() > 16 || domains.containsValue(null)) {
-            AnalysisRun.limit(method, "Область значений SMT");
+            AnalysisRun.limit(site, "Область значений SMT");
             return Proof.UNKNOWN;
         }
         Query query = new Query(path, Map.copyOf(domains), goal.condition());
@@ -161,29 +194,24 @@ final class SmtSession implements AutoCloseable {
                 return result;
             }
         }
-        int count = used.getOrDefault(method, 0);
-        if (count >= options.maxQueriesPerMethod()) {
-            AnalysisRun.limit(method, "Лимит запросов SMT");
+        SmtBudget budget = budget(method);
+        if (!budget.available()) {
+            AnalysisRun.limit(site, budget.reason());
             return Proof.UNKNOWN;
         }
-        used.put(method, count + 1);
         try {
             if (backend == null) {
                 backend = factory.get();
             }
-            if (backend instanceof Z3Backend z3) {
-                z3.budget(cost, count, options.maxQueriesPerMethod());
-            }
             int before = backend instanceof Z3Backend z3 ? z3.refinements() : 0;
             int learned = backend instanceof Z3Backend z3 ? z3.interpolants() : 0;
             int reused = backend instanceof Z3Backend z3 ? z3.reused() : 0;
-            Proof result = backend.classify(query);
+            Proof result = solve(method, query, cost, budget, priority);
             if (options.counterexamples() && result.verdict() != Verdict.UNKNOWN && !SmtWitness.verifies(query, result)) {
-                AnalysisRun.limit(method, "Модель SMT не воспроизвелась в арифметике JVM");
+                AnalysisRun.limit(site, "Модель SMT не воспроизвелась в арифметике JVM");
                 return Proof.UNKNOWN;
             }
             AnalysisRun.of(method).ifPresent(r -> {
-                r.count("Запросы SMT");
                 if (backend instanceof Z3Backend z3 && z3.refinements() > before) {
                     r.count("Запросы с уточнением CEGAR");
                 }
@@ -201,18 +229,38 @@ final class SmtSession implements AutoCloseable {
                 disk.write(result);
             }
             if (backend instanceof Z3Backend z3 && z3.incomplete()) {
-                AnalysisRun.limit(method, "SMT не завершил проверку");
+                AnalysisRun.limit(site, "SMT не завершил проверку");
             } else if (canCache()) {
                 cache.put(query, result);
             }
             return result;
         } catch (RuntimeException | LinkageError failure) {
             disabled = true;
-            AnalysisRun.limit(method, "Не удалось выполнить запрос SMT");
+            AnalysisRun.limit(site, "Не удалось выполнить запрос SMT");
             LOG.log(
                     System.Logger.Level.WARNING,
                     "SMT отключён до конца сканирования. Анализ продолжен без Z3. " + failure);
             return Proof.UNKNOWN;
+        }
+    }
+
+    public Proof solve(CallableDeclaration<?> method, Query query, int cost, SmtBudget budget,
+                       SmtBudget.Priority priority) {
+        boolean retry = false;
+        while (true) {
+            int allowance = budget.allowance(cost, retry, priority);
+            if (backend instanceof Z3Backend z3) {
+                z3.timeout(allowance);
+            }
+            long start = System.nanoTime();
+            Proof result = backend.classify(query);
+            boolean interrupted = backend instanceof Z3Backend z3 && z3.interrupted();
+            budget.completed(System.nanoTime() - start, interrupted, allowance);
+            counted(method, retry);
+            if (!interrupted || retry || !budget.retry(allowance)) {
+                return result;
+            }
+            retry = true;
         }
     }
 
@@ -239,7 +287,7 @@ final class SmtSession implements AutoCloseable {
         cache.clear();
         integerProbes.clear();
         floatingProbes.clear();
-        used.clear();
+        budgets.clear();
         if (backend == null) {
             return;
         }

@@ -6,7 +6,6 @@ import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AssignExpr;
-import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.ConditionalExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.InstanceOfExpr;
@@ -68,15 +67,20 @@ public final class ExceptionCauses {
     public static final Value UNKNOWN = new Value("", null, false);
     public static final Value ABSENT = new Value("null", null, false);
     private static final Value MESSAGE = new Value("String", null, false);
-    private static final Value INNER_CAUSE = new Value("Throwable", null, true);
+    public static final Value INNER_CAUSE = new Value("Throwable", null, true);
 
-    public record Value(String type, Integer allocation, boolean saved, boolean withoutCause, boolean suppressionDisabled) {
+    public record Value(String type, Integer allocation, boolean saved, boolean withoutCause,
+                        boolean suppressionDisabled, boolean optionalCause) {
+        public Value(String type, Integer allocation, boolean saved, boolean withoutCause, boolean suppressionDisabled) {
+            this(type, allocation, saved, withoutCause, suppressionDisabled, false);
+        }
+
         public Value(String type, Integer allocation, boolean saved) {
             this(type, allocation, saved, false, false);
         }
 
         public Value allocated(Integer id) {
-            return new Value(type, id, saved, withoutCause, suppressionDisabled);
+            return new Value(type, id, saved, withoutCause, suppressionDisabled, optionalCause);
         }
 
         public boolean present() {
@@ -195,7 +199,22 @@ public final class ExceptionCauses {
         return Optional.ofNullable(rethrown).map(site -> new LoggedFailure(site, handledLocally.contains(site)));
     }
 
+    /** Отдельная ветвь только для непроверенного getCause() у обычного исключения. */
+    public Map<ThrowStmt, String> assumingEmptyCause() {
+        if (clause.getBody().findFirst(MethodCallExpr.class, CauseOrigins::readsCause).isEmpty()
+                || !CauseOrigins.mayBeEmpty(clause)) {
+            return Map.of();
+        }
+        Value initial = caught();
+        return initial.withoutCause() ? Map.of() : traverse(false, new Value(
+                initial.type(), initial.allocation(), true, true, initial.suppressionDisabled()));
+    }
+
     private Map<ThrowStmt, String> traverse(boolean trackLogs) {
+        return traverse(trackLogs, caught());
+    }
+
+    private Map<ThrowStmt, String> traverse(boolean trackLogs, Value initial) {
         lost.clear();
         rethrown = null;
         handledLocally = trackLogs ? Collections.newSetFromMap(new IdentityHashMap<>()) : Set.of();
@@ -207,7 +226,7 @@ public final class ExceptionCauses {
             return Map.of();
         }
         ArrayDeque<Path> pending = new ArrayDeque<>();
-        Path entry = new Path(flow.entry(), Map.of(clause.getParameter().getNameAsString(), caught()),
+        Path entry = new Path(flow.entry(), Map.of(clause.getParameter().getNameAsString(), initial),
                 null, null, Map.of(), BranchConditions.Path.ANY);
         pending.add(entry);
         Set<Path> seen = new HashSet<>();
@@ -288,6 +307,12 @@ public final class ExceptionCauses {
                 }
             }
             Map<String, Value> snapshot = Map.copyOf(values);
+            if (node instanceof MethodCallExpr call && call.getParentNode().orElse(null) instanceof ExpressionStmt) {
+                snapshot = CauseChecks.afterCall(call, snapshot);
+                if (snapshot == null) {
+                    continue;
+                }
+            }
             List<ControlFlow.Block> outgoing = path.block().next();
             for (int i = 0; i < outgoing.size(); i++) {
                 Map<String, Value> bindings = outgoing.size() == 2 ? refineCause(node, snapshot, i == 0) : snapshot;
@@ -316,28 +341,11 @@ public final class ExceptionCauses {
 
     /** Условие самого обработчика уточняет cause и для исключений из внешнего кода. */
     public static Map<String, Value> refineCause(Node node, Map<String, Value> bindings, boolean whenTrue) {
-        if (!(node instanceof BinaryExpr test) || !(test.getParentNode().orElse(null) instanceof IfStmt)
-                || test.getOperator() != BinaryExpr.Operator.EQUALS && test.getOperator() != BinaryExpr.Operator.NOT_EQUALS) {
-            return bindings;
+        if (node instanceof Expression test && (test.getParentNode().orElse(null) instanceof IfStmt
+                || test.getParentNode().orElse(null) instanceof ConditionalExpr)) {
+            return CauseChecks.branch(test, bindings, whenTrue);
         }
-        Expression read = test.getLeft().isNullLiteralExpr() ? test.getRight() : test.getLeft();
-        if ((!test.getLeft().isNullLiteralExpr() && !test.getRight().isNullLiteralExpr())
-                || !(read instanceof MethodCallExpr call) || !call.getNameAsString().equals("getCause")
-                || !call.getArguments().isEmpty() || call.getScope().filter(Expression::isNameExpr).isEmpty()) {
-            return bindings;
-        }
-        Value owner = bindings.get(call.getScope().orElseThrow().asNameExpr().getNameAsString());
-        if (owner == null || !owner.saved()) {
-            return bindings;
-        }
-        boolean absent = whenTrue == (test.getOperator() == BinaryExpr.Operator.EQUALS);
-        if (!absent) {
-            return owner.withoutCause() ? null : bindings;
-        }
-        Map<String, Value> refined = new HashMap<>(bindings);
-        Value withoutCause = new Value(owner.type(), owner.allocation(), true, true, owner.suppressionDisabled());
-        refined.replaceAll((key, prior) -> prior == owner ? withoutCause : prior);
-        return Map.copyOf(refined);
+        return bindings;
     }
 
     public boolean leavesFinally(Node node, Escape escape) {
@@ -525,7 +533,7 @@ public final class ExceptionCauses {
             if (UNWRAP.contains(name)) {
                 Value owner = call.getScope().map(scope -> value(scope, values, depth - 1)).orElse(UNKNOWN);
                 if (name.equals("getCause") && owner.withoutCause()) {
-                    return UNKNOWN;
+                    return ABSENT;
                 }
                 boolean fromCause = owner.saved()
                         || call.getArguments().stream().anyMatch(arg -> value(arg, values, depth - 1).saved());
@@ -545,24 +553,32 @@ public final class ExceptionCauses {
 
     public Value conditional(ConditionalExpr choice, Map<String, Value> values, int depth) {
         Expression condition = Nodes.unwrap(choice.getCondition());
-        Map<String, Value> positive = new HashMap<>(values);
-        if (condition instanceof InstanceOfExpr test && test.getPattern().orElse(null) instanceof TypePatternExpr alias) {
-            bind(positive, alias.getNameAsString(), value(test.getExpression(), values, depth - 1));
-        }
+        Map<String, Value> positive = CauseChecks.branch(condition, values, true);
+        Map<String, Value> negative = CauseChecks.branch(condition, values, false);
         Optional<Object> known = frame.facts().constant(condition);
-        if (known.filter(Boolean.TRUE::equals).isPresent()) {
-            return value(choice.getThenExpr(), positive, depth - 1);
+        if (positive == null || known.filter(Boolean.FALSE::equals).isPresent()) {
+            return negative == null ? UNKNOWN : value(choice.getElseExpr(), new HashMap<>(negative), depth - 1);
         }
-        if (known.filter(Boolean.FALSE::equals).isPresent()) {
-            return value(choice.getElseExpr(), values, depth - 1);
+        Map<String, Value> thenValues = new HashMap<>(positive);
+        if (condition instanceof InstanceOfExpr test && test.getPattern().orElse(null) instanceof TypePatternExpr alias
+                && !thenValues.containsKey(alias.getNameAsString())) {
+            bind(thenValues, alias.getNameAsString(), value(test.getExpression(), values, depth - 1));
         }
-        Value left = value(choice.getThenExpr(), positive, depth - 1);
-        Value right = value(choice.getElseExpr(), new HashMap<>(values), depth - 1);
+        Value left = value(choice.getThenExpr(), thenValues, depth - 1);
+        if (negative == null || known.filter(Boolean.TRUE::equals).isPresent()) {
+            return left;
+        }
+        Value right = value(choice.getElseExpr(), new HashMap<>(negative), depth - 1);
         if (left.equals(right)) {
             return left;
         }
         if (left.saved() && right.saved()) {
             return left == INNER_CAUSE || right == INNER_CAUSE ? INNER_CAUSE : ORIGINAL;
+        }
+        if ((left == ABSENT && right.saved()) || (right == ABSENT && left.saved())) {
+            // Отдельное значение на каждое присваивание. Успешная проверка восстановит связь
+            // с исходной ошибкой только у этого результата и его псевдонимов.
+            return new Value("Throwable", null, false, false, false, true);
         }
         if (left == MESSAGE || right == MESSAGE) {
             return MESSAGE;

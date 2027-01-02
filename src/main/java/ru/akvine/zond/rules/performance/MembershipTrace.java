@@ -2,6 +2,7 @@ package ru.akvine.zond.rules.performance;
 
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.expr.Expression;
+import ru.akvine.zond.models.FindingEvidence;
 import ru.akvine.zond.models.Violation;
 import ru.akvine.zond.rules.performance.MembershipSources.Repeated;
 
@@ -18,6 +19,15 @@ public final class MembershipTrace {
 
     public static Violation explain(Violation finding, MembershipSources inputs, Repeated search, boolean enabled,
                                     String sourceLabel, String callLabel, String operation) {
+        List<FindingEvidence.Origin> path = new ArrayList<>();
+        path.add(position(finding, inputs, search.origin().declaration()));
+        path.add(position(finding, inputs, search.loop()));
+        for (Expression call : search.path()) {
+            path.add(position(finding, inputs, call));
+        }
+        FindingEvidence.Kind basis = search.path().isEmpty() ? FindingEvidence.Kind.INDIVIDUAL
+                : FindingEvidence.Kind.CALL_CHAIN;
+        finding = finding.withEvidence(finding.evidence().withKind(basis).withOrigins(path));
         if (!enabled) {
             return finding;
         }
@@ -29,6 +39,10 @@ public final class MembershipTrace {
         }
         steps.add(new Violation.Step(finding.file(), finding.line(), operation, 0));
         return finding.withSteps(List.copyOf(steps));
+    }
+
+    public static FindingEvidence.Origin position(Violation finding, MembershipSources inputs, Node site) {
+        return FindingEvidence.Origin.at(inputs.fileOf(site, finding.file()), site);
     }
 
     public static Violation.Step step(Violation finding, MembershipSources inputs, Node site, String label) {

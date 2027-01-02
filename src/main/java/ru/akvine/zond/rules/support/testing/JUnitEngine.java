@@ -22,11 +22,13 @@ public enum JUnitEngine {
 
     public static JUnitEngine of(AnnotationExpr tag) {
         String name = tag.getName().getIdentifier();
-        if (belongs(tag, "org.junit." + name)) {
+        if (belongs(tag, "org.junit." + name)
+                || name.equals("RunWith") && belongs(tag, "org.junit.runner.RunWith")) {
             return LEGACY;
         }
         if (belongs(tag, "org.junit.jupiter.api." + name) || belongs(tag, "org.junit.jupiter.params." + name)
-                || belongs(tag, "org.junit.jupiter.params.provider." + name)) {
+                || belongs(tag, "org.junit.jupiter.params.provider." + name)
+                || name.equals("ExtendWith") && belongs(tag, "org.junit.jupiter.api.extension.ExtendWith")) {
             return JUPITER;
         }
         if (tag.getName().getQualifier().isPresent() || ProjectDeclarations.of(tag).find(name, tag).isPresent()

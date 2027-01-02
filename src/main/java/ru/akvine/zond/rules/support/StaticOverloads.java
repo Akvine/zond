@@ -20,7 +20,7 @@ public final class StaticOverloads {
     public static ResolvedType result(MethodCallExpr call) {
         CallOverloads.ImportedMethod selected = select(call);
         if (selected == null) {
-            return call.calculateResolvedType();
+            return Types.concreteSourceResult(call).orElseGet(call::calculateResolvedType);
         }
         try {
             if (selected.method().getTypeParameters().isEmpty()) {

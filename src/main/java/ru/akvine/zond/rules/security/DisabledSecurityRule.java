@@ -64,10 +64,10 @@ public class DisabledSecurityRule extends AbstractRule {
                 }
             }
 
-            if (PERMIT_ALL.equals(name) && isCalledOn(call, ANY_REQUEST)) {
+            if (PERMIT_ALL.equals(name) && isCalledOn(call, ANY_REQUEST) && !SecurityChainScope.restricted(call)) {
                 violations.add(violation(sourceFile, call,
-                        "anyRequest().permitAll(): все адреса приложения доступны без аутентификации;"
-                                + " откройте только нужные пути, для остальных требуйте authenticated()"));
+                        "anyRequest().permitAll() разрешает доступ без аутентификации ко всем оставшимся"
+                                + " запросам этой цепочки. Проверьте область действия цепочки и защищённые маршруты."));
             }
 
         }
